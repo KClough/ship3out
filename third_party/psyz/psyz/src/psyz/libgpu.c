@@ -1,0 +1,664 @@
+#include <psyz.h>
+#include <libgpu.h>
+#include "../../../decomp/src/libgpu/libgpu_private.h"
+#include <psyz/log.h>
+#include "../draw.h"
+#include "../internal.h"
+#ifdef PSYZ_RAW_GPU
+#include "pal.h"
+#include "asset.h"
+#include <stddef.h>
+#endif
+
+// The GPU is a FIFO: the register reflects what it has consumed by the GPU the
+// moment it's queried. The problem with the current PsyZ implementation is
+// the GPU emulation is synchronous. GPU packets are accumulated in GPU_Enqueue
+// then consumed by Psyz_GpuExeque on demand by the same thread. This means the
+// values of GPU_STATUS will be stale, especially when 0xE1xxxxxx gets enqueued
+// and then GPU_STATUS gets queried before Psyz_GpuExeque is called. But then
+// calling Psyz_GpuExeque implies synchronization, which slows down performance.
+#ifdef PSYZ_RAW_GPU
+static u32 gpu_controls[256];
+static int dma_busy;
+
+int Psyz_GpuDmaBusy(void) { return dma_busy; }
+/* Every chain queued when the field ends completes in it, with those the
+ * completion callback starts: split-screen queues one view per buffer and
+ * retail's GPU draws both halves within a field. */
+void Psyz_GpuField(void) {
+    while (dma_busy) {
+        dma_busy = 0;
+        Psyz_KernelDmaComplete(2);
+    }
+}
+#else
+static u32 GPU_STATUS = 0;
+#endif
+
+typedef enum {
+    // https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-versions
+    GPU_V0, // 1MB VRAM, retail
+    GPU_V1, // 2MB VRAM, arcade
+    GPU_V2, // 2MB VRAM, PSone
+} GpuVersion;
+
+#ifndef PSYZ_RAW_GPU
+static void GPU_clear_cache() { NOT_IMPLEMENTED; }
+
+static void GPU_write_image() { NOT_IMPLEMENTED; }
+
+static void GPU_read_image() { NOT_IMPLEMENTED; }
+#endif
+
+static int queue_len = 0;
+static PsyzGpuWord queue_buf[0x4000];
+
+#ifndef PSYZ_RAW_GPU
+typedef struct {
+    PsyzGpuCommandHandler handler;
+    void* userdata;
+} UserGpuCommand;
+
+static UserGpuCommand user_gpu_commands[256];
+#endif
+
+int Psyz_GpuRegisterCommandHandler(
+    unsigned int opcode, PsyzGpuCommandHandler handler, void* userdata) {
+#ifdef PSYZ_RAW_GPU
+    (void)userdata;
+    /* Raw classic GP0 has no decoded extension-opcode dispatcher. */
+    return opcode <= 0xFF && !handler ? 0 : -1;
+#else
+    if (opcode > 0xFF) {
+        return -1;
+    }
+    user_gpu_commands[opcode].handler = handler;
+    user_gpu_commands[opcode].userdata = handler ? userdata : NULL;
+    return 0;
+#endif
+}
+
+int Psyz_GpuSetHorizontalGrid(
+    unsigned int source_width, unsigned int target_width) {
+#ifdef PSYZ_RAW_GPU
+    return source_width && source_width == target_width ? 0 : -1;
+#else
+    return Draw_SetHorizontalGrid(source_width, target_width);
+#endif
+}
+
+static inline int SignExtend11(int v) {
+    // on real hardware, VRAM offsets do not exactly wrap at 1024. Instead,
+    // coords are treated as a signed 11-bit value. Meaning 1025 will become
+    // -1023, and not 1. This fixes games like FF7 using a negative draw ofs.
+    int x = v & 0x7FF;
+    return x & 0x400 ? x - 0x800 : x;
+}
+
+static void DispatchPackets(PsyzGpuWord* buf, int len) {
+#ifdef PSYZ_RAW_GPU
+    Psyz_GpuBackendGP0List(buf, len);
+#else
+    RECT rect;
+    unsigned int x, y;
+    for (int i = 0; i < len; i++) {
+        u_long op = buf[i];
+        int code = (int)(buf[i] >> 24) & 0xFF;
+        // https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gpu-render-polygon-commands
+        switch (code) {
+        case 0x00:
+            // empty?!
+            break;
+        case 0x01: // clear cache
+            GPU_clear_cache();
+            break;
+        case 0x02: // frame buffer rectangle draw
+            rect.x = (short)(buf[i + 1] & 0xFFFF);
+            rect.y = (short)((buf[i + 1] >> 16) & 0xFFFF);
+            rect.w = (short)(buf[i + 2] & 0xFFFF);
+            rect.h = (short)((buf[i + 2] >> 16) & 0xFFFF);
+            Draw_ClearImage(
+                &rect, (u_char)(op & 0xFF), (u_char)((op >> 8) & 0xFF),
+                (u_char)((op >> 16) & 0xFF));
+            i += 2;
+            break;
+        case 0x80: // move image
+            rect.x = (short)(buf[i + 1] & 0xFFFF);
+            rect.y = (short)((buf[i + 1] >> 16) & 0xFFFF);
+            rect.w = (short)(buf[i + 3] & 0xFFFF);
+            rect.h = (short)((buf[i + 3] >> 16) & 0xFFFF);
+            x = (short)(buf[i + 2] & 0xFFFF);
+            y = (short)((buf[i + 2] >> 16) & 0xFFFF);
+            Draw_MoveImage(&rect, x, y);
+            i += 3;
+            break;
+        case 0xA0: // write image
+            GPU_write_image();
+            break;
+        case 0xC0: // read image
+            GPU_read_image();
+            break;
+        case 0xE1:
+            GPU_STATUS = (GPU_STATUS & ~0x7FF) | (u32)(op & 0x7FF);
+            Draw_SetTexpageMode((ParamDrawTexpageMode*)&op);
+            break;
+        case 0xE2:
+            // https://psx-spx.consoledev.net/graphicsprocessingunitgpu/#gp0e2h-texture-window-setting
+            Draw_SetTextureWindow(op & 0x1F, (op >> 5) & 0x1F,
+                                  (op >> 10) & 0x1F, (op >> 15) & 0x1F);
+            break;
+        case 0xE3:
+            Draw_SetAreaStart((int)op & 0x3FF, (int)(op >> 10) & 0x3FF);
+            break;
+        case 0xE4:
+            Draw_SetAreaEnd((int)op & 0x3FF, (int)(op >> 10) & 0x3FF);
+            break;
+        case 0xE5:
+            Draw_SetOffset(
+                SignExtend11((int)op), SignExtend11((int)(op >> 11)));
+            break;
+        case 0xE6:
+            Draw_SetMask(!!(op & 1), !!(op & 2));
+            break;
+        default:
+            if (code >= 0x20 && code < 0x80) {
+                i += Draw_PushPrim(&buf[i], len - i) - 1;
+                break;
+            }
+            if (user_gpu_commands[code].handler) {
+                int consumed = user_gpu_commands[code].handler(
+                    &buf[i], len - i, user_gpu_commands[code].userdata);
+                if (consumed > 0 && consumed <= len - i) {
+                    i += consumed - 1;
+                    break;
+                }
+                WARNF("custom command %02X returned invalid length %d", code,
+                      consumed);
+                break;
+            }
+            WARNF("unsupported command %02X", code);
+        }
+    }
+#endif
+}
+
+static void GPU_Flush(void) {
+#ifndef PSYZ_RAW_GPU
+    if (sizeof(void*) == 4) {
+        // 32-bit targets dispatch straight into the draw buffer
+        Draw_FlushBuffer();
+    }
+    Draw_ResetBuffer();
+#endif
+    if (queue_len > 0) {
+        DispatchPackets(queue_buf, queue_len);
+#ifndef PSYZ_RAW_GPU
+        Draw_FlushBuffer();
+#endif
+    }
+    queue_len = 0;
+}
+
+#ifndef PSYZ_RAW_GPU
+// A PS1 transfer is only late when queued behind GPU work: StoreImage writes
+// its destination at DrawSync while drawing is pending since the last sync.
+typedef struct {
+    const u8* p;
+    size_t bytes;
+} PendingStore;
+
+static PendingStore pending_stores[64];
+static int n_pending_stores;
+static int gpu_busy;
+
+static size_t TransferBytes(const RECT* rect) {
+    // the DMA moves whole words
+    return (((size_t)rect->w * (size_t)rect->h + 1) & ~(size_t)1) * 2;
+}
+
+static void GPU_Sync(void) {
+#ifndef PSYZ_RAW_GPU
+    Draw_ExequeSync();
+#endif
+    n_pending_stores = 0;
+}
+
+static int IsPendingStoreDst(const RECT* rect, const u_long* data) {
+    const u8* p = (const u8*)data;
+    size_t bytes = TransferBytes(rect);
+    for (int i = 0; i < n_pending_stores; i++) {
+        const PendingStore* s = &pending_stores[i];
+        if (p < s->p + s->bytes && s->p < p + bytes) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+#endif
+
+int Psyz_GpuExeque() {
+    GPU_Flush();
+#ifdef PSYZ_RAW_GPU
+    return Psyz_GpuDrainQueue();
+#else
+    GPU_Sync();
+    gpu_busy = 0;
+    return 0;
+#endif
+}
+
+#ifndef PSYZ_RAW_GPU
+static void GPU_SyncIfPending(void) {
+    if (n_pending_stores) {
+        Psyz_GpuExeque();
+    }
+}
+
+#endif
+
+static void GPU_Enqueue(u_long* packets) {
+#ifndef PSYZ_RAW_GPU
+    gpu_busy = 1;
+#endif
+#ifdef PSYZ_RAW_GPU
+    Psyz_GpuBackendGP1(0x04000002u);
+    const OT_TYPE* header = (const OT_TYPE*)packets;
+    for (;;) {
+        const u32* words = (const u32*)(header + 1);
+        for (u_long i = 0; i < header->len; ++i) {
+            Psyz_GpuWriteGP0(words[i]);
+        }
+        if (isendprim(header)) break;
+        header = (const OT_TYPE*)nextPrim(header);
+    }
+    GPU_Flush();
+    dma_busy = 1;
+#else
+    DR_ENV* env = (DR_ENV*)packets;
+    if (sizeof(u_long) == 4) {
+        // fast path for 32-bit systems
+        while (1) {
+            if (env->len > 0) {
+                DispatchPackets((u_long*)env->code, (int)env->len);
+            }
+            if (isendprim(env)) {
+                break;
+            }
+            env = (DR_ENV*)nextPrim(env);
+        }
+#ifdef __EMSCRIPTEN__
+        Draw_FlushBuffer();
+#endif
+        return;
+    }
+    while (1) {
+        if (queue_len + env->len > LEN(queue_buf)) {
+            if (env->len > 0x100) {
+                ERRORF("packet 0x%X long, likely corrupted", env->len);
+            }
+            INFOF("GPU queue full, flushing");
+            GPU_Flush();
+        }
+        // a flush empties the queue; the packet that did not fit still goes in
+        if (sizeof(u_long) == 8) {
+            // Wow okay, this part is uuuugly...
+            // Gpu code is usually written to a u_long array, which will work
+            // fine on both 32-bit and 64-bit compiled code.
+            // But primitives are mapped from structs, we need to align the data
+            int code = getcode(env) & ~3;
+            if (code >= 0x20 && code < 0x80) {
+                // it is a prim, we need to split
+                u32* prim_data = (u32*)env->code;
+                for (u_long i = 0; i < env->len; i++) {
+                    queue_buf[queue_len + i] = prim_data[i];
+                }
+            } else if (env->len > 0) {
+                // TODO this is a temporary solution:
+                // if gpu commands get merged with primitives, this will not
+                // work
+                memcpy(queue_buf + queue_len, env->code,
+                       env->len * sizeof(u_long));
+            }
+        }
+        queue_len += (int)env->len;
+        if (isendprim(env)) {
+            break;
+        }
+        env = (DR_ENV*)nextPrim(env);
+    }
+#endif
+}
+
+static int GPU_DataWrite(RECT* rect, void* data) {
+    GPU_Flush();
+#ifndef PSYZ_RAW_GPU
+    if (IsPendingStoreDst(rect, data)) {
+        GPU_Sync();
+    }
+#endif
+#ifdef PSYZ_RAW_GPU
+    rect->w = CLAMP(rect->w, 0, VRAM_W);
+    rect->h = CLAMP(rect->h, 0, VRAM_H);
+    size_t words = ((size_t)rect->w * rect->h + 1) / 2;
+    if (!words) return -1;
+    Psyz_GpuBackendGP1(0x04000000u);
+    Psyz_GpuBackendGP0(0x01000000u);
+    Psyz_GpuBackendGP0(0xA0000000u);
+    Psyz_GpuBackendGP0((u16)rect->x | ((u32)(u16)rect->y << 16));
+    Psyz_GpuBackendGP0((u16)rect->w | ((u32)(u16)rect->h << 16));
+    const u8* pixels = data;
+    size_t cpu_words = words % 16;
+    for (size_t i = 0; i < cpu_words; ++i) Psyz_GpuBackendGP0(ship_asset_u32(pixels + i * 4));
+    /* Block DMA completes during the transfer and raises no completion
+     * interrupt (original I io.c dma2_block); only display lists stay busy
+     * until the next blank. */
+    if (words >= 16) {
+        Psyz_GpuBackendGP1(0x04000002u);
+        for (size_t i = cpu_words; i < words; ++i) Psyz_GpuBackendGP0(ship_asset_u32(pixels + i * 4));
+    }
+#else
+    Draw_LoadImage(rect, data);
+#endif
+    return 0;
+}
+static int GPU_DataRead(RECT* rect, void* data) {
+    GPU_Flush();
+#ifndef PSYZ_RAW_GPU
+    if (n_pending_stores == LEN(pending_stores)) {
+        GPU_Sync();
+    }
+#endif
+#ifdef PSYZ_RAW_GPU
+    rect->w = CLAMP(rect->w, 0, VRAM_W);
+    rect->h = CLAMP(rect->h, 0, VRAM_H);
+    size_t words = ((size_t)rect->w * rect->h + 1) / 2;
+    if (!words) return -1;
+    Psyz_GpuBackendGP1(0x04000000u);
+    Psyz_GpuBackendGP0(0x01000000u);
+    Psyz_GpuBackendGP0(0xC0000000u);
+    Psyz_GpuBackendGP0((u16)rect->x | ((u32)(u16)rect->y << 16));
+    Psyz_GpuBackendGP0((u16)rect->w | ((u32)(u16)rect->h << 16));
+    u8* pixels = data;
+    size_t cpu_words = words % 16;
+    for (size_t i = 0; i < cpu_words; ++i) ship_asset_put32(pixels + i * 4, Psyz_GpuBackendRead());
+    if (words >= 16) {
+        Psyz_GpuBackendGP1(0x04000003u);
+        for (size_t i = cpu_words; i < words; ++i) ship_asset_put32(pixels + i * 4, Psyz_GpuBackendRead());
+    }
+#else
+    Draw_StoreImage(rect, data);
+#endif
+#ifndef PSYZ_RAW_GPU
+    pending_stores[n_pending_stores].p = (const u8*)data;
+    pending_stores[n_pending_stores].bytes = TransferBytes(rect);
+    n_pending_stores++;
+    if (!gpu_busy) {
+        GPU_Sync();
+    }
+#endif
+    return 0;
+}
+static int psyz_cwb(u32* data, s32 n) {
+#ifndef PSYZ_RAW_GPU
+    gpu_busy = 1;
+#endif
+#ifdef PSYZ_RAW_GPU
+    Psyz_GpuBackendGP1(0x04000000u);
+    for (s32 i = 0; i < n; ++i) Psyz_GpuWriteGP0(data[i]);
+    GPU_Flush();
+#else
+    if (n > 0) {
+        Draw_PushPrim((u_long*)data, n);
+    }
+#endif
+    return 0;
+}
+
+static int psyz_addque2(
+    int (*exec)(u_long p1, u_long p2), u_long p1, int len, u_long p2) {
+#ifdef PSYZ_RAW_GPU
+    return Psyz_GpuQueue(exec, p1, len, p2);
+#else
+    (void)len;
+    return exec(p1, p2);
+#endif
+}
+static int psyz_addque(
+    int (*exec)(u_long p1, u_long p2), u_long p1, u_long p2) {
+    return psyz_addque2(exec, p1, 0, p2);
+}
+
+// psyz_clr is very similar to _clr from libgpu/sys.c
+static DR_ENV clear_cmd;
+static int psyz_clr(RECT* rect, u32 color) {
+    rect->w = CLAMP(rect->w, 0, VRAM_W - 1);
+    rect->h = CLAMP(rect->h, 0, VRAM_H - 1);
+
+#ifdef PSYZ_RAW_GPU
+    /* The queue must have reached the GPU before reading its environment.
+     * Retail uses a tile for unaligned rectangles: GP0 fill rounds x/width. */
+    GPU_Flush();
+    u32 mode = 0xE1000000u | (Psyz_GpuBackendStatus() & 0x7FFu) |
+               ((color >> 31) << 10);
+    u32 xy = (u16)rect->x | ((u32)(u16)rect->y << 16);
+    u32 wh = (u16)rect->w | ((u32)(u16)rect->h << 16);
+    if ((rect->x & 0x3F) || (rect->w & 0x3F)) {
+        u32 saved[3];
+        for (unsigned int i = 0; i < 3; ++i) {
+            Psyz_GpuBackendGP1(0x10000003u + i);
+            saved[i] = Psyz_GpuBackendRead() & 0xFFFFFFu;
+        }
+        setlen(&clear_cmd, 11);
+        clear_cmd.code[0] = 0xE3000000u;
+        clear_cmd.code[1] = 0xE4FFFFFFu;
+        clear_cmd.code[2] = 0xE5000000u;
+        clear_cmd.code[3] = 0xE6000000u;
+        clear_cmd.code[4] = mode;
+        clear_cmd.code[5] = 0x60000000u | (color & 0xFFFFFFu);
+        clear_cmd.code[6] = xy;
+        clear_cmd.code[7] = wh;
+        for (unsigned int i = 0; i < 3; ++i)
+            clear_cmd.code[8 + i] = (0xE3000000u + (i << 24)) | saved[i];
+    } else {
+        setlen(&clear_cmd, 5);
+        clear_cmd.code[0] = 0xE6000000u;
+        clear_cmd.code[1] = mode;
+        clear_cmd.code[2] = 0x02000000u | (color & 0xFFFFFFu);
+        clear_cmd.code[3] = xy;
+        clear_cmd.code[4] = wh;
+    }
+#elif 1 // Stock decoded backend's faster, less accurate path
+    setlen(&clear_cmd, 4);
+    clear_cmd.code[0] = 0xE6000000; // mask bit setting
+    clear_cmd.code[1] = (color & 0xFFFFFF) | 0x02000000;
+    clear_cmd.code[2] = (u_long) * (u32*)&rect->x;
+    clear_cmd.code[3] = (u_long) * (u32*)&rect->w;
+#else
+    // Needs a sync so 0xE1 CMDs can update GPU_STATUS before it gets used.
+    Psyz_GpuExeque();
+    setlen(&clear_cmd, 5);
+    clear_cmd.code[0] = 0xE6000000; // mask bit setting
+    clear_cmd.code[1] = 0xE1000000 | GPU_STATUS & 0x7FF | (color >> 0x1F) << 10;
+    clear_cmd.code[2] = (color & 0xFFFFFF) | 0x02000000;
+    clear_cmd.code[3] = (u_long) * (u32*)&rect->x;
+    clear_cmd.code[4] = (u_long) * (u32*)&rect->w;
+#endif
+
+    termPrim(&clear_cmd);
+    GPU_Enqueue((u_long*)&clear_cmd);
+    return 0;
+}
+
+void Psyz_GpuDisplayCommand(unsigned int cmd) {
+#ifdef PSYZ_RAW_GPU
+    gpu_controls[cmd >> 24] = cmd & 0xFFFFFFu;
+    Psyz_GpuBackendGP1(cmd);
+#else
+    unsigned char op = (cmd >> 24) & 0x3F;
+    switch (op) {
+    case 0:
+        Draw_Reset();
+        break;
+    case 1:
+        LOG_ONCE("Reset FIFO not implemented");
+        break;
+    case 2:
+        LOG_ONCE("Ack IRQ not implemented");
+        break;
+    case 3:
+        Draw_DisplayEnable(!(cmd & 1));
+        break;
+    case 4:
+        LOG_ONCE("DMA direction not implemented");
+        break;
+    case 5:
+        Draw_DisplayArea(cmd & 0x3FE, (cmd >> 10) & 0x3FF);
+        break;
+    case 6:
+        Draw_DisplayHorizontalRange(cmd & 0xFFF, (cmd >> 12) & 0xFFF);
+        break;
+    case 7:
+        Draw_DisplayVerticalRange(cmd & 0x3FF, (cmd >> 10) & 0x3FF);
+        break;
+    case 8:
+        cmd &= 0xFFFFFF;
+        Draw_SetDisplayMode((DisplayMode*)&cmd);
+        break;
+    default:
+        WARNF("unhandled ctl %02X (%08X)", op, cmd);
+        break;
+    }
+#endif
+}
+static int psyz_getctl(int index) {
+#ifdef PSYZ_RAW_GPU
+    return gpu_controls[(unsigned int)index & 255];
+#else
+    NOT_IMPLEMENTED;
+    return 0;
+#endif
+}
+
+static int psyz_otc(OT_TYPE* ot, s32 n) {
+    s32 i;
+
+    if (n <= 0) {
+        return 0;
+    }
+    for (i = n - 1; i > 0; i--) {
+        setaddr(&ot[i], &ot[i - 1]);
+        setlen(&ot[i], 0);
+    }
+    setaddr(&ot[0], 0xFFFFFF);
+    setlen(&ot[0], 0);
+    return 0;
+}
+
+static int psyz_param(int index) {
+#ifdef PSYZ_RAW_GPU
+    Psyz_GpuBackendGP1(0x10000000u | (unsigned int)index);
+    return Psyz_GpuBackendRead() & 0xFFFFFFu;
+#else
+    NOT_IMPLEMENTED;
+    return 0;
+#endif
+}
+static int psyz_reset(int mode) {
+#ifndef PSYZ_RAW_GPU
+    GPU_SyncIfPending();
+#endif
+#ifdef PSYZ_RAW_GPU
+    queue_len = 0;
+    dma_busy = 0;
+    Psyz_GpuQueueReset();
+    if ((mode & 7) == 0 || (mode & 7) == 5) {
+        memset(gpu_controls, 0, sizeof gpu_controls);
+        Psyz_GpuBackendGP1(0);
+    } else {
+        Psyz_GpuBackendGP1(0x02000000u);
+        Psyz_GpuBackendGP1(0x01000000u);
+    }
+#endif
+    return GPU_V0;
+}
+static u_long psyz_status(void) {
+#ifdef PSYZ_RAW_GPU
+    return Psyz_GpuBackendStatus();
+#else
+    NOT_IMPLEMENTED;
+    return 0;
+#endif
+}
+static int psyz_sync(int mode) {
+#ifdef PSYZ_RAW_GPU
+    GPU_Flush();
+    int queued = Psyz_GpuQueueCount();
+    if (mode == 0) {
+        while (Psyz_GpuQueueCount() || dma_busy) {
+            Psyz_GpuDrainQueue();
+            if (dma_busy) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+        }
+        return 0;
+    }
+    if (queued) Psyz_GpuDrainQueue();
+    return queued ? queued : dma_busy;
+#else
+    // see decomp/src/libgpu/sys.c
+    // mode 0 waits until all the queue is drawn on screen
+    // mode 1 process the queue and return how many elements have been queued
+    // return -1 if GPU has timed out
+    // PsyZ completes everything in both modes
+    (void)mode;
+    Psyz_GpuExeque();
+    return 0;
+#endif
+}
+
+int psyz_gpu_version(int mode) {
+#ifdef PSYZ_RAW_GPU
+    return psyz_reset(mode);
+#else
+    GPU_SyncIfPending();
+    return GPU_V0;
+#endif
+}
+
+// forwards raw GP0 words into the internal queue, then trigger execution.
+void Psyz_GpuWriteGP0(unsigned int word) {
+#ifndef PSYZ_RAW_GPU
+    gpu_busy = 1;
+#endif
+    if (queue_len >= (int)LEN(queue_buf)) {
+        GPU_Flush();
+    }
+    queue_buf[queue_len++] = (PsyzGpuWord)word;
+}
+
+void GPU_cw(u_long* param) {
+    GpuVtable* gpu = (GpuVtable*)param;
+    gpu->ver = "psyz";
+    gpu->addque = psyz_addque;
+    gpu->addque2 = psyz_addque2;
+    gpu->clr = psyz_clr;
+    gpu->ctl = Psyz_GpuDisplayCommand;
+    gpu->cwb = psyz_cwb;
+    gpu->cwc = GPU_Enqueue;
+    gpu->drs = GPU_DataRead;
+    gpu->dws = GPU_DataWrite;
+    gpu->exeque = Psyz_GpuExeque;
+    gpu->getctl = psyz_getctl;
+    gpu->otc = psyz_otc;
+    gpu->param = psyz_param;
+    gpu->reset = psyz_reset;
+    gpu->status = psyz_status;
+    gpu->sync = psyz_sync;
+}
+
+int _addque2(int (*exec)(u_long p1, u_long p2), u_long p1, int len, u_long p2) {
+    return psyz_addque2(exec, p1, len, p2);
+}
+int _exeque() { return Psyz_GpuExeque(); }
+#ifndef PSYZ_RAW_GPU
+int get_alarm(void) { return 0; }
+#endif

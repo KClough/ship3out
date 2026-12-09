@@ -1,0 +1,15 @@
+/* Artist, title pairs for CD tracks 2–14, as released. Both importers
+ * use these names when the image has no track titles. */
+"Sasha", "Feisar",
+"Underworld", "Kittens",
+"Sasha", "Icaras",
+"Orbital", "Know Where to Run",
+"Sasha", "Auricom",
+"MKL", "Surrender",
+"Propellerheads", "Lethal Cut",
+"Sasha", "Goteki 45",
+"The Chemical Brothers", "Under the Influence",
+"Sasha", "Pirhana",
+"MKL", "Control",
+"Paul van Dyk", "Avenue",
+"Sasha", "Xpander",

@@ -1,0 +1,8 @@
+Upstream: https://github.com/Xeeynamo/psyz
+Revision: f8780dcf04c93fa4f41e2c8a838be1a8ee15b6df
+
+Imported: LICENSE, README.md, PORTING_GUIDE.md, psyz/include, psyz/src,
+          decomp/LICENSE, decomp sources selected by upstream psyz/CMakeLists.txt
+          and their private decomp/src headers.
+Excluded: matching-only sources/headers/tools, downloaded SDKs, samples,
+          external dependencies and upstream build infrastructure.

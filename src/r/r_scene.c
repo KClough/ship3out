@@ -1,0 +1,713 @@
+/* Decode the scene stream before letting the GPU consume it. */
+#include "r_scene.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void *reserve(void *array, size_t *capacity, size_t want, size_t stride)
+{
+    if (want <= *capacity) return array;
+    size_t cap = *capacity ? *capacity : 64;
+    while (cap < want) cap *= 2;
+    void *out = realloc(array, cap * stride);
+    if (out) *capacity = cap;
+    return out;
+}
+
+static bool read_model(RScene *scene, const SceneHeader *head, const uint8_t *data)
+{
+    if (head->bytes < sizeof(SceneModel)) return false;
+    SceneModel mesh;
+    memcpy(&mesh, data, sizeof mesh);
+    if (mesh.id != scene->model_count || !mesh.vertices || mesh.vertices > SCENE_MODEL_VERTICES) return false;
+    const size_t bytes = mesh.vertices * sizeof *scene->points;
+    if (head->bytes != sizeof mesh + ((bytes + 3) & ~(size_t)3)) return false;
+    RModel *models = reserve(scene->models, &scene->model_cap, scene->model_count + 1, sizeof *models);
+    if (!models) return false;
+    scene->models = models;
+    void *points = reserve(scene->points, &scene->point_cap, scene->point_count + mesh.vertices, sizeof *scene->points);
+    if (!points) return false;
+    scene->points = points;
+    scene->models[scene->model_count++] = (RModel){ scene->point_count, mesh.vertices };
+    memcpy(scene->points + scene->point_count, data + sizeof mesh, bytes);
+    scene->point_count += mesh.vertices;
+    return true;
+}
+
+static bool read_instance(RScene *scene, const SceneHeader *head, const uint8_t *data)
+{
+    if (head->bytes < sizeof(SceneInstance) + sizeof(SceneModelFace)) return false;
+    SceneInstance instance;
+    memcpy(&instance, data, sizeof instance);
+    const size_t bytes = head->bytes - sizeof instance;
+    if (bytes % sizeof(SceneModelFace) || instance.mesh >= scene->model_count || instance.mode > SCENE_MODEL_ORIENTED
+        || instance.owner < SCENE_OWNER_TRACK || instance.owner >= SCENE_OWNER_SHIP_EFFECT + SCENE_SHIP_COUNT * 2)
+        return false;
+    for (size_t at = sizeof instance; at < head->bytes; at += sizeof(SceneModelFace)) {
+        SceneModelFace face;
+        memcpy(&face, data + at, sizeof face);
+        if ((face.corners != 3 && face.corners != 4) ||
+            (face.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_CULL | SCENE_DRAW_RAMP |
+                            SCENE_DRAW_FADE)) ||
+            ((face.flags & SCENE_DRAW_FADE) && (!(face.flags & SCENE_DRAW_TEXTURED) || face.done >= face.total)))
+            return false;
+        for (unsigned k = 0; k < face.corners; k++)
+            if (face.indices[k] >= scene->models[instance.mesh].count) return false;
+        if (face.flags & SCENE_DRAW_SEMI) scene->model_semis++;
+        scene->screen_faces |= r_screen_material(&face);
+    }
+    uint8_t *instances = reserve(scene->instances, &scene->instance_cap, scene->instance_bytes + head->bytes, 1);
+    if (!instances) return false;
+    scene->instances = instances;
+    memcpy(instances + scene->instance_bytes, data, head->bytes);
+    scene->instance_bytes += head->bytes;
+    scene->model_faces += bytes / sizeof(SceneModelFace);
+    scene->model_instances++;
+    return true;
+}
+
+/* Into the scene's effects, or with `step` into its substep block's. */
+static bool read_effect(RScene *scene, const uint8_t *data, size_t bytes, bool step)
+{
+    if (bytes != SCENE_EFFECT_BASE_BYTES && bytes != sizeof(SceneEffect)) return false;
+    SceneEffect effect = {0};
+    memcpy(&effect, data, bytes);
+    const uint8_t space = effect.space & ~SCENE_EFFECT_STEPPED;
+    if (!!(effect.space & (SCENE_EFFECT_WALL | SCENE_EFFECT_PARTICLE)) != (bytes == sizeof effect)) return false;
+    if (effect.kind > SCENE_EFFECT_ROAD_GLINT || (step && (effect.space & SCENE_EFFECT_STEPPED)) ||
+        (effect.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_CULL)) ||
+        (effect.space & ~(SCENE_EFFECT_DECAL | SCENE_EFFECT_HALF | SCENE_EFFECT_WALL |
+                          SCENE_EFFECT_FLARE | SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE |
+                          SCENE_EFFECT_STEPPED | SCENE_EFFECT_SOCKET)) ||
+        ((effect.space & SCENE_EFFECT_PARTICLE) && (!(effect.space & SCENE_EFFECT_VOLUME) ||
+         effect.kind != SCENE_EFFECT_PIXELS || effect.shrink_depth < 0)) ||
+        ((effect.space & SCENE_EFFECT_FLARE) &&
+         effect.kind != SCENE_EFFECT_FAN && effect.kind != SCENE_EFFECT_POLY) ||
+        ((effect.space & SCENE_EFFECT_SOCKET) && ((effect.space & SCENE_EFFECT_HALF) ||
+         (effect.kind != SCENE_EFFECT_FAN && effect.kind != SCENE_EFFECT_POLY))) ||
+        ((effect.space & SCENE_EFFECT_VOLUME) &&
+         effect.kind != SCENE_EFFECT_PIXELS && effect.kind != SCENE_EFFECT_BILLBOARD) ||
+        ((effect.space & SCENE_EFFECT_WALL) &&
+         ((space & ~(SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE)) != SCENE_EFFECT_WALL ||
+          (effect.kind != SCENE_EFFECT_PIXELS && (effect.kind != SCENE_EFFECT_LINE || effect.corners != 2))))) return false;
+    if (effect.kind == SCENE_EFFECT_ROAD_GLOW) {
+        if (effect.corners || space || effect.flags || effect.motion_key ||
+            effect.road.ship >= SCENE_SHIP_COUNT) return false;
+    } else if (effect.kind == SCENE_EFFECT_ROAD_GLINT) {
+        if (space || effect.corners != 4 || effect.flags != (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI) ||
+            (effect.motion_key & 0xf0000000u) != SCENE_EFFECT_KEY_GLINT ||
+            (effect.motion_key & 0x0fffffffu) >= SCENE_SHIP_COUNT * SCENE_ROAD_GLINTS ||
+            (effect.glint.size_jitter != -1 && effect.glint.size_jitter != 1) ||
+            ((effect.tpage >> 5) & 3) != 1) return false;
+    } else if (effect.kind == SCENE_EFFECT_LINE) {
+        if ((effect.corners != 2 && effect.corners != 4) || (effect.flags & SCENE_DRAW_TEXTURED)) return false;
+    } else if (effect.kind == SCENE_EFFECT_POLY) {
+        if (effect.corners != 3 && effect.corners != 4) return false;
+    } else if (effect.corners != (effect.kind == SCENE_EFFECT_FAN ? 3 : 4)) return false;
+    REffect **effects = step ? &scene->step_effects : &scene->effects;
+    size_t *count = step ? &scene->step_effect_count : &scene->effect_count;
+    REffect *grown = reserve(*effects, step ? &scene->step_effect_cap : &scene->effect_cap, *count + 1, sizeof *grown);
+    if (!grown) return false;
+    *effects = grown;
+    const size_t cameras = step ? scene->step_effect_camera_count : scene->effect_camera_count;
+    grown[(*count)++] = (REffect){ effect, (uint32_t)cameras - 1 };
+    if (effect.kind != SCENE_EFFECT_ROAD_GLOW)
+        *(step ? &scene->step_effect_faces : &scene->effect_faces) += effect.kind == SCENE_EFFECT_LINE ? effect.corners - 1 : 1;
+    return true;
+}
+
+static bool read_overlay(RScene *scene, const uint8_t *data, uint32_t camera)
+{
+    SceneOverlay draw;
+    memcpy(&draw, data, sizeof draw);
+    if ((draw.corners != 3 && draw.corners != 4) ||
+        (draw.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) ||
+        (draw.space & ~(SCENE_OVERLAY_FIELD | SCENE_OVERLAY_RAW | SCENE_OVERLAY_FILTERED | SCENE_OVERLAY_GAUGE)) ||
+        draw.layout >= SCENE_LAYOUT_COUNT ||
+        ((draw.space & (SCENE_OVERLAY_RAW | SCENE_OVERLAY_FILTERED)) && !(draw.flags & SCENE_DRAW_TEXTURED)) ||
+        ((draw.space & SCENE_OVERLAY_FIELD) && camera != UINT32_MAX) ||
+        ((draw.flags & SCENE_DRAW_FADE) &&
+         (camera != UINT32_MAX || draw.space & (SCENE_OVERLAY_FIELD | SCENE_OVERLAY_FILTERED | SCENE_OVERLAY_GAUGE) ||
+          (draw.flags & (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_RAMP)) !=
+              (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI) ||
+          ((draw.tpage >> 5) & 3) != 1 || ((draw.fade.tpage >> 5) & 3) != 1 ||
+          draw.fade_time.age >= draw.fade_time.span)) ||
+        ((draw.space & SCENE_OVERLAY_GAUGE) &&
+         (camera != UINT32_MAX || draw.corners != 4 || draw.gauge.index >= 2 * SCENE_GAUGES)) ||
+        (draw.bucket != SCENE_OVERLAY_FRONT && draw.bucket != SCENE_OVERLAY_BACK)) return false;
+    ROverlay *overlays = reserve(scene->overlays, &scene->overlay_cap, scene->overlay_count + 1, sizeof *overlays);
+    if (!overlays) return false;
+    scene->overlays = overlays;
+    overlays[scene->overlay_count++] = (ROverlay){ .draw = draw, .camera = camera };
+    scene->overlay_quads++;
+    return true;
+}
+
+static bool read_hud_digits(RScene *scene, const uint8_t *data)
+{
+    SceneHudDigits digits;
+    memcpy(&digits, data, sizeof digits);
+    if (digits.source > SCENE_HUD_SPEED || digits.format > SCENE_HUD_LAP ||
+        digits.layout >= SCENE_LAYOUT_COUNT || !digits.height ||
+        !(digits.flags & SCENE_DRAW_TEXTURED) || (digits.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI)))
+        return false;
+    ROverlay *overlays = reserve(scene->overlays, &scene->overlay_cap, scene->overlay_count + 1, sizeof *overlays);
+    if (!overlays) return false;
+    scene->overlays = overlays;
+    overlays[scene->overlay_count++] = (ROverlay){ .digits = digits, .camera = UINT32_MAX };
+    scene->overlay_quads += digits.format == SCENE_HUD_TIME ? 4 :
+        digits.format == SCENE_HUD_FRACTION ? 3 : SCENE_HUD_DIGIT_LIMIT;
+    return true;
+}
+
+static bool read_texture(RScene *scene, const SceneHeader *head, const uint8_t *data, bool reset)
+{
+    SceneTexture tex;
+    if (head->bytes < sizeof tex) return false;
+    memcpy(&tex, data, sizeof tex);
+    size_t pixels = (size_t)tex.w * tex.h * 2;
+    if (!tex.w || !tex.h || tex.x + tex.w > SCENE_VRAM_W || tex.y + tex.h > SCENE_VRAM_H
+        || head->bytes != sizeof tex + ((pixels + 3) & ~(size_t)3)) return false;
+    if (reset && (tex.x || tex.y || tex.w != SCENE_VRAM_W || tex.h != SCENE_VRAM_H)) return false;
+    if (!scene->vram) {
+        if (!reset) return false;
+        scene->vram = malloc(pixels);
+        if (!scene->vram) return false;
+    }
+    for (unsigned row = 0; row < tex.h; row++)
+        memcpy(scene->vram + (size_t)(tex.y + row) * SCENE_VRAM_W + tex.x,
+               data + sizeof tex + (size_t)row * tex.w * 2, (size_t)tex.w * 2);
+    scene->texture_version++;
+    return true;
+}
+
+static int compare_owner(const void *a, const void *b)
+{
+    const SceneInstance *left = a, *right = b;
+    return (left->owner > right->owner) - (left->owner < right->owner);
+}
+
+static int compare_effect_key(const void *a, const void *b)
+{
+    const REffectPose *left = a, *right = b;
+    return (left->key > right->key) - (left->key < right->key);
+}
+
+static bool remember_poses(RScene *scene)
+{
+    size_t count = 0, effect_count = 0;
+    for (unsigned v = 0; v < scene->view_count; v++) {
+        const RView *view = &scene->views[v];
+        scene->previous_views[v] = *view;
+        scene->pose_end[v] = count;
+        for (size_t at = view->instances_first; at < view->instances_end;) {
+            const SceneInstance *pose = (const void *)(scene->instances + at);
+            at += pose->head.bytes;
+            /* Static track models have no local motion. */
+            if (pose->owner < SCENE_OWNER_SHIP) continue;
+            SceneInstance *poses = reserve(scene->previous_poses, &scene->pose_cap, count + 1, sizeof *poses);
+            if (!poses) return false;
+            scene->previous_poses = poses;
+            poses[count++] = *pose;
+        }
+        if (count - scene->pose_end[v] > 1)
+            qsort(scene->previous_poses + scene->pose_end[v], count - scene->pose_end[v],
+                  sizeof *scene->previous_poses, compare_owner);
+        scene->effect_pose_end[v] = effect_count;
+        for (size_t i = view->effects_first; i < view->effects_end; i++) {
+            const REffect *effect = &scene->effects[i];
+            if (!effect->draw.motion_key || effect->draw.kind == SCENE_EFFECT_ROAD_GLINT) continue;
+            REffectPose *poses = reserve(scene->previous_effects, &scene->effect_pose_cap,
+                                         effect_count + 1, sizeof *poses);
+            if (!poses) return false;
+            scene->previous_effects = poses;
+            poses[effect_count++] = (REffectPose){ effect->draw.motion_key, (uint32_t)i };
+        }
+        if (effect_count - scene->effect_pose_end[v] > 1)
+            qsort(scene->previous_effects + scene->effect_pose_end[v], effect_count - scene->effect_pose_end[v],
+                  sizeof *scene->previous_effects, compare_effect_key);
+    }
+    scene->pose_end[scene->view_count] = count;
+    /* Reuse the old field's geometry in place; sort only keys. */
+    if (effect_count) {
+        REffect *draws = scene->previous_effect_draws;
+        size_t draw_cap = scene->previous_effect_cap;
+        scene->previous_effect_draws = scene->effects;
+        scene->previous_effect_cap = scene->effect_cap;
+        scene->effects = draws;
+        scene->effect_cap = draw_cap;
+    }
+    scene->effect_pose_end[scene->view_count] = effect_count;
+    return true;
+}
+
+const SceneInstance *r_scene_previous_pose(const RScene *scene, unsigned view, uint32_t owner)
+{
+    const size_t end = scene->pose_end[view + 1];
+    size_t lo = scene->pose_end[view], hi = end;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (scene->previous_poses[mid].owner < owner) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == end || scene->previous_poses[lo].owner != owner ||
+        (lo + 1 < end && scene->previous_poses[lo + 1].owner == owner)) return NULL;
+    return &scene->previous_poses[lo];
+}
+
+const SceneRacePose *r_scene_live_pose(const SceneRaceMotion *motion, unsigned ship)
+{
+    if (ship >= SCENE_SHIP_COUNT) return NULL;
+    for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p)
+        if (motion->player[p].pose.ship == ship + 1) return &motion->player[p].pose;
+    return motion->opponent[ship].ship ? &motion->opponent[ship] : NULL;
+}
+
+const REffect *r_scene_previous_effect(const RScene *scene, unsigned view, uint32_t key)
+{
+    const size_t end = scene->effect_pose_end[view + 1];
+    size_t lo = scene->effect_pose_end[view], hi = end;
+    const REffectPose *poses = scene->previous_effects;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (poses[mid].key < key) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == end || poses[lo].key != key ||
+        (lo + 1 < end && poses[lo + 1].key == key)) return NULL;
+    return &scene->previous_effect_draws[poses[lo].index];
+}
+
+static void clear_step_effects(RScene *scene)
+{
+    scene->step_effect_count = scene->step_effect_faces = scene->step_effect_camera_count = 0;
+    scene->step_phase = 0;
+    memset(scene->step_first, 0, sizeof scene->step_first);
+    memset(scene->step_end, 0, sizeof scene->step_end);
+}
+
+static void sample_road_lights(RScene *scene, bool previous)
+{
+    scene->road_previous = previous;
+    scene->road_sample ^= 1u;
+    RRoadSample *samples = scene->road_samples[scene->road_sample];
+    const bool step = scene->step_phase != 0;
+    const REffect *effects = step ? scene->step_effects : scene->effects;
+    for (unsigned v = 0; v < scene->view_count; ++v) {
+        RRoadSample *sample = &samples[v];
+        sample->glows = 0;
+        memset(sample->glints, 0, sizeof sample->glints);
+        const RView *view = &scene->views[v];
+        const size_t first = step ? scene->step_first[v] : view->effects_first;
+        const size_t end = step ? scene->step_end[v] : view->effects_end;
+        const int32_t *eye = view->view.position;
+        float forward[3] = {view->view.rotation[6], view->view.rotation[7], view->view.rotation[8]};
+        int32_t distance = view->view.distance;
+        for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) {
+            const SceneRacePlayer *live = &scene->motion.player[p];
+            if (live->view != v + 1) continue;
+            eye = live->camera;
+            memcpy(forward, live->camera_rotation + 6, sizeof forward);
+            if (live->camera_screen) distance = live->camera_distance;
+            break;
+        }
+        for (size_t i = first; i < end; ++i) {
+            const SceneEffect *draw = &effects[i].draw;
+            if (draw->kind == SCENE_EFFECT_ROAD_GLOW) {
+                const unsigned ship = draw->road.ship;
+                sample->glows |= 1u << ship;
+                sample->glow[ship] = draw->road;
+            } else if (draw->kind == SCENE_EFFECT_ROAD_GLINT) {
+                const unsigned id = draw->motion_key & 0x0fffffffu;
+                sample->glints[id % SCENE_ROAD_GLINTS] |= 1u << (id / SCENE_ROAD_GLINTS);
+                memcpy(sample->glint[id], draw->glint.center, sizeof sample->glint[id]);
+                /* Sample the legacy depth bands before presentation interpolation. */
+                float depth = 0;
+                for (unsigned a = 0; a < 3; ++a)
+                    depth += forward[a] * (float)((int64_t)draw->glint.center[a] + eye[a]);
+                depth = depth * (1.0f / 8192) + (distance >> 1);
+                const float bands = depth * (1.0f / 128);
+                const int band = bands >= 5 ? 5 : bands > 0 ? (int)bands : 0;
+                const int pixels = 6 + draw->glint.size_jitter - band;
+                sample->glint_pixels[id] = pixels > 2 ? pixels : 2;
+            }
+        }
+    }
+}
+
+bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t sample_ns,
+                  char *error, size_t error_size)
+{
+    SceneField field;
+    size_t at = 0;
+    SceneHeader head = { 0 };
+    if (bytes < sizeof field) goto invalid;
+    memcpy(&field, section, sizeof field);
+    head = field.head;
+    const bool ui = head.flags & SCENE_FIELD_UI;
+    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI))
+        || (field.serial ? !field.generation || !field.views || field.views > R_VIEWS_MAX
+                         || field.display[2] <= 0 || field.display[3] <= 0
+                         : field.views || field.generation || ui)) goto invalid;
+    bool reset = head.flags & SCENE_FIELD_RESET;
+    const bool fresh = field.serial && (reset || field.serial != scene->held);
+    const unsigned phase_before = scene->step_phase, steps_before = scene->motion.steps;
+    if (fresh) {
+        scene->previous = !reset && !ui && !(scene->field.head.flags & SCENE_FIELD_UI) &&
+            scene->field.serial && field.generation == scene->generation &&
+            field.views == scene->view_count;
+        if (scene->previous) {
+            if (!remember_poses(scene)) goto invalid;
+        } else {
+            memset(scene->pose_end, 0, sizeof scene->pose_end);
+            memset(scene->effect_pose_end, 0, sizeof scene->effect_pose_end);
+        }
+    }
+    if (!sample_ns || !field.serial || ui) {
+        scene->sample_ns = scene->span_ns = 0;
+    } else if (fresh) {
+        scene->span_ns = 0;
+        if (!reset && scene->field.serial && field.generation == scene->generation &&
+            field.views == scene->view_count && scene->sample_ns && sample_ns > scene->sample_ns) {
+            scene->span_ns = sample_ns - scene->sample_ns;
+        }
+        scene->sample_ns = sample_ns;
+    }
+    scene->field = field;
+    if (fresh || reset || !field.serial) clear_step_effects(scene);
+    if ((fresh || reset || !field.serial) && scene->motion.head.type) {
+        scene->motion = (SceneRaceMotion){0};
+        ++scene->motion_version;
+    }
+    if (reset) {
+        scene->held = scene->generation = 0;
+        scene->resource_epoch++;
+        if (scene->meshes) memset(scene->meshes, 0, sizeof(*scene->meshes) * SCENE_MESH_LIMIT);
+    }
+    if (fresh) {
+        scene->view_count = 0;
+        scene->draw_count = 0;
+        scene->sky_vertices = scene->world_semis = 0;
+        scene->instance_bytes = scene->model_faces = 0;
+        scene->model_instances = scene->model_semis = 0;
+        scene->screen_faces = false;
+        scene->effect_count = scene->effect_faces = scene->effect_camera_count = 0;
+        scene->overlay_count = scene->overlay_quads = 0;
+        if (field.generation != scene->generation) {
+            scene->model_count = scene->point_count = 0;
+            memset(scene->bank_present, 0, sizeof scene->bank_present);
+            scene->track_bank_version++;
+        }
+        if (!scene->meshes) {
+            scene->meshes = calloc(SCENE_MESH_LIMIT, sizeof *scene->meshes);
+            scene->track_motion = calloc(SCENE_MESH_BATCH, sizeof *scene->track_motion);
+            if (!scene->meshes || !scene->track_motion) goto invalid;
+        }
+    }
+    RView view = { 0 };
+    size_t effect_camera_first = 0;
+    bool scene_started = false;
+    int32_t step_view = -1;
+    size_t step_camera_first = 0;
+    for (at = sizeof field; at < bytes; at += head.bytes) {
+        if (bytes - at < sizeof head) goto invalid;
+        memcpy(&head, section + at, sizeof head);
+        if (head.flags || head.bytes < sizeof head || head.bytes % 4 || head.bytes > bytes - at) goto invalid;
+        if (head.type == SCENE_TEXTURE) {
+            if (scene_started || !read_texture(scene, &head, section + at, reset)) goto invalid;
+            reset = false;
+            continue;
+        }
+        if (head.type == SCENE_RACE_MOTION) {
+            if (reset || !field.serial || scene->view_count != field.views ||
+                head.bytes != sizeof scene->motion || head.bytes != bytes - at) goto invalid;
+            memcpy(&scene->motion, section + at, sizeof scene->motion);
+            if (step_view < 0 && scene->step_phase) clear_step_effects(scene);
+            if (scene->motion.phase && scene->motion.phase >= scene->motion.steps) goto invalid;
+            ++scene->motion_version;
+            for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p)
+                if (scene->motion.player[p].pose.ship > SCENE_SHIP_COUNT ||
+                    scene->motion.player[p].view > field.views ||
+                    scene->motion.player[p].hud_view > field.views) goto invalid;
+            for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i)
+                if (scene->motion.opponent[i].ship && scene->motion.opponent[i].ship != i + 1) goto invalid;
+            continue;
+        }
+        if (head.type == SCENE_STEP_VIEW) {
+            SceneStepView step;
+            if (reset || !field.serial || ui || scene->view_count != field.views || head.bytes != sizeof step)
+                goto invalid;
+            memcpy(&step, section + at, sizeof step);
+            if (step_view < 0) clear_step_effects(scene);
+            if (!step.phase || step.view >= field.views || (step_view >= 0 && step.view <= (uint32_t)step_view) ||
+                (scene->step_phase && step.phase != scene->step_phase)) goto invalid;
+            if (step_view >= 0) scene->step_end[step_view] = scene->step_effect_count;
+            step_view = (int32_t)step.view;
+            scene->step_phase = step.phase;
+            scene->step_first[step_view] = scene->step_effect_count;
+            step_camera_first = scene->step_effect_camera_count;
+            continue;
+        }
+        if (step_view >= 0) {
+            if (head.type == SCENE_EFFECT_CAMERA) {
+                SceneEffectCamera camera;
+                if (head.bytes != sizeof camera) goto invalid;
+                memcpy(&camera, section + at, sizeof camera);
+                if (!camera.screen) goto invalid;
+                SceneEffectCamera *cameras = reserve(scene->step_effect_cameras, &scene->step_effect_camera_cap,
+                                                     scene->step_effect_camera_count + 1, sizeof *cameras);
+                if (!cameras) goto invalid;
+                scene->step_effect_cameras = cameras;
+                cameras[scene->step_effect_camera_count++] = camera;
+            } else if (head.type != SCENE_EFFECT || scene->step_effect_camera_count == step_camera_first ||
+                       !read_effect(scene, section + at, head.bytes, true)) goto invalid;
+            continue;
+        }
+        scene_started = true;
+        if (reset || !fresh || scene->view_count >= field.views) goto invalid;
+        switch (head.type) {
+        case SCENE_MESH: {
+            SceneMesh mesh;
+            if (head.bytes != sizeof mesh) goto invalid;
+            memcpy(&mesh, section + at, sizeof mesh);
+            if (mesh.id >= SCENE_MESH_LIMIT || mesh.generation != field.generation || !mesh.revision ||
+                (scene->meshes[mesh.id].generation == mesh.generation &&
+                 scene->meshes[mesh.id].revision >= mesh.revision)) goto invalid;
+            if (mesh.id < SCENE_MESH_BATCH) {
+                const SceneMesh *previous = &scene->meshes[mesh.id];
+                RTrackMotion *motion = &scene->track_motion[mesh.id];
+                motion->serial = 0;
+                if (scene->previous && previous->generation == mesh.generation && motion->seen == scene->held) {
+                    bool fits = true;
+                    for (unsigned k = 0; k < 4; k++) {
+                        const int64_t delta = (int64_t)previous->xyz[k][1] - mesh.xyz[k][1];
+                        if (delta < -32768 || delta > 32767) { fits = false; break; }
+                        motion->delta_y[k] = (int32_t)delta;
+                    }
+                    if (fits) motion->serial = field.serial;
+                }
+            }
+            scene->meshes[mesh.id] = mesh;
+            break;
+        }
+        case SCENE_TRACK_BANK: {
+            SceneTrackBank bank;
+            if (head.bytes != sizeof bank || view.has_sky) goto invalid;
+            memcpy(&bank, section + at, sizeof bank);
+            if (bank.bank >= SCENE_TRACK_BANKS || scene->bank_present[bank.bank]) goto invalid;
+            if (!scene->track_banks) {
+                scene->track_banks = malloc(sizeof(*scene->track_banks) * SCENE_TRACK_BANKS);
+                if (!scene->track_banks) goto invalid;
+            }
+            memcpy(scene->track_banks[bank.bank], bank.tile, sizeof bank.tile);
+            scene->bank_present[bank.bank] = true;
+            scene->track_bank_version++;
+            break;
+        }
+        case SCENE_TRACK: {
+            SceneDraw draw;
+            if (head.bytes != sizeof draw) goto invalid;
+            memcpy(&draw, section + at, sizeof draw);
+            if (draw.mesh >= SCENE_MESH_LIMIT || (draw.mesh >= SCENE_MESH_SKY) != view.has_sky
+                || scene->meshes[draw.mesh].generation != field.generation
+                || draw.corners != (draw.mesh >= SCENE_MESH_BATCH && draw.mesh < SCENE_MESH_SKY ? 3 : 4)
+                || (draw.mesh < SCENE_MESH_BATCH &&
+                    (draw.bank >= SCENE_TRACK_BANKS || !scene->bank_present[draw.bank] ||
+                     (draw.flags & ~SCENE_DRAW_FLOOR) != SCENE_DRAW_TEXTURED))
+                || (draw.mesh >= SCENE_MESH_BATCH &&
+                    (draw.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_CULL)))) goto invalid;
+            if (scene->draw_count == scene->draw_cap) {
+                size_t cap = scene->draw_cap ? scene->draw_cap * 2 : 512;
+                SceneDraw *draws = realloc(scene->draws, cap * sizeof *draws);
+                if (!draws) goto invalid;
+                scene->draws = draws;
+                scene->draw_cap = cap;
+            }
+            scene->draws[scene->draw_count++] = draw;
+            if (draw.mesh < SCENE_MESH_BATCH) scene->track_motion[draw.mesh].seen = field.serial;
+            if (view.has_sky) scene->sky_vertices += 6;
+            if (draw.flags & SCENE_DRAW_SEMI) scene->world_semis++;
+            break;
+        }
+        case SCENE_MODEL:
+            if (view.has_sky || !read_model(scene, &head, section + at)) goto invalid;
+            break;
+        case SCENE_INSTANCE:
+            if (view.has_sky || !read_instance(scene, &head, section + at)) goto invalid;
+            break;
+        case SCENE_SHIP_WALL:
+        case SCENE_SHIP_FLOOR: {
+            SceneShipContact contact;
+            if (head.bytes != sizeof contact || view.has_sky) goto invalid;
+            memcpy(&contact, section + at, sizeof contact);
+            if (contact.ship >= SCENE_SHIP_COUNT) goto invalid;
+            if (head.type == SCENE_SHIP_FLOOR) {
+                view.wreck_floors[contact.ship] = contact.plane;
+                view.supported_wrecks |= 1u << contact.ship;
+            } else if (view.ship_wall_count[contact.ship] < R_SHIP_WALLS)
+                view.ship_walls[contact.ship][view.ship_wall_count[contact.ship]++] = contact.plane;
+            break;
+        }
+        case SCENE_CONTACT: {
+            if (head.bytes != sizeof(SceneContact) || view.has_sky) goto invalid;
+            if (view.contact_count < R_KEYED_CONTACTS)
+                memcpy(&view.contacts[view.contact_count++], section + at, sizeof(SceneContact));
+            break;
+        }
+        case SCENE_SHADOW: {
+            SceneShadow shadow;
+            if (head.bytes != sizeof shadow || view.has_sky) goto invalid;
+            memcpy(&shadow, section + at, sizeof shadow);
+            if (shadow.ship >= SCENE_SHIP_COUNT || view.shadows[shadow.ship].head.type) goto invalid;
+            for (unsigned i = 0; i < SCENE_SHADOW_SECTIONS; i++)
+                if ((unsigned)shadow.first[i] + shadow.count[i] > SCENE_MESH_BATCH / 2) goto invalid;
+            view.shadows[shadow.ship] = shadow;
+            break;
+        }
+        case SCENE_EFFECT_CAMERA: {
+            SceneEffectCamera camera;
+            if (head.bytes != sizeof camera) goto invalid;
+            memcpy(&camera, section + at, sizeof camera);
+            if (!camera.screen) goto invalid;
+            SceneEffectCamera *cameras = reserve(scene->effect_cameras, &scene->effect_camera_cap,
+                                                 scene->effect_camera_count + 1, sizeof *cameras);
+            if (!cameras) goto invalid;
+            scene->effect_cameras = cameras;
+            cameras[scene->effect_camera_count++] = camera;
+            break;
+        }
+        case SCENE_EFFECT:
+            if (scene->effect_camera_count == effect_camera_first ||
+                !read_effect(scene, section + at, head.bytes, false)) goto invalid;
+            break;
+        case SCENE_ANCHORED_OVERLAY:
+            if (head.bytes != sizeof(SceneOverlay) || scene->effect_camera_count == effect_camera_first ||
+                !read_overlay(scene, section + at, scene->effect_camera_count - 1)) goto invalid;
+            break;
+        case SCENE_OVERLAY: {
+            if (head.bytes != sizeof(SceneOverlay) || !read_overlay(scene, section + at, UINT32_MAX)) goto invalid;
+            const SceneOverlay *draw = &scene->overlays[scene->overlay_count - 1].draw;
+            if ((draw->space & SCENE_OVERLAY_GAUGE) && draw->gauge.index < SCENE_GAUGES && draw->gauge.width) {
+                const unsigned i = draw->gauge.index;
+                view.gauges |= 1u << i;
+                view.gauge_fill[i] = (float)draw->gauge.original / draw->gauge.width;
+            }
+            break;
+        }
+        case SCENE_HUD_DIGITS:
+            if (head.bytes != sizeof(SceneHudDigits) || !read_hud_digits(scene, section + at)) goto invalid;
+            break;
+        case SCENE_SKY:
+            if (head.bytes != sizeof view.sky || view.has_sky) goto invalid;
+            memcpy(&view.sky, section + at, sizeof view.sky);
+            if (!view.sky.screen || (unsigned)view.sky.cell >= 64) goto invalid;
+            view.has_sky = true;
+            view.sky_first = scene->draw_count;
+            break;
+        case SCENE_VIEW:
+            if (head.bytes != sizeof view.view) goto invalid;
+            memcpy(&view.view, section + at, sizeof view.view);
+            if (view.view.view != scene->view_count || view.view.screen > UINT16_MAX ||
+                (ui ? view.view.screen != 0 : view.view.screen <= 0)) goto invalid;
+            view.end = scene->draw_count;
+            view.instances_end = scene->instance_bytes;
+            view.effects_end = scene->effect_count;
+            view.overlays_end = scene->overlay_count;
+            if (!view.has_sky) view.sky_first = view.end;
+            scene->views[scene->view_count++] = view;
+            view = (RView){ .first = scene->draw_count, .instances_first = scene->instance_bytes,
+                            .effects_first = scene->effect_count, .overlays_first = scene->overlay_count };
+            effect_camera_first = scene->effect_camera_count;
+            break;
+        default:
+            goto invalid;
+        }
+    }
+    /* A field-only reply can arrive between substeps. Keep the effects
+     * paired with the retained motion unless the host cleared that motion. */
+    if (step_view >= 0) {
+        scene->step_end[step_view] = scene->step_effect_count;
+        if (scene->motion.phase != scene->step_phase) goto invalid;
+    } else if (scene->motion.phase != scene->step_phase) {
+        clear_step_effects(scene);
+    }
+    if (reset || !scene->vram || (field.serial && (scene->view_count != field.views ||
+        (fresh ? (view.first != scene->draw_count || view.instances_first != scene->instance_bytes ||
+                  view.effects_first != scene->effect_count || effect_camera_first != scene->effect_camera_count ||
+                  view.overlays_first != scene->overlay_count)
+               : field.generation != scene->generation)))) goto invalid;
+    if (fresh) {
+        for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
+            if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
+            /* Don't cross-fade world and effects from two different lenses. */
+            scene->previous = false;
+            scene->span_ns = 0;
+            memset(scene->pose_end, 0, sizeof scene->pose_end);
+            memset(scene->effect_pose_end, 0, sizeof scene->effect_pose_end);
+        }
+        scene->held = field.serial;
+        scene->generation = field.generation;
+    }
+    if (!field.serial || ui) {
+        scene->road_previous = false;
+    } else if (fresh || scene->step_phase != phase_before) {
+        const bool adjacent = fresh ?
+            scene->previous && steps_before == scene->motion.steps &&
+                (steps_before <= 1 || phase_before + 1 == steps_before) :
+            scene->step_phase && scene->step_phase == phase_before + 1;
+        sample_road_lights(scene, adjacent);
+    }
+    return true;
+
+invalid:
+    snprintf(error, error_size, "invalid scene record type %u (%u bytes) at %zu/%zu", head.type, head.bytes, at, bytes);
+    return false;
+}
+
+RWallPlane r_scene_wall_plane(const SceneWallPlane *wall, const SceneView *view, const float rotation[9])
+{
+    RWallPlane plane = {0};
+    if ((!wall->normal[0] && !wall->normal[1] && !wall->normal[2]) || !view->aspect)
+        return plane;
+    float row[3][3], relative[3];
+    for (unsigned a = 0; a < 3; a++) {
+        relative[a] = (float)((int64_t)wall->point[a] + view->position[a]) * 0.5f;
+        const float scale = a == 1 ? view->aspect * (1.0f / (256 * 4096)) : 1.0f / 4096;
+        for (unsigned k = 0; k < 3; k++) row[a][k] = rotation[a * 3 + k] * scale;
+    }
+    /* Inverse-transpose the normal with the camera's cofactors. Their common
+     * determinant cancels from the plane equation (camera is right-handed). */
+    float det = 0, d = 0;
+    for (unsigned a = 0; a < 3; a++) {
+        const float *u = row[(a + 1) % 3], *v = row[(a + 2) % 3];
+        const float cross[3] = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2],
+                                 u[0] * v[1] - u[1] * v[0] };
+        for (unsigned k = 0; k < 3; k++) plane.normal[a] += cross[k] * wall->normal[k];
+        if (!a)
+            for (unsigned k = 0; k < 3; k++) det += cross[k] * row[0][k];
+        d += wall->normal[a] * relative[a];
+    }
+    plane.distance = d * det + plane.normal[2] * (view->distance >> 1);
+    return plane;
+}
+
+void r_scene_free(RScene *scene)
+{
+    free(scene->vram);
+    free(scene->meshes);
+    free(scene->track_motion);
+    free(scene->track_banks);
+    free(scene->draws);
+    free(scene->models);
+    free(scene->points);
+    free(scene->instances);
+    free(scene->previous_poses);
+    free(scene->previous_effects);
+    free(scene->previous_effect_draws);
+    free(scene->effect_cameras);
+    free(scene->effects);
+    free(scene->step_effect_cameras);
+    free(scene->step_effects);
+    free(scene->overlays);
+}

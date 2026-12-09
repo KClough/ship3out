@@ -1,0 +1,69 @@
+#ifndef SHIP_MODERN_GTE_NATIVE_H
+#define SHIP_MODERN_GTE_NATIVE_H
+#include <libgte.h>
+#include "wipe/gte.h"
+
+/* Game commands retain their full retail instruction word. Register reads and
+ * writes use gte_{read,write}_{data,ctrl}; they include all sign extension,
+ * FIFO, read-only-register, packed-color and FLAG transfer semantics. Matching
+ * asm's register-allocation/fence spellings do not become duplicate APIs. */
+enum {
+    SHIP_GTE_INTPL = 0x4a980011,
+    SHIP_GTE_DPCS = 0x4a780010,
+    SHIP_GTE_RTIRTR = 0x4a498012,
+    SHIP_GTE_RTPS = 0x4a180001,
+    SHIP_GTE_RTPT = 0x4a280030,
+    SHIP_GTE_SQR12 = 0x4aa80428,
+    SHIP_GTE_SQR0 = 0x4aa00428,
+    SHIP_GTE_LLV0 = 0x4a4a6012,
+    SHIP_GTE_LLIR = 0x4a4be012,
+    SHIP_GTE_NCLIP = 0x4b400006,
+    SHIP_GTE_AVSZ3 = 0x4b58002d,
+    SHIP_GTE_AVSZ4 = 0x4b68002e,
+    SHIP_GTE_RTV0TR = 0x4a480012,
+    SHIP_GTE_OP12 = 0x4b78000c
+};
+
+/* Load either native short/long vector scalars, truncating as MTC2 does. Never
+ * reinterpret a host pointer, an SVECTOR pad word or serialized bytes as XYZ. */
+static inline void ship_gte_vector(Gte *g, unsigned slot, int32_t x, int32_t y, int32_t z)
+{
+    gte_write_data(g, slot * 2, (uint16_t)x | ((uint32_t)(uint16_t)y << 16));
+    gte_write_data(g, slot * 2 + 1, (uint16_t)z);
+}
+
+/* Native matrices contain scalar halfwords, not serialized LE words. GTE's
+ * fifth rotation register only consumes m[2][2], never the struct padding. */
+static inline uint32_t ship_matrix_rotation_word(const MATRIX *matrix, unsigned word)
+{
+    unsigned low = word * 2;
+    uint32_t value = (uint16_t)matrix->m[low / 3][low % 3];
+    if (word < 4) {
+        unsigned high = low + 1;
+        value |= (uint32_t)(uint16_t)matrix->m[high / 3][high % 3] << 16;
+    }
+    return value;
+}
+
+/* Control bases 0/8/16 select rotation/light/color; translation is independent.
+ * Serialized/unaligned asset matrices must first be decoded to native scalars. */
+static inline void ship_gte_matrix(Gte *g, unsigned base, const MATRIX *matrix)
+{
+    for (unsigned word = 0; word < 5; ++word)
+        gte_write_ctrl(g, base + word, ship_matrix_rotation_word(matrix, word));
+}
+
+/* LDC(L)MV/STC(L)MV: only the selected column changes; no pad or adjacent
+ * element is read/written, even on a host whose pointer width differs. */
+static inline void ship_gte_load_column(Gte *g, const MATRIX *matrix, unsigned column)
+{
+    for (unsigned row = 0; row < 3; ++row)
+        gte_write_data(g, 9 + row, (uint16_t)matrix->m[row][column]);
+}
+
+static inline void ship_gte_store_column(const Gte *g, MATRIX *matrix, unsigned column)
+{
+    for (unsigned row = 0; row < 3; ++row)
+        matrix->m[row][column] = (int16_t)gte_read_data(g, 9 + row);
+}
+#endif

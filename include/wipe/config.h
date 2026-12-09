@@ -1,0 +1,164 @@
+/* Settings: ship3out.cfg, then command-line overrides. */
+#ifndef WIPE_CONFIG_H
+#define WIPE_CONFIG_H
+
+#include "wipe/gpu.h"
+#include "wipe/link.h"
+
+#include <stdbool.h>
+
+#define SCALE_DEFAULT 2
+#define SCALE_MAX 4
+#define SCALE_RECORDED_MAX 8
+#define R_SCALE_MAX 32
+
+/* The browser compositor owns swap timing; a canvas cannot opt out. */
+#ifdef __EMSCRIPTEN__
+#define R_VSYNC_REQUIRED 1
+#else
+#define R_VSYNC_REQUIRED 0
+#endif
+
+/* A box resolve keeps the requested output scale. The caller has already
+ * checked that at least a 2x2 box fits the internal raster. */
+static inline unsigned r_box_raster(unsigned raster, unsigned box, unsigned limit)
+{
+    unsigned factor = raster / box;
+    if (factor < 2) factor = 2;
+    if (factor > limit / box) factor = limit / box;
+    return box * factor;
+}
+
+#define NATIVE_CARD_GAME_FILE "BESCES-02845Game"
+#define NATIVE_CARD_GAME_BYTES 16384u
+
+typedef enum { ASPECT_4_3, ASPECT_16_9, ASPECT_OFF } AspectMode;
+
+static inline bool link_race_widescreen(const LinkSettings *settings, bool retail_wide)
+{
+    if (settings->flags & LINK_SETTINGS_R_PROJECTION) return false;
+    return link_video_v3(settings->input_devices) ? settings->aspect == ASPECT_16_9 : retail_wide;
+}
+
+typedef enum { R_FPS_DISPLAY, R_FPS_PAL, R_FPS_60, R_FPS_120, R_FPS_144, R_FPS_240,
+               R_FPS_UNCAPPED, R_FPS_COUNT } RFpsMode;
+typedef enum { INPUT_AUTO, INPUT_KEYBOARD, INPUT_CONTROLLER, INPUT_DEVICE_COUNT } InputDevice;
+typedef enum {
+    KEY_BIND_UP, KEY_BIND_DOWN, KEY_BIND_LEFT, KEY_BIND_RIGHT, KEY_BIND_START, KEY_BIND_SELECT,
+    KEY_BIND_CROSS, KEY_BIND_CIRCLE, KEY_BIND_SQUARE, KEY_BIND_TRIANGLE,
+    KEY_BIND_L1, KEY_BIND_R1, KEY_BIND_L2, KEY_BIND_R2, KEY_BIND_COUNT,
+} KeyBinding;
+/* An axis code retains the direction in which it was moved; a stick row's code is the whole axis. */
+enum { PAD_BIND_AXIS = 0x100, PAD_BIND_NEGATIVE = 0x200, PAD_BIND_CODE = 0xff };
+enum { CONTROLLER_ID_SIZE = 52 };
+/* Mapping devices: any keyboard, any controller, each player's automatic controller, then config devices. */
+enum { MAP_NONE, MAP_KEYBOARD, MAP_PAD_ANY, MAP_PAD_1, MAP_PAD_2, MAP_DEVICE_FIRST };
+enum { CONFIG_MAP_DEVICES = 32, CONFIG_DEVICE_ID = 64 };
+/* A scancode for keyboards; PAD_BIND_* for controllers. */
+typedef struct {
+    uint8_t  device;
+    uint16_t code;
+} InputMapping;
+/* A named keyboard (SDL's name) or one controller (HostGamepad identity). Empty id: unused. */
+typedef struct {
+    bool keyboard;
+    char id[CONFIG_DEVICE_ID];
+    char label[LINK_PAD_LABEL];
+} MapDevice;
+/* One machine the window can run. E is the GooseStation emulator, the
+ * reference; M is the standalone native machine. */
+typedef enum { MACHINE_E, MACHINE_M, MACHINE_COUNT } MachineKind;
+/* --view: what to show, in display order: machines, and `r`, M's run drawn
+ * by R (docs/r-design.md).  The first machine is the oracle; every machine
+ * after it is compared against that one.  R shows M, so a list with `r` and
+ * no `m` runs an M it does not show. */
+#define VIEW_MACHINES_MAX MACHINE_COUNT
+#define VIEW_CELLS_MAX (MACHINE_COUNT + 1)
+typedef struct {
+    unsigned machine; /* index into ViewList.machines */
+    bool     r;       /* drawn by R instead of the machine's own picture */
+} ViewCell;
+typedef struct {
+    MachineKind machines[VIEW_MACHINES_MAX];
+    unsigned    count;
+    ViewCell    cells[VIEW_CELLS_MAX];
+    unsigned    cell_count;
+} ViewList;
+
+/* A libretro core option.  The key is the core's own name (goosestation_*);
+ * ship3out does not interpret the value, it passes both through to E. */
+#define CONFIG_CORE_OPTIONS_MAX 32
+typedef struct {
+    char key[64];
+    char value[128];
+} ConfigCoreOption;
+
+typedef struct {
+    char       assets[1024];
+    char       disc[1024];       /* E's content: the user's .cue/.chd */
+    char       bios[1024];       /* E's BIOS directory (or a BIOS file) */
+    char       exe[1024];        /* E's boot executable; empty uses the imported SCES_028.45 */
+    char       core[1024];       /* the GooseStation libretro core */
+    ConfigCoreOption core_options[CONFIG_CORE_OPTIONS_MAX];
+    unsigned   core_option_count;
+    ColourMode dither;
+    bool       color_auto;      /* 32-bit R output; classic uses retail dithering */
+    int        scale;          /* 1..SCALE_MAX times 512x384 at window creation or on change */
+    AspectMode aspect;
+    ViewList   view;           /* --view e,m: what runs, first is the oracle */
+    unsigned   r_draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
+    unsigned   r_resolution;   /* 0 auto, or render scale relative to 512x384 */
+    unsigned   r_box;          /* 0 off, or box-filtered output scale */
+    RFpsMode   r_fps;
+    bool       r_vsync;
+    unsigned   r_sim_steps;    /* 0 stock PAL; otherwise detached player steps per PAL update */
+    bool       input_lag_original; /* live solo R uses retail pad and flip timing */
+    bool       fullscreen;
+    bool       music;
+    bool       skip_movies;
+    bool       analog_airbrakes[2];
+    unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
+    unsigned   language;       /* 0 asks on boot; otherwise retail language index + 1 */
+    OsdMode    osd_mode;
+    bool       turbo;
+    TouchOverlay touch_overlay;
+    bool       touch_digital;
+    bool       auto_record;
+    unsigned   pads;           /* controllers plugged in, 1 or 2 (split-screen) */
+    InputMapping map[LINK_MAP_PAGES][LINK_MAP_ROWS][LINK_MAP_SLOTS]; /* slots oldest to newest */
+    MapDevice  map_devices[CONFIG_MAP_DEVICES]; /* MAP_DEVICE_FIRST + index */
+    uint8_t    map_set[LINK_MAP_PAGES][LINK_MAP_ROWS]; /* rows the file has set, replacing their defaults */
+    uint8_t    legacy_pad[2]; /* device for the old per-port pad keys */
+    int        gpu_adapter;    /* index from --list-gpu-adapters, or -1 for SDL's choice */
+    char       video_driver[32];  /* empty: the SDL default */
+    char       audio_driver[32];  /* empty: the SDL default */
+    LinkOriginal original;     /* the game's own options; only the present ones are kept */
+} Config;
+
+void config_defaults(Config *cfg);
+unsigned config_map_rows(unsigned page);
+void config_map_reset(Config *cfg, unsigned page);
+bool config_map_keyboard(const Config *cfg, unsigned device);
+/* The device entry for a keyboard name or controller identity, added if new; MAP_NONE when full. */
+unsigned config_map_device(Config *cfg, bool keyboard, const char *id, const char *label);
+/* Append, dropping the oldest when all slots are full. */
+void config_map_add(InputMapping row[LINK_MAP_SLOTS], InputMapping mapping);
+void config_map_delete_newest(InputMapping row[LINK_MAP_SLOTS]);
+
+const char *config_pad_name(uint16_t code, bool *negative);
+bool config_key_bindable(unsigned scancode);
+const char *machine_name(MachineKind kind);
+/* $XDG_CONFIG_HOME/ship3out/ship3out.cfg, else ~/.config/ship3out/ship3out.cfg. */
+const char *config_default_path(void);
+const char *config_load_path(void);
+void config_local_directory(char *out, size_t size, const char *leaf);
+/* Resolves a completed native import. `out` may be `root`. */
+bool config_resolve_assets(const char *root, char *out, size_t size);
+bool config_save(const Config *cfg);
+/* A missing file is not an error; a bad line is reported and skipped.  False
+ * only when the file exists and cannot be read. */
+bool config_load(Config *cfg, const char *path);
+/* One setting by its file name; false if the key or value is not one. */
+bool config_set(Config *cfg, const char *key, const char *value);
+
+#endif

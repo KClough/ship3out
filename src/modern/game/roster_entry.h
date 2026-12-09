@@ -1,0 +1,67 @@
+#ifndef ROSTER_ENTRY_H
+#define ROSTER_ENTRY_H
+
+#include <psyz/types.h>
+
+typedef struct {
+    s32 startup_tag;
+    u8 unknown_04;
+    u8 track_id;
+    u8 boot_random_roll;
+    u8 unknown_07;
+    u8 speed_class;
+    u8 unknown_09;
+    u8 unknown_0a;
+    u8 unknown_0b;
+    u8 saved_race_phase;
+    u8 unknown_0d;
+    s16 unknown_0e;
+    u8 music_selection;
+    u8 saved_music_selection;
+    u8 mono_audio;
+    u8 unknown_13;
+    s16 race_menu_state;
+    u8 p1_twist_center_offset;
+    s8 p2_twist_center_offset;
+    u8 p1_twist_endpoint;
+    u8 p2_twist_endpoint;
+    u8 p1_twist_dead_zone;
+    u8 p2_twist_dead_zone;
+    u8 unknown_1c;
+    u8 unknown_1d;
+    s16 music_volume;
+    s16 sfx_volume;
+    s16 unknown_22;
+    s16 unknown_24;
+    u8 unknown_26;
+    u8 unknown_27;
+    u8 weapons_enabled;
+    u8 unknown_29;
+    u8 camera_preset;
+    u8 unknown_2b;
+    s16 display_offset_x;
+    s16 display_offset_y;
+    char local_p1_name[9];
+    char local_p2_name[9];
+    char remote_p1_name[9];
+    char remote_p2_name[9];
+    u8 unknown_54[9];
+    u8 unknown_5d[3];
+    u8 unknown_60[14];
+    u8 unknown_6e;
+    u8 unknown_6f[14];
+    u8 unknown_7d;
+    u8 unknown_7e;
+    u8 split_vertical;
+    u8 widescreen;
+    u8 ship_class_pool[4];
+    u8 entrant_count;
+    u8 configured_grid_size;
+    u8 checkpoints_enabled;
+    u8 p1_rumble_enabled;
+    u8 p2_rumble_enabled;
+    s8 track_group;
+    u8 unknown_8b[13];
+} RosterEntry;
+
+#endif

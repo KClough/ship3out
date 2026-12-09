@@ -1,0 +1,99 @@
+#include "r/r_scene.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void read_scene(RScene *scene, const void *packet, size_t bytes)
+{
+    char error[160];
+    if (!r_scene_read(scene, packet, bytes, 0, error, sizeof error)) {
+        fprintf(stderr, "%s\n", error);
+        abort();
+    }
+}
+
+int main(void)
+{
+    RScene scene = {0};
+    /* VRAM is already resident; these replies contain no texture updates. */
+    scene.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *scene.vram);
+    assert(scene.vram);
+    const SceneField field = {.head = {SCENE_FIELD, 0, sizeof field}, .serial = 1,
+                             .generation = 1, .views = 1, .display = {0, 0, 512, 384}};
+    struct { SceneField field; SceneView view; } base = {
+        field, {.head = {SCENE_VIEW, 0, sizeof(SceneView)}, .screen = 256, .aspect = 160,
+                .rotation = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096}},
+    };
+    read_scene(&scene, &base, sizeof base);
+
+    const SceneEffectCamera camera = {.head = {SCENE_EFFECT_CAMERA, 0, sizeof camera}, .screen = 160};
+    const SceneStepView step = {.head = {SCENE_STEP_VIEW, 0, sizeof step}, .phase = 1};
+    SceneRaceMotion motion = {.head = {SCENE_RACE_MOTION, 0, sizeof motion}, .phase = 1, .steps = 4};
+    const SceneEffect fire = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
+        .kind = SCENE_EFFECT_PIXELS, .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
+        .clut = 17};
+    SceneEffect glint = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
+        .kind = SCENE_EFFECT_ROAD_GLINT, .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
+        .tpage = 1u << 5, .motion_key = SCENE_EFFECT_KEY_GLINT | (6 * SCENE_ROAD_GLINTS + 1),
+        .glint = {.center = {0, 0, 1500}, .size_jitter = -1}};
+    const SceneEffect glow = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
+        .kind = SCENE_EFFECT_ROAD_GLOW, .road = {.ship = 6, .center = {0, 0, 1900}}};
+    uint8_t packet[sizeof field + sizeof step + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
+    size_t at = 0;
+    memcpy(packet + at, &field, sizeof field); at += sizeof field;
+    memcpy(packet + at, &step, sizeof step); at += sizeof step;
+    memcpy(packet + at, &camera, sizeof camera); at += sizeof camera;
+    memcpy(packet + at, &fire, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
+    memcpy(packet + at, &glint, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
+    memcpy(packet + at, &glow, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
+    memcpy(packet + at, &motion, sizeof motion);
+    read_scene(&scene, packet, sizeof packet);
+
+    /* This PAL field contains no new motion. The impact frame stays visible. */
+    read_scene(&scene, &field, sizeof field);
+    assert(scene.motion.phase == 1 && scene.step_phase == 1);
+    assert(scene.step_end[0] - scene.step_first[0] == 3);
+    assert(scene.step_effects[scene.step_first[0]].draw.clut == fire.clut);
+
+    /* The next substep moves the reflection along the track but drops the
+     * impact. A field-only reply must not lose either interpolation endpoint. */
+    SceneStepView next = step;
+    next.phase = motion.phase = 2;
+    glint.glint.center[2] = 1610;
+    motion.player[0] = (SceneRacePlayer){.view = 1, .camera = {0, 0, -1354},
+        .camera_rotation = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096}};
+    at = sizeof field;
+    memcpy(packet + at, &next, sizeof next); at += sizeof next;
+    memcpy(packet + at, &camera, sizeof camera); at += sizeof camera;
+    memcpy(packet + at, &glint, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
+    memcpy(packet + at, &motion, sizeof motion); at += sizeof motion;
+    read_scene(&scene, packet, at);
+    read_scene(&scene, &field, sizeof field);
+    assert(scene.step_phase == 2 && scene.step_end[0] - scene.step_first[0] == 1);
+    assert(scene.road_previous);
+    const RRoadSample *current = &scene.road_samples[scene.road_sample][0];
+    const RRoadSample *prior = &scene.road_samples[scene.road_sample ^ 1u][0];
+    assert(!(current->glows & (1u << 6)) && (prior->glows & (1u << 6)));
+    assert((current->glints[1] & prior->glints[1]) == (1u << 6));
+    assert(!current->glints[0] && !current->glints[2]);
+    const unsigned key = glint.motion_key & 0x0fffffffu;
+    assert(current->glint[key][2] - prior->glint[key][2] == 110);
+    assert(prior->glint_pixels[key] == 2 && current->glint_pixels[key] == 4);
+
+    base.field.serial++;
+    read_scene(&scene, &base, sizeof base);
+    assert(!scene.step_phase && !scene.motion.phase);
+    assert(!scene.road_previous && !scene.road_samples[scene.road_sample][0].glints[1]);
+    assert(scene.previous);
+    base.field.serial++;
+    base.view.aspect = 213;
+    read_scene(&scene, &base, sizeof base);
+    assert(!scene.previous);
+    base.field.serial++;
+    read_scene(&scene, &base, sizeof base);
+    assert(scene.previous);
+    r_scene_free(&scene);
+    puts("R scene: substep effects expire; road light endpoints survive a field-only reply");
+}

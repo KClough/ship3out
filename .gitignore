@@ -1,0 +1,7 @@
+.cache/
+/.venv/
+/build/
+/compile_commands.json
+/assets/
+__pycache__/
+/.omp/tools/ship3out_dev.ts

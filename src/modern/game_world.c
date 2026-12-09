@@ -1,0 +1,150 @@
+/* Derived from ag3-decomp; game-code notice: src/modern/UPSTREAM_NOTICE. */
+#include "game_renderer_internal.h"
+#include "scene_record.h"
+#include <string.h>
+extern const u8 triangle_subdivision_levels[32], triangle_subdivision_vertex_indices[36];
+/* R: the inputs ship_game_camera_matrix and the track draw read, as they read
+ * them; the geometry offset is the one SetGeomOffset left in the GTE. */
+static void scene_camera(const ShipGameRenderer *game, const ViewCamera *camera)
+{
+    const TransformObject *root=(const TransformObject *)camera->object->rotation;
+    while(root->parent)root=root->parent;
+    const MATRIX *rotation=(const MATRIX *)root;
+    const Gte *gte=game->renderer->gte;
+    ShipSceneCamera scene={
+        .geometry={(int16_t)((int32_t)gte_read_ctrl(gte,24)>>16),(int16_t)((int32_t)gte_read_ctrl(gte,25)>>16)},
+        .position={camera->object->x,camera->object->y,camera->object->z},
+        .aspect=game->aspect,.screen=game->screen,.distance=game->distance,
+    };
+    for(unsigned i=0;i<9;++i)scene.rotation[i]=rotation->m[i/3][i%3];
+    ship_scene_camera(&scene);
+}
+
+static void scene_strip(const ShipGameRenderer *game, const Circuit *c, const Section *section,
+                        unsigned selector, bool visible, const POLY_FT4 *witness)
+{
+    const TrackFace *previous = NULL;
+    const ShipTrackVertex *work = game->renderer->track_workspace;
+    for (unsigned i = 0; i < (unsigned)section->face_count; i++) {
+        const TrackFace *face = &c->faces[section->face + i];
+        const unsigned index[4] = { previous ? previous->point[0] : face->point[3], face->point[0],
+                                    previous ? previous->point[1] : face->point[2], face->point[1] };
+        previous = face;
+        int32_t xyz[4][3];
+        for (unsigned k = 0; k < 4; k++) {
+            const TrackPoint *point = &c->points[index[k]];
+            xyz[k][0] = point->vx; xyz[k][1] = point->vy; xyz[k][2] = point->vz;
+        }
+        if (witness) {
+            const ShipTrackVertex *v[4] = { work + i * 2, work + i * 2 + 2, work + i * 2 + 1, work + i * 2 + 3 };
+            uint32_t xy[4];
+            int common = 15;
+            bool near = false;
+            for (unsigned k = 0; k < 4; k++) {
+                xy[k] = (uint16_t)v[k]->sx | (uint32_t)(uint16_t)v[k]->sy << 16;
+                common &= v[k]->outside;
+                near |= v[k]->depth < 125;
+            }
+            /* Unsubdivided, unclipped strips have a direct packet witness. */
+            if (visible && selector <= 1 && !common && !near) {
+                memcpy(&xy[0], &witness->x0, 4); memcpy(&xy[1], &witness->x1, 4);
+                memcpy(&xy[2], &witness->x2, 4); memcpy(&xy[3], &witness->x3, 4);
+                witness++;
+            }
+            for (unsigned k = 0; k < 4; k++) ship_scene_world_projection(xyz[k], xy[k], "track strip");
+            continue;
+        }
+        const unsigned mirror = (face->flags & 4) != 0;
+        const unsigned bank = 2 * face->texture_index + mirror;
+        const uint8_t *tiles = game->banks[face->texture_index][mirror].bytes + 60;
+        ship_scene_track_bank(bank, tiles);
+        SceneDraw draw = { .corners = 4, .flags = SCENE_DRAW_TEXTURED, .bank = bank };
+        if (face->flags & 1) draw.flags |= SCENE_DRAW_FLOOR;
+        for (unsigned k = 0; k < 4; k++) memcpy(draw.color[k], face->tint_bytes, 3);
+        /* A face can be the start of one strip and continue another. Its
+         * trailing vertices differ between the two cases. */
+        ship_scene_draw(SCENE_MESH_STRIP + (section->face + i) * 2 + (i == 0), xyz, draw);
+    }
+}
+
+void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
+{
+    s32 slot=-1;
+    if(camera==game->cameras[0])slot=0;
+    if(camera==game->cameras[1])slot=1;
+    if(slot<0)return;
+    game->frame|=slot;
+    ship_game_camera_matrix(game,(TransformObject *)camera->object->rotation);
+    if(ship_scene_on)scene_camera(game,camera);
+    Section *view=camera->section;unsigned direction=game->directions[slot];
+    if(direction>=3)abort();
+    const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];
+    Circuit *c=&game->circuit->circuit;ShipRenderer *renderer=game->renderer;
+    const bool original_distance = ship_scene_on && ship_scene_original_distance();
+    for(s16 i=0;i<count;++i){
+        u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1,selector=word>>13;
+        if(start+n>(u32)c->section_count)abort();
+        renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
+        for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
+            const POLY_FT4 *packet=renderer->quads;
+            const bool visible=ship_renderer_track(renderer,(const ShipTrackPoint *)c->points,(const ShipTrackFace *)c->faces,
+                section->face,section->face_count,selector,(const u8 *)game->banks);
+            if (ship_scene_check_projection()) scene_strip(game,c,section,selector,visible,packet);
+        }
+    }
+    for(s16 i=0;i<count;++i){
+        u16 word=words[i];if(!(word>>13))continue;
+        unsigned start=word&0x3ff,n=((word>>10)&7)+1;
+        for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
+            for(s32 k=section->object_count-1;k>=0;--k){
+                s16 index=section->objects[k];if(index<0 || (size_t)index>=game->circuit->object_count)abort();
+                TrackObject *object=game->circuit->objects[index];if(ship_track_object_stamp(object)==game->frame)continue;
+                object->view->x=object->x;object->view->y=object->y;object->view->z=object->z;
+                ShipModelSettings settings={.depth_bias=20,.track_space=true,.translation={
+                    (u32)camera->object->x+(u32)object->x,(u32)camera->object->y+(u32)object->y,
+                    (u32)camera->object->z+(u32)object->z}};
+                const int32_t origin[3] = {object->x, object->y, object->z};
+                const bool record = ship_scene_on && ship_scene_in_range(object->x, object->y, object->z);
+                ship_game_model(game, &object->list, NULL, &settings,
+                                record ? SCENE_OWNER_TRACK + (unsigned)index : 0, origin);
+                ship_track_object_set_stamp(object, game->frame);
+            }
+        }
+    }
+    memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
+    memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
+    renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;
+    uint32_t recorded[(1024 + 7 + 31) / 32]; /* 10-bit start, up to eight consecutive sections */
+    if (original_distance) memset(recorded, 0, sizeof recorded);
+    for(s16 i=0;i<count;++i){
+        u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1;
+        renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
+        for (unsigned j = start; j < start + n; ++j) {
+            ship_circuit_draw_batch(&game->circuit->batches[j], renderer, game->frame, word >> 13);
+            if (original_distance) {
+                const uint32_t bit = UINT32_C(1) << (j % 32);
+                if (recorded[j / 32] & bit) continue;
+                recorded[j / 32] |= bit;
+                scene_strip(game, c, &c->sections[j], 0, false, NULL);
+                ship_circuit_record_batch(&game->circuit->batches[j], j);
+            }
+        }
+    }
+    if (ship_scene_on && !original_distance) {
+        for (int32_t i = 0; i < c->section_count; i++) {
+            const Section *section = &c->sections[i];
+            if (!ship_scene_in_range(section->pos[0], section->pos[1], section->pos[2])) continue;
+            scene_strip(game, c, section, 0, false, NULL);
+            ship_circuit_record_batch(&game->circuit->batches[i], (unsigned)i);
+        }
+        for (size_t i = 0; i < game->circuit->object_count; i++) {
+            const TrackObject *object = game->circuit->objects[i];
+            if (ship_track_object_stamp(object) == game->frame ||
+                !ship_scene_in_range(object->x, object->y, object->z)) continue;
+            const SceneInstance instance = { .mode = SCENE_MODEL_WORLD,
+                .owner = SCENE_OWNER_TRACK + (unsigned)i, .translation = { object->x, object->y, object->z } };
+            ship_game_model_detail(&object->list, &instance, NULL, NULL);
+        }
+    }
+    game->frame&=~3u;
+}

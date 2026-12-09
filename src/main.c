@@ -1,0 +1,5049 @@
+/* ship3out: the game in an SDL3 window.  It runs machines: e, the GooseStation
+ * emulator reference, in a process of its own, and m, the standalone native
+ * machine, in a thread of this process (or, with --m-process or beside e, a
+ * process).  --view names the machines to run; the first is the oracle and
+ * the rest are held against it at the menu and at the line, then run frame
+ * for frame and compared with it. */
+
+#define _GNU_SOURCE
+#include "host_input.h"
+#include "shot_png.h"
+#include "menu_ink.h"
+#include "menu_touch.h"
+#include "osd.h"
+#include "wipe/card_image.h"
+#include "wipe/config.h"
+#include "wipe/demo.h"
+#include "wipe/dev.h"
+#include "wipe/link.h"
+#include "link_pipe.h"
+#include "wipe/log.h"
+#include "wipe/machine_m.h"
+#include "wipe/pad.h"
+#include "wipe/pal.h"
+#include "wipe/platform.h"
+#include "wipe/semantic.h"
+#include "r/r_gpu.h"
+#include "r/r_profile.h"
+#include "r/r_scene.h"
+#include "r/r_shader.h"
+#include "r/r_trace.h"
+
+#ifdef __EMSCRIPTEN__
+#include "web/window.h"
+#include <emscripten.h>
+#include <pthread.h>
+#else
+#include "disc_import.h"
+#include "disc_source.h"
+#include "disc_setup.h"
+#include "music_setup.h"
+#endif
+#ifdef __SWITCH__
+#include <switch/services/applet.h>
+#endif
+
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
+#define SHIP_TOUCH_PAD
+#include "touch_pad.h"
+#endif
+#ifdef __ANDROID__
+#include "android/back.h"
+#include <jni.h>
+#endif
+#include <SDL3/SDL.h>
+#ifdef SHIP_WAYLAND_ACTIVATION
+#include "xdg-activation-client.h"
+#endif
+#include <SDL3/SDL_main.h>
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#ifdef SHIP_PROCESSES
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#endif
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <windows.h>
+#endif
+#ifdef __SWITCH__
+#include <switch/types.h>
+#include <switch/kernel/svc.h>
+#endif
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+#ifdef __FreeBSD__
+#include <sys/sysctl.h>
+#endif
+
+#ifdef SHIP_PROCESSES
+extern char **environ;
+#endif
+
+#ifdef __ANDROID__
+static SDL_AtomicInt android_back;
+
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_systemBack(JNIEnv *env, jclass activity)
+{
+    (void)env;
+    (void)activity;
+    SDL_SetAtomicInt(&android_back, 1);
+}
+
+bool ship_android_take_back(void)
+{
+    return SDL_SetAtomicInt(&android_back, 0) != 0;
+}
+#endif
+
+#ifdef _WIN32
+/* The C runtime's environment, which M's getenv reads. */
+static int setenv(const char *name, const char *value, int overwrite)
+{
+    return !overwrite && getenv(name) ? 0 : _putenv_s(name, value);
+}
+
+static int unsetenv(const char *name) { return _putenv_s(name, ""); }
+#endif
+
+static void gamepad_rumble(HostGamepad *pad, uint16_t motors, uint64_t now)
+{
+    if (!pad->handle || (motors == pad->motors && (!motors || now < pad->renew))) return;
+    SDL_RumbleGamepad(pad->handle, (motors >> 8) * 257, (motors & 255) ? UINT16_MAX : 0, motors ? 100 : 0);
+    pad->renew = now + 60 * SDL_NS_PER_MS;
+    pad->motors = motors;
+}
+
+static void gamepad_adaptive_airbrakes(HostGamepad *pad, unsigned mode, unsigned triggers)
+{
+    const unsigned state = mode ? mode << 2 | triggers : 0;
+    if (!pad->handle || pad->adaptive == state || SDL_GetRealGamepadType(pad->handle) != SDL_GAMEPAD_TYPE_PS5) return;
+    /* SDL's DualSense HIDAPI backend adds the USB/BT framing. Only the two
+     * trigger update bits are set, leaving the independent rumble untouched. */
+    enum { RIGHT_TRIGGER = 10, LEFT_TRIGGER = 21, TRIGGER_BYTES = 11 };
+    uint8_t report[LEFT_TRIGGER + TRIGGER_BYTES] = {[0] = 0x0c, [RIGHT_TRIGGER] = 0x05, [LEFT_TRIGGER] = 0x05};
+    if (state) {
+        uint8_t effect[TRIGGER_BYTES] = {0x21}; /* ten-zone feedback */
+        static const uint8_t force[2][10] = {
+            /* The hardware minimum is 1. Use it only near full travel
+             * for Light; Strong keeps the previous Light ramp. */
+            {0, 0, 0, 0, 0, 0, 0, 1, 1, 1},
+            {0, 0, 1, 1, 1, 2, 2, 3, 3, 4},
+        };
+        uint32_t zones = 0, strengths = 0;
+        for (unsigned i = 0; i < 10; ++i) {
+            const unsigned level = force[mode - 1][i];
+            if (!level) continue;
+            zones |= 1u << i;
+            strengths |= (level - 1) << (3 * i);
+        }
+        effect[1] = (uint8_t)zones;
+        effect[2] = (uint8_t)(zones >> 8);
+        for (unsigned i = 0; i < 4; ++i) effect[3 + i] = (uint8_t)(strengths >> (8 * i));
+        if (triggers & 1) memcpy(report + LEFT_TRIGGER, effect, sizeof effect);
+        if (triggers & 2) memcpy(report + RIGHT_TRIGGER, effect, sizeof effect);
+    }
+    if (!SDL_SendGamepadEffect(pad->handle, report, sizeof report) && state)
+        log_printf(stderr, LOG_WARNING, "DualSense adaptive airbrakes require SDL's PS5 HIDAPI backend: %s\n",
+                   SDL_GetError());
+    pad->adaptive = state;
+}
+
+/* Keys tie to a named keyboard only when SDL tells several apart. */
+static bool keyboards_distinct(void)
+{
+    int n = 0;
+    SDL_free(SDL_GetKeyboards(&n));
+    return n > 1;
+}
+
+typedef struct {
+    int port;
+    uint16_t blocked;
+} InputRoute;
+
+static uint32_t route_buttons(InputRoute *route, int port, uint16_t held)
+{
+    /* Moving a device must not turn a held menu button into a new press. */
+    if (port != route->port) route->blocked = held;
+    else route->blocked &= held;
+    route->port = port;
+    return port < 0 ? 0 : (uint32_t)(held & ~route->blocked) << (16 * port);
+}
+
+/* While a text field is up the keyboard types into it: only the arrows still
+ * press buttons, and Enter, Backspace, letters, digits and Space are text,
+ * never Start, Select, a hotkey or a held button once the field closes. */
+#define TEXT_BUTTONS (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)
+#define TYPED_MAX 32
+
+/* Held menu navigation repeats like a typed key: after a pause it lets go and
+ * presses again at a steady rate, timed on the wall clock. Each release lasts
+ * until the reference has run two fields, so the game always sees it. */
+#define MENU_REPEAT_BUTTONS (PAD_UP | PAD_DOWN | PAD_L1 | PAD_R1)
+#define MENU_REPEAT_MASK (MENU_REPEAT_BUTTONS | (uint32_t)MENU_REPEAT_BUTTONS << 16)
+enum { MENU_REPEAT_DELAY_MS = 400, MENU_REPEAT_RATE_MS = 60, MENU_REPEAT_RELEASE = 2 };
+
+typedef struct {
+    uint32_t held, released_at;
+    uint64_t next;
+    bool releasing;
+} MenuRepeat;
+
+static uint32_t menu_repeat(MenuRepeat *r, uint32_t live, uint64_t now, uint32_t frame)
+{
+    const uint32_t held = live & MENU_REPEAT_MASK;
+    if (held != r->held) {
+        *r = (MenuRepeat){ .held = held, .next = now + MENU_REPEAT_DELAY_MS * SDL_NS_PER_MS };
+        return live;
+    }
+    if (!held) return live;
+    if (r->releasing) {
+        if (frame - r->released_at < MENU_REPEAT_RELEASE) return live & ~held;
+        r->releasing = false;
+        r->next = now + MENU_REPEAT_RATE_MS * SDL_NS_PER_MS;
+        return live;
+    }
+    if (now < r->next) return live;
+    r->releasing = true;
+    r->released_at = frame;
+    return live & ~held;
+}
+
+typedef struct {
+    uint8_t key[TYPED_MAX];
+    unsigned count;
+} TypedKeys;
+
+static void typed_push(TypedKeys *typed, unsigned key)
+{
+    if (typed->count < TYPED_MAX) typed->key[typed->count++] = (uint8_t)key;
+}
+
+static bool text_scancode(SDL_Scancode key)
+{
+    return (key >= SDL_SCANCODE_A && key <= SDL_SCANCODE_0) || key == SDL_SCANCODE_SPACE ||
+           key == SDL_SCANCODE_RETURN || key == SDL_SCANCODE_KP_ENTER || key == SDL_SCANCODE_BACKSPACE;
+}
+
+/* ---- the machines ------------------------------------------------------- */
+
+enum { SRC_SPU, SRC_CD, SRC_XA, SRC_COUNT };
+typedef enum { ROUTE_MUTE, ROUTE_STEREO, ROUTE_LEFT, ROUTE_RIGHT } Route;
+
+/* Frames with the pad let go once the menu is up, so the picture parked on
+ * is the menu and not the loading screen still being shown. */
+#define MENU_SETTLE 20
+#define CHECK_EVERY 97
+
+/* Arrival times of the last few seconds' events, for a rate measured between
+ * events rather than counted over a window. */
+#define RATE_RING    256
+#define RATE_SPAN_NS 4000000000ull
+#define RATE_DEAD_NS 500000000ull
+
+typedef struct { uint64_t ns[RATE_RING]; size_t n, at; } RateRing;
+
+static void rate_push(RateRing *r, uint64_t now)
+{
+    r->ns[r->at] = now;
+    r->at = (r->at + 1) % RATE_RING;
+    if (r->n < RATE_RING) r->n++;
+}
+
+static double rate_hz(const RateRing *r, uint64_t now)
+{
+    if (r->n < 2) return 0;
+    size_t newest = (r->at + RATE_RING - 1) % RATE_RING, idx = newest, spanned = 0;
+    if (now - r->ns[newest] > RATE_DEAD_NS) return 0;
+    uint64_t oldest = r->ns[newest];
+    for (size_t k = 1; k < r->n; k++) {
+        idx = (idx + RATE_RING - 1) % RATE_RING;
+        if (r->ns[newest] - r->ns[idx] > RATE_SPAN_NS) break;
+        oldest = r->ns[idx];
+        spanned = k;
+    }
+    return spanned && r->ns[newest] != oldest ? spanned * 1e9 / (double)(r->ns[newest] - oldest) : 0;
+}
+
+/* --- a debug tool, not part of the emulator -------------------------------
+ * `SHIP3OUT_PHASES=1 ./build/ship3out ...` splits each turn of the main loop
+ * into input, the wait for the machines, hashing their pictures, the state
+ * comparison and present, and writes the mean milliseconds per frame of each
+ * to stderr as the program stops.  It answers one question, which nothing
+ * else does: how much of a frame this process spends itself and how much it
+ * spends waiting.  The wait is a whole machine frame, so expect it to hold
+ * almost all of the total; compare also holds the --shot-at writes, and
+ * present holds the pacing sleep, so a paused or --turbo run reads nothing
+ * like a paced one.  Unset, empty or "0" measures and prints nothing.
+ *
+ * `grep -n phase src/main.c` shows every line of it.  To remove it, delete
+ * this block, the phase_begin and phase_split calls in the loop, and the
+ * phase_report call just below the loop.
+ */
+enum { PHASE_DBG_INPUT, PHASE_DBG_WAIT, PHASE_DBG_HASH, PHASE_DBG_COMPARE, PHASE_DBG_PRESENT, PHASE_DBG_COUNT };
+static const char *const phase_names[PHASE_DBG_COUNT] =
+    { "input", "wait", "hash", "compare", "present" };
+static uint64_t phase_ns[PHASE_DBG_COUNT], phase_mark;
+static unsigned long phase_frames;
+static bool phase_on;
+
+static void phase_begin(void) /* the turn's first phase starts here */
+{
+    if (!phase_on) return;
+    phase_mark = SDL_GetTicksNS();
+    phase_frames++;
+}
+
+static void phase_split(int phase) /* `phase` ends; the next one starts */
+{
+    if (!phase_on) return;
+    uint64_t now = SDL_GetTicksNS();
+    phase_ns[phase] += now - phase_mark;
+    phase_mark = now;
+}
+
+static void phase_report(void)
+{
+    if (!phase_on || !phase_frames) return;
+    uint64_t total = 0;
+    for (int i = 0; i < PHASE_DBG_COUNT; i++) total += phase_ns[i];
+    fputs("phases:", stderr);
+    for (int i = 0; i < PHASE_DBG_COUNT; i++)
+        fprintf(stderr, " %s %.2f", phase_names[i], phase_ns[i] / 1e6 / (double)phase_frames);
+    fprintf(stderr, " ms/frame, total %.2f over %lu frames\n",
+            total / 1e6 / (double)phase_frames, phase_frames);
+}
+
+typedef struct MachineThread MachineThread;
+
+typedef struct {
+    const char *name;
+    MachineKind kind;
+    pid_t       pid;
+    int         fd;
+    MachineThread *thread;     /* M in this process, instead of pid and fd */
+    LinkFrame   last;
+    uint8_t    *rgb;
+    size_t      rgb_cap;
+    uint8_t    *video;
+    size_t      video_cap;
+    uint64_t    video_version;
+    uint32_t    video_pitch;
+    int         settle;        /* -1 until the menu is first seen */
+    int         seam;          /* seams passed: the first menu, then every line and every menu after a race */
+    DemoPart    part;
+    uint32_t    race_k;        /* race frames since the line */
+    bool        asked;
+    uint32_t    sent;          /* port 0 low half, port 1 high half */
+    uint32_t    input_delay;   /* non-E pad from the previous field */
+    LinkControllers controllers, delayed_controllers;
+    bool        sent_race_actions, delayed_race_actions;
+    LinkPhase   sent_phase;    /* where it was when `sent` was read */
+    uint32_t    sent_screen;
+    uint32_t    line_frame, line_clock;
+    uint32_t    start_clock;   /* the race clock on race frame 0 */
+    uint32_t    start_sounds;  /* E's sound updates on race frame 0 */
+    uint32_t    start_updates; /* E's update samples on race frame 0 */
+    uint32_t    restarts;      /* in-race restarts seen */
+    bool        resuming;      /* in the first race frames after the last restart */
+    uint32_t    resume_k;      /* the race frame the last restart's race began on */
+    uint32_t    resume_clock[2]; /* the race clock then and on the next race frame */
+    uint32_t    resume_sounds; /* E's sound updates on that next race frame */
+    uint32_t    resume_updates; /* E's update samples on that next race frame */
+    bool        catch_up;      /* runs the next turn as an extra field, the reference held */
+    bool        wait;          /* parked the next turn, ahead of the reference's race clock */
+    uint32_t    starts;        /* race session starts seen */
+    DemoCursor  cursor;
+    SDL_AudioStream *stream[SRC_COUNT];
+    uint32_t    xa_rate, xa_serial;
+#ifdef __ANDROID__
+    struct {
+        bool spu_primed;
+        unsigned pending_underruns, underruns, clipped;
+        int lead_us, min_us, max_us;
+        float filtered_us, correction;
+        uint64_t report_ns;
+    } audio;
+#endif
+    SDL_Texture *texture;
+    int         tex_w, tex_h;
+    uint64_t    hash;          /* of the picture in rgb */
+    RateRing    frames, pictures;
+    uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
+    int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
+    LinkSpuWrite *spu_writes;  /* the frame's SPU writes, last.spu_writes long */
+    uint8_t    *spu_state;     /* last.spu_state_bytes long */
+    uint8_t    *scene;         /* last.scene_bytes long */
+    LinkMenu    *menu;          /* output-resolution binding rows, native only */
+    LinkRaceSetup race_setup;  /* last.race_setup, at the line of a live race */
+    uint8_t    *race_ghost;
+    char recording_name[LINK_RECORDING_NAME];
+    size_t      race_ghost_cap;
+    bool        entered;       /* race demo: reached the line */
+    uint32_t    sent_dev;            /* dev: DEV_* bits sent with `sent` */
+    uint32_t    unplug_delay;        /* dev: non-E DEV_UNPLUG bits from the previous field */
+} Machine;
+
+enum {
+    PERF_INPUT, PERF_MACHINE, PERF_DECODE, PERF_ANALYSIS, PERF_RENDER, PERF_COMPOSE, PERF_PRESENT, PERF_PACE,
+    PERF_NATIVE = 8, PERF_R = 24, PERF_GPU = 40
+};
+
+enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_NATIVE_COUNT = 6 };
+typedef struct {
+    uint64_t elapsed, frame_time, budget, ticks, r_frame, gpu_frame, submitted, gpu_dropped, replies;
+    uint32_t field, race_clock;
+    unsigned steps, tiles, passes, depth_copies;
+    int raster_w, raster_h, output_w, output_h, tile_w, tile_h;
+    bool racing, turbo, vsync, cached;
+    uint64_t host[PERF_HOST_COUNT], native[PERF_NATIVE_COUNT];
+    uint64_t cpu[R_CPU_STAGES + 1], gpu[R_GPU_STAGES + 1];
+} PerfSample;
+
+typedef struct PerfBatch {
+    struct PerfBatch *next;
+    unsigned count;
+    PerfSample samples[PERF_BATCH_FRAMES];
+    /* OPAQUE DIAGNOSTIC BEGIN: allocated only for opt-in captures. */
+    ROpaqueProfile opaque[];
+    /* OPAQUE DIAGNOSTIC END */
+} PerfBatch;
+
+typedef struct {
+    FILE *file;
+    PerfBatch *first, *last;
+    uint64_t origin, gpu_frame;
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    bool opaque;
+    /* OPAQUE DIAGNOSTIC END */
+} PerfCapture;
+
+static bool perf_capture_sample(PerfCapture *capture, const Osd *osd, uint64_t now, uint64_t budget,
+                                const LinkFrame *f, uint64_t replies, unsigned steps, bool turbo, bool vsync,
+                                const RProfile *r)
+{
+    if (!capture->origin) capture->origin = now;
+    if (!osd->last_present) return true;
+    if (!capture->last || capture->last->count == PERF_BATCH_FRAMES) {
+        /* OPAQUE DIAGNOSTIC BEGIN */
+        const size_t extra = capture->opaque ? PERF_BATCH_FRAMES * sizeof(ROpaqueProfile) : 0;
+        PerfBatch *batch = malloc(sizeof *batch + extra);
+        /* OPAQUE DIAGNOSTIC END */
+        if (!batch) return SDL_OutOfMemory();
+        batch->next = NULL;
+        batch->count = 0;
+        if (capture->last) capture->last->next = batch;
+        else capture->first = batch;
+        capture->last = batch;
+    }
+    PerfSample *s = &capture->last->samples[capture->last->count++];
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    ROpaqueProfile *opaque = capture->opaque ? &capture->last->opaque[capture->last->count - 1] : NULL;
+    if (opaque) *opaque = (ROpaqueProfile){0};
+    /* OPAQUE DIAGNOSTIC END */
+    *s = (PerfSample){
+        .elapsed = now - capture->origin, .frame_time = now - osd->last_present, .budget = budget,
+        .ticks = ((uint64_t)f->instructions_hi << 32) | f->instructions_lo,
+        .field = f->frame, .race_clock = f->race_clock, .replies = replies,
+        .steps = steps, .turbo = turbo, .vsync = vsync,
+        .racing = f->phase == PHASE_RACE && f->race_clock && !f->halt && !f->loading,
+    };
+    memcpy(s->host, osd->pending, sizeof s->host);
+    memcpy(s->native, osd->pending + PERF_NATIVE, sizeof s->native);
+    if (r) {
+        s->r_frame = r->frame;
+        s->submitted = r->submissions;
+        s->gpu_dropped = r->gpu_dropped;
+        s->cached = r->cache_reused;
+        s->raster_w = r->raster_w; s->raster_h = r->raster_h;
+        s->output_w = r->output_w; s->output_h = r->output_h;
+        s->tile_w = r->tile_w; s->tile_h = r->tile_h;
+        s->tiles = r->tiles; s->passes = r->render_passes; s->depth_copies = r->depth_copies;
+        memcpy(s->cpu, osd->pending + PERF_R, sizeof s->cpu);
+        /* GPU results are sparse and refer to an earlier R frame, not this present. */
+        if (r->gpu_state == R_GPU_READY && r->gpu_frame != capture->gpu_frame) {
+            s->gpu_frame = capture->gpu_frame = r->gpu_frame;
+            for (unsigned n = 0; n < R_GPU_STAGES; n++) s->gpu[n] = (uint64_t)(r->gpu_ms[n] * 1e6);
+            s->gpu[R_GPU_STAGES] = (uint64_t)(r->gpu_total_ms * 1e6);
+            /* OPAQUE DIAGNOSTIC BEGIN */
+            if (opaque) *opaque = r->opaque;
+            /* OPAQUE DIAGNOSTIC END */
+        }
+    }
+    return true;
+}
+
+static bool perf_capture_close(PerfCapture *capture)
+{
+    FILE *out = capture->file;
+    fputs("elapsed_ms,frametime_ms,budget_ms,field,race_clock,machine_ticks,machine_replies,sim_steps,racing,turbo,vsync,"
+          "r_frame,r_cached,r_submissions,gpu_frame,gpu_dropped,raster_w,raster_h,output_w,output_h,tile_w,tile_h,"
+          "tiles,passes,depth_copies,"
+          "input_ms,machine_roundtrip_ms,decode_ms,analysis_ms,render_ms,compose_ms,present_ms,pace_ms,"
+          "m_game_ms,m_physics_ms,m_raster_ms,m_scene_ms,m_audio_ms,m_reply_ms,"
+          "r_prepare_ms,r_track_models_ms,r_effects_ms,r_upload_ms,r_encode_ms,r_resolve_encode_ms,r_submit_ms,r_cpu_ms,"
+          "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms", out);
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    if (capture->opaque) {
+        const char *const group[R_OPAQUE_GROUPS] = {
+            [R_OPAQUE_CLEAR] = "clear", [R_OPAQUE_REAR_OVERLAYS] = "rear_overlays", [R_OPAQUE_SKY] = "sky",
+            [R_OPAQUE_TRACK] = "track",
+            [R_OPAQUE_MODELS] = "models", [R_OPAQUE_TRANSIENTS] = "transients",
+        };
+        for (unsigned g = 0; g < R_OPAQUE_GROUPS; g++)
+            fprintf(out, ",gpu_opaque_%s_ms,gpu_opaque_%s_vertex,gpu_opaque_%s_fragment", group[g], group[g], group[g]);
+        fputs(",gpu_cover_view_samples,gpu_cover_view_track,gpu_cover_view_world,"
+              "gpu_cover_sky_total,gpu_cover_sky_track,gpu_cover_sky_world", out);
+    }
+    /* OPAQUE DIAGNOSTIC END */
+    fputc('\n', out);
+    while (capture->first) {
+        PerfBatch *batch = capture->first;
+        for (unsigned i = 0; i < batch->count; i++) {
+            const PerfSample *s = &batch->samples[i];
+            fprintf(out, "%.6f,%.6f,%.6f,%u,%u,%llu,%llu,%u,%d,%d,%d,%llu,%d,%llu,%llu,%llu,"
+                         "%d,%d,%d,%d,%d,%d,%u,%u,%u",
+                    s->elapsed / 1e6, s->frame_time / 1e6, s->budget / 1e6, s->field, s->race_clock,
+                    (unsigned long long)s->ticks, (unsigned long long)s->replies, s->steps, s->racing, s->turbo, s->vsync,
+                    (unsigned long long)s->r_frame, s->cached, (unsigned long long)s->submitted,
+                    (unsigned long long)s->gpu_frame, (unsigned long long)s->gpu_dropped, s->raster_w, s->raster_h,
+                    s->output_w, s->output_h, s->tile_w, s->tile_h, s->tiles, s->passes, s->depth_copies);
+            for (unsigned n = 0; n < PERF_HOST_COUNT; n++) fprintf(out, ",%.6f", s->host[n] / 1e6);
+            for (unsigned n = 0; n < PERF_NATIVE_COUNT; n++) fprintf(out, ",%.6f", s->native[n] / 1e6);
+            for (unsigned n = 0; n <= R_CPU_STAGES; n++) fprintf(out, ",%.6f", s->cpu[n] / 1e6);
+            for (unsigned n = 0; n <= R_GPU_STAGES; n++) {
+                if (s->gpu_frame) fprintf(out, ",%.6f", s->gpu[n] / 1e6);
+                else fputc(',', out);
+            }
+            /* OPAQUE DIAGNOSTIC BEGIN */
+            if (capture->opaque) {
+                const ROpaqueProfile *opaque = &batch->opaque[i];
+                for (unsigned g = 0; g < R_OPAQUE_GROUPS; g++) {
+                    if (opaque->timed) fprintf(out, ",%.6f", opaque->ms[g]);
+                    else fputc(',', out);
+                    if (opaque->counted)
+                        fprintf(out, ",%llu,%llu", (unsigned long long)opaque->vertex[g],
+                                (unsigned long long)opaque->fragment[g]);
+                    else fputs(",,", out);
+                }
+                if (opaque->covered) {
+                    fprintf(out, ",%llu", (unsigned long long)opaque->view_area);
+                    for (unsigned g = 0; g < R_COVER_METRICS; g++)
+                        fprintf(out, ",%llu", (unsigned long long)opaque->coverage[g]);
+                } else {
+                    for (unsigned g = 0; g <= R_COVER_METRICS; g++) fputc(',', out);
+                }
+            }
+            /* OPAQUE DIAGNOSTIC END */
+            fputc('\n', out);
+        }
+        capture->first = batch->next;
+        free(batch);
+    }
+    const bool ok = !ferror(out);
+    return fclose(out) == 0 && ok;
+}
+
+static MenuInk classic_menu, remastered_menu;
+
+/* SHIP3OUT_DECOUPLED_COMPARE: a live pad stamped with M's clock (CPU ticks). */
+typedef struct {
+    uint64_t ticks;
+    uint32_t pad, unplug;
+    LinkControllers devices;
+} HeldPad;
+#define HELD_PADS 64u
+
+/* Every line about one machine carries its initial, so a log the two wrote
+ * together can be read, and filtered, by machine. */
+static char tag_of(const Machine *m)
+{
+    return (char)toupper((unsigned char)m->name[0]);
+}
+
+/* The race clock counts 4 an update. From the turn a race began on, its
+ * second update started on the next turn and its third on the one after,
+ * not two later: native M cannot time that (machine_main.c), so it is
+ * recorded. */
+static bool third_update_early(uint32_t begin, uint32_t next, uint32_t after)
+{
+    return begin / 4 <= 1 && next / 4 == 2 && after / 4 == 3;
+}
+
+/* From the turn a race began on (its first update's), its second update
+ * started two turns later, not on the next, and its third on the one after. */
+static bool second_update_late(uint32_t begin, uint32_t next, uint32_t after)
+{
+    return begin / 4 == 1 && next / 4 == 1 && after / 4 == 2;
+}
+
+/* An early race or restart: whether E's second update committed its sound
+ * with the first's, `sounds` being E's sound updates on race frame 0 (or the
+ * frame after a restart). Recorded for M, checked against a recording. */
+static void race_early(const Machine *m, Demo *recording, const Demo *played, uint32_t restart, uint32_t sounds)
+{
+    static const char *const names[] = { "none", "same field", "next field" };
+    const uint32_t early = m->kind != MACHINE_E || sounds >= 2 ? LINK_EARLY_SAME : LINK_EARLY_NEXT;
+    if (recording) demo_record_early(recording, restart, early);
+    if (!played || m->kind != MACHINE_E) return;
+    const uint32_t recorded = restart ? demo_restart_early(played, restart) : demo_race_early(played, m->starts - 1);
+    if (recorded != early)
+        log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: the recording's early second update is %s, E's %s\n",
+                   tag_of(m), names[recorded], names[early]);
+}
+
+/* A race or restart whose second update came a field late: whether that
+ * field passed after E's second update sample, `updates` being E's update
+ * samples (80123250) on race frame 0 (or the frame after a restart). */
+static void race_second(const Machine *m, Demo *recording, const Demo *played, uint32_t restart, uint32_t updates)
+{
+    static const char *const names[] = { "none", "after its sample", "before its sample" };
+    const uint32_t second = m->kind != MACHINE_E || updates ? LINK_SECOND_CLOCK : LINK_SECOND_SAMPLE;
+    if (recording) demo_record_second(recording, restart, second);
+    if (!played || m->kind != MACHINE_E) return;
+    const uint32_t recorded = restart ? demo_restart_second(played, restart) : demo_race_second(played, m->starts - 1);
+    if (recorded != second)
+        log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: the recording's late second update field is %s, E's %s\n",
+                   tag_of(m), names[recorded], names[second]);
+}
+
+/* M as a thread of this process; the window owns this and frees it. */
+struct MachineThread {
+    SDL_Thread *handle;
+    LinkPipe *pipe;
+    char *argv[7];
+    char exe[1024], dither[8];
+    bool quiet;
+    int status;
+    SDL_AtomicInt finished;
+};
+
+static bool io_full(Machine *m, void *buf, size_t len, bool writing)
+{
+    if (m->thread) return link_pipe_transfer(m->thread->pipe, false, buf, len, writing);
+#ifndef SHIP_PROCESSES
+    return false; /* the browser and Windows run M only as a thread */
+#else
+    uint8_t *p = buf;
+    while (len) {
+        ssize_t n = writing ? send(m->fd, p, len, MSG_NOSIGNAL) : read(m->fd, p, len);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        p += n;
+        len -= (size_t)n;
+    }
+    return true;
+#endif
+}
+
+static bool thread_transfer(void *pipe, void *data, size_t bytes, bool writing)
+{
+    return link_pipe_transfer(pipe, true, data, bytes, writing);
+}
+
+static int machine_thread(void *data)
+{
+    MachineThread *t = data;
+#ifdef __SWITCH__
+    /* libnx starts every thread on core 0, the window's: M takes core 1. */
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
+#endif
+    if (t->quiet) log_quiet();
+    const MachineLink link = { t->pipe, thread_transfer };
+    t->status = machine_m_main(6, t->argv, &link);
+    link_pipe_close(t->pipe); /* the window then reads what is left and stops */
+    SDL_SetAtomicInt(&t->finished, 1);
+#ifdef __EMSCRIPTEN__
+    /* M's fibers unwound this thread's entry, so returning would not end it. */
+    pthread_exit(NULL);
+#endif
+    return t->status;
+}
+
+/* M's host side; the game runs on a stack M allocates. */
+static bool start_thread(Machine *m, char **argv, bool quiet)
+{
+    MachineThread *t = calloc(1, sizeof *t);
+    if (!t || !(t->pipe = link_pipe_create())) {
+        free(t);
+        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot create the link: %s\n", SDL_GetError());
+        return false;
+    }
+    snprintf(t->exe, sizeof t->exe, "%s", argv[0]);
+    snprintf(t->dither, sizeof t->dither, "%s", argv[2]);
+    memcpy(t->argv, argv, sizeof t->argv);
+    t->argv[0] = t->exe;
+    t->argv[2] = t->dither;
+    t->quiet = quiet;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, (void *)machine_thread);
+    SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, m->name);
+    SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, t);
+    SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, 8 << 20);
+    t->handle = props ? SDL_CreateThreadWithProperties(props) : NULL;
+    SDL_DestroyProperties(props);
+    if (t->handle) {
+        m->thread = t;
+        return true;
+    }
+    log_printf(stderr, LOG_DIFFERENCE, "[M] cannot start the machine thread: %s\n", SDL_GetError());
+    link_pipe_destroy(t->pipe);
+    free(t);
+    return false;
+}
+
+static void stop_thread(Machine *m, bool failed)
+{
+    MachineThread *t = m->thread;
+    link_pipe_close(t->pipe);
+#ifdef __EMSCRIPTEN__
+    /* M may be waiting on the page, which needs the browser's event loop. */
+    while (!SDL_GetAtomicInt(&t->finished)) emscripten_sleep(1);
+#endif
+    SDL_WaitThread(t->handle, NULL);
+    if (t->status != 0 || failed)
+        fprintf(stderr, "[%c] machine thread exited with status %d; last received frame %u\n",
+                tag_of(m), t->status, m->last.frame);
+    link_pipe_destroy(t->pipe);
+    free(t);
+    m->thread = NULL;
+}
+
+#ifdef SHIP_PROCESSES
+static bool set_cloexec(int fd)
+{
+    int flags = fcntl(fd, F_GETFD);
+    return flags >= 0 && fcntl(fd, F_SETFD, flags | FD_CLOEXEC) == 0;
+}
+
+static bool spawn_machine(Machine *m, const char *exe, char **argv, bool quiet)
+{
+    int sv[2];
+    int type = SOCK_STREAM;
+#ifdef SOCK_CLOEXEC
+    type |= SOCK_CLOEXEC;
+#endif
+    if (socketpair(AF_UNIX, type, 0, sv) != 0) {
+        perror("socketpair");
+        return false;
+    }
+    /* SOCK_CLOEXEC is missing on some platforms; set both ends by hand. */
+    if (!set_cloexec(sv[0]) || !set_cloexec(sv[1])) {
+        perror("fcntl");
+        close(sv[0]);
+        close(sv[1]);
+        return false;
+    }
+    /* Kept off LINK_FD itself, where dup2 onto it would leave close-on-exec. */
+    int child = fcntl(sv[1], F_DUPFD, 10);
+    close(sv[1]);
+    if (child < 0 || !set_cloexec(child)) {
+        perror("fcntl");
+        if (child >= 0) close(child);
+        close(sv[0]);
+        return false;
+    }
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, child, LINK_FD);
+    if (quiet) posix_spawn_file_actions_addopen(&fa, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    int err = posix_spawn(&m->pid, exe, &fa, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    close(child);
+    if (err) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot start %s: %s\n", exe, strerror(err));
+        if (err == ENOENT && m->kind == MACHINE_M)
+            log_printf(stderr, LOG_DIFFERENCE, "Build the optional M worker with 'make machine-m'.\n");
+        close(sv[0]);
+        return false;
+    }
+    m->fd = sv[0];
+    return true;
+}
+
+static void stop_process(Machine *m, bool failed)
+{
+    close(m->fd);
+    int child_status = 0;
+    pid_t reaped;
+    do reaped = waitpid(m->pid, &child_status, 0);
+    while (reaped < 0 && errno == EINTR);
+    if (reaped == m->pid) {
+        if (WIFSIGNALED(child_status))
+            fprintf(stderr, "[%c] child pid %ld died from signal %d (%s)%s; last received frame %u\n",
+                    tag_of(m), (long)reaped, WTERMSIG(child_status),
+                    strsignal(WTERMSIG(child_status)),
+#ifdef WCOREDUMP
+                    WCOREDUMP(child_status) ? ", core dumped" : "",
+#else
+                    "",
+#endif
+                    m->last.frame);
+        else if (WIFEXITED(child_status) && (WEXITSTATUS(child_status) != 0 || failed))
+            fprintf(stderr, "[%c] child pid %ld exited with status %d; last received frame %u\n",
+                    tag_of(m), (long)reaped, WEXITSTATUS(child_status), m->last.frame);
+    } else if (reaped < 0)
+        fprintf(stderr, "[%c] cannot reap child pid %ld: %s\n", tag_of(m), (long)m->pid, strerror(errno));
+}
+#endif
+
+static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool quiet, const char *comparison,
+                          bool thread)
+{
+    char path[1024];
+    int n = snprintf(path, sizeof path, "%s-%s", exe, m->name);
+    if (n < 0 || (size_t)n >= sizeof path) return false;
+    exe = path;
+    char dither[8];
+    snprintf(dither, sizeof dither, "%d", (int)cfg->dither);
+    char *argv[] = {
+        (char *)exe, (char *)cfg->assets, dither, (char *)m->name, (char *)comparison,
+        m->kind == MACHINE_M ? (cfg->music ? "on" : "off") : NULL, NULL
+    };
+#ifndef SHIP_PROCESSES
+    (void)thread; /* M runs only as a thread here */
+    if (!start_thread(m, argv, quiet)) return false;
+#else
+    if (!(thread ? start_thread(m, argv, quiet) : spawn_machine(m, exe, argv, quiet))) return false;
+#endif
+    m->settle = -1;
+
+    char byte;
+    const bool got = io_full(m, &byte, 1, false);
+    if (m->kind == MACHINE_M) {
+        if (got && byte == LINK_NATIVE_HELLO) return true;
+        log_printf(stderr, LOG_DIFFERENCE, "[M] native machine did not start\n");
+        return false;
+    }
+    if (got && byte == LINK_EMULATOR_HELLO) return true;
+    log_printf(stderr, LOG_DIFFERENCE, "[E] emulator machine did not start\n");
+    return false;
+}
+
+static uint64_t picture_hash(const Machine *m)
+{
+    if (m->last.picture == LINK_PICTURE_HASH)
+        return (uint64_t)m->last.hash_hi << 32 | m->last.hash_lo;
+    return link_picture_hash(m->rgb, (size_t)m->last.width * m->last.height * 3);
+}
+
+/* ---- sound --------------------------------------------------------------
+ * SDL mixes a stream per source and resamples from the machine's clock
+ * into the format of the currently bound playback device. */
+
+static SDL_AudioDeviceID device;
+static bool music = true;
+
+enum { AUDIO_LEAD_US = 24000 };
+
+#ifdef __ANDROID__
+enum { AUDIO_LIMIT_US = 60000 };
+
+static void SDLCALL sound_request(void *userdata, SDL_AudioStream *stream, int missing, int total)
+{
+    (void)stream;
+    (void)total;
+    Machine *m = userdata;
+    if (missing > 0 && m->audio.spu_primed) {
+        m->audio.spu_primed = false;
+        ++m->audio.pending_underruns;
+    }
+}
+
+static void submit_android_sound(Machine *m, int src, int rate, const int16_t *pcm, int frames)
+{
+    SDL_AudioStream *stream = m->stream[src];
+    /* Serialize priming with the SDL reader: it must not drain the prefix before
+     * the packet arrives or mark the stream dry while we are refilling it. */
+    SDL_LockAudioStream(stream);
+    SDL_AudioSpec output;
+    SDL_GetAudioStreamFormat(stream, NULL, &output);
+    const int queued_us = (int)((int64_t)(SDL_GetAudioStreamAvailable(stream) /
+                                          (int)SDL_AUDIO_FRAMESIZE(output)) * 1000000 / output.freq);
+    const bool primed = src == SRC_SPU ? m->audio.spu_primed : queued_us > 0;
+    if (src == SRC_SPU) {
+        /* A PAL reply can cover 20 ms. Keep one field plus some scheduling
+         * slack, and correct only the slow difference between the two clocks. */
+        if (!primed) m->audio.filtered_us = AUDIO_LEAD_US;
+        else m->audio.filtered_us += (queued_us - m->audio.filtered_us) * (2.0f * frames / rate);
+        m->audio.correction = SDL_clamp((m->audio.filtered_us - AUDIO_LEAD_US) / 4000000.0f, -0.01f, 0.01f);
+    }
+    SDL_SetAudioStreamFrequencyRatio(stream, 1.0f + m->audio.correction);
+
+    /* Align new/restarted side streams with the SPU packet from this reply.
+     * CD-DA is already in the native SPU mix; XA arrives at its own rate. */
+    const int target_us = src == SRC_SPU ? AUDIO_LEAD_US : m->audio.lead_us;
+    int lead_us = queued_us;
+    if (!primed && queued_us < target_us) {
+        static const int16_t silence[2 * (LINK_RATE * (AUDIO_LIMIT_US / 1000) / 1000)];
+        const int pad = (int)((int64_t)(target_us - queued_us) * rate / 1000000);
+        if (!SDL_PutAudioStreamData(stream, silence, pad * 4)) {
+            SDL_UnlockAudioStream(stream);
+            return;
+        }
+        lead_us = target_us;
+    }
+    if (src == SRC_SPU) m->audio.lead_us = SDL_min(lead_us, AUDIO_LIMIT_US);
+    const int room = (int)((int64_t)SDL_max(0, AUDIO_LIMIT_US - lead_us) * rate / 1000000);
+    const int keep = SDL_min(room, frames);
+    m->audio.clipped += frames - keep;
+    const bool submitted = keep && SDL_PutAudioStreamData(stream, pcm + (frames - keep) * 2, keep * 4);
+    unsigned underruns = 0;
+    if (src == SRC_SPU) {
+        if (submitted) m->audio.spu_primed = true;
+        underruns = m->audio.pending_underruns;
+        m->audio.pending_underruns = 0;
+    }
+    SDL_UnlockAudioStream(stream);
+
+    if (src != SRC_SPU) return;
+    const uint64_t now = SDL_GetTicksNS();
+    if (!m->audio.report_ns) {
+        m->audio.report_ns = now + 5 * SDL_NS_PER_SECOND;
+        m->audio.min_us = queued_us;
+    }
+    m->audio.min_us = SDL_min(m->audio.min_us, queued_us);
+    m->audio.max_us = SDL_max(m->audio.max_us, queued_us);
+    m->audio.underruns += underruns;
+    if (now >= m->audio.report_ns) {
+        log_printf(stderr, LOG_NEUTRAL,
+                   "audio [%s] SPU queue %d–%d ms before submit; %u underruns, %u clipped frames, %+d ppm\n",
+                   m->name, m->audio.min_us / 1000, m->audio.max_us / 1000,
+                   m->audio.underruns, m->audio.clipped, (int)(m->audio.correction * 1000000.0f));
+        m->audio.report_ns = now + 5 * SDL_NS_PER_SECOND;
+        m->audio.min_us = INT_MAX;
+        m->audio.max_us = 0;
+        m->audio.underruns = m->audio.clipped = 0;
+    }
+}
+#else
+#define AHEAD_FRAMES (LINK_RATE / 10)
+#endif
+
+static SDL_AudioStream *bind_stream(int rate)
+{
+    SDL_AudioSpec src = { SDL_AUDIO_S16LE, 2, rate };
+    SDL_AudioStream *stream = SDL_CreateAudioStream(&src, NULL);
+    const bool bound = stream && SDL_BindAudioStream(device, stream);
+    if (!bound) {
+        log_printf(stderr, LOG_DIFFERENCE, "SDL audio stream: %s\n", SDL_GetError());
+        if (stream) SDL_DestroyAudioStream(stream);
+        return NULL;
+    }
+    return stream;
+}
+
+static void clear_stream(Machine *m, int src)
+{
+    SDL_AudioStream *stream = m->stream[src];
+    if (!stream) return;
+#ifdef __ANDROID__
+    if (src == SRC_SPU) SDL_LockAudioStream(stream);
+#endif
+    SDL_ClearAudioStream(stream);
+#ifdef __ANDROID__
+    if (src == SRC_SPU) {
+        m->audio.spu_primed = false;
+        SDL_UnlockAudioStream(stream);
+    }
+#endif
+}
+
+static void play(Machine *m, int src, const int16_t *pcm, uint32_t frames, Route route, bool display_sync)
+{
+    if (src == SRC_XA) {
+        if (m->last.xa_serial != m->xa_serial) clear_stream(m, SRC_XA);
+        m->xa_serial = m->last.xa_serial;
+    }
+    if (!device || route == ROUTE_MUTE || !frames) return;
+    int rate = src == SRC_XA ? (int)m->last.xa_rate : LINK_RATE;
+    SDL_AudioStream **stream = &m->stream[src];
+    if (!*stream) {
+        *stream = bind_stream(rate);
+        if (!*stream) return;
+#ifdef __ANDROID__
+        if (src == SRC_SPU) SDL_SetAudioStreamGetCallback(*stream, sound_request, m);
+        if (src == SRC_XA)
+            log_printf(stderr, LOG_NEUTRAL, "audio [%s] XA source: %d Hz\n", m->name, rate);
+#endif
+        if (src == SRC_XA) m->xa_rate = (uint32_t)rate;
+    }
+    if (src == SRC_XA && m->xa_rate != (uint32_t)rate) {
+        SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, rate };
+        if (!SDL_SetAudioStreamFormat(*stream, &spec, NULL)) return;
+        m->xa_rate = (uint32_t)rate;
+#ifdef __ANDROID__
+        log_printf(stderr, LOG_NEUTRAL, "audio [%s] XA source: %d Hz\n", m->name, rate);
+#endif
+    }
+#ifndef __ANDROID__
+    if (SDL_GetAudioStreamQueued(*stream) / 4 > AHEAD_FRAMES) return;
+#endif
+    SDL_SetAudioStreamGain(*stream, src == SRC_SPU || music ? 1.0f : 0.0f);
+    /* Routing writes a copy: the machine's samples stay as emitted, for the comparison. */
+    static int16_t routed[LINK_MAX_AUDIO * 2];
+    if (route == ROUTE_LEFT || route == ROUTE_RIGHT) {
+        int keep = route == ROUTE_LEFT ? 0 : 1;
+        for (uint32_t i = 0; i < frames; i++) {
+            routed[2 * i + keep] = (int16_t)((pcm[2 * i] + pcm[2 * i + 1]) / 2);
+            routed[2 * i + (1 - keep)] = 0;
+        }
+        pcm = routed;
+    }
+#ifdef __ANDROID__
+    (void)display_sync;
+    submit_android_sound(m, src, rate, pcm, (int)frames);
+#else
+    if (display_sync) {
+        /* Presentation can block the producer for a refresh. Prime a dry
+         * stream with one PAL field plus slack before resuming playback. */
+        SDL_LockAudioStream(*stream);
+        if (SDL_GetAudioStreamAvailable(*stream) == 0) {
+            static const int16_t silence[2 * (LINK_RATE * (AUDIO_LEAD_US / 1000) / 1000)];
+            const int pad = SDL_min(rate, LINK_RATE) * (AUDIO_LEAD_US / 1000) / 1000;
+            SDL_PutAudioStreamData(*stream, silence, pad * 4);
+        }
+        SDL_PutAudioStreamData(*stream, pcm, (int)(frames * 4));
+        SDL_UnlockAudioStream(*stream);
+    } else {
+        SDL_PutAudioStreamData(*stream, pcm, (int)(frames * 4));
+    }
+#endif
+}
+
+static void clear_sound(Machine *machines, int count)
+{
+    for (int i = 0; i < count; i++)
+        for (int s = 0; s < SRC_COUNT; s++)
+            clear_stream(&machines[i], s);
+}
+
+static bool receive_rgb(Machine *m, size_t bytes)
+{
+    if (bytes > m->rgb_cap) {
+        uint8_t *p = realloc(m->rgb, bytes);
+        if (!p) return false;
+        m->rgb = p;
+        m->rgb_cap = bytes;
+    }
+    return io_full(m, m->rgb, bytes, false);
+}
+
+static bool receive_scene(Machine *m, const LinkFrame *f, uint32_t last_width, uint32_t last_height)
+{
+    if (f->scene_bytes && !m->scene && !(m->scene = malloc(LINK_MAX_SCENE))) return false;
+    if (f->scene_bytes > LINK_MAX_SCENE || !io_full(m, m->scene, f->scene_bytes, false)) return false;
+    if (f->video == LINK_VIDEO_NEW) {
+        const uint32_t pitch = f->video_pitch;
+        if (!f->rgb24 || !f->width || !f->height ||
+            pitch < f->width * 3 || pitch > LINK_MAX_W * 3) return false;
+        const size_t video_bytes = (size_t)pitch * f->height;
+        if (video_bytes > m->video_cap) {
+            uint8_t *p = realloc(m->video, video_bytes);
+            if (!p) return false;
+            m->video = p;
+            m->video_cap = video_bytes;
+        }
+        if (!io_full(m, m->video, video_bytes, false)) return false;
+        m->video_pitch = pitch;
+        ++m->video_version;
+    } else if (f->video_pitch ||
+               (f->video != LINK_VIDEO_NONE &&
+                (f->video != LINK_VIDEO_HELD || !m->video_pitch || !f->rgb24 ||
+                 f->width != last_width || f->height != last_height))) {
+        return false;
+    } else if (f->video == LINK_VIDEO_NONE) {
+        m->video_pitch = 0;
+    }
+    if (!f->ok) {
+        log_printf(stderr, LOG_DIFFERENCE, "[%c] stopped: %s\n", tag_of(m), f->detail);
+        return false;
+    }
+    return true;
+}
+
+static bool receive(Machine *m, Route route, const Demo *playback, bool display_sync)
+{
+    const uint32_t last_width = m->last.width, last_height = m->last.height;
+    if (!io_full(m, &m->last, sizeof m->last, false)) {
+        log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
+        return false;
+    }
+    if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
+        m->last.picture > LINK_PICTURE_NONE) return false;
+    const size_t bytes = m->last.picture == LINK_PICTURE_RGB ? (size_t)m->last.width * m->last.height * 3 : 0;
+    if (!receive_rgb(m, bytes)) return false;
+    const uint32_t frames[SRC_COUNT] = { m->last.spu_frames, m->last.cd_frames, m->last.xa_frames };
+    const bool mute = demo_frame_hidden(playback, m->entered, &m->last);
+    for (int s = 0; s < SRC_COUNT; s++) {
+        if (!m->pcm[s] && !(m->pcm[s] = malloc(LINK_MAX_AUDIO * 4))) return false;
+        if (frames[s] > LINK_MAX_AUDIO || !io_full(m, m->pcm[s], frames[s] * 4, false)) return false;
+        if (!mute) play(m, s, m->pcm[s], frames[s], route, display_sync);
+    }
+    if (m->last.semantic_bytes && !m->semantic && !(m->semantic = malloc(LINK_MAX_SEMANTIC))) return false;
+    if (m->last.semantic_bytes > LINK_MAX_SEMANTIC || !io_full(m, m->semantic, m->last.semantic_bytes, false))
+        return false;
+    if (m->last.spu_writes && !m->spu_writes && !(m->spu_writes = malloc(LINK_MAX_SPU_WRITES * sizeof *m->spu_writes)))
+        return false;
+    if (m->last.spu_writes > LINK_MAX_SPU_WRITES
+        || !io_full(m, m->spu_writes, m->last.spu_writes * sizeof *m->spu_writes, false))
+        return false;
+    if (m->last.spu_state_bytes && !m->spu_state && !(m->spu_state = malloc(LINK_MAX_SPU_STATE))) return false;
+    if (m->last.spu_state_bytes > LINK_MAX_SPU_STATE || !io_full(m, m->spu_state, m->last.spu_state_bytes, false))
+        return false;
+    if (!receive_scene(m, &m->last, last_width, last_height)) return false;
+    const unsigned count = m->last.menu_glyphs;
+    if (count > LINK_MENU_GLYPHS) return false;
+    if (count || m->last.menu_view) {
+        if (!m->menu && !(m->menu = malloc(sizeof *m->menu))) return false;
+        const size_t menu_bytes = link_menu_bytes(count, m->last.menu_view);
+        if (!io_full(m, m->menu, menu_bytes, false)) return false;
+        for (unsigned i = 0; i < count; ++i) {
+            const LinkMenuGlyph *g = &m->menu->glyphs[i];
+            if (!g->w || !g->h || g->shape >= LINK_MENU_SHAPES || g->style >= LINK_MENU_STYLES ||
+                !m->menu->shapes[g->shape].width || m->menu->shapes[g->shape].width > 32 ||
+                g->x > LINK_MAX_W || g->y > LINK_MAX_H) return false;
+        }
+    }
+    if (m->last.native_flags & LINK_NATIVE_PLAY_RECORDING &&
+        (!io_full(m, m->recording_name, sizeof m->recording_name, false) ||
+         !memchr(m->recording_name, 0, sizeof m->recording_name))) return false;
+    if (!m->last.race_setup) return true;
+    if (!io_full(m, &m->race_setup, sizeof m->race_setup, false)) return false;
+    const uint32_t ghost_bytes = m->race_setup.ghost_bytes;
+    if (ghost_bytes > LINK_TRIAL_MAX_BYTES) return false;
+    if (ghost_bytes > m->race_ghost_cap) {
+        uint8_t *ghost = realloc(m->race_ghost, ghost_bytes);
+        if (!ghost) return false;
+        m->race_ghost = ghost;
+        m->race_ghost_cap = ghost_bytes;
+    }
+    return io_full(m, m->race_ghost, ghost_bytes, false);
+}
+
+/* ---- the window --------------------------------------------------------- */
+
+static void usage(void)
+{
+    fprintf(stderr,
+            "usage: ship3out [ASSETS] [options]\n"
+            "  ASSETS                the extracted game folder\n"
+#ifndef __EMSCRIPTEN__
+            "  --import DISC         extract a CUE (one or many BINs) or CHD into ASSETS, then exit\n"
+            "  --play-image FILE     play M/R directly from a CUE or CHD for this session\n"
+            "  --os-file-picker      use the system folder picker for Add Music\n"
+#endif
+            "  --config FILE         settings file (default %s)\n"
+#ifndef SHIP_PROCESSES
+            "  --view m|r|m,r        Original, Remastered, or both side by side\n"
+#else
+            "  --view e[,m][,r]      what to show, in order: machines (e, m), the first the\n"
+            "                        oracle, and r, M drawn by R (runs M when not listed)\n"
+#endif
+            "  --presentation original|remastered   solo native view (default remastered)\n"
+            "  --r-draw-distance original|full   R track visibility (default full)\n"
+            "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
+            "  --r-box off|1x..%dx           box-filtered R output scale\n"
+            "  --r-fps display|pal|60|120|144|240|uncapped  R presentation cap (default display)\n"
+            "  --r-vsync on|off             R display synchronization (default on)\n"
+            "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
+            "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
+            "  --r-sim-clock                shortcut for Detached 1X\n"
+            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update, either presentation (default 1)\n"
+            "  --r-palx4                    shortcut for --r-sim-steps %u\n"
+            "  --input-lag original|reduced Input timing in live solo play (default reduced)\n"
+            "  --auto-record on|off         save each completed native race under the user recordings directory\n"
+#ifdef SHIP_PROCESSES
+            "  --disc FILE           E's content: .cue/.chd (config `disc`)\n"
+            "  --bios DIR|FILE       E's BIOS directory or BIOS file (config `bios`)\n"
+            "  --exe FILE            E's boot executable (config `exe`; default extracted)\n"
+            "  --core FILE           GooseStation debug libretro core (config `core`)\n"
+            "  --m-process           run M as its own process, as it always is beside E;\n"
+            "                        the harness's save/load need it\n"
+#endif
+            "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
+            "  --scale 1..%d         window size in multiples of 512x384\n"
+            "  --aspect 4:3|16:9|auto\n"
+            "  --fullscreen on|off\n"
+            "  --music on|off        CD music and movie sound\n"
+            "  --skip-movies on|off  skip native movies and the Sony presents screen (default off)\n"
+            "  --port-N-analog-airbrakes on|off           proportional native airbrakes\n"
+            "  --port-N-trigger-feedback off|light|strong  DualSense trigger resistance\n"
+            "  --overlay off|fps|graph|detailed  frame diagnostics (on is an alias for fps)\n"
+            "  --pads 1|2            emulated ports for E, comparisons and legacy runs;\n"
+            "                        playback uses the recorded count; live solo M/R reserves both\n"
+            "                        (choose 1 PLAYER or 2 PLAYERS in the menu)\n"
+            "  --port-N-map-ACTION-K \"DEV INPUT\"  mapping K (1-3); DEV key|pad|pad-1|pad-2|device-N,\n"
+            "                                      e.g. --port-1-map-fire-2 \"pad-1 b\"\n"
+            "  --hotkey-NAME-K \"DEV INPUT\"         e.g. --hotkey-screenshot-1 \"key F12\"\n"
+            "  --menu-NAME-K \"DEV INPUT\"           e.g. --menu-confirm-2 \"pad a\"\n"
+            "  --video-driver NAME   SDL video backend, e.g. dummy (default: SDL's choice)\n"
+            "  --audio-driver NAME   SDL audio backend, e.g. dummy (default: SDL's choice)\n"
+            "  --record FILE         write the input (native in live solo M/R)\n"
+            "  --record-legacy FILE  record Stock PAL input for E, M or R playback\n"
+            "  --play FILE           replay recorded input, then stop\n"
+            "  --dev FIFO            take harness commands from FIFO (see include/wipe/dev.h)\n"
+            "  --frames N            stop after N frames\n"
+            "  --perf-csv FILE      capture frame timings independently of the OSD; write CSV on exit\n"
+            "  --shot FILE.png       write the last frame shown on exit\n"
+            "  --shot-at FRAMES      write the machines on view at FRAMES, e.g. 800,1000-1010\n"
+            "  --shot-dir DIR        override the user screenshots directory\n"
+            "  --desync-dir DIR      override the comparison capture directory (default: screenshots/desync)\n"
+            "  --turbo               run as fast as the host can\n"
+            "  --verbose             show extra report rows and diagnostic messages\n"
+            "keys: F7 view, P pause, N single-step while paused, Space turbo, Tab fast while held,\n"
+            "      F1 OSD: off/FPS/graph/detailed, F11 fullscreen, F12 screenshot, Esc back or pause\n",
+            config_default_path(), R_SCALE_MAX, R_SCALE_MAX,
+            LINK_RACE_MAX_STEPS, LINK_RACE_DEFAULT_STEPS, SCALE_MAX);
+}
+
+static void window_size(const Config *cfg, int *w, int *h)
+{
+    *w = 512 * cfg->scale;
+    *h = 384 * cfg->scale;
+}
+
+static void set_fullscreen(SDL_Window *window, Config *cfg, bool fullscreen)
+{
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    (void)window, (void)cfg, (void)fullscreen; /* the window is the screen */
+#elif defined(__EMSCRIPTEN__)
+    /* Emscripten restyles and resizes the canvas before the browser decides,
+     * and keeps it so when the browser refuses (no recent key press or
+     * click). The page asks for the screen itself; cfg follows the outcome. */
+    (void)window, (void)cfg;
+    ship_web_set_fullscreen(fullscreen);
+#else
+    if (SDL_SetWindowFullscreen(window, fullscreen))
+        cfg->fullscreen = fullscreen;
+    else
+        log_printf(stderr, LOG_WARNING, "fullscreen: %s\n", SDL_GetError());
+#endif
+}
+
+static void apply_window_size(SDL_Window *window, const Config *cfg)
+{
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    (void)window, (void)cfg;
+#else
+    int w, h;
+    window_size(cfg, &w, &h);
+    SDL_SetWindowSize(window, w, h);
+#endif
+}
+
+static uint64_t refresh_period(SDL_Window *window)
+{
+    const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    if (mode && mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
+        return SDL_NS_PER_SECOND * (uint64_t)mode->refresh_rate_denominator / mode->refresh_rate_numerator;
+    return (uint64_t)(SDL_NS_PER_SECOND / (mode && mode->refresh_rate > 0 ? (double)mode->refresh_rate : 60));
+}
+
+static uint64_t r_present_period(RFpsMode mode, uint64_t field_period, uint64_t refresh, bool vsync)
+{
+    switch (mode) {
+    case R_FPS_PAL: return 2 * field_period;
+    case R_FPS_60: return SDL_NS_PER_SECOND / 60;
+    case R_FPS_120: return SDL_NS_PER_SECOND / 120;
+    case R_FPS_144: return SDL_NS_PER_SECOND / 144;
+    case R_FPS_240: return SDL_NS_PER_SECOND / 240;
+    case R_FPS_UNCAPPED: return 0;
+    default: return vsync ? 0 : refresh;
+    }
+}
+
+static bool r_menu_picture(const LinkFrame *frame)
+{
+    return frame->pause_picture ||
+           (frame->phase == PHASE_MENU && frame->screen != UINT32_MAX && !frame->loading && !frame->rgb24);
+}
+
+static int r_grid_width(int width, float horizontal, int texture_limit)
+{
+    return SDL_clamp((int)SDL_roundf(width / horizontal), 1, texture_limit);
+}
+
+static int r_raster_limit(int width, int height, int texture_limit)
+{
+    return SDL_clamp(texture_limit / SDL_max(width, height), 1, R_SCALE_MAX);
+}
+
+/* -1 shows every cell side by side, the first machine heard on the left;
+ * else that cell alone, with its machine's sound. */
+static Route route_for(const ViewList *view, int focus, int index)
+{
+    if (focus < 0) return index == 0 ? ROUTE_LEFT : ROUTE_RIGHT;
+    return (int)view->cells[focus].machine == index ? ROUTE_STEREO : ROUTE_MUTE;
+}
+
+/* The machine with the least advanced seam other than `self`, so a cell knows
+ * whether it is waiting for the others. */
+static const Machine *slowest_other(const Machine *machines, int count, int self)
+{
+    const Machine *other = NULL;
+    for (int i = 0; i < count; i++) {
+        if (i == self) continue;
+        if (!other || machines[i].seam < other->seam) other = &machines[i];
+    }
+    return other;
+}
+
+static const char *cell_name(const ViewList *view, const Machine *machines, int cell)
+{
+    return view->cells[cell].r ? "r" : machines[view->cells[cell].machine].name;
+}
+
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
+/* The taskbar and dock icon; Windows also gets it from the .exe resource. */
+static void set_window_icon(SDL_Window *window)
+{
+    static const unsigned char png[] = {
+#include "icon/ship3out_png.inc"
+    };
+    SDL_Surface *icon = SDL_LoadPNG_IO(SDL_IOFromConstMem(png, sizeof png), true);
+    if (!icon || !SDL_SetWindowIcon(window, icon))
+        log_printf(stderr, LOG_DIFFERENCE, "window icon: %s\n", SDL_GetError());
+    SDL_DestroySurface(icon);
+}
+#endif
+
+static void set_window_title(SDL_Window *window, const Machine *machines, const ViewList *view, int focus)
+{
+    char title[256];
+    if (focus >= 0)
+        snprintf(title, sizeof title, "ship3out - %s", cell_name(view, machines, focus));
+    else {
+        int at = snprintf(title, sizeof title, "ship3out");
+        for (unsigned c = 0; c < view->cell_count && at > 0 && (size_t)at < sizeof title; c++)
+            at += snprintf(title + at, sizeof title - (size_t)at, " - %s", cell_name(view, machines, (int)c));
+    }
+    SDL_SetWindowTitle(window, title);
+}
+
+/* Where a picture goes in a cell, which is the whole cell under ASPECT_OFF. */
+static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
+{
+    if (aspect == ASPECT_OFF) return cell;
+    float ratio = aspect == ASPECT_4_3 ? 4.0f / 3.0f : 16.0f / 9.0f;
+    float fw = cell.w, fh = cell.w / ratio;
+    if (fh > cell.h) { fh = cell.h; fw = cell.h * ratio; }
+    return (SDL_FRect){ cell.x + (cell.w - fw) / 2, cell.y + (cell.h - fh) / 2, fw, fh };
+}
+
+/* GooseStation's FMV Zoom 16:9: center-crop 24-bit scanout in picture
+ * pixels, before the window applies the aspect ratio. */
+static bool movie_crop(const LinkFrame *frame, AspectMode aspect, SDL_FRect *source)
+{
+    if (aspect != ASPECT_16_9 || !frame->rgb24) return false;
+    const uint32_t height = (frame->width * 9 + 8) / 16;
+    if (!height || height >= frame->height) return false;
+    *source = (SDL_FRect){ 0, (float)((frame->height - height) / 2),
+                         (float)frame->width, (float)height };
+    return true;
+}
+
+/* Screen positioning translates the finished picture, not the camera or the
+ * aspect fit. Clip it to the original fit so it cannot enter another view. */
+static bool render_picture(SDL_Renderer *renderer, SDL_Texture *picture, const SDL_FRect *source,
+                           SDL_FRect destination, SDL_FRect area, const LinkFrame *frame, bool responsive)
+{
+    if ((!frame->screen_offset[0] && !frame->screen_offset[1]) || !frame->width || !frame->height || frame->rgb24)
+        return SDL_RenderTexture(renderer, picture, source, &destination);
+    const float width = responsive ? (4 * area.h / 3) : area.w;
+    destination.x += SDL_clamp(frame->screen_offset[0], -16, 16) * width / frame->width;
+    destination.y += SDL_clamp(frame->screen_offset[1], -16, 16) * area.h / frame->height;
+    const SDL_Rect clip = {SDL_ceilf(area.x), SDL_ceilf(area.y), SDL_floorf(area.w), SDL_floorf(area.h)};
+    SDL_SetRenderClipRect(renderer, &clip);
+    const bool drawn = SDL_RenderTexture(renderer, picture, source, &destination);
+    SDL_SetRenderClipRect(renderer, NULL);
+    return drawn;
+}
+
+/* Returns where the picture went. */
+static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
+                      MenuTouchPicture *touch)
+{
+    cell = fit(cell, aspect);
+    int w = (int)m->last.width, h = (int)m->last.height;
+    if (!w || !h || !m->rgb) return cell;
+    if (w != m->tex_w || h != m->tex_h) {
+        if (m->texture) SDL_DestroyTexture(m->texture);
+        m->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
+        if (!m->texture) return cell;
+        SDL_SetTextureScaleMode(m->texture, SDL_SCALEMODE_NEAREST);
+        m->tex_w = w;
+        m->tex_h = h;
+    }
+    SDL_UpdateTexture(m->texture, NULL, m->rgb, w * 3);
+    SDL_FRect source;
+    render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
+                   cell, cell, &m->last, false);
+    if (tag_of(m) == 'M') {
+        SDL_FRect layout = cell;
+        layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * cell.w / w;
+        layout.y += SDL_clamp(m->last.screen_offset[1], -16, 16) * cell.h / h;
+        menu_ink_draw(&classic_menu, renderer, m->texture, cell, layout, &m->last, m->menu);
+        if (touch) menu_touch_picture(touch, cell, layout, &m->last, m->menu);
+    }
+    return cell;
+}
+
+typedef enum { AT_TOP_LEFT, AT_TOP_RIGHT, AT_BOTTOM } TextAt;
+
+/* SDL's debug font is 8x8 render units, unreadable in a half-window cell
+ * unless scaled up for the text and put back afterwards.  Bottom bars stack
+ * upwards by row. */
+static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row, const char *text)
+{
+    const float zoom = 1.5f, glyph = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * zoom;
+    const float pad = 1.5f * zoom; /* the 3 units of border the 2x text carried */
+    float w = at == AT_BOTTOM ? cell.w
+                              : (float)SDL_utf8strlen(text) * glyph + 2.0f * pad,
+          h = glyph + 2.0f * pad;
+    SDL_FRect bar = { at == AT_TOP_RIGHT ? cell.x + cell.w - w : cell.x,
+                      at == AT_BOTTOM ? cell.y + cell.h - h * (float)(row + 1) : cell.y, w, h };
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
+    SDL_RenderFillRect(renderer, &bar);
+    SDL_SetRenderDrawColor(renderer, 255, 220, 80, 255);
+    SDL_SetRenderScale(renderer, zoom, zoom);
+    SDL_RenderDebugText(renderer, (bar.x + pad) / zoom, (bar.y + pad) / zoom, text);
+    SDL_SetRenderScale(renderer, 1.0f, 1.0f);
+}
+
+/* Top left: pictures per second (window presentations for R), with machine
+ * fields per second in parentheses. Top right: machine and its frame, counted
+ * from the line once reached. Bottom: pause/hold and desync diagnostics. */
+static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, const RateRing *pictures,
+                    char tag, const char *const *lines, int n)
+{
+    uint64_t now = SDL_GetTicksNS();
+    char text[64];
+    snprintf(text, sizeof text, "%.2f(%.2f)", rate_hz(pictures, now), rate_hz(&m->frames, now));
+    text_box(renderer, cell, AT_TOP_LEFT, 0, text);
+    if (m->part == DEMO_RACE)
+        snprintf(text, sizeof text, "%c·%u/%u", tag, m->last.frame - m->line_frame, m->last.frame);
+    else
+        snprintf(text, sizeof text, "%c·%u", tag, m->last.frame);
+    text_box(renderer, cell, AT_TOP_RIGHT, 0, text);
+    for (int i = 0, row = 0; i < n; i++)
+        if (lines[i] && *lines[i]) text_box(renderer, cell, AT_BOTTOM, row++, lines[i]);
+}
+
+static void cell_note(char *out, size_t n, const Machine *m, const Machine *other, bool paused, bool turbo)
+{
+    const char *where = NULL;
+    if (m->part == DEMO_BOOT) where = "BOOTING";
+    else if (other && m->seam > other->seam)
+        where = m->part == DEMO_RACE ? "HOLDING AT THE LINE" : "AT THE MENU - WAITING";
+    else if (m->part == DEMO_MENU) where = "IN THE MENU";
+    const char *parts[] = { paused ? "PAUSED" : NULL, turbo && !paused ? "TURBO" : NULL, where };
+    size_t at = 0;
+    out[0] = 0;
+    for (size_t i = 0; i < sizeof parts / sizeof *parts && at < n; i++)
+        if (parts[i] && *parts[i]) at += (size_t)snprintf(out + at, n - at, "%s%s", at ? " - " : "", parts[i]);
+}
+
+static bool write_ppm(const char *path, const Machine *m)
+{
+    if (m->last.picture != LINK_PICTURE_RGB) return false;
+    FILE *f = fopen(path, "wb");
+    if (!f) return false;
+    fprintf(f, "P6\n%u %u\n255\n", m->last.width, m->last.height);
+    size_t n = (size_t)m->last.width * m->last.height * 3;
+    bool ok = fwrite(m->rgb, 1, n, f) == n;
+    return fclose(f) == 0 && ok;
+}
+
+static bool write_shot(const char *dir, const Machine *m)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s-%u.png", dir, m->name, m->last.frame);
+    if (SDL_CreateDirectory(dir) &&
+        ((tag_of(m) == 'M' && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
+         (m->last.picture == LINK_PICTURE_RGB &&
+          ship_shot_png(path, m->last.width, m->last.height, 3, m->rgb)))) return true;
+    log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
+    return false;
+}
+
+/* R's picture read back from its target. */
+static bool write_r_shot(RGpu *r, const char *dir, uint32_t frame)
+{
+    char path[1024];
+    snprintf(path, sizeof path, "%s/r-%u.png", dir, frame);
+    if (SDL_CreateDirectory(dir) &&
+        (menu_ink_shot(&remastered_menu, path, frame) || r_gpu_shot(r, path))) return true;
+    log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", path, SDL_GetError());
+    return false;
+}
+
+/* Whether machine `index`'s own picture is on view; an R cell shows R's. */
+static bool picture_on_view(const ViewList *view, int focus, int index)
+{
+    for (unsigned c = 0; c < view->cell_count; c++)
+        if ((focus < 0 || focus == (int)c) && !view->cells[c].r && (int)view->cells[c].machine == index)
+            return true;
+    return false;
+}
+
+/* One picture divergence: both machines as they drew the frame it began on,
+ * so the pair can be diffed afterwards.  Named by episode, so a run's files
+ * sort in the order the desyncs happened: e001-e.ppm, e001-m.ppm. */
+static void desync_shoot(const char *dir, unsigned n, const Machine *ref, const Machine *port, uint32_t race)
+{
+    char path[1024];
+    for (int i = 0; i < 2; i++) {
+        const Machine *m = i ? port : ref;
+        if (!m->last.width) continue;
+        snprintf(path, sizeof path, "%s/e%03u-%c.ppm", dir, n, tag_of(m));
+        if (write_ppm(path, m)) printf("wrote %s\n", path);
+        else log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
+    }
+    snprintf(path, sizeof path, "%s/index.txt", dir);
+    FILE *f = fopen(path, "a");
+    if (!f) return;
+    fprintf(f, "e%03u race %u frames %u %u\n", n, race, ref->last.frame, port->last.frame);
+    fclose(f);
+}
+
+/* Replace the previous run's capture pairs without touching other files. */
+static void wipe_shots(const char *dir)
+{
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *name = e->d_name;
+        if (strcmp(name, "index.txt")) {
+            if (name[0] != 'e') continue;
+            const size_t digits = strspn(name + 1, "0123456789");
+            const char *tag = name + 1 + digits;
+            if (!digits || strlen(tag) != 6 || tag[0] != '-' || strcmp(tag + 2, ".ppm")) continue;
+        }
+        char path[1024];
+        if (snprintf(path, sizeof path, "%s/%s", dir, name) >= (int)sizeof path) continue;
+        if (remove(path)) log_printf(stderr, LOG_DIFFERENCE, "cannot remove %s\n", path);
+    }
+    closedir(d);
+}
+
+typedef struct { uint32_t lo, hi; } FrameRange;
+
+/* "N", "A-B", or a comma list of them. */
+static bool parse_frames(const char *spec, FrameRange **out, size_t *count)
+{
+    size_t n = 0;
+    FrameRange *r = NULL;
+    for (const char *p = spec; *p;) {
+        char *end;
+        unsigned long lo = strtoul(p, &end, 10), hi = lo;
+        if (end == p) break;
+        if (*end == '-') {
+            p = end + 1;
+            hi = strtoul(p, &end, 10);
+            if (end == p || hi < lo) break;
+        }
+        FrameRange *grown = realloc(r, (n + 1) * sizeof *r);
+        if (!grown) break;
+        r = grown;
+        r[n++] = (FrameRange){ (uint32_t)lo, (uint32_t)hi };
+        if (!*end) {
+            *out = r;
+            *count = n;
+            return true;
+        }
+        if (*end != ',') break;
+        p = end + 1;
+    }
+    free(r);
+    return false;
+}
+
+static bool in_frames(const FrameRange *r, size_t n, uint32_t frame)
+{
+    for (size_t i = 0; i < n; i++)
+        if (frame >= r[i].lo && frame <= r[i].hi) return true;
+    return false;
+}
+
+static bool machine_path(char *out, size_t len)
+{
+#ifndef SHIP_PROCESSES
+    return (size_t)snprintf(out, len, "ship3out-machine") < len;
+#else
+#ifdef __APPLE__
+    uint32_t size = (uint32_t)len;
+    if (_NSGetExecutablePath(out, &size) != 0) return false;
+    char resolved[PATH_MAX];
+    if (!realpath(out, resolved)) return false;
+    size_t resolved_len = strlen(resolved);
+    if (resolved_len >= len) return false;
+    memcpy(out, resolved, resolved_len + 1);
+#elif defined(__FreeBSD__)
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+    size_t size = len;
+    if (sysctl(mib, 4, out, &size, NULL, 0) != 0 || size == 0 || size > len) return false;
+    out[size - 1] = 0;
+#else
+    ssize_t n = readlink("/proc/self/exe", out, len - 1);
+    if (n <= 0) return false;
+    out[n] = 0;
+#endif
+    char *slash = strrchr(out, '/');
+    if (!slash) return false;
+    size_t room = len - (size_t)(slash + 1 - out);
+    return (size_t)snprintf(slash + 1, room, "ship3out-machine") < room;
+#endif
+}
+
+/* --- dev: the harness's window side (wipe/dev.h) ------------------------- */
+enum { DEV_MACHINES = MACHINE_COUNT }; /* main's MAX_MACHINES; the reference is machine 0 */
+typedef struct {
+    char      name[300];
+    bool      used, live;
+    Machine   machine[DEV_MACHINES];
+    pid_t     snapshot[DEV_MACHINES]; /* M's parked process */
+    bool      marked;
+    DemoMark  mark;
+} DevSlot;
+
+typedef enum { DEV_UNTIL_NONE, DEV_UNTIL_FRAME, DEV_UNTIL_RACE, DEV_UNTIL_SCREEN, DEV_UNTIL_PHASE, DEV_UNTIL_MENU,
+               DEV_UNTIL_FINISH, DEV_UNTIL_DIFFER } DevUntil;
+
+typedef struct {
+    bool      on, live, autopilot, rescue;
+    unsigned  warp;      /* `warp` sections per race update; 0 off */
+    unsigned  pickup;    /* `pickup` given to port 0's ship; 0 off */
+    unsigned  unplugged; /* `unplug` port mask */
+    uint32_t  pad;
+    int       pad_turns;              /* turns `pad` is held; -1: until the next */
+    unsigned  steps;
+    DevUntil  until;
+    uint32_t  until_value;
+    unsigned long until_left;         /* turns `until` may still run */
+    uint32_t  until_pictures;         /* `differ`: picture differences when it began */
+    char      until_note[DEV_MACHINES][64]; /* and each semantic comparison's note */
+    char      until_text[64];
+    uint32_t  ask[DEV_MACHINES];      /* DEV_SAVE/DEV_LOAD for each machine's next ask */
+    int       saving[DEV_MACHINES];   /* the slot its DEV_SAVE fills, or -1 */
+    DevSlot   slot[DEV_SLOTS];
+    uint32_t  loads;                  /* snapshots loaded: a race demo being recorded ends at one */
+} Dev;
+
+#ifdef SHIP_PROCESSES
+/* The window's own state goes back; what belongs to the process and the
+ * screen (pid, socket, buffers, sound, the picture on show) stays. */
+static void dev_restore_machine(Machine *m, const Machine *saved)
+{
+    const Machine now = *m;
+    *m = *saved;
+    m->pid = now.pid;
+    m->fd = now.fd;
+    m->thread = now.thread;
+    m->rgb = now.rgb;
+    m->rgb_cap = now.rgb_cap;
+    m->video = now.video;
+    m->video_cap = now.video_cap;
+    m->video_version = now.video_version;
+    m->video_pitch = now.video_pitch;
+    m->last.video = now.last.video;
+    m->last.width = now.last.width;
+    m->last.height = now.last.height;
+    memcpy(m->stream, now.stream, sizeof m->stream);
+    m->xa_rate = now.xa_rate;
+    m->xa_serial = now.xa_serial;
+    m->texture = now.texture;
+    m->tex_w = now.tex_w;
+    m->tex_h = now.tex_h;
+    m->hash = now.hash;
+    m->frames = now.frames;
+    m->pictures = now.pictures;
+    m->semantic = now.semantic;
+    memcpy(m->pcm, now.pcm, sizeof m->pcm);
+    m->spu_writes = now.spu_writes;
+    m->spu_state = now.spu_state;
+    m->scene = now.scene;
+    m->race_ghost = now.race_ghost;
+    m->race_ghost_cap = now.race_ghost_cap;
+}
+
+/* A snapshot is a fork of M's process, so M needs one of its own. */
+static bool dev_forks(const Machine *machines, int count)
+{
+    for (int i = 0; i < count; i++)
+        if (machines[i].thread) {
+            dev_say("fork-based snapshots need --m-process\n");
+            return false;
+        }
+    return true;
+}
+
+static bool dev_busy(const Dev *dev, int count)
+{
+    for (int i = 0; i < count; i++)
+        if (dev->saving[i] >= 0 || dev->ask[i]) {
+            dev_say("busy: a save or load has not reached every machine yet\n");
+            return true;
+        }
+    return false;
+}
+
+static void dev_save(Dev *dev, const char *name, const Machine *machines, int count, Demo *recording)
+{
+    if (!dev_forks(machines, count) || dev_busy(dev, count)) return;
+    DevSlot *s = NULL;
+    for (int i = 0; i < DEV_SLOTS && !s; i++)
+        if (dev->slot[i].used && !strcmp(dev->slot[i].name, name)) s = &dev->slot[i];
+    for (int i = 0; i < DEV_SLOTS && !s; i++)
+        if (!dev->slot[i].used) s = &dev->slot[i];
+    if (!s) {
+        dev_say("all %d snapshots are taken\n", DEV_SLOTS);
+        return;
+    }
+    for (int i = 0; i < count; i++)
+        if (s->used && s->snapshot[i] > 0) kill(s->snapshot[i], SIGKILL);
+    const int index = (int)(s - dev->slot);
+    snprintf(s->name, sizeof s->name, "%s", name);
+    s->used = true;
+    s->live = dev->live;
+    memcpy(s->machine, machines, (size_t)count * sizeof *machines);
+    s->marked = recording && demo_record_mark(recording, &s->mark);
+    for (int i = 0; i < count; i++) {
+        s->snapshot[i] = 0;
+        dev->ask[i] = DEV_SAVE | DEV_SLOT_BITS(index);
+        dev->saving[i] = index;
+    }
+    dev_say("saving %s at frame %u\n", name, machines[0].last.frame);
+    if (!recording) return;
+    char path[sizeof ((DevSlot *)0)->name + 4];
+    snprintf(path, sizeof path, "%s.dmo", name);
+    if (demo_record_copy(recording, path)) dev_say("wrote %s\n", path);
+    else dev_say("cannot write %s\n", path);
+}
+
+static void dev_load(Dev *dev, const char *name, Machine *machines, int count, Demo *recording,
+                     Semantic **semantic, bool *semantic_any)
+{
+    if (!dev_forks(machines, count) || dev_busy(dev, count)) return;
+    DevSlot *s = NULL;
+    for (int i = 0; i < DEV_SLOTS && !s; i++)
+        if (dev->slot[i].used && !strcmp(dev->slot[i].name, name)) s = &dev->slot[i];
+    if (!s) {
+        dev_say("no snapshot %s\n", name);
+        return;
+    }
+    if (recording && !(s->marked && demo_record_rewind(recording, &s->mark))) {
+        dev_say("cannot take the recording back to %s\n", name);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        Machine *m = &machines[i];
+        if (m->kind == MACHINE_M) {
+            /* The live process goes; the snapshot forks the one that
+             * takes the next ask. */
+            kill(m->pid, SIGKILL);
+            waitpid(m->pid, NULL, 0);
+            kill(s->snapshot[i], SIGUSR1);
+        } else {
+            dev->ask[i] = DEV_LOAD | DEV_SLOT_BITS(s - dev->slot);
+        }
+        dev_restore_machine(m, &s->machine[i]);
+    }
+    dev->live = s->live;
+    if (*semantic_any) {
+        for (int c = 1; c < count; c++) {
+            semantic_free(semantic[c]);
+            semantic[c] = NULL;
+        }
+        *semantic_any = false;
+        dev_say("semantic comparison stops at a load\n");
+    }
+    dev->loads++;
+    dev_say("loaded %s: frame %u\n", name, machines[0].last.frame);
+}
+#endif
+
+/* Picture differences so far, against the reference. */
+static uint32_t dev_pictures_differ(const uint32_t *different, int count)
+{
+    uint32_t n = 0;
+    for (int c = 1; c < count; c++) n += different[c];
+    return n;
+}
+
+static bool dev_until_met(const Dev *dev, const Machine *machines, int count, Semantic *const *semantic,
+                          const uint32_t *different)
+{
+    const Machine *ref = &machines[0];
+    switch (dev->until) {
+    case DEV_UNTIL_NONE:   return true;
+    case DEV_UNTIL_FRAME:  return ref->last.frame >= dev->until_value;
+    case DEV_UNTIL_RACE:   return ref->part == DEMO_RACE && ref->race_k >= dev->until_value;
+    case DEV_UNTIL_SCREEN: return ref->last.screen == dev->until_value;
+    case DEV_UNTIL_PHASE:  return ref->last.phase == dev->until_value;
+    case DEV_UNTIL_MENU:   return ref->last.halt != 0;
+    case DEV_UNTIL_FINISH: return ref->last.finishes != dev->until_value;
+    case DEV_UNTIL_DIFFER:
+        if (dev_pictures_differ(different, count) != dev->until_pictures) return true;
+        for (int c = 1; c < count; c++) {
+            if (!semantic[c]) continue;
+            char note[64];
+            semantic_note(semantic[c], note, sizeof note);
+            /* A passing note counts updates; a failing one is in capitals. */
+            if (strncmp(note, "semantic:", 9) && strcmp(note, dev->until_note[c])) return true;
+        }
+        return false;
+    }
+    abort();
+}
+
+/* `until COND [MAX]`, after the word. */
+static bool dev_until_begin(Dev *dev, const char *args, const Machine *machines, int count,
+                            Semantic *const *semantic, const uint32_t *different)
+{
+    static const struct { const char *name; DevUntil until; int base; } conds[] = {
+        { "frame", DEV_UNTIL_FRAME, 0 }, { "race", DEV_UNTIL_RACE, 0 }, { "screen", DEV_UNTIL_SCREEN, 16 },
+        { "phase", DEV_UNTIL_PHASE, 0 }, { "menu", DEV_UNTIL_MENU, -1 }, { "finish", DEV_UNTIL_FINISH, -1 },
+        { "differ", DEV_UNTIL_DIFFER, -1 },
+    };
+    char cond[16];
+    int used = 0;
+    if (sscanf(args, " %15s%n", cond, &used) != 1) return false;
+    const char *p = args + used;
+    char *end;
+    for (size_t i = 0; i < sizeof conds / sizeof conds[0]; i++) {
+        if (strcmp(cond, conds[i].name)) continue;
+        /* `finish` waits for the reference's next completed race. */
+        uint32_t value = conds[i].until == DEV_UNTIL_FINISH ? machines[0].last.finishes : 0;
+        if (conds[i].base >= 0) {
+            value = (uint32_t)strtoul(p, &end, conds[i].base);
+            if (end == p) return false;
+            p = end;
+        }
+        unsigned long max = strtoul(p, &end, 0);
+        dev->until = conds[i].until;
+        dev->until_value = value;
+        dev->until_left = end == p ? 100000 : max;
+        dev->until_pictures = dev_pictures_differ(different, count);
+        for (int c = 1; c < count; c++)
+            if (semantic[c]) semantic_note(semantic[c], dev->until_note[c], sizeof dev->until_note[c]);
+        snprintf(dev->until_text, sizeof dev->until_text, "%s", args + strspn(args, " "));
+        return true;
+    }
+    return false;
+}
+
+/* Signals and FIFO commands, between turns. */
+static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Semantic **semantic,
+                     bool *semantic_any, const char *shot_dir, RGpu *r_gpu, uint32_t r_drawn_frame,
+                     const uint32_t *different, bool *requested_r, bool *paused, bool *step, bool *running)
+{
+#ifndef SHIP_PROCESSES
+    (void)recording;
+    (void)semantic_any;
+#endif
+    const unsigned signals = dev_signals();
+    if (signals & 1) {
+        /* The brake: it stops a `step` or `until` and stays paused;
+         * otherwise it toggles pause. */
+        *paused = dev->steps || dev->until || !*paused;
+        if (dev->steps || dev->until) dev_say("stopped\n");
+        dev->steps = 0;
+        dev->until = DEV_UNTIL_NONE;
+        dev_say("%s at frame %u\n", *paused ? "paused" : "running", machines[0].last.frame);
+    }
+    if (signals & 2) {
+        dev->autopilot = !dev->autopilot;
+        dev_say("autopilot %s\n", dev->autopilot ? "on" : "off");
+    }
+    char line[512], word[16], arg[300];
+    /* Commands after a `step` or `until` wait for it, so a script can queue
+     * them. */
+    while (!dev->steps && !dev->until && dev_command(line, sizeof line)) {
+        const int n = sscanf(line, "%15s %299s", word, arg);
+        unsigned value;
+        int turns = 1;
+        if (n < 1) continue;
+        if (!strcmp(word, "pause")) {
+            *paused = true;
+            dev_say("paused at frame %u\n", machines[0].last.frame);
+        } else if (!strcmp(word, "go")) {
+            *paused = false;
+        } else if (!strcmp(word, "step")) {
+            *paused = true;
+            dev->steps = n == 2 ? (unsigned)strtoul(arg, NULL, 0) : 1;
+        } else if (!strcmp(word, "until")) {
+            if (dev_until_begin(dev, line + 5, machines, count, semantic, different)) *paused = true;
+            else dev_say("until what: %s\n", line);
+        } else if (!strcmp(word, "echo")) {
+            dev_say("%s\n", line + 4 + strspn(line + 4, " "));
+        } else if (!strcmp(word, "pad") && sscanf(line, "pad %x %d", &value, &turns) >= 1) {
+            dev->pad = value;
+            dev->pad_turns = turns > 0 ? turns : -1;
+        } else if (!strcmp(word, "autopilot") && n == 2) {
+            dev->autopilot = !strcmp(arg, "on");
+            dev_say("autopilot %s\n", dev->autopilot ? "on" : "off");
+        } else if (!strcmp(word, "pickup") && n == 2 && sscanf(arg, "%u", &value) == 1 && value <= 15) {
+            dev->pickup = value;
+            dev_say("pickup %u\n", value);
+        } else if (!strcmp(word, "warp") && n == 2 && sscanf(arg, "%u", &value) == 1 && value <= 15) {
+            dev->warp = value;
+            dev_say("warp %u\n", value);
+        } else if (!strcmp(word, "unplug") && n == 2 && sscanf(arg, "%u", &value) == 1 && value <= 3) {
+            dev->unplugged = value;
+            dev_say("unplug %u\n", value);
+        } else if (!strcmp(word, "rescue") && n == 2) {
+            dev->rescue = !strcmp(arg, "on");
+            dev_say("rescue %s\n", dev->rescue ? "on" : "off");
+        } else if (!strcmp(word, "view") && n == 2 && (!strcmp(arg, "r") || !strcmp(arg, "m"))) {
+            if (requested_r) *requested_r = arg[0] == 'r';
+            dev_say(requested_r ? "view %s\n" : "view: only solo native runs with R switch\n", arg);
+        } else if (!strcmp(word, "status")) {
+            dev_say("%s%s%s%s\n", *paused ? "paused" : "running", dev->live ? ", live" : "",
+                    dev->autopilot ? dev->warp ? ", autopilot, warp" : ", autopilot" : dev->pickup ? ", pickup" : "",
+                    dev->unplugged ? ", unplugged" : "");
+            for (int i = 0; i < count; i++) {
+                const Machine *m = &machines[i];
+                dev_say("[%c] frame %u phase %u screen %x race frame %u clock %u menu %u pad %04x\n", tag_of(m),
+                        m->last.frame, m->last.phase, m->last.screen, m->race_k, m->last.race_clock, m->last.halt,
+                        m->sent);
+            }
+            if (count > 1) dev_say("%u picture differences\n", dev_pictures_differ(different, count));
+        } else if (!strcmp(word, "semantic")) {
+            bool any = false;
+            for (int c = 1; c < count; c++) {
+                if (!semantic[c]) continue;
+                any = true;
+                semantic_report(semantic[c], stdout, false);
+                if (dev_reply() && dev_reply() != stdout) semantic_report(semantic[c], dev_reply(), false);
+            }
+            if (!any) dev_say("no semantic comparison in this run\n");
+            fflush(dev_reply());
+        } else if (!strcmp(word, "peek") && n == 2) {
+            int entity = -1;
+            sscanf(line, "%*s %*s %d", &entity);
+            unsigned rows = 0;
+            for (int c = 1; c < count; c++)
+                if (semantic[c] && dev_reply()) rows += semantic_peek(semantic[c], arg, entity, dev_reply());
+            if (!rows) dev_say("peek %s: no rows\n", arg);
+            fflush(dev_reply());
+        } else if (!strcmp(word, "shot")) {
+            const char *dir = n == 2 ? arg : shot_dir;
+            for (int i = 0; i < count; i++)
+                if (machines[i].last.width && machines[i].last.picture == LINK_PICTURE_RGB &&
+                    write_shot(dir, &machines[i]))
+                    dev_say("wrote %s/%s-%u.png\n", dir, machines[i].name, machines[i].last.frame);
+            if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
+                dev_say("wrote %s/r-%u.png\n", dir, r_drawn_frame);
+        } else if (!strcmp(word, "save") && n == 2) {
+#ifndef SHIP_PROCESSES
+            dev_say("fork-based snapshots need Linux or macOS\n");
+#else
+            dev_save(dev, arg, machines, count, recording);
+#endif
+        } else if (!strcmp(word, "load") && n == 2) {
+#ifndef SHIP_PROCESSES
+            dev_say("fork-based snapshots need Linux or macOS\n");
+#else
+            dev_load(dev, arg, machines, count, recording, semantic, semantic_any);
+#endif
+        } else if (!strcmp(word, "quit")) {
+            *running = false;
+        } else {
+            dev_say("not a command: %s\n", line);
+        }
+    }
+    if (dev->until) {
+        if (dev_until_met(dev, machines, count, semantic, different)) {
+            dev_say("%s: met at frame %u, race frame %u\n", dev->until_text, machines[0].last.frame, machines[0].race_k);
+            dev->until = DEV_UNTIL_NONE;
+        } else if (!dev->until_left) {
+            dev_say("%s: not met; paused at frame %u\n", dev->until_text, machines[0].last.frame);
+            dev->until = DEV_UNTIL_NONE;
+        } else {
+            dev->until_left--;
+            *step = true;
+        }
+    }
+    if (*paused && dev->steps) {
+        *step = true;
+        dev->steps--;
+    }
+}
+
+/* The live pad's harness part: a held `pad`, and autopilot's or `pickup`'s
+ * Circle pulses (two race frames on, two off) while the reference races. */
+static uint32_t dev_live_pad(Dev *dev, const Machine *ref)
+{
+    uint32_t pad = dev->pad;
+    if (dev->pad_turns > 0 && !--dev->pad_turns) dev->pad = 0;
+    if ((dev->autopilot || dev->pickup) && ref->part == DEMO_RACE && ref->last.phase == PHASE_RACE && !ref->last.halt
+        && ref->race_k >> 1 & 1)
+        pad |= PAD_CIRCLE;
+    return pad;
+}
+
+/* After a turn: the process answering, and the snapshot a save left. */
+static void dev_received(Dev *dev, Machine *machines, int count)
+{
+    for (int i = 0; i < count; i++) {
+        Machine *m = &machines[i];
+        if (!m->asked) continue;
+        if (m->last.pid) m->pid = (pid_t)m->last.pid;
+        if (dev->saving[i] < 0 || dev->ask[i]) continue;
+        DevSlot *s = &dev->slot[dev->saving[i]];
+        s->snapshot[i] = (pid_t)m->last.snapshot;
+        dev->saving[i] = -1;
+        if (m->kind == MACHINE_M && !s->snapshot[i]) {
+            fprintf(stderr, "[%c] dev: no snapshot came back\n", tag_of(m));
+            abort();
+        }
+    }
+}
+
+static void dev_close(Dev *dev)
+{
+#ifdef SHIP_PROCESSES
+    for (int i = 0; i < DEV_SLOTS; i++)
+        for (int k = 0; k < DEV_MACHINES; k++)
+            if (dev->slot[i].used && dev->slot[i].snapshot[k] > 0) kill(dev->slot[i].snapshot[k], SIGKILL);
+#else
+    (void)dev;
+#endif
+}
+/* --- end dev ------------------------------------------------------------- */
+
+static char replay_card[1024];
+static bool prepare_card_image(const char *path)
+{
+    uint8_t image[MC_SIZE];
+    if (access(path, F_OK) == 0) return mc_read(path, image);
+    if (errno != ENOENT) return false;
+    mc_format(image);
+    return mc_save(path, image);
+}
+
+static char replay_card_file[sizeof replay_card + sizeof NATIVE_CARD_GAME_FILE];
+
+static void remove_replay_card(void)
+{
+    unlink(replay_card_file);
+    rmdir(replay_card);
+}
+
+/* An empty directory of its own under the system's temporary directory. */
+static bool make_replay_card(char *dir, size_t size)
+{
+#ifdef _WIN32
+    const char *temp = getenv("TEMP");
+    if (!temp || snprintf(dir, size, "%s\\ship3out-replay-card-XXXXXX", temp) >= (int)size)
+        return false;
+    return _mktemp(dir) && _mkdir(dir) == 0;
+#else
+#ifdef __SWITCH__
+    /* The Switch has no temporary directory. */
+    if (snprintf(dir, size, "sdmc:/switch/ship3out/replay-card-XXXXXX") >= (int)size) return false;
+#elif defined(__ANDROID__)
+    config_local_directory(dir, size, "replay-card-XXXXXX");
+#else
+    if (snprintf(dir, size, "/tmp/ship3out-replay-card-XXXXXX") >= (int)size) return false;
+#endif
+    return mkdtemp(dir) != NULL;
+#endif
+}
+
+static bool menu_has_back(const LinkFrame *frame)
+{
+    return frame->phase == PHASE_MENU || (frame->native_flags & LINK_NATIVE_WATCHING_RECORDING) ||
+        (frame->phase == PHASE_RACE && (frame->halt == 1 || (frame->native_flags & LINK_NATIVE_RESULTS_MENU)));
+}
+
+#ifdef SHIP_TOUCH_PAD
+#ifdef __ANDROID__
+static float android_touch_left_gap(void)
+{
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
+    if (!env) return 0;
+    if ((*env)->PushLocalFrame(env, 2) < 0) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    jobject activity = SDL_GetAndroidActivity();
+    jclass cls = activity ? (*env)->GetObjectClass(env, activity) : NULL;
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "horizontalPixelsPerInch", "()F") : NULL;
+    float dpi = method ? (*env)->CallFloatMethod(env, activity, method) : 0;
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        dpi = 0;
+    }
+    (*env)->PopLocalFrame(env, NULL);
+    return dpi > 0 && dpi < 2000 ? dpi * (5.0f / 25.4f) : 0;
+}
+#endif
+
+static void layout_touch_pad(TouchPad *pad, SDL_Renderer *renderer, const LinkFrame *frame,
+                             const Config *cfg, bool analog_available)
+{
+    int w, h;
+    if (!SDL_GetRenderOutputSize(renderer, &w, &h)) return;
+    SDL_Rect safe;
+    if (!SDL_GetRenderSafeArea(renderer, &safe)) safe = (SDL_Rect){0, 0, w, h};
+#ifdef __EMSCRIPTEN__
+    const float scale = ship_web_touch_scale();
+#else
+    const float scale = SDL_GetWindowDisplayScale(SDL_GetRenderWindow(renderer));
+#ifdef __ANDROID__
+    if (w != pad->width || h != pad->height) pad->left_gap_px = android_touch_left_gap();
+#endif
+#endif
+    touch_pad_configure(pad, w, h, safe, scale > 0 ? scale : 1,
+                        menu_has_back(frame) || frame->phase == PHASE_ELSEWHERE,
+                        cfg->touch_digital || !analog_available, cfg->touch_overlay);
+}
+#endif
+
+static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMode osd_mode, bool turbo,
+                                    bool fast_menu, bool live, bool presentation, unsigned pad_count)
+{
+    uint32_t inputs = LINK_INPUT_ACTION_MENU | LINK_INPUT_CONTROL_SETUP | LINK_INPUT_PLAYER_BRAKES |
+        LINK_INPUT_DEVICE_LABELS | LINK_INPUT_ADAPTIVE_PORTS | LINK_INPUT_SPLIT_BINDINGS | LINK_INPUT_UNIFIED_BINDINGS |
+        LINK_INPUT_PAIRED_AXES | LINK_INPUT_MAPPINGS | LINK_INPUT_COMPACT_MENU | LINK_INPUT_VIDEO_V3 |
+        (live ? LINK_INPUT_RETAIL_TRIAL | (pad_count == 2 ? LINK_INPUT_PLAYER_MENU : 0) : 0);
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    inputs |= LINK_INPUT_FIXED_DISPLAY;
+#endif
+    inputs |= LINK_INPUT_CLASSIC_OPTION;
+#ifdef SHIP_TOUCH_PAD
+    inputs |= LINK_INPUT_TOUCH | ((uint32_t)cfg->touch_overlay << LINK_INPUT_TOUCH_SHIFT) |
+        (cfg->touch_digital ? LINK_INPUT_TOUCH_DIGITAL : 0);
+#endif
+    for (unsigned p = 0; p < 2; p++) {
+        const unsigned brakes = (cfg->analog_airbrakes[p] ? LINK_BRAKE_ANALOG : 0) |
+            (cfg->trigger_feedback[p] << LINK_BRAKE_FEEDBACK_SHIFT);
+        inputs |= brakes << link_brake_shift(p);
+    }
+    LinkSettings settings = {
+        .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
+                 LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_NATIVE_MENU |
+                 LINK_SETTINGS_MENU_BACK |
+                 (cfg->language << LINK_SETTINGS_LANGUAGE_SHIFT) |
+                 (presentation ? LINK_SETTINGS_PRESENTATION |
+                     (cfg->view.cells[0].r ? 0 : LINK_SETTINGS_PRESENTATION_ORIGINAL) : 0) |
+                 (fast_menu ? LINK_SETTINGS_FAST_MENU : 0) |
+                 (cfg->view.cells[0].r ? LINK_SETTINGS_R_PROJECTION : 0) |
+                 (cfg->fullscreen ? LINK_SETTINGS_FULLSCREEN : 0) |
+                 (cfg->music ? LINK_SETTINGS_MUSIC : 0) |
+                 (cfg->skip_movies ? LINK_SETTINGS_SKIP_MOVIES : 0) |
+                 (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->auto_record ? LINK_SETTINGS_AUTO_RECORD : 0) |
+                 (cfg->r_vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
+                 (live ? LINK_SETTINGS_SIM_RATE | (cfg->r_sim_steps << LINK_SETTINGS_SIM_SHIFT) |
+                         LINK_SETTINGS_INPUT_LAG |
+                         (cfg->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
+        .scale = (uint32_t)cfg->scale, .aspect = cfg->aspect,
+        .dither = fast_menu && cfg->color_auto ? COLOUR_TRUE : cfg->dither,
+        .draw_distance = box_limit ? cfg->r_draw_distance : 0,
+        .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
+        .r_fps = cfg->r_fps, .r_box_limit = box_limit,
+        .input_devices = inputs,
+    };
+    link_set_osd_mode(&settings, osd_mode);
+    return settings;
+}
+
+enum { GPU_ADAPTERS_MAX = 2, GPU_ADAPTER_NAME_MAX = 256 };
+
+typedef struct {
+    char name[GPU_ADAPTER_NAME_MAX];
+    bool low_power; /* SDL's only physical-device choice */
+    SDL_GPUDevice *device;
+} GpuAdapter;
+
+/* SDL ranks devices itself; the low-power request is its only adapter choice.
+ * There is no by-name selector, so the list has at most these two choices. */
+static SDL_GPUDevice *create_gpu_device(bool low_power)
+{
+#ifdef __EMSCRIPTEN__
+    (void)low_power; /* the browser owns the adapter */
+    return SDL_CreateGPUDevice(R_SHADER_FORMATS, false, NULL);
+#elif defined(__ANDROID__)
+    (void)low_power;
+    SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) return NULL;
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    /* Mali on the Pixel 6 lacks shaderClipDistance. R does not use it. */
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+    SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return device;
+#else
+    if (!low_power)
+        return SDL_CreateGPUDevice(R_SHADER_FORMATS, false, NULL);
+    SDL_PropertiesID props = SDL_CreateProperties();
+    if (!props) return NULL;
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_PRIVATE_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_PRIVATE) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_SPIRV) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXBC_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_DXBC) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_DXIL) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_MSL) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN,
+                           (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_METALLIB) != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, true);
+    SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return device;
+#endif
+}
+
+static const char *gpu_device_name(SDL_GPUDevice *device)
+{
+    const char *name = SDL_GetStringProperty(SDL_GetGPUDeviceProperties(device),
+                                             SDL_PROP_GPU_DEVICE_NAME_STRING, NULL);
+    return name && *name ? name : "unknown";
+}
+
+/* SDL only tells us which device it picked after it creates one.  Keep both of
+ * its choices alive: Video Setup names them, and switching reuses them. */
+static unsigned open_gpu_adapters(GpuAdapter *out, unsigned cap)
+{
+    if (!out || !cap) return 0;
+#if defined(__EMSCRIPTEN__) || defined(__SWITCH__) || defined(__ANDROID__)
+    /* Only one adapter is exposed to the game on these platforms. */
+    SDL_zero(out[0]);
+    out[0].device = create_gpu_device(false);
+    if (!out[0].device) return 0;
+    SDL_strlcpy(out[0].name, gpu_device_name(out[0].device), sizeof out[0].name);
+    return 1;
+#else
+    unsigned count = 0;
+    for (unsigned low_power = 0; low_power < 2 && count < cap; low_power++) {
+        SDL_GPUDevice *device = create_gpu_device(low_power != 0);
+        if (!device) continue;
+        const char *name = gpu_device_name(device);
+        bool duplicate = false;
+        for (unsigned i = 0; i < count; i++)
+            if (!SDL_strcmp(out[i].name, name)) { duplicate = true; break; }
+        if (duplicate) {
+            SDL_DestroyGPUDevice(device);
+            continue;
+        }
+        SDL_zero(out[count]);
+        SDL_strlcpy(out[count].name, name, sizeof out[count].name);
+        out[count].low_power = low_power != 0;
+        out[count].device = device;
+        count++;
+    }
+    if (!count) SDL_SetError("no SDL GPU device could be created");
+    return count;
+#endif
+}
+
+static void destroy_gpu_adapters(GpuAdapter *adapters, unsigned *count)
+{
+    if (!adapters || !count) return;
+    for (unsigned i = 0; i < *count; i++) {
+        if (adapters[i].device) SDL_DestroyGPUDevice(adapters[i].device);
+        adapters[i].device = NULL;
+    }
+    *count = 0;
+}
+
+/* The window owns one renderer at a time.  GPU devices are created once and
+ * kept; switching only moves the renderer to the other device. */
+static bool open_r_renderer(SDL_Window *window, SDL_GPUDevice *device,
+                            SDL_Renderer **renderer, RGpu **r_gpu, int *texture_limit,
+                            char name[GPU_ADAPTER_NAME_MAX])
+{
+    if (!device) {
+        SDL_SetError("no GPU device");
+        return false;
+    }
+    SDL_Renderer *new_renderer = SDL_CreateGPURenderer(device, window);
+    RGpu *new_r = new_renderer ? r_gpu_create(new_renderer) : NULL;
+    if (!new_renderer || !new_r) {
+        if (new_r) r_gpu_destroy(new_r);
+        if (new_renderer) SDL_DestroyRenderer(new_renderer);
+        return false;
+    }
+    SDL_strlcpy(name, gpu_device_name(device), GPU_ADAPTER_NAME_MAX);
+    *texture_limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(new_renderer),
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
+    SDL_SetRenderVSync(new_renderer, R_VSYNC_REQUIRED);
+    *renderer = new_renderer;
+    *r_gpu = new_r;
+    return true;
+}
+
+/* Move R to the other SDL device choice from the Video Setup row.  A failed
+ * switch restores the previous renderer so play continues. */
+static bool switch_r_gpu(SDL_Window *window, GpuAdapter *adapters, unsigned count, unsigned index,
+                         SDL_GPUDevice **gpu, SDL_Renderer **renderer, RGpu **r_gpu,
+                         int *texture_limit, int *selected)
+{
+    if (index >= count || !adapters[index].device) return false;
+    const int previous = *selected;
+    char name[GPU_ADAPTER_NAME_MAX];
+    r_gpu_destroy(*r_gpu);
+    *r_gpu = NULL;
+    menu_ink_clear(&classic_menu);
+    menu_ink_clear(&remastered_menu);
+    SDL_DestroyRenderer(*renderer);
+    *renderer = NULL;
+    *gpu = NULL;
+
+    if (open_r_renderer(window, adapters[index].device, renderer, r_gpu,
+                        texture_limit, name)) {
+        *selected = (int)index;
+        *gpu = adapters[index].device;
+        const char *driver = SDL_GetGPUDeviceDriver(*gpu);
+        log_printf(stdout, LOG_NEUTRAL, "R GPU: %s (%s)\n", name, driver ? driver : "unknown");
+        return true;
+    }
+    log_printf(stderr, LOG_WARNING, "cannot use GPU adapter %u (%s): %s\n",
+               index, adapters[index].name, SDL_GetError());
+    const bool restore = previous >= 0 && (unsigned)previous < count && adapters[previous].device;
+    if (!open_r_renderer(window, restore ? adapters[previous].device : NULL,
+                         renderer, r_gpu, texture_limit, name)) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot restore R's GPU device: %s\n", SDL_GetError());
+        *selected = -1;
+        return false;
+    }
+    *gpu = adapters[previous].device;
+    *selected = previous;
+    const char *driver = SDL_GetGPUDeviceDriver(*gpu);
+    log_printf(stdout, LOG_NEUTRAL, "R GPU: %s (%s)\n", name, driver ? driver : "unknown");
+    return false;
+}
+
+#ifndef __EMSCRIPTEN__
+#ifdef _WIN32
+static HANDLE activation_event;
+#elif !defined(__ANDROID__) && !defined(__SWITCH__)
+static volatile sig_atomic_t activation_requested;
+static int instance_fd;
+#ifdef SHIP_WAYLAND_ACTIVATION
+enum { ACTIVATION_TOKEN_CAPACITY = 1024 };
+
+static void activation_global(void *data, struct wl_registry *registry, uint32_t name,
+                              const char *interface, uint32_t version)
+{
+    (void)version;
+    if (!strcmp(interface, xdg_activation_v1_interface.name)) {
+        struct xdg_activation_v1 **activation = data;
+        *activation = wl_registry_bind(registry, name, &xdg_activation_v1_interface, 1);
+    }
+}
+
+static void activation_removed(void *data, struct wl_registry *registry, uint32_t name)
+{
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static bool activate_with_launcher_token(SDL_Window *window)
+{
+    char token[ACTIVATION_TOKEN_CAPACITY];
+    const ssize_t size = pread(instance_fd, token, sizeof token, 0);
+    if (size < 2 || !*token || !memchr(token, '\0', (size_t)size)) return false;
+    const SDL_PropertiesID props = SDL_GetWindowProperties(window);
+    struct wl_display *display = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
+    struct wl_surface *surface = SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
+    if (!display || !surface) return false;
+    struct wl_event_queue *queue = wl_display_create_queue(display);
+    if (!queue) return false;
+    struct wl_registry *registry = wl_display_get_registry(display);
+    struct xdg_activation_v1 *activation = NULL;
+    if (registry) {
+        static const struct wl_registry_listener listener = {activation_global, activation_removed};
+        wl_proxy_set_queue((struct wl_proxy *)registry, queue);
+        wl_registry_add_listener(registry, &listener, &activation);
+        wl_display_roundtrip_queue(display, queue);
+        wl_registry_destroy(registry);
+    }
+    const bool sent = activation != NULL;
+    if (sent) {
+        xdg_activation_v1_activate(activation, token, surface);
+        xdg_activation_v1_destroy(activation);
+    }
+    wl_event_queue_destroy(queue);
+    return sent;
+}
+#endif
+
+static void request_activation(int signal)
+{
+    (void)signal;
+    activation_requested = 1;
+}
+#endif
+
+/* The OS releases ownership on exit, including after a crash. */
+static int claim_instance(void)
+{
+#ifdef _WIN32
+    activation_event = CreateEventW(NULL, FALSE, FALSE, L"Local\\ship3out-focus");
+    if (!activation_event) return -1;
+    HANDLE instance = CreateMutexW(NULL, FALSE, L"Local\\ship3out-instance");
+    if (!instance) return -1;
+    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
+    return SetEvent(activation_event) ? 0 : -1;
+#elif !defined(__ANDROID__) && !defined(__SWITCH__)
+    char directory[1024], lock_path[sizeof directory + sizeof "instance.lock"];
+    config_local_directory(directory, sizeof directory, "");
+    if (!SDL_CreateDirectory(directory)) return -1;
+    SDL_snprintf(lock_path, sizeof lock_path, "%sinstance.lock", directory);
+    instance_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (instance_fd < 0) return -1;
+    struct sigaction action = {.sa_handler = request_activation, .sa_flags = SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGURG, &action, NULL) < 0) return -1;
+    for (;;) {
+        struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+        if (fcntl(instance_fd, F_SETLK, &lock) == 0) return 1;
+        if (errno != EACCES && errno != EAGAIN) return -1;
+        if (fcntl(instance_fd, F_GETLK, &lock) < 0) return -1;
+        if (lock.l_type == F_UNLCK) continue;
+        if (lock.l_pid <= 0) return -1;
+#ifdef SHIP_WAYLAND_ACTIVATION
+        const char *token = getenv("XDG_ACTIVATION_TOKEN");
+        if (!token || strlen(token) >= ACTIVATION_TOKEN_CAPACITY) token = "";
+        const size_t size = strlen(token) + 1;
+        if (pwrite(instance_fd, token, size, 0) != (ssize_t)size) return -1;
+#endif
+        if (kill(lock.l_pid, SIGURG) == 0) return 0;
+        if (errno != ESRCH) return -1;
+    }
+#else
+    return 1; /* Android uses singleTask; Switch has one foreground app. */
+#endif
+}
+
+void ship_poll_activation(SDL_Window *window)
+{
+#ifdef _WIN32
+    if (WaitForSingleObject(activation_event, 0) != WAIT_OBJECT_0) return;
+#elif !defined(__ANDROID__) && !defined(__SWITCH__)
+    if (!activation_requested) return;
+    activation_requested = 0;
+#else
+    return;
+#endif
+    if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(window);
+#ifdef SHIP_WAYLAND_ACTIVATION
+    if (activate_with_launcher_token(window)) return;
+#endif
+    if (!SDL_RaiseWindow(window))
+        log_printf(stderr, LOG_WARNING, "could not focus the active window: %s\n", SDL_GetError());
+}
+#endif
+
+int main(int argc, char **argv)
+{
+    log_install();
+#ifndef __EMSCRIPTEN__
+    const int instance = claim_instance();
+    if (instance <= 0) {
+        if (instance < 0) log_printf(stderr, LOG_DIFFERENCE, "could not acquire or activate the Ship3out instance\n");
+        return instance < 0;
+    }
+#endif
+    const char *config_path = NULL;
+    for (int i = 1; i + 1 < argc; i++)
+        if (!strcmp(argv[i], "--config")) config_path = argv[i + 1];
+    Config cfg;
+    config_defaults(&cfg);
+    if (!config_load(&cfg, config_path ? config_path : config_load_path())) return 1;
+
+    char screenshots[1024], recordings[1024];
+    config_local_directory(screenshots, sizeof screenshots, "screenshots");
+    config_local_directory(recordings, sizeof recordings, "recordings");
+    const char *shot = NULL, *shot_dir = screenshots, *record_path = NULL, *play_path = NULL;
+    const char *perf_path = NULL;
+    const char *desync_dir = NULL;
+    const char *dev_fifo = NULL; /* dev: */
+    FrameRange *shot_frames = NULL;
+    size_t shot_frame_n = 0;
+    unsigned long frames_wanted = 0;
+    bool verbose = false, m_process = false, list_adapters = false;
+    bool force_legacy = false;
+    const char *clock_option = NULL;
+#ifndef __EMSCRIPTEN__
+    const char *import_image = NULL, *play_image = NULL;
+    bool os_file_picker = false;
+#endif
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--turbo")) {
+            cfg.turbo = true;
+            if (i + 1 < argc && (!strcmp(argv[i + 1], "on") || !strcmp(argv[i + 1], "off")))
+                cfg.turbo = !strcmp(argv[++i], "on");
+        } else if (!strcmp(arg, "--verbose")) verbose = true;
+        else if (!strcmp(arg, "--list-gpu-adapters")) list_adapters = true;
+        else if (!strcmp(arg, "--m-process")) m_process = true;
+#ifndef __EMSCRIPTEN__
+        else if (!strcmp(arg, "--os-file-picker")) os_file_picker = true;
+#endif
+        else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
+            clock_option = arg;
+            cfg.r_sim_steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
+        }
+        else if (arg[0] != '-') {
+            if (!config_set(&cfg, "assets", arg)) {
+                log_printf(stderr, LOG_DIFFERENCE, "bad assets path \"%s\"\n", arg);
+                return 2;
+            }
+        } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
+            const char *value = argv[++i];
+            if (!strcmp(arg, "--config")) continue;
+#ifndef __EMSCRIPTEN__
+            else if (!strcmp(arg, "--import")) import_image = value;
+            else if (!strcmp(arg, "--play-image")) {
+                if (!*value || !strncmp(value, "--", 2)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "--play-image needs a disc image path\n");
+                    return 2;
+                }
+                play_image = value;
+            }
+#endif
+            else if (!strcmp(arg, "--frames")) frames_wanted = strtoul(value, NULL, 0);
+            else if (!strcmp(arg, "--r-sim-steps")) {
+                if (!config_set(&cfg, arg + 2, value)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "%s needs 0..%u\n", arg, LINK_RACE_MAX_STEPS);
+                    return 2;
+                }
+                clock_option = arg;
+            }
+            else if (!strcmp(arg, "--shot")) shot = value;
+            else if (!strcmp(arg, "--shot-dir")) shot_dir = value;
+            else if (!strcmp(arg, "--desync-dir")) desync_dir = value;
+            else if (!strcmp(arg, "--shot-at")) {
+                free(shot_frames);
+                if (!parse_frames(value, &shot_frames, &shot_frame_n)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "--shot-at cannot be \"%s\"\n", value);
+                    usage();
+                    return 2;
+                }
+            }
+            else if (!strcmp(arg, "--record") || !strcmp(arg, "--record-legacy")) {
+                const bool legacy = !strcmp(arg, "--record-legacy");
+                if (record_path && legacy != force_legacy) {
+                    log_printf(stderr, LOG_DIFFERENCE, "--record and --record-legacy are mutually exclusive\n");
+                    return 2;
+                }
+                record_path = value;
+                force_legacy = legacy;
+            }
+            else if (!strcmp(arg, "--play")) play_path = value;
+            else if (!strcmp(arg, "--perf-csv")) perf_path = value;
+            else if (!strcmp(arg, "--dev")) dev_fifo = value; /* dev: */
+            else if ((!strcmp(arg, "--overlay") && !strcmp(value, "dev")) ||
+                     !config_set(&cfg, arg + 2, value)) {
+                log_printf(stderr, LOG_DIFFERENCE, "%s cannot be \"%s\"\n", arg, value);
+                usage();
+                return 2;
+            }
+        } else {
+            usage();
+            return 2;
+        }
+    }
+#ifndef __EMSCRIPTEN__
+    if (play_image && import_image) {
+        log_printf(stderr, LOG_DIFFERENCE, "--play-image and --import cannot be used together\n");
+        return 2;
+    }
+#endif
+    bool turbo = cfg.turbo;
+
+    if (list_adapters) {
+        bool video_ready = SDL_Init(SDL_INIT_VIDEO);
+#ifndef __EMSCRIPTEN__
+        if (!video_ready) {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+            video_ready = SDL_Init(SDL_INIT_VIDEO);
+        }
+        if (!video_ready) {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+            video_ready = SDL_Init(SDL_INIT_VIDEO);
+        }
+#endif
+        if (!video_ready) {
+            log_printf(stderr, LOG_DIFFERENCE, "SDL_Init: %s\n", SDL_GetError());
+            return 1;
+        }
+        GpuAdapter adapters[GPU_ADAPTERS_MAX];
+        unsigned count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX);
+        if (!count) {
+            log_printf(stderr, LOG_DIFFERENCE, "no GPU adapters: %s\n", SDL_GetError());
+            SDL_Quit();
+            return 1;
+        }
+        for (unsigned i = 0; i < count; i++)
+            printf("%u: %s\n", i, adapters[i].name);
+        destroy_gpu_adapters(adapters, &count);
+        SDL_Quit();
+        return 0;
+    }
+
+    Demo *played = NULL, *recording = NULL;
+    if (play_path) {
+        char err[256];
+        if (!(played = demo_load(play_path, err, sizeof err))) {
+            log_printf(stderr, LOG_DIFFERENCE, "%s\n", err);
+            return 1;
+        }
+    }
+    const int card_state = demo_session(played);
+    const bool exact_playback = card_state >= 0;
+    const LinkOriginal played_original = demo_original(played);
+    const LinkRaceSetup *race_setup = demo_race_setup(played);
+    const bool race_demo = race_setup != NULL;
+    if (exact_playback && record_path) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot record while playing a native recording\n");
+        demo_close(played);
+        return 2;
+    }
+    /* dev: the harness */
+    static Dev dev;
+    for (int i = 0; i < DEV_MACHINES; i++) dev.saving[i] = -1;
+    if (dev_fifo && !(dev.on = dev_listen(dev_fifo))) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot listen on %s\n", dev_fifo);
+        return 1;
+    }
+
+    char exe[1024];
+    if (!machine_path(exe, sizeof exe)) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot find the machines beside this program\n");
+        return 1;
+    }
+#ifdef SHIP_PROCESSES
+    signal(SIGPIPE, SIG_IGN); /* a machine process's socket may close first */
+#endif
+    enum { REF = 0, MAX_MACHINES = MACHINE_COUNT };
+    /* --view names the machines to run, in display order: the first is the
+     * oracle and every machine after it is compared against the first. */
+    Machine machines[MAX_MACHINES] = { 0 };
+    int count = (int)cfg.view.count;
+    int e_machine = -1;
+    for (int i = 0; i < count; i++) {
+        machines[i].kind = cfg.view.machines[i];
+        machines[i].name = machine_name(machines[i].kind);
+        if (machines[i].kind == MACHINE_E) e_machine = i;
+    }
+    bool starts_bad = false;
+    bool pair = count > 1;
+    bool semantic_pair[MAX_MACHINES] = { false };
+    char comparison[MAX_MACHINES][16];
+    for (int i = 0; i < count; i++) comparison[i][0] = '\0';
+    /* SHIP3OUT_DECOUPLED_COMPARE=1: any view list side by side, uncompared;
+     * live, M runs its detached race at the configured rate. */
+    const char *decouple = getenv("SHIP3OUT_DECOUPLED_COMPARE");
+    const bool decoupled = decouple && *decouple && strcmp(decouple, "0") && cfg.view.cell_count > 1;
+    /* Every pair the window can still make is E against M, which is compared
+     * by meaning rather than by the guest's raw bytes. */
+    for (int c = 1; c < count; c++) semantic_pair[c] = !decoupled;
+    for (int i = 0; i < count; i++)
+        snprintf(comparison[i], sizeof comparison[i], "%s", pair && !decoupled ? "semantic" : "none");
+    /* A list starts split; one cell has only one view.  Focus is a cell. */
+    int focus = cfg.view.cell_count > 1 ? -1 : 0;
+    const bool native = count == 1 && machines[REF].kind == MACHINE_M;
+    const bool solo_native = native && cfg.view.cell_count == 1;
+    const bool manual_native = record_path && !force_legacy && !play_path && solo_native;
+    const bool record_legacy = record_path && !manual_native;
+    /* Live solo native keeps both ports connected for menu mode changes.
+     * CLI playback and legacy runs keep their recorded or configured ports. */
+    const unsigned pad_count = played ? demo_pads(played) : solo_native && !record_legacy ? 2 : cfg.pads;
+    setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
+    if (force_legacy && cfg.r_sim_steps) {
+        log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
+        cfg.r_sim_steps = 0;
+    }
+    if (record_legacy && cfg.r_sim_steps && clock_option) {
+        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m or --view r)\n",
+                   clock_option);
+        demo_close(played);
+        return 2;
+    }
+    if (record_legacy) {
+        recording = demo_create(record_path);
+        if (!recording) {
+            log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", record_path);
+            return 1;
+        }
+        demo_record_pads(recording, pad_count);
+    }
+    /* R draws the machine its cell names, which is M. */
+    int r_machine = -1;
+    for (unsigned c = 0; c < cfg.view.cell_count; c++)
+        if (cfg.view.cells[c].r) r_machine = (int)cfg.view.cells[c].machine;
+    /* The M whose race clock paces the window. */
+    int sim_machine = -1;
+    for (int i = 0; i < count && sim_machine < 0; i++)
+        if (machines[i].kind == MACHINE_M) sim_machine = i;
+    HeldPad held[HELD_PADS];
+    unsigned held_n = 0;
+    RScene r_scene = { 0 };
+    const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
+    bool requested_r = solo_r, save_presentation = false;
+    bool scene_pending = false;
+    const bool r_traced = solo_native && r_trace_open(); /* dev: scenes are read without R presenting */
+    const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
+    if (clock_option && cfg.r_sim_steps && !solo_native && !(decoupled && sim_machine >= 0)) {
+        log_printf(stderr, LOG_DIFFERENCE,
+                   "%s needs a solo native view (--view m or --view r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
+                   clock_option);
+        return 2;
+    }
+    if (solo_native && cfg.r_sim_steps) {
+        if ((play_path && !exact_playback) || record_legacy)
+            log_printf(stderr, LOG_NEUTRAL, "[M] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
+        else if (verbose)
+            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", cfg.r_sim_steps,
+                       cfg.input_lag_original ? "Original" : "Reduced");
+    }
+    if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
+    const uint32_t demo_checks = played ? demo_check_count(played) : 0;
+    uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
+    uint32_t r_drawn_frame = 0;
+    uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
+    /* Music-off SPU state is reported separately, not part of acceptance.
+     * The separate machines inherit the setting; an explicit environment
+     * value wins over the config. */
+    if (!cfg.music) setenv("SHIP3OUT_NO_MUSIC", "1", 0);
+    /* The emulator's content lives outside the extracted assets: the core
+     * boots the user's disc and BIOS, and the window only names them. */
+    if (*cfg.disc) setenv("SHIP3OUT_DISC", cfg.disc, 1);
+    if (*cfg.bios) setenv("SHIP3OUT_BIOS", cfg.bios, 1);
+    if (*cfg.exe) setenv("SHIP3OUT_EXE", cfg.exe, 1);
+    if (*cfg.core) setenv("SHIP3OUT_CORE", cfg.core, 1);
+    setenv("SHIP3OUT_MUSIC", cfg.music ? "on" : "off", 1);
+    /* Demos use no real cards; live comparisons may read a snapshot in E but not commit it. */
+    unsetenv("SHIP3OUT_CARD");
+    unsetenv("SHIP3OUT_CARD_2");
+    unsetenv("SHIP3OUT_CARD_AUTO");
+    unsetenv("SHIP3OUT_MEMCARDS");
+    unsetenv("SHIP3OUT_E_CARD_WRITE");
+    if (exact_playback && !native) {
+        log_printf(stderr, LOG_DIFFERENCE, "native recordings require --view m or --view r\n");
+        return 2;
+    }
+    const char *card = NULL;
+    char card_dir[1024], card_file[2][1070];
+    unsetenv("SHIP3OUT_TRIALS");
+    if (native && !play_path && !record_path) {
+        char directory[1024];
+        config_local_directory(directory, sizeof directory, "timetrials");
+        if (!SDL_CreateDirectory(directory) || access(directory, W_OK) != 0) {
+            const char *base = SDL_GetBasePath();
+            snprintf(directory, sizeof directory, "%stimetrials", base ? base : "");
+        }
+        if (SDL_CreateDirectory(directory)) setenv("SHIP3OUT_TRIALS", directory, 1);
+        else log_printf(stderr, LOG_WARNING, "%s: %s\n", directory, SDL_GetError());
+    }
+    if (!play_path && !record_path) {
+        config_local_directory(card_dir, sizeof card_dir, "memcard");
+        bool available = SDL_CreateDirectory(card_dir);
+        for (unsigned slot = 0; available && slot < 2; ++slot) {
+            snprintf(card_file[slot], sizeof card_file[slot], "%s/" SHIP_CARD_FILENAME, card_dir, slot + 1);
+            available = prepare_card_image(card_file[slot]);
+        }
+        if (available) {
+            if (native) {
+                card = card_file[0];
+                setenv("SHIP3OUT_CARD_2", card_file[1], 1);
+            }
+            if (count == 1) setenv("SHIP3OUT_E_CARD_WRITE", "1", 1);
+            setenv("SHIP3OUT_MEMCARDS", card_dir, 1);
+        } else log_printf(stderr, LOG_WARNING, "%s: could not prepare the memory cards\n", card_dir);
+    } else if (exact_playback && (card_state & DEMO_CARD_MASK)) {
+        if (!make_replay_card(replay_card, sizeof replay_card)) {
+            perror("native replay card");
+            return 1;
+        }
+        card = replay_card;
+        snprintf(replay_card_file, sizeof replay_card_file, "%s/%s", card, NATIVE_CARD_GAME_FILE);
+        if (atexit(remove_replay_card)) {
+            remove_replay_card();
+            return 1;
+        }
+        if ((card_state & DEMO_CARD_MASK) == 2 && !demo_restore_card(played, replay_card_file)) {
+            perror("restoring native replay card");
+            return 1;
+        }
+    }
+    if (card) setenv("SHIP3OUT_CARD", card, 1);
+    uint32_t music_seed = exact_playback ? demo_music_seed(played) : 0;
+    if (native && !play_path && !record_legacy) {
+        SDL_Time now = 0;
+        SDL_GetCurrentTime(&now);
+        uint64_t rng = (uint64_t)now ^ SDL_GetPerformanceCounter();
+        music_seed = 0x12345678u ^ (SDL_rand_bits_r(&rng) & UINT16_MAX);
+    }
+    /* Native recordings reproduce the boot card policy as well as the input. */
+    const bool capture_native = native && !play_path && !record_legacy;
+    if (capture_native || (exact_playback && (card_state & DEMO_CARD_AUTO)))
+        setenv("SHIP3OUT_CARD_AUTO", "1", 1);
+    if (manual_native) {
+        LinkSettings settings = native_settings(&cfg, solo_r ? R_SCALE_MAX : 0,
+                                               cfg.osd_mode, turbo, solo_r, solo_native, solo_native, pad_count);
+        settings.input_devices |= LINK_INPUT_SIM_LOCKED;
+        recording = demo_create(NULL);
+        /* What M is asked to take at startup when the session is live solo. */
+        const LinkOriginal original = cfg.view.cell_count == 1 ? cfg.original : (LinkOriginal){0};
+        if (!recording || !demo_record_session(recording, &settings, &original, card, music_seed)) {
+            log_printf(stderr, LOG_WARNING, "cannot initialize native recording\n");
+            demo_close(recording);
+            return 1;
+        }
+        demo_record_pads(recording, pad_count);
+    }
+    const bool capture_races = capture_native && solo_native && !manual_native;
+    unsetenv("SHIP3OUT_RECORDINGS");
+    if (capture_races) setenv("SHIP3OUT_RECORDINGS", recordings, 1);
+    Demo *watched = NULL;
+    bool watch_stopping = false, watch_director = false, watch_hide_hud = false;
+    uint16_t watch_held = 0;
+    Demo *race_rec = NULL, *completed_race = NULL;
+    uint32_t save_status = 0;
+    uint32_t race_loads = 0;
+    bool race_paused = false;
+    if (race_demo)
+        for (int i = 0; i < count; i++) machines[i].cursor.settings = demo_settings(played);
+    /* Only solo E uses the requested aspect; comparison cells stay 4:3. */
+    if (count == 1 && machines[REF].kind == MACHINE_E && cfg.aspect == ASPECT_16_9)
+        setenv("goosestation_display_force_4_3_for_24bit", "zoom_16_9", 0);
+    /* Core options keep the core's own names.  E's option lookup reads them
+     * back from the environment, so the config controls the core directly. */
+    for (unsigned i = 0; i < cfg.core_option_count; i++)
+        setenv(cfg.core_options[i].key, cfg.core_options[i].value, 1);
+    if (verbose) setenv("SHIP3OUT_VERBOSE", "1", 1);
+#ifndef SHIP_PROCESSES
+    const bool m_thread = true; /* no machine processes here */
+    (void)m_process;
+#else
+    /* Beside E, the window renders sound for the comparison on the SPU model
+     * M would share as a thread. */
+    bool m_thread = !m_process;
+    for (int i = 0; i < count; i++)
+        if (machines[i].kind == MACHINE_E) m_thread = false;
+#endif
+#ifndef __EMSCRIPTEN__
+    if (import_image) {
+        DiscImport job = {0};
+        job.lock = SDL_CreateMutex();
+        const bool ok = job.lock && disc_import(&job, import_image, cfg.assets);
+        if (ok) {
+            log_printf(stderr, LOG_NEUTRAL, "imported %s into %s\n", import_image, cfg.assets);
+            DiscSource source = {.mode = DISC_SOURCE_EXTRACTED};
+            if (SDL_strlcpy(source.image, import_image, sizeof source.image) >= sizeof source.image ||
+                !disc_source_save(cfg.assets, &source))
+                log_printf(stderr, LOG_WARNING, "could not remember the imported disc source\n");
+        } else log_printf(stderr, LOG_DIFFERENCE, "import failed: %s\n", job.lock ? job.error : SDL_GetError());
+        SDL_DestroyMutex(job.lock);
+        return ok ? 0 : 1;
+    }
+#endif
+    if (*cfg.video_driver) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, cfg.video_driver);
+    if (*cfg.audio_driver) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, cfg.audio_driver);
+#ifndef __EMSCRIPTEN__
+    bool has_native = false;
+    for (int i = 0; i < count; i++) has_native |= machines[i].kind == MACHINE_M;
+    DiscSession disc = {0};
+    const int disc_start = disc_session_start(&disc, &cfg, has_native, e_machine >= 0, play_image);
+    if (disc_start <= 0) return -disc_start;
+    if (*disc.image ? setenv("SHIP3OUT_NATIVE_IMAGE", disc.image, 1)
+                    : unsetenv("SHIP3OUT_NATIVE_IMAGE")) {
+        log_printf(stderr, LOG_DIFFERENCE, "could not set the native disc image environment\n");
+        return 1;
+    }
+    if (has_native && setenv("SHIP3OUT_MUSIC_ASSETS", disc.root, 1)) {
+        log_printf(stderr, LOG_DIFFERENCE, "could not set the music folder environment\n");
+        return 1;
+    }
+#endif
+    if (e_machine >= 0 && !played) setenv("SHIP3OUT_E_DUALSHOCK", "1", 1);
+    /* The two print the same lines, so only the first is let speak. */
+    for (int i = 0; i < count; i++)
+        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison[i], m_thread && machines[i].kind == MACHINE_M))
+            return 1;
+    music = cfg.music;
+
+#ifdef __ANDROID__
+    SDL_SetHintWithPriority(SDL_HINT_AUDIO_DEVICE_STREAM_ROLE, "Game", SDL_HINT_DEFAULT);
+#endif
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        log_printf(stderr, LOG_DIFFERENCE, "SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    r_profile_init();
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+    SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, LINK_RATE };
+#ifdef __ANDROID__
+    /* Match the usual Android output clock, without changing the PSX sources.
+     * SDL resamples once instead of asking AAudio to convert 44.1 kHz again. */
+    spec.freq = 48000;
+#endif
+    device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
+    if (device) {
+#ifdef __ANDROID__
+        SDL_AudioSpec output;
+        int samples;
+        if (SDL_GetAudioDeviceFormat(device, &output, &samples))
+            log_printf(stderr, LOG_NEUTRAL, "audio device: %s, %d Hz, %d channels, %d frames\n",
+                       SDL_GetCurrentAudioDriver(), output.freq, output.channels, samples);
+#endif
+        SDL_ResumeAudioDevice(device);
+    }
+    else log_printf(stderr, LOG_DIFFERENCE, "SDL audio: %s\n", SDL_GetError());
+
+    int win_w, win_h;
+    window_size(&cfg, &win_w, &win_h);
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+#ifdef __EMSCRIPTEN__
+    /* Only a key press or click lets the page take the screen. */
+    cfg.fullscreen = false;
+#elif defined(__ANDROID__)
+    cfg.fullscreen = true;
+#endif
+    if (cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+#ifdef __SWITCH__
+    /* Follow handheld/docked output, including operation-mode changes.
+     * No EGL surface beside deko3d: SDL_GPU owns the screen's NWindow. */
+    const bool handheld = appletGetOperationMode() == AppletOperationMode_Handheld;
+    win_w = handheld ? 1280 : 1920;
+    win_h = handheld ? 720 : 1080;
+    flags = SDL_WINDOW_RESIZABLE;
+    SDL_PropertiesID window_props = SDL_CreateProperties();
+    SDL_SetStringProperty(window_props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "ship3out");
+    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, win_w);
+    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, win_h);
+    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
+    SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
+    SDL_Window *window = window_props ? SDL_CreateWindowWithProperties(window_props) : NULL;
+    SDL_DestroyProperties(window_props);
+#else
+    SDL_Window *window = SDL_CreateWindow("ship3out", win_w, win_h, flags);
+#endif
+    if (window) set_window_title(window, machines, &cfg.view, focus);
+#if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
+    if (window) set_window_icon(window);
+#endif
+    /* Both solo native presentations share the window and the same running M. */
+    SDL_GPUDevice *gpu = NULL;
+    SDL_Renderer *renderer = NULL;
+    RGpu *r_gpu = NULL;
+    GpuAdapter adapters[GPU_ADAPTERS_MAX];
+    unsigned adapter_count = 0;
+    int selected_adapter = -1;
+    int r_texture_limit = 0;
+#ifdef __EMSCRIPTEN__
+    const char *classic_renderer = "software";
+#elif defined(__SWITCH__)
+    const char *classic_renderer = "gpu";
+#else
+    const char *classic_renderer = NULL;
+#endif
+    if (window && r_machine >= 0) {
+        const bool first_gpu_choice = cfg.gpu_adapter < 0;
+        adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX);
+        int wanted = -1;
+        if (cfg.gpu_adapter >= 0) {
+            if ((unsigned)cfg.gpu_adapter < adapter_count) wanted = cfg.gpu_adapter;
+            else {
+                log_printf(stderr, LOG_WARNING, "gpu-adapter %d is unavailable; detected adapters:\n",
+                           cfg.gpu_adapter);
+                for (unsigned a = 0; a < adapter_count; a++)
+                    log_printf(stderr, LOG_NEUTRAL, "  %u: %s\n", a, adapters[a].name);
+                log_printf(stderr, LOG_WARNING, "using SDL's automatic choice\n");
+            }
+        } else if (adapter_count) {
+            wanted = 0; /* SDL's default, normally the high-performance device */
+        }
+        char name[GPU_ADAPTER_NAME_MAX];
+        bool opened = false;
+        if (wanted >= 0) {
+            opened = open_r_renderer(window, adapters[wanted].device,
+                                     &renderer, &r_gpu, &r_texture_limit, name);
+            if (!opened)
+                log_printf(stderr, LOG_WARNING, "GPU adapter %d failed: %s; trying another device\n",
+                           wanted, SDL_GetError());
+        }
+        if (!opened) {
+            for (unsigned a = 0; a < adapter_count; a++) {
+                if ((int)a == wanted) continue;
+                if (open_r_renderer(window, adapters[a].device,
+                                    &renderer, &r_gpu, &r_texture_limit, name)) {
+                    wanted = (int)a;
+                    opened = true;
+                    break;
+                }
+            }
+        }
+        if (opened) {
+            gpu = adapters[wanted].device;
+            selected_adapter = wanted;
+            const char *driver = SDL_GetGPUDeviceDriver(gpu);
+            log_printf(stdout, LOG_NEUTRAL, "R GPU: %s (%s)\n", name, driver ? driver : "unknown");
+            if (first_gpu_choice && !config_path) {
+                cfg.gpu_adapter = selected_adapter;
+                config_save(&cfg);
+            }
+        }
+        if (!r_gpu && solo_native && !solo_r) {
+            if (renderer) SDL_DestroyRenderer(renderer);
+            renderer = NULL;
+            destroy_gpu_adapters(adapters, &adapter_count);
+            gpu = NULL;
+            r_machine = -1;
+            renderer = SDL_CreateRenderer(window, classic_renderer);
+        }
+    } else if (window) {
+        renderer = SDL_CreateRenderer(window, classic_renderer);
+    }
+    if (!renderer || (r_machine >= 0 && !r_gpu)) {
+        log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
+        return 1;
+    }
+    const int scene_machine = r_traced ? REF : r_machine; /* dev: the trace reads M's scenes without R */
+    SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
+    unsigned r_clamped_request = 0;
+    int race_source_w = 512, race_source_h = 256;
+    bool box_unavailable = false;
+
+    const double frame_ns = (double)PSX_FRAME_PAL_NUM / PSX_FRAME_PAL_DEN * 1e9 / PSX_CPU_HZ;
+    const size_t gamepad_slots = LINK_PAD_SLOTS;
+    HostGamepad gamepads[LINK_PAD_SLOTS] = {0};
+    HostRoute route = {0};
+    HostKeyboards keyboards = {.distinct = keyboards_distinct()};
+    bool hotkey_held[LINK_HOTKEYS] = {0};
+    uint32_t hotkey_release = 0; /* hotkeys that must be let go before they act again */
+    MenuRepeat menu_held_repeat = {0};
+    uint64_t advance_repeat = 0;
+#ifdef SHIP_TOUCH_PAD
+    TouchPad touch_pad = {0};
+#endif
+#ifndef __EMSCRIPTEN__
+    MusicSetup music_setup = {0};
+    if (has_native) music_setup_init(&music_setup, disc.root, os_file_picker);
+#endif
+    InputRoute menu_route = {.port = 0};
+    HostCapture capture = {0};
+    bool capture_consumed = false;
+    SDL_Scancode blocked_key = SDL_SCANCODE_UNKNOWN;
+    uint64_t next_frame_ns = SDL_GetTicksNS();
+    const uint64_t field_period = (uint64_t)frame_ns;
+    uint64_t event_ticks = 0, event_ns = 0;
+    uint64_t next_present_ns = 0, refresh = r_gpu ? refresh_period(window) : 0;
+#ifdef __EMSCRIPTEN__
+    unsigned web_frame_seen = 0;
+#endif
+    RFpsMode r_fps = R_FPS_COUNT;
+    bool r_paced = false, r_sync_requested = R_VSYNC_REQUIRED, r_vsync = R_VSYNC_REQUIRED, r_menu_pacing = false;
+    RateRing r_presents = {0};
+    unsigned r_catchup_fields = 0;
+    unsigned long frames = 0;
+    unsigned long race_samples = 0, player_substeps = 0;
+    unsigned keyboard_steps = 0;
+    uint16_t escape_button = 0;
+    bool system_back_pending = false;
+    MenuTouch menu_touch = {0};
+    bool running = true, failed = false, paused = false, step = false;
+    OsdMode osd_mode = cfg.osd_mode;
+    Osd osd = {0};
+    uint64_t profiled_gpu_frame = 0;
+
+    uint32_t compared[MAX_MACHINES] = { 0 }, different[MAX_MACHINES] = { 0 }, last_different[MAX_MACHINES] = { 0 };
+    /* Picture divergence episodes per candidate, with one run-wide episode
+     * number so two candidates that part at once keep distinct screenshots. */
+    unsigned desyncs[MAX_MACHINES] = { 0 }, desync_episodes = 0;
+    uint32_t desync_from[MAX_MACHINES] = { 0 };
+    bool picture_diverged[MAX_MACHINES] = { false };
+    /* A race menu (pause, quit, ...) is a menu: its pictures are not compared;
+     * nor are the loading screen's while it stays on display into the race. */
+    bool menu_up[MAX_MACHINES] = { false }, loading_up[MAX_MACHINES] = { false };
+    uint32_t checks_seen[MAX_MACHINES] = { 0 }, checks_bad[MAX_MACHINES] = { 0 }, checks_menu[MAX_MACHINES] = { 0 };
+    Semantic *semantic[MAX_MACHINES] = { NULL };
+    bool semantic_any = false;
+    for (int c = 1; c < count; c++) {
+        if (!semantic_pair[c]) continue;
+        static const SemMachine as_semantic[MACHINE_COUNT] = {
+            [MACHINE_E] = SEM_MACHINE_E, [MACHINE_M] = SEM_MACHINE_M,
+        };
+        const SemMachine kinds[2] = { as_semantic[machines[REF].kind], as_semantic[machines[c].kind] };
+        const char *const names[2] = { machines[REF].name, machines[c].name };
+        char manifest[sizeof exe + sizeof cfg.assets + sizeof cfg.disc + sizeof cfg.exe + sizeof cfg.core + 384];
+        snprintf(manifest, sizeof manifest,
+                 "machine %s, assets %s, input %s, music %s, dither %d, disc %s, exe %s, core %s",
+                 exe, cfg.assets, play_path ? play_path : "live", cfg.music ? "on" : "off",
+                 (int)cfg.dither, cfg.disc, cfg.exe, cfg.core);
+        if (!(semantic[c] = semantic_new(SEM_PROFILE_E_M, kinds, names, manifest))) return 1;
+        semantic_any = true;
+    }
+
+    const char *phases = getenv("SHIP3OUT_PHASES"); /* the phase debug tool above */
+    phase_on = phases && *phases && strcmp(phases, "0");
+
+    char default_desync_dir[1024];
+    if (pair) {
+        if (!desync_dir) {
+            if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
+                (int)sizeof default_desync_dir - 32) {
+                log_printf(stderr, LOG_DIFFERENCE, "comparison capture path is too long\n");
+                return 1;
+            }
+            desync_dir = default_desync_dir;
+        }
+        wipe_shots(desync_dir);
+        if (!SDL_CreateDirectory(desync_dir))
+            log_printf(stderr, LOG_DIFFERENCE, "cannot create %s: %s\n", desync_dir, SDL_GetError());
+    }
+
+    bool text_mode = false; /* M has a text field up: SDL text input is on */
+    TypedKeys typed = {0};
+    PerfCapture perf = {0};
+    uint64_t perf_replies = 0;
+    if (perf_path && !(perf.file = fopen(perf_path, "w"))) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot open %s for performance capture: %s\n", perf_path, strerror(errno));
+        return 1;
+    }
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    perf.opaque = perf.file && r_profile_opaque_mode() != R_OPAQUE_OFF;
+    /* OPAQUE DIAGNOSTIC END */
+
+    while (running) {
+#ifndef __EMSCRIPTEN__
+        ship_poll_activation(window);
+#endif
+        uint64_t perf_mark = SDL_GetTicksNS(), decode_ns = 0;
+#ifdef SHIP_TOUCH_PAD
+        if (!play_path) layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, native && !record_legacy);
+#endif
+        bool escape_pressed = false;
+        uint16_t watch_pressed = 0;
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+#ifndef __EMSCRIPTEN__
+            if (music_setup_event(&music_setup, &ev)) continue;
+#endif
+            /* Spectator input is physical, independent of menu bindings
+             * and of the controller stream supplied to the recorded race. */
+            if (watched && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) watch_pressed |= PAD_TRIANGLE;
+                if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) watch_pressed |= PAD_SQUARE;
+                if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) watch_pressed |= PAD_START;
+            }
+            if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE &&
+                !ev.key.repeat && blocked_key != SDL_SCANCODE_ESCAPE && !capture.target.op)
+                escape_pressed = true;
+#ifdef SHIP_TOUCH_PAD
+            if (!play_path) touch_pad_physical_event(&touch_pad, &ev);
+#endif
+            if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP)
+                host_keyboard_event(&keyboards, ev.key.which, SDL_GetKeyboardNameForID(ev.key.which), ev.key.scancode,
+                                    ev.type == SDL_EVENT_KEY_DOWN);
+            else if (ev.type == SDL_EVENT_KEYBOARD_ADDED || ev.type == SDL_EVENT_KEYBOARD_REMOVED)
+                keyboards.distinct = keyboards_distinct();
+            if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+                ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+                menu_touch = (MenuTouch){0};
+            if (ev.type == SDL_EVENT_QUIT) running = false;
+            else if (!play_path && (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_UP ||
+                     ev.type == SDL_EVENT_FINGER_MOTION || ev.type == SDL_EVENT_FINGER_CANCELED)) {
+                bool overlay = false;
+#ifdef SHIP_TOUCH_PAD
+                if (ev.type == SDL_EVENT_FINGER_DOWN && menu_touch.picture.view)
+                    overlay = touch_pad_over_control(&touch_pad, &ev.tfinger);
+#endif
+                int w, h;
+                if (solo_native && !record_legacy && SDL_GetRenderOutputSize(renderer, &w, &h) &&
+                    menu_touch_event(&menu_touch, &ev.tfinger, w, h, overlay)) continue;
+#ifdef SHIP_TOUCH_PAD
+                touch_pad_event(&touch_pad, &ev.tfinger);
+#endif
+            }
+#ifdef SHIP_TOUCH_PAD
+            else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
+                touch_pad_cancel(&touch_pad);
+                if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) clear_sound(machines, count);
+            } else if (!play_path && (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+                       ev.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED)) {
+                layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, native && !record_legacy);
+            }
+#endif
+            else if (ev.type == SDL_EVENT_KEY_UP && ev.key.scancode == blocked_key) {
+                blocked_key = SDL_SCANCODE_UNKNOWN;
+            } else if (ev.type == SDL_EVENT_KEY_DOWN && (ev.key.scancode == blocked_key ||
+                       (capture.target.op && (ev.key.scancode == SDL_SCANCODE_ESCAPE || !capture.conflict)))) {
+                if (ev.key.repeat || ev.key.scancode == blocked_key) continue;
+                const SDL_Scancode key = ev.key.scancode;
+                blocked_key = key;
+                if (key == SDL_SCANCODE_ESCAPE) {
+                    capture = (HostCapture){0};
+                    capture_consumed = true;
+                } else {
+                    const HostInputs typing = {.cfg = &cfg, .pads = gamepads, .count = gamepad_slots,
+                                               .route = &route, .keyboards = &keyboards};
+                    if (host_capture_key(&capture, &cfg, &typing, ev.key.which, key)) {
+                        capture_consumed = true;
+                        if (!capture.target.op && !config_path) config_save(&cfg);
+                    }
+                }
+            } else if (text_mode && ev.type == SDL_EVENT_TEXT_INPUT) {
+                for (const char *c = ev.text.text; *c; c++)
+                    if (*c >= ' ' && *c < 0x7f) typed_push(&typed, (unsigned char)*c);
+            } else if (text_mode && ev.type == SDL_EVENT_KEY_DOWN && text_scancode(ev.key.scancode)) {
+                /* Characters arrive as text input; the rest of these keys is only edited here. */
+                if (ev.key.scancode == SDL_SCANCODE_BACKSPACE) typed_push(&typed, '\b');
+                else if (!ev.key.repeat && (ev.key.scancode == SDL_SCANCODE_RETURN ||
+                                            ev.key.scancode == SDL_SCANCODE_KP_ENTER))
+                    typed_push(&typed, '\n');
+            } else if (ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || ev.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN) {
+                /* Also when the system or the browser changes it (Esc). */
+                cfg.fullscreen = ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+#ifdef __EMSCRIPTEN__
+                if (cfg.fullscreen) {
+                    /* SDL now knows fullscreen succeeded. Resize its canvas
+                     * buffer too, not just the CSS fullscreen element. */
+                    ship_web_resize_canvas();
+                } else {
+                    apply_window_size(window, &cfg);
+                }
+#endif
+            } else if (r_gpu && (ev.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                                ev.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)) {
+                refresh = refresh_period(window);
+                next_present_ns = 0;
+            } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {
+                size_t g = 0;
+                while (g < gamepad_slots && gamepads[g].handle) g++;
+                if (g == gamepad_slots) continue;
+                SDL_Gamepad *handle = SDL_OpenGamepad(ev.gdevice.which);
+                if (handle) host_gamepad_opened(&gamepads[g], handle, ev.gdevice.which);
+            } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
+                for (size_t g = 0; g < gamepad_slots; g++) {
+                    HostGamepad *pad = &gamepads[g];
+                    if (!pad->handle || pad->id != ev.gdevice.which) continue;
+                    gamepad_rumble(pad, 0, 0);
+                    gamepad_adaptive_airbrakes(pad, 0, 0);
+                    SDL_CloseGamepad(pad->handle);
+                    *pad = (HostGamepad){0};
+                    break;
+                }
+            }
+        }
+#ifdef __ANDROID__
+        /* System Back is a UI action, not a keyboard input or a binding candidate. */
+        if (ship_android_take_back()) {
+            if (capture.target.op) {
+                capture = (HostCapture){0};
+                capture_consumed = true;
+            } else {
+                system_back_pending = true;
+            }
+        }
+#endif
+        host_route(&route, &cfg, gamepads, gamepad_slots);
+        HostInputs inputs = {.cfg = &cfg, .pads = gamepads, .count = gamepad_slots, .route = &route,
+                             .keyboards = &keyboards, .keys = SDL_GetKeyboardState(NULL), .blocked = blocked_key,
+                             .text = text_mode, .watching_recording = watched != NULL};
+        bool hotkey[LINK_HOTKEYS];
+        for (unsigned h = 0; h < LINK_HOTKEYS; h++) {
+            const bool down = host_map_held(&inputs, LINK_MAP_HOTKEYS, h);
+            if (!down) hotkey_release &= ~(1u << h);
+            const bool held = down && !(hotkey_release >> h & 1);
+            hotkey[h] = held && !hotkey_held[h];
+            hotkey_held[h] = held;
+        }
+        /* A capture takes every input. Whatever is down when it closes, including the input it just
+         * mapped, stays inert until let go. */
+        if (capture.target.op) hotkey_release = UINT32_MAX;
+        if (hotkey[LINK_HOTKEY_SWITCH_RENDERER]) {
+            if (cfg.view.cell_count > 1) {
+                focus = focus + 1 == (int)cfg.view.cell_count ? -1 : focus + 1;
+                set_window_title(window, machines, &cfg.view, focus);
+                clear_sound(machines, count);
+            } else if (solo_native && r_gpu) {
+                requested_r = !requested_r;
+                save_presentation = !config_path && !play_path && !record_path;
+            }
+        }
+        if (hotkey[LINK_HOTKEY_PAUSE]) {
+            paused = !paused;
+            if (paused) {
+                printf("paused at frame %u\n", machines[REF].last.frame);
+                clear_sound(machines, count);
+            } else {
+                printf("running\n");
+            }
+        }
+        if (paused && hotkey_held[LINK_HOTKEY_FRAME_ADVANCE]) {
+            /* Held, it repeats like a typed key. */
+            const uint64_t now = SDL_GetTicksNS();
+            if (hotkey[LINK_HOTKEY_FRAME_ADVANCE] || now >= advance_repeat) {
+                ++keyboard_steps;
+                advance_repeat = now + (hotkey[LINK_HOTKEY_FRAME_ADVANCE] ? 500 : 33) * SDL_NS_PER_MS;
+            }
+        }
+        if (hotkey[LINK_HOTKEY_TURBO]) turbo = !turbo;
+        if (hotkey[LINK_HOTKEY_OSD]) osd_mode = osd_cycle(osd_mode, 1);
+        if (hotkey[LINK_HOTKEY_FULLSCREEN]) set_fullscreen(window, &cfg, !cfg.fullscreen);
+        if (hotkey[LINK_HOTKEY_SCREENSHOT]) {
+            for (int i = 0; i < count; i++) {
+                const Machine *m = &machines[i];
+                if (m->last.width && picture_on_view(&cfg.view, focus, i) && write_shot(shot_dir, m))
+                    printf("wrote %s/%s-%u.png\n", shot_dir, m->name, m->last.frame);
+            }
+            if (r_gpu && (focus < 0 || cfg.view.cells[focus].r)
+                && write_r_shot(r_gpu, shot_dir, machines[r_machine].last.frame))
+                printf("wrote %s/r-%u.png\n", shot_dir, machines[r_machine].last.frame);
+        }
+        const bool profiling = perf.file || osd_mode == OSD_FULL;
+        const bool switchable = solo_native && r_gpu;
+        if (switchable && cfg.view.cells[0].r != requested_r) {
+            Machine *m = &machines[REF];
+            if (requested_r && scene_pending) {
+                LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN_SCENE};
+                LinkFrame frozen;
+                char error[160] = "cannot read the frozen Remastered picture";
+                if (!io_full(m, &ask, sizeof ask, true) ||
+                    !io_full(m, &frozen, sizeof frozen, false) ||
+                    frozen.frame != m->last.frame || frozen.width != m->last.width ||
+                    frozen.height != m->last.height || frozen.rgb24 != m->last.rgb24 ||
+                    !receive_scene(m, &frozen, m->last.width, m->last.height) ||
+                    !frozen.scene_bytes ||
+                    !r_scene_read(&r_scene, m->scene, frozen.scene_bytes, 0, error, sizeof error)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "[R] %s at frame %u\n", error, m->last.frame);
+                    failed = true;
+                    break;
+                }
+                m->last.video = frozen.video;
+                m->last.pause_picture = frozen.pause_picture;
+                scene_pending = false;
+                r_fields[r_scene.field.serial ? 1 : frozen.video ? 2 : 0]++;
+                r_dropped = r_scene.field.dropped;
+                r_record_ns += r_scene.field.record_ns;
+                r_bytes += frozen.scene_bytes;
+                if (frozen.scene_bytes > r_largest) r_largest = frozen.scene_bytes;
+            }
+            /* Running, the next field brings a drawn Classic picture. Paused,
+             * M draws the one on display from its retained tables. */
+            const bool ready = requested_r ? r_scene.field.serial || m->last.video
+                : m->last.ok && m->last.width && m->last.height &&
+                  (m->last.picture == LINK_PICTURE_RGB || paused);
+            if (ready) {
+                if (!requested_r && m->last.picture != LINK_PICTURE_RGB) {
+                    LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN_RGB};
+                    if (!io_full(m, &ask, sizeof ask, true) ||
+                        !receive_rgb(m, (size_t)m->last.width * m->last.height * 3)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot read the frozen Classic picture\n");
+                        failed = true;
+                        break;
+                    }
+                    m->last.picture = LINK_PICTURE_RGB;
+                }
+                cfg.view.cells[0].r = requested_r;
+                set_window_title(window, machines, &cfg.view, focus);
+                next_present_ns = event_ns = 0;
+                r_scene.sample_ns = r_scene.span_ns = 0;
+                r_drawn_frame = 0;
+                m->pictures.n = m->frames.n = 0;
+                if (save_presentation) config_save(&cfg);
+                save_presentation = false;
+            }
+        }
+        const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
+        const bool scene_capture = use_r || switchable || r_traced;
+        if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
+        if (dev.on) /* dev: */
+            dev_turn(&dev, machines, count, recording, semantic, &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame,
+                     different, switchable ? &requested_r : NULL, &paused, &step, &running); /* dev: */
+        if (!running) break;
+        Machine *const replay_host = &machines[REF];
+        const LinkFrame *last = &replay_host->last;
+        const bool watch_requested = capture_races && (last->native_flags & LINK_NATIVE_PLAY_RECORDING);
+        if (watched && (last->native_flags & LINK_NATIVE_RECORDING_BROWSER) && !watch_requested) {
+            demo_close(watched);
+            watched = NULL;
+            watch_stopping = false;
+            watch_director = watch_hide_hud = false;
+            watch_held = 0;
+            replay_host->entered = false;
+            replay_host->cursor = (DemoCursor){0};
+            menu_route.port = -1; /* a held Cancel must not close the browser too */
+        }
+        if (watch_requested && replay_host->recording_name[0]) {
+            char path[sizeof recordings + LINK_RECORDING_NAME], error[256];
+            struct stat st;
+            if (demo_recording_path(path, sizeof path, recordings, replay_host->recording_name) &&
+                !stat(path, &st) && S_ISREG(st.st_mode)) {
+                watched = demo_load(path, error, sizeof error);
+                if (!watched) log_printf(stderr, LOG_WARNING, "%s\n", error);
+                else if (!demo_race_setup(watched)) {
+                    demo_close(watched);
+                    watched = NULL;
+                }
+            }
+            replay_host->recording_name[0] = 0;
+            if (watched) {
+                replay_host->entered = false;
+                replay_host->cursor = (DemoCursor){.settings = demo_settings(watched)};
+                clear_sound(machines, count);
+            }
+        }
+        if (watched) {
+            uint16_t buttons = dev.on ? dev.pad : 0;
+#ifdef SHIP_TOUCH_PAD
+            buttons |= touch_pad_sample(&touch_pad).buttons;
+#endif
+            watch_pressed |= buttons & ~watch_held;
+            watch_held = buttons;
+            const bool *keys = SDL_GetKeyboardState(NULL);
+            const bool cancel_watch = ((buttons | watch_pressed) & PAD_START) || system_back_pending ||
+                ((escape_pressed || keys[SDL_SCANCODE_ESCAPE]) && blocked_key != SDL_SCANCODE_ESCAPE);
+            if (cancel_watch && !dev.on) paused = false;
+            watch_stopping |= cancel_watch || (replay_host->entered && demo_over(watched, &replay_host->cursor));
+        }
+        if (!watched && last->phase != PHASE_RACE) watch_director = watch_hide_hud = false;
+        const bool race_hotkeys = solo_native && last->phase == PHASE_RACE && !last->halt &&
+            !(last->native_flags & LINK_NATIVE_RESULTS_MENU) && !capture.target.op && !capture_consumed;
+        if ((watched && (watch_pressed & PAD_TRIANGLE)) || (race_hotkeys && hotkey[LINK_HOTKEY_REPLAY_CAMERA]))
+            watch_director = !watch_director;
+        if ((watched && (watch_pressed & PAD_SQUARE)) || (race_hotkeys && hotkey[LINK_HOTKEY_TOGGLE_HUD]))
+            watch_hide_hud = !watch_hide_hud;
+        const Demo *playback = watched ? watched : dev.live ? NULL : played; /* dev: live after the CLI demo */
+        const bool playing = playback != NULL;
+        const bool settings_available = !playing && !record_legacy && solo_native;
+        LinkAdapters adapter_prompt = {0};
+        if (settings_available && r_gpu && adapter_count) {
+            adapter_prompt.count = adapter_count;
+            adapter_prompt.selected = selected_adapter >= 0 ? (uint32_t)selected_adapter : 0;
+            for (unsigned a = 0; a < adapter_count; a++)
+                SDL_strlcpy(adapter_prompt.names[a], adapters[a].name, LINK_ADAPTER_NAME);
+        }
+        const bool text_was = text_mode;
+        const bool text_next = settings_available && (last->native_flags & LINK_NATIVE_TEXT);
+        if (text_next != text_mode) {
+            if (text_next) SDL_StartTextInput(window);
+            else SDL_StopTextInput(window);
+            text_mode = text_next;
+            inputs.text = text_mode;
+            typed.count = 0;
+        }
+        const bool action_menu = settings_available && (last->native_flags & LINK_NATIVE_ACTION_MENU);
+        if (!action_menu) capture = (HostCapture){0};
+        const uint64_t capture_now = SDL_GetTicksNS();
+        if (capture.target.op && !capture.conflict && capture_now >= capture.deadline) capture = (HostCapture){0};
+        if (host_capture_pads(&capture, &cfg, &inputs)) {
+            capture_consumed = true;
+            if (!capture.target.op && !config_path) config_save(&cfg);
+        }
+        const bool menu_hints = settings_available &&
+            ((last->phase == PHASE_MENU && (last->screen <= 3 || last->screen == 11 || last->screen == 20 ||
+                                           last->screen == 22 || last->screen == LINK_SCREEN_RECORDINGS)) ||
+             (last->phase == PHASE_RACE && last->halt == 1));
+        LinkInputMenu input_menu;
+        if (action_menu) host_input_menu(&input_menu, &inputs, &capture, capture_now);
+        else if (menu_hints) host_input_menu(&input_menu, &inputs, NULL, 0);
+#ifndef __EMSCRIPTEN__
+        disc_session_tick(&disc);
+        const uint32_t music_sources = music_setup_state(&music_setup);
+        const uint8_t disc_status = settings_available ? disc.status : LINK_DISC_NONE;
+        if (action_menu || menu_hints) input_menu.disc = disc_status;
+#else
+        const uint32_t music_sources = ship_web_music_sources();
+        const uint8_t disc_status = LINK_DISC_NONE;
+#endif
+        const bool menu_back = menu_has_back(last);
+        const bool in_menu = menu_back || last->phase == PHASE_ELSEWHERE;
+        const unsigned menu_port = pad_count == 2 && (last->native_flags & LINK_NATIVE_MENU_PAD_2 ||
+            (machines[REF].kind == MACHINE_E && last->phase == PHASE_MENU && last->screen == 7));
+        const bool capturing = capture.target.op && !capture.conflict;
+        /* Turbo also runs the harness's and the keyboard's steps while paused. */
+        const bool fast = (!paused || step) && (turbo || (!capturing && hotkey_held[LINK_HOTKEY_FAST_FORWARD]));
+        if (native || e_machine >= 0) {
+            const LinkFrame *feedback_frame = e_machine >= 0 ? &machines[e_machine].last : last;
+            const bool active = !watched && !paused && !fast && (native || !play_path) && feedback_frame->phase == PHASE_RACE &&
+                !feedback_frame->halt && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
+            const uint64_t now = SDL_GetTicksNS();
+            for (size_t g = 0; g < gamepad_slots; g++) {
+                HostGamepad *pad = &gamepads[g];
+                if (!pad->handle) continue;
+                const int p = route.pads[0] >> g & 1 ? 0 : route.pads[1] >> g & 1 ? 1 : -1;
+                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count ? feedback_frame->motors[p] : 0, now);
+                unsigned triggers = 0;
+                const unsigned feedback = native && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
+                if (active && feedback && (last->native_flags & (LINK_NATIVE_DRIVING_1 << p))) {
+                    for (unsigned b = RACE_BRAKE_LEFT; b <= RACE_BRAKE_RIGHT; b++)
+                        for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
+                            const InputMapping m = cfg.map[p][b][s];
+                            if (!host_map_pad(&inputs, m.device, g)) continue;
+                            if (m.code == (PAD_BIND_AXIS | (SDL_GAMEPAD_AXIS_LEFT_TRIGGER + 1))) triggers |= 1;
+                            if (m.code == (PAD_BIND_AXIS | (SDL_GAMEPAD_AXIS_RIGHT_TRIGGER + 1))) triggers |= 2;
+                        }
+                }
+                gamepad_adaptive_airbrakes(pad, triggers ? feedback : 0, triggers);
+            }
+        }
+        /* Live solo play: no field-indexed demo to keep on stock PAL. */
+        const bool live_solo = solo_native && !playing && !record_legacy;
+        /* Live decoupled play: M's detached race beside the others' PAL fields. */
+        const bool live_decoupled = decoupled && sim_machine >= 0 && !playing && !record_path;
+        const bool live_solo_r = live_solo && use_r && requested_r;
+        /* A native recording's settings hold the rate each request went with;
+         * its last word paces the window, and each request takes its own. */
+        const bool replay_rate = playing && (exact_playback || watched);
+        const unsigned race_steps = live_solo || live_decoupled ? cfg.r_sim_steps
+            : replay_rate && sim_machine >= 0
+            ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
+        /* A detached race runs on M's own deadlines in either presentation. */
+        const bool paced = (use_r || race_steps) && !fast;
+        const bool race_sync = use_r && !fast && cfg.r_vsync;
+        if (paced != r_paced || r_fps != cfg.r_fps) {
+            /* Changes to the presentation clock never rebase the PAL clock. */
+            next_present_ns = 0;
+            r_presents.n = 0;
+            r_fps = cfg.r_fps;
+        }
+        if (paced != r_paced) {
+            r_paced = paced;
+            r_scene.sample_ns = r_scene.span_ns = 0;
+            next_frame_ns = SDL_GetTicksNS();
+            event_ns = 0;
+        }
+        const uint64_t turn_ns = paced ? SDL_GetTicksNS() : 0;
+        if (!paused) keyboard_steps = 0;
+        const bool keyboard_step = keyboard_steps != 0;
+        const bool force_present = step || keyboard_step;
+        const bool hiding = demo_frame_hidden(playback, replay_host->entered, last);
+        bool advance = force_present || (!paused && (!paced || hiding || turn_ns >= next_frame_ns));
+        bool race_sample = false;
+        uint64_t sample_ns = 0;
+        if (paced) {
+            /* The worker clock advances through unseen fields, the viewer's
+             * clock does not. Don't schedule that gap again after resume. */
+            if (paused || hiding) {
+                next_frame_ns = turn_ns;
+                r_scene.sample_ns = r_scene.span_ns = 0;
+                event_ns = 0;
+            } else if (advance) {
+                if (turn_ns - next_frame_ns > 4 * field_period) {
+                    next_frame_ns = turn_ns;
+                    r_scene.sample_ns = r_scene.span_ns = 0;
+                    event_ns = 0;
+                }
+                sample_ns = next_frame_ns;
+                next_frame_ns += field_period;
+            }
+        }
+        step = false;
+        Machine *ref = &machines[REF];
+        const Machine *sim = &machines[sim_machine >= 0 ? sim_machine : REF];
+        const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
+        const bool was_menu = live_solo_r && r_menu_picture(&ref->last);
+        bool menu_picture = was_menu, menu_changed = false;
+        bool new_picture = false; /* Original's picture changed this turn */
+        const uint32_t previous_scene = r_scene.field.serial;
+        const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
+        phase_begin(); /* SHIP3OUT_PHASES: the pad is the first phase of the turn */
+        if (!advance) {
+            if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
+            goto present;
+        }
+        const bool reduce_lag = (live_solo || live_decoupled) && !cfg.input_lag_original;
+        LinkSettings settings = {0};
+        if (settings_available || (watched && watch_stopping)) {
+            unsigned box_limit = 0;
+            if (use_r) {
+                int w, h;
+                if (SDL_GetRenderOutputSize(renderer, &w, &h) && w > 0 && h > 0) {
+                    const SDL_FRect at = fit((SDL_FRect){ 0, 0, w, h }, cfg.aspect);
+                    const int grid = r_grid_width(race_source_w, (4 * at.h) / (3 * at.w), r_texture_limit);
+                    box_limit = SDL_min(R_SCALE_MAX, 2 * r_raster_limit(grid, race_source_h, r_texture_limit));
+                } else {
+                    box_limit = 1; /* no drawable viewport to size a resolve against */
+                }
+            }
+            settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
+                                       live_solo || watched, solo_native && r_gpu, pad_count);
+            if (live_solo && !capture_native) settings.flags |= LINK_SETTINGS_NO_AUTO_RECORD;
+            if (manual_native) settings.input_devices |= LINK_INPUT_SIM_LOCKED;
+        }
+        uint8_t text[LINK_TEXT_KEYS] = {0};
+        if (text_mode && typed.count) {
+            const unsigned n = SDL_min(typed.count, (unsigned)LINK_TEXT_KEYS);
+            memcpy(text, typed.key, n);
+            typed.count -= n;
+            memmove(typed.key, typed.key + n, typed.count);
+        }
+        const uint32_t finishes = ref->last.finishes;
+        LinkControllers controllers = {0};
+        uint32_t live = 0, e_digital = 0;
+        if (!playing) {
+            const bool native_pad = native && !record_legacy;
+            if (e_machine >= 0) {
+                for (size_t g = 0; g < gamepad_slots; g++)
+                    if ((route.pads[0] | (pad_count == 2 ? route.pads[1] : 0)) >> g & 1)
+                        host_e_controller_mode(&gamepads[g]);
+            }
+            const bool *down = SDL_GetKeyboardState(NULL);
+            if ((!escape_pressed && !down[SDL_SCANCODE_ESCAPE]) || blocked_key == SDL_SCANCODE_ESCAPE) escape_button = 0;
+            else if (!escape_button) escape_button = menu_back ? PAD_TRIANGLE : PAD_START;
+            const uint16_t back = escape_button | (system_back_pending ? (menu_back ? PAD_TRIANGLE : PAD_START) : 0);
+#ifdef SHIP_TOUCH_PAD
+            const TouchSample touch = touch_pad_sample(&touch_pad);
+#endif
+            if (in_menu) {
+                const bool text_keys = text_was || text_mode;
+                inputs.blocked = blocked_key;
+                uint16_t keys = host_menu_buttons(&inputs, true, false);
+                /* Start confirms like Cross in menus with a way back; in a race the keyboard
+                 * goes through the player's mappings, where Enter stays Start, never the throttle. */
+                if (menu_back && keys & PAD_START) keys = (keys & ~PAD_START) | PAD_CROSS;
+                uint16_t menu = (text_keys ? keys & TEXT_BUTTONS : keys) | back;
+                menu |= host_menu_buttons(&inputs, false, true);
+#ifdef SHIP_TOUCH_PAD
+                menu |= touch.buttons;
+#endif
+                if (capture_consumed) menu_route.blocked |= menu;
+                live = menu_repeat(&menu_held_repeat, route_buttons(&menu_route, menu_port, menu),
+                                   SDL_GetTicksNS(), ref->last.frame);
+                if (capturing) {
+                    /* Escape is handled above; a capture can take every key and button. */
+                    live = 0;
+#ifdef SHIP_TOUCH_PAD
+                    live |= (uint32_t)(touch.buttons & PAD_TRIANGLE) << (16 * menu_port);
+#endif
+                }
+                if (text_keys) menu_route.blocked |= keys & ~TEXT_BUTTONS; /* typed keys stay unpressed until let go */
+                /* The emulator owns pause in comparisons; its pause owner is private. */
+                if (machines[REF].kind == MACHINE_E && pad_count == 2 && last->phase == PHASE_RACE)
+                    live |= live << 16;
+            } else {
+                /* An Enter held from the menu's Cross must not turn into a Start press in the race. */
+                if (menu_route.port >= 0 && blocked_key == SDL_SCANCODE_UNKNOWN)
+                    blocked_key = down[SDL_SCANCODE_RETURN] ? SDL_SCANCODE_RETURN :
+                        down[SDL_SCANCODE_KP_ENTER] ? SDL_SCANCODE_KP_ENTER : SDL_SCANCODE_UNKNOWN;
+                menu_route.port = -1;
+                menu_held_repeat = (MenuRepeat){0};
+            }
+            inputs.blocked = blocked_key;
+            for (unsigned p = 0; p < pad_count; p++) {
+                const size_t primary = route.primary[p];
+                const HostGamepad *pad = primary != HOST_NO_PAD ? &gamepads[primary] : NULL;
+                uint16_t brakes;
+                const bool analog = e_machine >= 0 ? !(pad && pad->e_digital) : native_pad || !in_menu;
+                if (pad && pad->e_digital) e_digital |= 1u << p;
+                const uint16_t game = host_player_buttons(&inputs, p, analog,
+                    settings_available && cfg.analog_airbrakes[p], &controllers.axes[p], &brakes);
+                if (!in_menu) {
+                    live |= (uint32_t)(game | (!p ? back : 0)) << (p * 16);
+                    controllers.airbrakes |= (uint32_t)brakes << (p * 16);
+                }
+                if (in_menu && controllers.axes[p]) controllers.axes[p] = 0x80808080;
+                if (native_pad && pad && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle),
+                                                                SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false))
+                    controllers.rumble |= 1u << p;
+            }
+#ifdef SHIP_TOUCH_PAD
+            if (!in_menu) {
+                live |= touch.buttons;
+                if (touch.steering || (touch.axes && !controllers.axes[0]))
+                    controllers.axes[0] = (touch.axes & 0xffff0000u) |
+                        (controllers.axes[0] ? controllers.axes[0] & 0xffffu : 0x8080u);
+            }
+#endif
+        }
+        system_back_pending = false;
+        capture_consumed = false;
+        if (dev.on && !playing) live |= dev_live_pad(&dev, ref); /* dev: */
+        /* A pad action on this field wins; never replace an existing selection. */
+        const bool can_tap = last->phase == PHASE_MENU || (last->phase == PHASE_RACE && last->halt == 1);
+        const uint32_t menu_tap = !live && !capturing && !playing && can_tap ? menu_touch.pending : 0;
+        menu_touch.pending = 0;
+
+        phase_split(PHASE_DBG_INPUT);
+        if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
+        /* E is the oracle, so its seam is the gate.  A candidate may run at
+         * that seam or behind it, but never ahead: M waits at each seam until
+         * E has reached it.  (The previous minimum let either machine hold the
+         * other back, which made E look as if its input had stopped.) */
+        int met = ref->seam;
+        bool lockstep = pair && !live_decoupled;
+        for (int i = 0; i < count; i++)
+            if (machines[i].seam != met || machines[i].part != DEMO_RACE) lockstep = false;
+        uint32_t lowest_k = UINT32_MAX;
+        for (int i = 0; i < count; i++)
+            if (machines[i].race_k < lowest_k) lowest_k = machines[i].race_k;
+        bool parked[MAX_MACHINES] = { false };
+        bool holding[MAX_MACHINES] = { false }; /* parked at its line: asked after the reference */
+        uint32_t legacy_pad = 0, legacy_dev = 0;
+        LinkControllers legacy_controllers = {0};
+        for (int i = 0; i < count; i++) {
+            Machine *m = &machines[i];
+            m->asked = m->seam <= met;
+            /* A machine whose race update came a field early is a race frame
+             * ahead; it waits once for the others. */
+            if (lockstep && m->race_k > lowest_k) m->asked = false;
+            if (!m->asked) continue;
+            uint32_t pad = live;
+            LinkControllers devices = controllers;
+            bool race_actions = capture_native && !in_menu;
+            /* The pad chosen on seeing the line is read before the first race
+             * frame, as the recordings have it. */
+            LinkPhase phase = (LinkPhase)m->last.phase;
+            if (phase == PHASE_RACE && m->part == DEMO_RACE && m->last.frame == m->line_frame) phase = PHASE_ELSEWHERE;
+            const bool menu_input = live_solo_r && ((phase == PHASE_MENU && m->last.screen != UINT32_MAX) ||
+                                                   (phase == PHASE_RACE && m->last.halt == 1));
+            /* Parked at an in-race restart, a machine spends the reference's
+             * restart-setup turns with it; the reference takes no words there. */
+            const bool restarting = phase == PHASE_LINE && m->part == DEMO_RACE;
+            if (watched ? !m->entered || watch_stopping : playing && race_demo && !m->entered) {
+                pad = 0;
+                devices = (LinkControllers){0};
+            } else if (replay_rate) {
+                pad = demo_pad(watched ? watched : played, &m->cursor, phase, m->last.screen);
+                devices = m->cursor.controllers;
+            } else if (m->catch_up) {
+                pad = m->sent;
+                devices = m->controllers;
+                race_actions = m->sent_race_actions;
+            } else if (m->settle > 0 && !menu_input) {
+                pad = 0;
+                devices = (LinkControllers){0};
+                race_actions = false;
+            } else if (playing) {
+                pad = demo_pad(played, &m->cursor, phase, m->last.screen);
+                devices = m->cursor.controllers;
+            }
+            /* dev: the harness bits.  They are state, applied at the race
+             * update itself, so unlike the pad no machine takes them late. */
+            uint32_t dev_bits = m->catch_up ? m->sent_dev
+                              : playing ? (replay_rate || m->part == DEMO_RACE ? m->cursor.dev : 0)
+                              : (dev.autopilot ? DEV_AUTOPILOT | DEV_WARP_BITS(dev.warp) : DEV_PICKUP_BITS(dev.pickup))
+                                | (dev.rescue ? DEV_RESCUE : 0)
+                                | (m->part == DEMO_RACE ? dev.unplugged * DEV_UNPLUG(0) : 0);
+            /* Live decoupled race: M's pad, stamped with M's clock, is held
+             * back so M's picture answers it when E's does (to be validated).
+             * Measured input-to-picture lag: E averages 120.7 ms across its
+             * 40 ms update. Reduced: R 20/9/13/13 ms at 1×/2×/4×/8×, classic
+             * M 20/18/37/29. Original reads once per update, so it holds a
+             * field plus whole updates: with the stock field's delay R answers
+             * 70.5 ms before E (held 100, 9.5 late), classic M 40.2 (held 60). */
+            const bool held_back = live_decoupled && race_steps && i == sim_machine && phase == PHASE_RACE;
+            if (live_decoupled && i == sim_machine) {
+                const uint64_t now = (uint64_t)m->last.instructions_hi << 32 | m->last.instructions_lo;
+                if (held_n && now < held[(held_n - 1) % HELD_PADS].ticks) held_n = 0; /* a snapshot loaded */
+                held[held_n++ % HELD_PADS] = (HeldPad){ now, pad, dev_bits & DEV_UNPLUG_MASK, devices };
+            }
+            if (held_back) {
+                const uint64_t now = (uint64_t)m->last.instructions_hi << 32 | m->last.instructions_lo;
+                const uint64_t held_ms = cfg.input_lag_original ? (r_machine >= 0 ? 100 : 60)
+                                       : r_machine >= 0 ? (race_steps == 1 ? 101 : race_steps == 2 ? 112 : 108)
+                                                        : (race_steps <= 2 ? 101 : 88);
+                const uint64_t lag = held_ms * PSX_CPU_HZ / 1000;
+                const unsigned first = held_n > HELD_PADS ? held_n - HELD_PADS : 0;
+                unsigned k = held_n - 1;
+                while (k > first && held[k % HELD_PADS].ticks + lag > now) k--;
+                const HeldPad *h = &held[k % HELD_PADS];
+                pad = h->pad;
+                devices = h->devices;
+                dev_bits = (dev_bits & ~DEV_UNPLUG_MASK) | h->unplug;
+            }
+            /* Field-indexed tapes carry the shared input, not M's delayed
+             * copy. Playback applies the machine's delay again. */
+            if (record_legacy && i == REF) {
+                legacy_pad = pad;
+                legacy_controllers = devices;
+                legacy_dev = dev_bits;
+            }
+            /* E reads the shared pad one PAL field later than M. Keep
+             * that alignment for comparisons, legacy demos/recordings and
+             * Original race input, but not for live solo R's menus. Native
+             * recordings store the actual fields sent to M, replayed undelayed. */
+            if (!held_back && !replay_rate && !m->catch_up &&
+                ((!play_path && !record_legacy) || m->part != DEMO_BOOT) && m->kind != MACHINE_E) {
+                uint32_t delayed = m->input_delay;
+                const LinkControllers old_devices = m->delayed_controllers;
+                const bool delayed_race_actions = m->delayed_race_actions;
+                if (!m->last.race_tick) {
+                    m->input_delay = pad;
+                    m->delayed_controllers = devices;
+                    m->delayed_race_actions = race_actions;
+                }
+                if (!reduce_lag && !menu_input) {
+                    pad = delayed;
+                    devices = old_devices;
+                    race_actions = delayed_race_actions;
+                }
+                const uint32_t unplug = dev_bits & DEV_UNPLUG_MASK; /* dev: */
+                if (!reduce_lag && !menu_input) dev_bits = (dev_bits & ~DEV_UNPLUG_MASK) | m->unplug_delay;
+                if (!m->last.race_tick) m->unplug_delay = unplug;
+            }
+            m->catch_up = false;
+            m->sent = pad;
+            m->controllers = devices;
+            m->sent_race_actions = race_actions;
+            m->sent_dev = dev_bits; /* dev: */
+            m->sent_phase = phase;
+            m->sent_screen = m->last.screen;
+            /* A machine parked before the line, or for a turn ahead of the
+             * reference, takes its pad every turn, so the delay above holds
+             * the previous field's when it is released. While the reference
+             * waits, a candidate already level with its race clock waits too.
+             * Parked ahead in a race it runs nothing; parked at its line it
+             * holds there, running the field as retail runs setup fields. */
+            const bool level = lockstep && i != REF && !ref->asked && m->last.race_clock != UINT32_MAX
+                               && ref->last.race_clock != UINT32_MAX && m->last.race_clock >= ref->last.race_clock;
+            parked[i] = i != REF && m->seam == met &&
+                        (m->wait || level || (restarting ? ref->last.restarts <= m->last.restarts : phase == PHASE_LINE));
+            holding[i] = parked[i] && phase == PHASE_LINE;
+            m->wait = false;
+            m->asked = !parked[i];
+        }
+        /* Only a resume word can leave a race tape's blind pause. Keep the
+         * worker clock and pad history exact, but don't send those scenes or
+         * rasterize Classic for them. Resume requests get the normal picture. */
+        const bool blind_idle = solo_native && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
+            ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
+        const bool scene_publish = r_diagnostic || (use_r && !blind_idle);
+        /* The recording browser doesn't verify CLI picture checks. */
+        const bool need_hash = record_path || race_rec || (playing && demo_checks && (!race_demo || ref->entered));
+        const uint32_t scene_picture = blind_idle && scene_capture && !need_hash ? LINK_PICTURE_NONE :
+            !solo_native || !use_r || (switchable && !requested_r) ? LINK_PICTURE_RGB :
+            need_hash ? LINK_PICTURE_HASH : LINK_PICTURE_NONE;
+        /* Decoupled: the others take a field only on the turn after M's
+         * crossed one, so its detached race samples run between their fields. */
+        if (live_decoupled && machines[sim_machine].asked && machines[sim_machine].last.race_tick)
+            for (int i = 0; i < count; i++)
+                if (i != sim_machine) machines[i].asked = false;
+        /* The reference's line or restart, seen this turn, releases a parked
+         * machine in the same turn: its start and first update run on the pad
+         * the reference's first update reads. A machine holding at its line
+         * is asked then too, holding on unless released. */
+        bool release[MAX_MACHINES] = { false };
+        for (int pass = 0; running && pass < 2; pass++) {
+            if (pass) {
+                /* E's start (8012324c) runs in its line turn, or in the turn
+                 * before for a recorded `begun` start: M then takes its start
+                 * and update-0 samples in that turn, with E's, and holds once
+                 * more for the line. */
+                const bool ref_start = ref->asked && ref->last.start_frame && ref->last.start_frame == ref->last.frame;
+                const bool ref_line = ref->last.phase == PHASE_RACE && ref->part != DEMO_RACE;
+                bool any = false;
+                for (int i = 0; i < count; i++) {
+                    const Machine *m = &machines[i];
+                    const bool begun = ref_start && play_path && m->last.starts
+                                       && demo_race_begun(played, m->last.starts - 1);
+                    release[i] = parked[i] && (m->part == DEMO_RACE ? ref->last.restarts > m->last.restarts
+                                                                    : ref_line || begun);
+                    any = any || release[i] || holding[i];
+                }
+                if (!any) break;
+            }
+            for (int i = 0; running && i < count; i++) {
+                Machine *m = &machines[i];
+                if (pass ? !release[i] && !holding[i] : !m->asked) continue;
+                m->asked = true;
+                LinkOriginal original = {0};
+                const uint32_t replayed = m->cursor.settings.flags;
+                const unsigned steps = replay_rate ? (replayed & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT
+                                                   : race_steps;
+                const bool early_race = replay_rate ? (replayed & LINK_SETTINGS_INPUT_LAG) &&
+                                                      !(replayed & LINK_SETTINGS_INPUT_LAG_ORIGINAL)
+                                                    : reduce_lag;
+                if (playing && exact_playback) {
+                    original = played_original;
+                } else if (settings_available) {
+                    original = cfg.original;
+                    original.present |= LINK_ORIGINAL_KEEP;
+                }
+                const uint32_t watch_command = watched
+                    ? (watch_requested ? LINK_RACE_ENTER | LINK_RACE_BROWSER |
+                         (demo_pads(watched) == 2 ? LINK_RACE_SECOND_PAD : 0) : LINK_RACE_BLIND) |
+                         (watch_stopping ? LINK_RACE_STOP : 0)
+                    : watch_requested ? LINK_RACE_REJECT : 0;
+                LinkAsk ask = { .pad = m->sent,
+                                .controllers = m->controllers,
+                                .start = play_path ? demo_race_start(played, m->starts) : (LinkStart){ 0 },
+                                .late = play_path && demo_race_late(played, m->starts),
+                                .begun = play_path && demo_race_begun(played, m->starts),
+                                .early = play_path ? demo_race_early(played, m->starts) : LINK_EARLY_NONE,
+                                .early_restart = play_path ? demo_restart_early(played, m->last.restarts + 1)
+                                                           : LINK_EARLY_NONE,
+                                .second = play_path ? demo_race_second(played, m->starts) : LINK_SECOND_NONE,
+                                .second_restart = play_path ? demo_restart_second(played, m->last.restarts + 1)
+                                                            : LINK_SECOND_NONE,
+                                .spu_state = semantic_any && i == REF && m->part == DEMO_RACE && m->race_k == 0,
+                                .dev = watched ? watch_stopping ? 0 : m->sent_dev &
+                                    (DEV_AUTOPILOT | DEV_RESCUE | DEV_WARP_BITS(15) | DEV_PICKUP_BITS(15) | DEV_UNPLUG_MASK)
+                                    : m->sent_dev | dev.ask[i], /* dev: */
+                                .hold = pass && holding[i] && !release[i],
+                                .e_digital = i == e_machine ? e_digital : 0,
+                                .scene_distance = scene_capture && i == scene_machine ? cfg.r_draw_distance : 0,
+                                .scene_picture = scene_picture,
+                                .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
+                                               (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
+                                               (scene_capture && !scene_publish ? LINK_SCENE_DEFER : 0) |
+                                               (profiling ? LINK_SCENE_PROFILE : 0),
+                                .race_steps = steps,
+                                .music_seed = music_seed,
+                                .music_sources = settings_available ? music_sources : 0,
+#ifndef __EMSCRIPTEN__
+                                .music_picker = settings_available ? music_setup.picker : (LinkMusicPicker){0},
+#endif
+                                .menu_tap = playing ? m->cursor.menu_tap : menu_tap,
+                                .settings = replay_rate && (!watch_stopping || watch_requested) ? m->cursor.settings : settings,
+                                .input_menu = playing && exact_playback && m->cursor.input_menu ? *m->cursor.input_menu :
+                                              action_menu || menu_hints ? input_menu : (LinkInputMenu){.disc = disc_status},
+                                .original = original,
+                                .race_demo = watch_command ? watch_command : race_demo && playing
+                                    ? m->entered ? LINK_RACE_BLIND : m->last.ok ? 0 : LINK_RACE_ENTER
+                                    : capture_races && !playing ? LINK_RACE_CAPTURE | save_status : 0,
+                                .resume = playing && m->cursor.resume ? *m->cursor.resume : (LinkRaceResume){0},
+                                .adapters = adapter_prompt };
+                if (watch_director) ask.race_demo |= LINK_RACE_DIRECTOR;
+                if (watch_hide_hud) ask.race_demo |= LINK_RACE_HIDE_HUD;
+                dev.ask[i] = 0; /* dev: */
+                memcpy(ask.text, playing ? m->cursor.text : text, sizeof ask.text);
+                const bool enter = (ask.race_demo & LINK_RACE_ENTER) != 0;
+                const LinkRaceSetup *setup = watched ? demo_race_setup(watched) : race_setup;
+                if (!io_full(m, &ask, sizeof ask, true) ||
+                    (enter && (!io_full(m, (void *)setup, sizeof *setup, true) ||
+                     !io_full(m, (void *)demo_race_ghost(watched ? watched : played), setup->ghost_bytes, true)))) {
+                    log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
+                    running = false;
+                    failed = true;
+                }
+            }
+            for (int i = 0; running && i < count; i++) {
+                if (!(pass ? release[i] || holding[i] : machines[i].asked)) continue;
+                if (!receive(&machines[i], route_for(&cfg.view, focus, i), playback, race_sync && !R_VSYNC_REQUIRED)) {
+                    running = false;
+                    failed = true;
+                    continue;
+                }
+                if ((race_demo || watched) && machines[i].last.phase == PHASE_LINE) machines[i].entered = true;
+                if (perf.file && &machines[i] == sim) perf_replies++;
+                if (profiling && machines[i].last.cpu_profile.samples) {
+                    const LinkCpuProfile *p = &machines[i].last.cpu_profile;
+                    osd_add(&osd, PERF_NATIVE, p->game_ns);
+                    osd_add(&osd, PERF_NATIVE + 1, p->physics_ns);
+                    osd_add(&osd, PERF_NATIVE + 2, p->graphics_ns);
+                    osd_add(&osd, PERF_NATIVE + 3, p->scene_ns);
+                    osd_add(&osd, PERF_NATIVE + 4, p->audio_ns);
+                    osd_add(&osd, PERF_NATIVE + 5, p->reply_ns);
+                }
+                if (settings_available && (machines[i].last.native_flags & LINK_NATIVE_EXIT)) {
+                    running = false;
+                    break;
+                }
+                const LinkInputCommand command = machines[i].last.input_command;
+#ifndef __EMSCRIPTEN__
+                if (settings_available && machines[i].last.phase == PHASE_MENU &&
+                    command.op >= LINK_DISC_EXTRACT && command.op <= LINK_DISC_CLEANUP)
+                    disc_session_command(&disc, command.op);
+#endif
+                if (settings_available && menu_has_back(&machines[i].last)) {
+#ifdef __EMSCRIPTEN__
+                    if (command.op == LINK_MUSIC_ADD) ship_web_choose_music();
+#else
+                    music_setup_command(&music_setup, window, command);
+#endif
+                }
+                if (settings_available && command.op && command.kind == LINK_BIND_MAP && command.port < LINK_MAP_PAGES &&
+                    command.value < config_map_rows(command.port)) {
+                    bool save = false;
+                    switch (command.op) {
+                    case LINK_BIND_RESET:
+                        host_map_reset(&cfg, &inputs, command.port);
+                        save = true;
+                        break;
+                    case LINK_BIND_BEGIN:
+                        host_capture_begin(&capture, &command, &inputs, SDL_GetTicksNS());
+                        break;
+                    case LINK_BIND_CLEAR:
+                        config_map_delete_newest(cfg.map[command.port][command.value]);
+                        save = true;
+                        break;
+                    case LINK_BIND_ACCEPT:
+                        if (capture.conflict && command.port == capture.target.port &&
+                            command.value == capture.target.value) {
+                            host_map_add(&cfg, &inputs, command.port, command.value, capture.candidate);
+                            save = true;
+                        }
+                        capture = (HostCapture){0};
+                        break;
+                    case LINK_BIND_CANCEL: capture = (HostCapture){0}; break;
+                    }
+                    if (save && !config_path) config_save(&cfg);
+                }
+                const LinkOriginal *kept = &machines[i].last.original;
+                if (settings_available && (kept->present & LINK_ORIGINAL_ALL)) {
+                    cfg.original = *kept;
+                    cfg.original.present &= (1u << LINK_ORIGINAL_BUTTON) - 1;
+                    if (!config_path) config_save(&cfg);
+                }
+                const LinkSettings *edit = &machines[i].last.settings;
+                if (settings_available && (edit->flags & LINK_SETTINGS_ENABLED)) {
+                    const bool fullscreen = (edit->flags & LINK_SETTINGS_FULLSCREEN) != 0;
+                    const bool resize = edit->scale != (uint32_t)cfg.scale;
+                    cfg.scale = (int)edit->scale;
+                    cfg.aspect = (AspectMode)edit->aspect;
+                    if (edit->dither != settings.dither) {
+                        cfg.dither = (ColourMode)edit->dither;
+                        cfg.color_auto = false;
+                    }
+                    cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
+                    cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
+#ifdef SHIP_TOUCH_PAD
+                    cfg.touch_overlay = link_touch_overlay(edit->input_devices);
+                    cfg.touch_digital = (edit->input_devices & LINK_INPUT_TOUCH_DIGITAL) != 0;
+#endif
+                    cfg.language = (edit->flags & LINK_SETTINGS_LANGUAGE_MASK) >> LINK_SETTINGS_LANGUAGE_SHIFT;
+                    for (unsigned p = 0; p < 2; p++) {
+                        const unsigned brakes = link_settings_brakes(edit, p);
+                        cfg.analog_airbrakes[p] = (brakes & LINK_BRAKE_ANALOG) != 0;
+                        cfg.trigger_feedback[p] = brakes >> LINK_BRAKE_FEEDBACK_SHIFT;
+                    }
+                    cfg.osd_mode = osd_mode = link_osd_mode(edit);
+                    cfg.auto_record = (edit->flags & LINK_SETTINGS_AUTO_RECORD) != 0;
+                    if (edit->flags & LINK_SETTINGS_PRESENTATION) {
+                        const bool remastered = !(edit->flags & LINK_SETTINGS_PRESENTATION_ORIGINAL);
+                        if (remastered != cfg.view.cells[0].r) {
+                            requested_r = remastered;
+                            save_presentation = !config_path;
+                        }
+                    }
+                    if (live_solo && i == r_machine) {
+                        cfg.input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
+                        const unsigned steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+                        if (!manual_native && steps != cfg.r_sim_steps) {
+                            cfg.r_sim_steps = steps;
+                            event_ns = 0;
+                        }
+                    }
+                    if (use_r && i == r_machine) {
+                        cfg.r_draw_distance = edit->draw_distance;
+                        cfg.r_resolution = edit->r_resolution;
+                        cfg.r_box = edit->r_box;
+                        cfg.r_fps = (RFpsMode)edit->r_fps;
+                        cfg.r_vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
+                    }
+                    if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
+                    else if (resize && !cfg.fullscreen) apply_window_size(window, &cfg);
+                    if (!config_path) config_save(&cfg);
+                }
+                if (settings_available && i == r_machine &&
+                    machines[i].last.adapter_edit != LINK_ADAPTER_NONE) {
+                    const unsigned wanted = machines[i].last.adapter_edit;
+                    if (wanted < adapter_count && (int)wanted != selected_adapter) {
+                        /* Every machine's picture texture belongs to the old renderer. */
+                        for (int k = 0; k < count; k++) {
+                            if (machines[k].texture) SDL_DestroyTexture(machines[k].texture);
+                            machines[k].texture = NULL;
+                            machines[k].tex_w = machines[k].tex_h = 0;
+                        }
+                        const bool switched = switch_r_gpu(window, adapters, adapter_count, wanted,
+                                                           &gpu, &renderer, &r_gpu, &r_texture_limit,
+                                                           &selected_adapter);
+                        r_sync_requested = false;
+                        if (switched && selected_adapter >= 0) {
+                            cfg.gpu_adapter = selected_adapter;
+                            if (!config_path) config_save(&cfg);
+                        } else if (!switched && !r_gpu) {
+                            running = false;
+                            failed = true;
+                        }
+                    }
+                }
+                if (i != sim_machine) continue;
+                const LinkFrame *f = &machines[i].last;
+                race_sample = f->race_tick != 0;
+                race_samples += f->race_tick == LINK_RACE_CHECKPOINT;
+                player_substeps += f->race_tick > LINK_RACE_CHECKPOINT;
+                if (race_steps && sample_ns) {
+                    if (f->next_event_ticks) {
+                        const uint64_t ticks = ((uint64_t)f->instructions_hi << 32) | f->instructions_lo;
+                        if (event_ns && ticks >= event_ticks) {
+                            sample_ns = event_ns + (ticks - event_ticks) * 1000000000ull / PSX_CPU_HZ;
+                        } else {
+                            /* A field-only reply doesn't schedule the first detached event.
+                             * Start that clock at the request that actually reached it. */
+                            sample_ns = turn_ns;
+                            r_scene.sample_ns = r_scene.span_ns = 0;
+                        }
+                        event_ns = sample_ns;
+                        event_ticks = ticks;
+                        next_frame_ns = sample_ns + (uint64_t)f->next_event_ticks * 1000000000ull / PSX_CPU_HZ;
+                    } else {
+                        event_ns = 0;
+                    }
+                }
+                if (!scene_capture || i != scene_machine) continue;
+                if (!scene_publish) {
+                    scene_pending = true;
+                    continue;
+                }
+                if ((!f->next_event_ticks || f->pause_picture) && r_scene.motion.head.type) {
+                    r_scene.motion = (SceneRaceMotion){0};
+                    ++r_scene.motion_version;
+                }
+                /* A pause scene is a menu picture, not an interpolation
+                 * endpoint. Resume with a fresh pair of racing scenes. */
+                const uint64_t scene_ns = live_solo_r && f->pause_picture ? 0 : sample_ns;
+                char error[160] = "no scene section";
+                const uint64_t decode_start = profiling ? SDL_GetTicksNS() : 0;
+                if (!f->scene_bytes ||
+                    !r_scene_read(&r_scene, machines[i].scene, f->scene_bytes, scene_ns, error, sizeof error)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "[R] %s at frame %u\n", error, f->frame);
+                    running = false;
+                    failed = true;
+                    continue;
+                }
+                if (profiling) decode_ns += SDL_GetTicksNS() - decode_start;
+                r_trace_scene(&r_scene, f->race_clock); /* dev: */
+                const bool scene = r_scene.field.serial != 0;
+                r_fields[scene ? 1 : f->video ? 2 : 0]++;
+                if (f->picture == LINK_PICTURE_RGB) r_scene_rgb_bytes += (uint64_t)f->width * f->height * 3;
+                if (scene && !(r_scene.field.head.flags & SCENE_FIELD_UI) && f->width && f->height) {
+                    race_source_w = (int)f->width;
+                    race_source_h = (int)f->height;
+                }
+                if (f->scene_bytes > r_largest) r_largest = f->scene_bytes;
+                r_dropped = r_scene.field.dropped;
+                r_record_ns += r_scene.field.record_ns;
+                r_bytes += f->scene_bytes;
+                r_projection += r_scene.field.projection_checks;
+            }
+        }
+        if (!running) break;
+        dev_received(&dev, machines, count); /* dev: */
+        for (int i = 0; i < count; i++) {
+            Machine *m = &machines[i];
+            if (!m->asked || m->last.starts == m->starts) continue;
+            uint32_t n = m->starts++;
+            /* Native M reports only the count: it has no retail start words,
+             * and takes the recorded page parity at race entry. */
+            if (m->kind == MACHINE_M) continue;
+            LinkStart got = m->last.start, want = play_path ? demo_race_start(played, n) : got;
+            char text[DEMO_START_TEXT];
+            demo_start_text(text, &got);
+            printf("[%c] entered race %u with start %s\n", tag_of(m), n, text);
+            if (!want.instructions_lo && !want.instructions_hi) {
+                log_printf(stdout, LOG_WARNING, "[%c] demo: race %u's `sync race` has no start (E's entry): it runs on the machine's own clocks\n",
+                           tag_of(m), n);
+            } else {
+                /* E has no guest instruction counter to compare with M's
+                 * native work clock; its words and its own recording still
+                 * have to agree. */
+                if (machines[REF].kind == MACHINE_E) {
+                    got.instructions_lo = got.instructions_hi = 0;
+                    want.instructions_lo = want.instructions_hi = 0;
+                }
+                if (!memcmp(&got, &want, sizeof got)) continue;
+                if (m == ref && m->kind == MACHINE_E) {
+                    /* The demo's start words are the recording machine's
+                     * pre-race loading state. E is the oracle, so a
+                     * different loading state is not an E failure. The race
+                     * inputs and every semantic boundary after the line stay
+                     * compared. */
+                    demo_start_text(text, &want);
+                    log_printf(stdout, LOG_WARNING,
+                               "[%c] demo: race %u's recorded start words differ from E's pre-race state: %s\n",
+                               tag_of(m), n, text);
+                    continue;
+                }
+                starts_bad = true;
+                demo_start_text(text, &want);
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: race %u was not entered as recorded: start %s\n", tag_of(m), n, text);
+            }
+        }
+        for (int c = 1; c < count; c++) {
+            Semantic *sem = semantic[c];
+            if (!sem) continue;
+            const Machine *cand = &machines[c];
+            for (int side = 0; side < 2; side++) {
+                const Machine *m = side ? cand : ref;
+                if (!m->asked) continue;
+                semantic_feed(sem, side, m->semantic, m->last.semantic_bytes, stdout);
+                /* Sound from the line on, keyed by the race's seam and its place in it. */
+                if (m->part != DEMO_RACE) continue;
+                if (!side && m->last.spu_state_bytes)
+                    semantic_spu_state(sem, (uint32_t)m->seam, m->spu_state, m->last.spu_state_bytes, stdout);
+                semantic_spu(sem, side, (uint32_t)m->seam, m->spu_writes, m->last.spu_writes, m->last.spu_uploads,
+                             stdout);
+                semantic_sound(sem, side, SEM_OUT_SAMPLES, (uint32_t)m->seam, m->pcm[SRC_SPU], m->last.spu_frames,
+                               stdout);
+                semantic_sound(sem, side, SEM_OUT_MUSIC, (uint32_t)m->seam, m->pcm[SRC_CD], m->last.cd_frames, stdout);
+                semantic_sound(sem, side, SEM_OUT_MUSIC, (uint32_t)m->seam, m->pcm[SRC_XA], m->last.xa_frames, stdout);
+            }
+        }
+
+        phase_split(PHASE_DBG_WAIT);
+        if (profiling) {
+            const uint64_t now = SDL_GetTicksNS();
+            osd_add(&osd, PERF_DECODE, decode_ns);
+            osd_add(&osd, PERF_MACHINE, now - perf_mark - decode_ns);
+            perf_mark = now;
+        }
+        uint64_t arrived = SDL_GetTicksNS();
+        for (int i = 0; i < count; i++) {
+            Machine *m = &machines[i];
+            if (!m->asked) continue;
+            if (m->last.picture != LINK_PICTURE_NONE) {
+                const uint64_t hash = picture_hash(m);
+                if (hash != m->hash || m->pictures.n == 0) {
+                    rate_push(&m->pictures, arrived);
+                    new_picture |= !use_r && i == r_machine;
+                }
+                m->hash = hash;
+            }
+            rate_push(&m->frames, arrived);
+            if (m->part != DEMO_RACE) continue;
+            if (m->race_k == 0) {
+                m->start_clock = m->last.race_clock;
+                m->start_sounds = m->last.sound_updates;
+                m->start_updates = m->last.updates;
+            }
+            Demo *const early_out = record_legacy && i == REF ? recording : NULL;
+            const Demo *const early_in = play_path && !exact_playback ? played : NULL;
+            if (m->race_k == 1 && third_update_early(m->line_clock, m->start_clock, m->last.race_clock))
+                race_early(m, early_out, early_in, 0, m->start_sounds);
+            if (m->race_k == 1 && second_update_late(m->line_clock, m->start_clock, m->last.race_clock))
+                race_second(m, early_out, early_in, 0, m->start_updates);
+            if (m->last.restarts != m->restarts) {
+                m->restarts = m->last.restarts;
+                m->resuming = true;
+                m->resume_k = m->race_k;
+                m->resume_clock[0] = m->last.race_clock;
+            } else if (m->resuming && m->race_k == m->resume_k + 1) {
+                m->resume_clock[1] = m->last.race_clock;
+                m->resume_sounds = m->last.sound_updates;
+                m->resume_updates = m->last.updates;
+            } else if (m->resuming && m->race_k == m->resume_k + 2) {
+                m->resuming = false;
+                if (third_update_early(m->resume_clock[0], m->resume_clock[1], m->last.race_clock))
+                    race_early(m, early_out, early_in, m->restarts, m->resume_sounds);
+                if (second_update_late(m->resume_clock[0], m->resume_clock[1], m->last.race_clock))
+                    race_second(m, early_out, early_in, m->restarts, m->resume_updates);
+            }
+            /* The game updates every second field. When its first race update
+             * comes one field after race frame 0 rather than two, this frame is
+             * race frame 2 and the recording's word for it is never given. */
+            if (m->race_k == 1 && m->last.race_clock != m->start_clock) {
+                m->race_k = 2;
+                printf("[%c] its first race update came a field early; this is race frame 2\n", tag_of(m));
+                if (play_path && !exact_playback && !demo_skip(played, &m->cursor))
+                    log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: the recording changes input on the race frame skipped\n", tag_of(m));
+                if (early_out) {
+                    demo_record_dev(early_out, legacy_dev); /* dev: */
+                    demo_record(early_out, m->sent_phase, m->sent_screen, legacy_pad, legacy_controllers);
+                }
+                continue;
+            }
+            /* Slowest waits, by race clock: its update count. A reference
+             * ahead waits a turn, which leaves its input unmoved, and the
+             * candidate runs it as an extra field on its last pad, as after a
+             * restart whose setup time M does not model. A candidate ahead,
+             * as when the reference's update 0 comes a field after its line,
+             * is parked a turn: it takes that turn's word but runs nothing. */
+            const uint32_t clock = m->last.race_clock, ref_clock = ref->last.race_clock;
+            if (!lockstep || i == REF || !ref->asked || m->race_k != ref->race_k || m->last.restarts != ref->last.restarts
+                || clock == UINT32_MAX || ref_clock == UINT32_MAX || clock == ref_clock)
+                continue;
+            if (clock < ref_clock) m->catch_up = true;
+            else m->wait = true;
+            printf("[%c] %s the reference's race clock at race frame %u; %s waits\n", tag_of(m),
+                   m->catch_up ? "behind" : "ahead of", m->race_k, m->catch_up ? "the reference" : "it");
+        }
+        /* The race frame each picture shows; a machine held this turn still
+         * shows its last. */
+        uint32_t ref_k = ref->race_k - !ref->asked;
+
+        phase_split(PHASE_DBG_HASH);
+        for (int i = 0; i < count; i++) {
+            const Machine *m = &machines[i];
+            if (!m->asked || !picture_on_view(&cfg.view, focus, i)
+                || !in_frames(shot_frames, shot_frame_n, m->last.frame))
+                continue;
+            write_shot(shot_dir, m);
+        }
+
+        phase_split(PHASE_DBG_COMPARE);
+        bool ref_racing = ref->asked && ref->part == DEMO_RACE && ref->sent_phase == PHASE_RACE;
+        if (lockstep && !decoupled) {
+            for (int c = 1; c < count; c++) {
+                const Machine *cand = &machines[c];
+                uint32_t cand_k = cand->race_k - !cand->asked;
+                if (ref_k != cand_k) continue;
+                const bool menu = ref->last.halt || cand->last.halt;
+                if (menu != menu_up[c]) {
+                    menu_up[c] = menu;
+                    log_printf(stdout, LOG_NEUTRAL, menu ? "%s or %s has a race menu up at race frame %u; pictures are not compared\n"
+                                                        : "%s and %s left the race menu at race frame %u; comparing pictures again\n",
+                               cand->name, ref->name, ref_k);
+                }
+                if (menu) continue;
+                /* User-approved: after a load the display keeps the loading
+                 * screen until the race's first picture is flipped to, and the
+                 * two machines get there at different race frames. */
+                const bool loading = ref->last.loading || cand->last.loading;
+                if (loading != loading_up[c]) {
+                    loading_up[c] = loading;
+                    log_printf(stdout, LOG_NEUTRAL, loading ? "%s or %s shows the loading screen at race frame %u; pictures are not compared\n"
+                                                           : "%s and %s show the race from race frame %u; comparing pictures\n",
+                               cand->name, ref->name, ref_k);
+                }
+                if (loading) continue;
+                bool same = ref->last.width == cand->last.width && ref->last.height == cand->last.height;
+                const char *how = same ? "a different picture" : "a different size";
+                same = same && ref->hash == cand->hash;
+                compared[c]++;
+                if (semantic[c]) semantic_picture(semantic[c], (uint32_t)ref->seam, ref_k, same, stdout);
+                if (!same) {
+                    if (!different[c]++) {
+                        log_printf(stdout, LOG_DIFFERENCE,
+                                   "%s parted company with %s at race frame %u (frames %u and %u): %s\n",
+                                   cand->name, ref->name, ref_k, ref->last.frame, cand->last.frame, how);
+                    }
+                    last_different[c] = ref_k;
+                    if (!picture_diverged[c]) {
+                        picture_diverged[c] = true;
+                        desync_from[c] = ref_k;
+                        desyncs[c]++;
+                        desync_shoot(desync_dir, ++desync_episodes, ref, cand, ref_k);
+                    }
+                } else if (picture_diverged[c]) {
+                    picture_diverged[c] = false;
+                    log_printf(stdout, LOG_MATCH,
+                               "%s and %s have the same picture again at race frame %u; desync %u spanned %u frames\n",
+                               cand->name, ref->name, ref_k, desyncs[c], ref_k - desync_from[c]);
+                }
+            }
+        }
+        if (record_legacy && ref->asked) {
+            demo_record_dev(recording, legacy_dev); /* dev: */
+            demo_record(recording, ref->sent_phase, ref->sent_screen, legacy_pad, legacy_controllers);
+            /* Checks name the frame by race frame, which a field-early first
+             * update puts one past the machine's own frame count. */
+            if (ref_racing && ref->last.frame % CHECK_EVERY == 0)
+                demo_record_check(recording, ref->line_frame + 1 + ref->race_k, ref->hash);
+        } else if (manual_native && ref->asked) {
+            demo_record_input_menu(recording, action_menu || menu_hints ? &input_menu : NULL);
+            const uint32_t word = menu_tap
+                ? demo_record_menu_field(recording, ref->controllers, ref->sent_dev, &settings, text, menu_tap)
+                : ref->sent_race_actions
+                    ? demo_record_race_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text)
+                : demo_record_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text);
+            if (ref->last.picture != LINK_PICTURE_NONE &&
+                (ref->last.finishes != finishes || (ref_racing && word % CHECK_EVERY == 0)))
+                demo_record_check(recording, word, ref->hash);
+        }
+        /* Auto-record: a demo for each race, from the field after its line
+         * (or restart) to its finish. Quitting, restarting or a dev load
+         * drops it unpublished. */
+        if (capture_races && ref->asked && !watched) {
+            if (ref->last.phase == PHASE_MENU || ref->last.race_setup || dev.loads != race_loads) {
+                demo_close(completed_race);
+                completed_race = NULL;
+                save_status = 0;
+                demo_close(race_rec);
+                race_rec = NULL;
+            }
+            if (race_rec) {
+                if (ref->last.resumed.update) demo_record_resume(race_rec, &ref->last.resumed);
+                /* A paused request advances the game clock but menu navigation isn't driving. */
+                const uint32_t word = race_paused
+                    ? demo_record_field(race_rec, 0, ref->controllers, ref->sent_dev, &settings, NULL)
+                    : ref->sent_race_actions
+                        ? demo_record_race_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL)
+                        : demo_record_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL);
+                race_paused = ref->last.halt == 1;
+                const bool completed = ref->last.finishes != finishes;
+                /* Playback leaves the pause menu alone, so its pictures are not checked. */
+                if (ref->last.picture != LINK_PICTURE_NONE && ref->last.phase == PHASE_RACE &&
+                    !demo_frame_hidden(race_rec, true, &ref->last) && (completed || word % CHECK_EVERY == 0))
+                    demo_record_check(race_rec, word, ref->hash);
+                if (completed) {
+                    completed_race = race_rec;
+                    save_status = LINK_RACE_SAVE_READY;
+                    race_rec = NULL;
+                }
+            }
+            if (completed_race && ((cfg.auto_record && save_status == LINK_RACE_SAVE_READY) ||
+                                   (ref->last.native_flags & LINK_NATIVE_SAVE_RECORDING))) {
+                char path[1100];
+                if (SDL_CreateDirectory(recordings) && demo_publish(completed_race, recordings, path, sizeof path)) {
+                    log_printf(stdout, LOG_MATCH, "recording saved: %s\n", path);
+                    save_status = LINK_RACE_SAVED;
+                    demo_close(completed_race);
+                    completed_race = NULL;
+                } else {
+                    log_printf(stderr, LOG_WARNING, "could not write a race demo in %s\n", recordings);
+                    save_status = LINK_RACE_SAVE_ERROR;
+                }
+            }
+            if (ref->last.race_setup && (settings.flags & LINK_SETTINGS_ENABLED)) {
+                race_rec = demo_create(NULL);
+                if (race_rec && demo_record_race(race_rec, &settings, &ref->race_setup, ref->race_ghost)) {
+                    demo_record_pads(race_rec, pad_count);
+                    race_loads = dev.loads;
+                    race_paused = false;
+                } else {
+                    log_printf(stderr, LOG_WARNING, "auto-record: cannot start a race demo\n");
+                    demo_close(race_rec);
+                    race_rec = NULL;
+                }
+            }
+        }
+        for (int i = 0; i < count; i++) {
+            Machine *m = &machines[i];
+            uint64_t want;
+            if (!playing || watched || !m->asked) continue;
+            if (exact_playback) {
+                if (!demo_check(played, &m->cursor, m->cursor.words, &want)) continue;
+            } else {
+                if (m->part != DEMO_RACE || m->sent_phase != PHASE_RACE ||
+                    !demo_check(played, &m->cursor, m->race_k, &want)) continue;
+            }
+            if (!exact_playback && m->last.halt) {
+                checks_menu[i]++;
+                continue;
+            }
+            checks_seen[i]++;
+            if (m->last.picture == LINK_PICTURE_NONE) {
+                log_printf(stderr, LOG_DIFFERENCE, "[%c] missing classic picture hash at frame %u\n",
+                           tag_of(m), m->last.frame);
+                checks_bad[i]++;
+                continue;
+            }
+            if (want != m->hash && !checks_bad[i]++)
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: does not match the recording at race frame %u (frame %u)\n", tag_of(m), m->race_k,
+                       m->last.frame);
+        }
+
+        /* Race frames count racing turns: restart setup, whose length is the
+         * machine's own, is not one, as the setup before the line is not. */
+        for (int i = 0; i < count; i++) {
+            Machine *m = &machines[i];
+            const bool racing = m->part == DEMO_RACE && m->last.phase == PHASE_RACE;
+            if (!m->asked) {
+                /* Parked ahead, it spends this race frame with the reference. */
+                if (parked[i] && racing) m->race_k++;
+                continue;
+            }
+            /* A candidate catching up repeats this race frame next turn. */
+            if (racing && !m->catch_up && !m->last.race_tick) m->race_k++;
+            LinkPhase phase = (LinkPhase)m->last.phase;
+            bool to_race = phase == PHASE_RACE && m->part != DEMO_RACE;
+            bool to_menu = phase == PHASE_MENU && m->part == DEMO_RACE;
+            if (!to_race && !to_menu && m->part == DEMO_BOOT) {
+                if (m->settle > 0) to_menu = --m->settle == 0;
+                else if (m->settle < 0 && phase == PHASE_MENU) m->settle = MENU_SETTLE;
+            }
+            if (!to_race && !to_menu) continue;
+            DemoPart part = to_race ? DEMO_RACE : DEMO_MENU;
+            m->seam++;
+            m->part = part;
+            m->race_k = 0;
+            m->resuming = false;
+            if (to_race) {
+                m->line_frame = m->last.frame;
+                m->line_clock = m->last.race_clock;
+                printf("[%c] reached the line on its frame %u\n", tag_of(m), m->last.frame);
+            } else {
+                printf("[%c] is at the menu on its frame %u\n", tag_of(m), m->last.frame);
+            }
+            if (play_path && !exact_playback) demo_enter(played, &m->cursor, part);
+            if (record_legacy && i == REF) {
+                demo_record_part(recording, part, m->last.frame, m->last.race_clock,
+                                 m->kind == MACHINE_E && m->starts ? &m->last.start : NULL);
+                /* E's start (8012324c) runs in its line turn or, when the
+                 * first update's work before its clock crosses a blank, the
+                 * turn before. Earlier is not modelled. */
+                if (to_race && m->last.start_frame && m->last.start_frame != m->last.frame) {
+                    if (m->last.start_frame + 1 != m->last.frame) {
+                        fprintf(stderr, "[%c] race start on frame %u, %u frames before its line: not modelled\n",
+                                tag_of(m), m->last.start_frame, m->last.frame - m->last.start_frame);
+                        abort();
+                    }
+                    demo_record_begun(recording);
+                }
+            }
+        }
+        int seam_now = ref->seam;
+        if (pair && seam_now > met) {
+            const Machine *odd = NULL;
+            for (int i = 1; i < count; i++)
+                if (machines[i].part != ref->part) { odd = &machines[i]; break; }
+            if (odd)
+                log_printf(stdout, LOG_DIFFERENCE, "%s and %s went different ways at seam %d\n",
+                           ref->name, odd->name, ref->seam);
+            else if (ref->part == DEMO_RACE)
+                printf(decoupled ? "at the line; side by side, not compared\n"
+                       : count == 2 ? "both at the line; comparing every frame\n"
+                                    : "all at the line; comparing every frame\n");
+            else
+                printf(count == 2 ? "both at the menu; carrying on\n"
+                                  : "all at the menu; carrying on\n");
+            /* The clock each machine reached the line with is pre-race state,
+             * so its difference is part of the pre-race reporting. */
+        }
+        if (play_path && demo_over(played, &ref->cursor) && !dev.on) running = false;
+        if (play_path && demo_over(played, &ref->cursor) && dev.on && !dev.live) { /* dev: */
+            dev.live = paused = true;
+            dev_say("%s is used up at frame %u; paused, taking live input\n", play_path, ref->last.frame);
+        }
+
+        if (running && !paused && demo_frame_hidden(playback, ref->entered, &ref->last)) {
+            if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
+            continue;
+        }
+        menu_picture = live_solo_r && r_menu_picture(&ref->last);
+        menu_changed = menu_picture && (!was_menu || previous_scene != r_scene.field.serial ||
+                                        previous_offset[0] != ref->last.screen_offset[0] ||
+                                        previous_offset[1] != ref->last.screen_offset[1]);
+        if (keyboard_step) {
+            /* A VBlank may precede the next physics event. Service its pad,
+             * audio and textures, but don't spend the key press on it. */
+            if (seek_sample && !race_sample && sim->last.next_event_ticks && !sim->last.halt &&
+                frames + 1 != frames_wanted) {
+                ++frames;
+                if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
+                continue;
+            }
+            --keyboard_steps;
+        }
+        if (paced && !paused && running && !menu_changed && r_catchup_fields < 2 && !shot_frame_n &&
+            frames + 1 != frames_wanted && SDL_GetTicksNS() >= next_frame_ns) {
+            /* Bound catch-up in PAL fields, not detached substeps. One
+             * VSync wait can leave more than two substeps due. */
+            r_catchup_fields += !race_sample;
+            frames += !race_sample;
+            phase_split(PHASE_DBG_PRESENT);
+            if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
+            continue;
+        }
+
+    present:;
+        if (profiling) perf_mark = osd_split(&osd, PERF_ANALYSIS, perf_mark);
+        r_catchup_fields = 0;
+        /* Present changed menus on this turn, without a race cap or (where
+         * controllable) SDL's VSync queue. Refresh idle menus for window/overlay changes. */
+        const bool sync = R_VSYNC_REQUIRED || (race_sync && !menu_picture);
+        if (sync != r_sync_requested || menu_picture != r_menu_pacing) {
+            next_present_ns = 0;
+            r_presents.n = 0;
+            r_menu_pacing = menu_picture;
+            if (sync != r_sync_requested) {
+                r_sync_requested = sync;
+                r_vsync = SDL_SetRenderVSync(renderer, sync ? 1 : 0) && sync;
+            }
+        }
+        uint64_t present_period = 0;
+#ifdef __EMSCRIPTEN__
+        const unsigned web_frame = ship_web_presentation_frame();
+        /* Don't block simulation on refresh; only coalesce canvas submissions. */
+        if (web_frame_seen == web_frame && !force_present && !shot_frame_n) {
+            emscripten_sleep(1);
+            goto next_turn;
+        }
+#endif
+        if (paced) {
+            present_period = menu_picture || !use_r ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
+            if (!present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
+                present_period = refresh;
+            const uint64_t now = SDL_GetTicksNS();
+            const bool capture = shot_frame_n && r_machine >= 0 && advance && !race_sample &&
+                machines[r_machine].asked && in_frames(shot_frames, shot_frame_n, machines[r_machine].last.frame);
+            if (menu_changed || new_picture) {
+                next_present_ns = now + present_period;
+            } else if (present_period && now < next_present_ns) {
+                if (!force_present && !capture && !(advance && !race_sample && frames + 1 == frames_wanted))
+                    goto next_turn;
+            } else if (present_period) {
+                /* Keep a steady deadline, but do not burst missed presentations. */
+                if (!next_present_ns || now - next_present_ns >= present_period)
+                    next_present_ns = now;
+                next_present_ns += present_period;
+            }
+        }
+#ifdef __EMSCRIPTEN__
+        web_frame_seen = web_frame;
+#endif
+        int ow, oh;
+        SDL_GetRenderOutputSize(renderer, &ow, &oh);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        const int cell_count = (int)cfg.view.cell_count;
+        const bool responsive = solo_native && cfg.view.cells[0].r;
+        const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : cfg.aspect;
+        SDL_FRect panes[VIEW_CELLS_MAX], cells[VIEW_CELLS_MAX];
+        bool shown[VIEW_CELLS_MAX] = { false };
+        bool r_drawn = false;
+        classic_menu.picture = remastered_menu.picture = NULL;
+        const uint32_t previous_menu_view = menu_touch.picture.view;
+        menu_touch.picture.view = 0;
+        for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
+        for (int c = 0; c < cell_count && running; c++) {
+            if (!shown[c]) continue;
+            SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
+                                        : (SDL_FRect){ c * (float)ow / cell_count, 0, (float)ow / cell_count, (float)oh };
+            panes[c] = cell;
+            Machine *m = &machines[cfg.view.cells[c].machine];
+            if (!cfg.view.cells[c].r) {
+                cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
+                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL);
+                continue;
+            }
+            const bool scene = r_scene.field.serial != 0;
+            const bool menu = scene && (r_scene.field.head.flags & SCENE_FIELD_UI);
+            const bool video = !scene && m->last.video;
+            const bool world = scene && !menu;
+            const SDL_FRect viewport = fit(cell, aspect);
+            const AspectMode still_aspect = responsive && video &&
+                (aspect == ASPECT_16_9 || (aspect == ASPECT_OFF && cell.w * 9 >= cell.h * 16))
+                ? ASPECT_16_9 : ASPECT_4_3;
+            const SDL_FRect at = world ? viewport : fit(viewport, still_aspect);
+            cells[c] = (SDL_FRect){ SDL_floorf(at.x), SDL_floorf(at.y), (float)(int)at.w, (float)(int)at.h };
+            if (cells[c].w < 1 || cells[c].h < 1) continue;
+            if (responsive && menu && at.w < viewport.w) {
+                const uint8_t *rgb = r_scene.views[0].view.clear;
+                SDL_SetRenderDrawColor(renderer, rgb[0], rgb[1], rgb[2], 255);
+                SDL_RenderFillRect(renderer, &viewport);
+            }
+            /* The R cell is already black until a picture is submitted. */
+            if (!scene && !video) {
+                r_drawn_frame = 0;
+                continue;
+            }
+            /* Relative to retail 4:3 framing, change horizontal FOV only. */
+            const float horizontal = responsive && world ? (4 * cells[c].h) / (3 * cells[c].w) : 1;
+            const uint64_t r_start = SDL_GetTicksNS();
+            if (profiling) {
+                osd_add(&osd, PERF_COMPOSE, r_start - perf_mark);
+                perf_mark = r_start;
+            }
+            double blend = 1;
+            r_scene.hud_clock_ms = 0;
+            const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
+            r_scene.road_paced = paced_blend;
+            if (paced_blend) {
+                /* Non-player state still interpolates between PAL checkpoints. */
+                const uint64_t elapsed = turn_ns > r_scene.sample_ns ? turn_ns - r_scene.sample_ns : 0;
+                if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
+                if (race_steps == 1)
+                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
+            }
+            /* PAL 2X-8X: state captured once per PAL update (cameras without
+             * live motion, resolved models, scenery) follows the published
+             * substep, from the previous PAL scene to this one, also when
+             * stepping or unpaced. Paced, the clock picks within the substep. */
+            if (r_scene.motion.steps > 1 && r_scene.previous) {
+                const double low = (double)r_scene.motion.phase / r_scene.motion.steps;
+                const double high = (r_scene.motion.phase + 1.0) / r_scene.motion.steps;
+                blend = paced_blend ? SDL_clamp(blend, low, high) : low;
+            }
+            int w = SDL_min((int)cells[c].w, r_texture_limit);
+            int h = SDL_min((int)cells[c].h, r_texture_limit), factor = 1;
+            const int source_w = (int)m->last.width, source_h = (int)m->last.height;
+            SDL_FRect source;
+            const bool cropped = video && movie_crop(&m->last, still_aspect, &source);
+            if (world && source_w && source_h && (cfg.r_resolution || cfg.r_box)) {
+                const int box_w = cfg.r_box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
+                const int box_limit = box_w ? SDL_min(R_SCALE_MAX, 2 * r_raster_limit(box_w, source_h, r_texture_limit)) : 0;
+                if (cfg.r_box && cfg.r_box <= (unsigned)box_limit / 2) {
+                    const unsigned output = cfg.r_box;
+                    unsigned raster = cfg.r_resolution;
+                    if (!raster) {
+                        raster = SDL_max((w + box_w - 1) / box_w, (h + source_h - 1) / source_h);
+                        raster = (raster + output - 1) / output * output;
+                    }
+                    factor = (int)(r_box_raster(raster, output, box_limit) / output);
+                    w = box_w * (int)output;
+                    h = source_h * (int)output;
+                    box_unavailable = false;
+                } else {
+                    if (cfg.r_box && !box_unavailable)
+                        log_printf(stderr, LOG_WARNING, "[R] %ux Box Output unavailable: needs at least %ux raster, GPU fits %dx\n",
+                                   cfg.r_box, 2 * cfg.r_box, box_limit);
+                    box_unavailable = cfg.r_box != 0;
+                    if (cfg.r_resolution) {
+                        const int base_w = r_grid_width(512, horizontal, r_texture_limit), base_h = 384;
+                        const unsigned limit = r_raster_limit(base_w, base_h, r_texture_limit);
+                        const unsigned raster = SDL_min(cfg.r_resolution, limit);
+                        if (raster < cfg.r_resolution && r_clamped_request != cfg.r_resolution)
+                            log_printf(stderr, LOG_DIFFERENCE, "[R] %ux raster limited to %ux by GPU texture size\n",
+                                       cfg.r_resolution, limit);
+                        r_clamped_request = raster < cfg.r_resolution ? cfg.r_resolution : 0;
+                        w = base_w * (int)raster;
+                        h = base_h * (int)raster;
+                    }
+                }
+            }
+            const ColourMode color = cfg.color_auto ? COLOUR_TRUE : cfg.dither;
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, color,
+                                                      source_w, source_h, horizontal)
+                                         : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
+            r_draw_ns += SDL_GetTicksNS() - r_start;
+            if (profiling) perf_mark = osd_split(&osd, PERF_RENDER, perf_mark);
+            if (profiling) {
+                const RProfile *p = r_gpu_profile(r_gpu);
+                for (unsigned stage = 0; stage < R_CPU_STAGES; ++stage)
+                    osd_add(&osd, PERF_R + stage, (uint64_t)(p->cpu_ms[stage] * 1e6));
+                osd_add(&osd, PERF_R + R_CPU_STAGES, (uint64_t)(p->cpu_total_ms * 1e6));
+                if (p->gpu_state == R_GPU_READY && p->gpu_frame != profiled_gpu_frame) {
+                    profiled_gpu_frame = p->gpu_frame;
+                    for (unsigned stage = 0; stage < R_GPU_STAGES; ++stage)
+                        osd_sample(&osd, PERF_GPU + stage, (uint64_t)(p->gpu_ms[stage] * 1e6));
+                    osd_sample(&osd, PERF_GPU + R_GPU_STAGES, (uint64_t)(p->gpu_total_ms * 1e6));
+                }
+            }
+            if (!picture) {
+                log_printf(stderr, LOG_DIFFERENCE, "[R] cannot draw: %s\n", SDL_GetError());
+                running = false;
+                failed = true;
+                continue;
+            }
+            r_drawn_frame = m->last.frame;
+            r_drawn |= render_picture(renderer, picture, cropped ? &source : NULL, cells[c],
+                                      cells[c], &m->last, responsive && world);
+            if (scene && (m->last.menu_glyphs || m->last.menu_view)) {
+                SDL_FRect layout = responsive && world ? fit(cells[c], ASPECT_4_3) : cells[c];
+                layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * (responsive && world ? 4 * cells[c].h / 3 : cells[c].w) / source_w;
+                layout.y += SDL_clamp(m->last.screen_offset[1], -16, 16) * cells[c].h / source_h;
+                menu_ink_draw(&remastered_menu, renderer, picture, cells[c], layout, &m->last, m->menu);
+                if (solo_native && !playing && !record_legacy)
+                    menu_touch_picture(&menu_touch.picture, cells[c], layout, &m->last, m->menu);
+            }
+            if (advance && !race_sample && m->asked && m->last.frame != r_shot_frame && in_frames(shot_frames, shot_frame_n, m->last.frame)) {
+                r_shot_frame = m->last.frame;
+                write_r_shot(r_gpu, shot_dir, m->last.frame);
+            }
+        }
+        if (osd_mode == OSD_CURRENT && running) {
+            char note[96], state_line[MAX_MACHINES][80] = { { 0 } },
+                 picture_line[MAX_MACHINES][48] = { { 0 } };
+            for (int c = 1; c < count; c++) {
+                if (semantic[c]) semantic_note(semantic[c], state_line[c], sizeof state_line[c]);
+                if (!compared[c]) snprintf(picture_line[c], sizeof picture_line[c], "PICTURES NOT COMPARED");
+                else if (picture_diverged[c])
+                    snprintf(picture_line[c], sizeof picture_line[c], "DESYNC AT RACE %u - %u DESYNC%s",
+                             desync_from[c], desyncs[c], desyncs[c] == 1 ? "" : "S");
+                else if (desyncs[c])
+                    snprintf(picture_line[c], sizeof picture_line[c], "SYNCED - %u DESYNC%s",
+                             desyncs[c], desyncs[c] == 1 ? "" : "S");
+                else
+                    snprintf(picture_line[c], sizeof picture_line[c], "SYNCED");
+            }
+            for (int c = 0; c < cell_count; c++) {
+                if (!shown[c]) continue;
+                const int i = (int)cfg.view.cells[c].machine;
+                const int info = i > REF ? i : (focus >= 0 && count > 1 ? 1 : -1);
+                const char *state = info > 0 ? state_line[info] : NULL;
+                if (cfg.view.cells[c].r) {
+                    if (r_scene.field.serial)
+                        snprintf(note, sizeof note, "R - SCENE %u, %u VIEW%s", r_scene.held,
+                                 r_scene.view_count, r_scene.view_count == 1 ? "" : "S");
+                    else
+                        snprintf(note, sizeof note, "R - %s", machines[i].last.video ? "VIDEO" : "BLANK");
+                    const char *lines[] = { note, state };
+                    if (r_drawn) overlay(renderer, cells[c], &machines[i], &r_presents, 'R', lines, 2);
+                    continue;
+                }
+                cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
+                const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
+                overlay(renderer, panes[c], &machines[i], &machines[i].pictures, tag_of(&machines[i]), lines, 3);
+            }
+        }
+        if (osd_mode > OSD_CURRENT && running) {
+            for (int c = 0; c < cell_count; c++) {
+                if (!shown[c]) continue;
+                const bool remastered = cfg.view.cells[c].r;
+                const Machine *m = &machines[cfg.view.cells[c].machine];
+                const uint64_t now = SDL_GetTicksNS();
+                OsdRow rows[OSD_ROWS] = {
+                    {"CPU host (elapsed)", osd.ms[PERF_INPUT] + osd.ms[PERF_DECODE] + osd.ms[PERF_ANALYSIS] +
+                                 osd.ms[PERF_RENDER] + osd.ms[PERF_COMPOSE], OSD_CPU, true},
+                    {"Input / events", osd.ms[PERF_INPUT], OSD_CPU, false},
+                    {"Scene decode", osd.ms[PERF_DECODE], OSD_CPU, false},
+                    {"Checks / recording", osd.ms[PERF_ANALYSIS], OSD_CPU, false},
+                    {"R render submission", osd.ms[PERF_RENDER], OSD_CPU, false},
+                    {"Window / OSD", osd.ms[PERF_COMPOSE], OSD_CPU, false},
+                    {"CPU M (active elapsed)", osd.ms[PERF_NATIVE] + osd.ms[PERF_NATIVE + 1] +
+                        osd.ms[PERF_NATIVE + 2] + osd.ms[PERF_NATIVE + 3] +
+                        osd.ms[PERF_NATIVE + 4] + osd.ms[PERF_NATIVE + 5], OSD_CPU, true},
+                    {"Game / SDK", osd.ms[PERF_NATIVE], OSD_CPU, false},
+                    {"Physics", osd.ms[PERF_NATIVE + 1], OSD_CPU, false},
+                    {"Draw / classic raster", osd.ms[PERF_NATIVE + 2], OSD_CPU, false},
+                    {"Scene recording", osd.ms[PERF_NATIVE + 3], OSD_CPU, false},
+                    {"Audio", osd.ms[PERF_NATIVE + 4], OSD_CPU, false},
+                    {"Reply / autosave", osd.ms[PERF_NATIVE + 5], OSD_CPU, false},
+                    {"Host hand-off / idle", -1, OSD_WAIT, true},
+                    {"Machine roundtrip", osd.ms[PERF_MACHINE], OSD_WAIT, false},
+                    {"Present / GPU queue", osd.ms[PERF_PRESENT], OSD_WAIT, false},
+                    {"Frame pacing", osd.ms[PERF_PACE], OSD_WAIT, false},
+                };
+                unsigned row_count = 17;
+                char detail[80] = "", gpu_status[192] = "";
+                if (remastered && r_gpu) {
+                    const RProfile *p = r_gpu_profile(r_gpu);
+                    static const char *const cpu_labels[R_CPU_STAGES] = {
+                        "Resources / targets", "Track / model update", "Effects / sorting", "Upload preparation",
+                        "Command encoding", "Box resolve encoding", "Driver submit"
+                    };
+                    static const char *const gpu_labels[R_GPU_STAGES] = {
+                        "Upload / transfers", "Opaque / geometry", "Depth copies", "Translucency / effects",
+                        "Box resolve", "Other / barriers"
+                    };
+                    double total = 0;
+                    for (unsigned stage = 0; stage < R_CPU_STAGES; ++stage) total += osd.ms[PERF_R + stage];
+                    rows[row_count++] = (OsdRow){"CPU R (within host)", osd.ms[PERF_R + R_CPU_STAGES], OSD_CPU, true};
+                    for (unsigned stage = 0; stage < R_CPU_STAGES; ++stage)
+                        rows[row_count++] = (OsdRow){cpu_labels[stage], osd.ms[PERF_R + stage], OSD_CPU, false};
+                    rows[row_count++] = (OsdRow){"Other / query polling",
+                        SDL_max(0, osd.ms[PERF_R + R_CPU_STAGES] - total), OSD_CPU, false};
+                    const bool ready = p->gpu_state == R_GPU_READY;
+                    rows[row_count++] = (OsdRow){"GPU R (timed draws)",
+                        ready ? osd.ms[PERF_GPU + R_GPU_STAGES] : -1, OSD_GPU, true};
+                    for (unsigned stage = 0; stage < R_GPU_STAGES; ++stage)
+                        rows[row_count++] = (OsdRow){gpu_labels[stage],
+                            ready ? osd.ms[PERF_GPU + stage] : -1, OSD_GPU, false};
+                    if (!ready) snprintf(gpu_status, sizeof gpu_status, "GPU: %s", p->gpu_reason);
+                    else snprintf(gpu_status, sizeof gpu_status, "GPU age %llu; skipped %llu%s",
+                                  (unsigned long long)p->gpu_age, (unsigned long long)p->gpu_dropped,
+                                  p->cache_reused ? "; cached" : "");
+                    snprintf(detail, sizeof detail, "%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
+                             p->raster_w, p->raster_h, p->output_w, p->output_h,
+                             p->tiles, p->render_passes, p->depth_copies);
+                } else {
+                    snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Remastered");
+                }
+                const OsdInfo info = {
+                    .tag = remastered ? 'R' : tag_of(m),
+                    .frame = m->last.frame,
+                    .fps = osd.fps,
+                    .fields = rate_hz(&m->frames, now),
+                    .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
+                    .rows = rows, .row_count = row_count, .detail = detail, .gpu_status = gpu_status,
+                };
+                osd_draw(renderer, panes[c], osd_mode, &osd, &info);
+            }
+        }
+#ifdef SHIP_TOUCH_PAD
+        if (!playing) touch_pad_draw(&touch_pad, renderer);
+#endif
+        if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
+        const bool presented = SDL_RenderPresent(renderer);
+        if (!presented) menu_touch.picture.view = 0;
+        if (menu_touch.picture.view != previous_menu_view) menu_touch.pressed = 0;
+        if (presented && r_drawn) rate_push(&r_presents, SDL_GetTicksNS());
+        else if (r_presents.n && !r_drawn) r_presents.n = 0;
+        if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
+        if (presented) {
+            const uint64_t now = SDL_GetTicksNS();
+            if (perf.file && !perf_capture_sample(&perf, &osd, now, present_period, &sim->last,
+                                                  perf_replies, race_steps, fast, r_vsync,
+                                                  r_drawn ? r_gpu_profile(r_gpu) : NULL)) {
+                log_printf(stderr, LOG_DIFFERENCE, "performance capture stopped: %s\n", SDL_GetError());
+                running = false;
+                failed = true;
+            }
+            osd_present(&osd, now);
+        }
+#ifdef __EMSCRIPTEN__
+        /* Let the browser present and dispatch input even when simulation is paused. */
+        emscripten_sleep(0);
+#endif
+
+    next_turn:
+        if (advance && !race_sample && ++frames == frames_wanted) running = false;
+        if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
+
+        if (paced) {
+            if (present_period) {
+                const uint64_t until = paused ? next_present_ns : SDL_min(next_present_ns, next_frame_ns);
+                const uint64_t now = SDL_GetTicksNS();
+                if (now < until) {
+#ifdef __EMSCRIPTEN__
+                    emscripten_sleep((until - now + 999999) / 1000000);
+#else
+                    SDL_DelayPrecise(until - now);
+#endif
+                }
+            }
+        } else {
+            const uint64_t now = SDL_GetTicksNS();
+            if (fast) next_frame_ns = now;
+            else if (now < next_frame_ns) {
+#ifdef __EMSCRIPTEN__
+                emscripten_sleep((next_frame_ns - now + 999999) / 1000000);
+#else
+                SDL_DelayNS(next_frame_ns - now);
+#endif
+            }
+            else if (now - next_frame_ns > 4 * field_period) next_frame_ns = now;
+            next_frame_ns += field_period;
+        }
+        phase_split(PHASE_DBG_PRESENT);
+        if (profiling) osd_split(&osd, PERF_PACE, perf_mark);
+    }
+    if (perf.file && !perf_capture_close(&perf)) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot write performance capture %s\n", perf_path);
+        failed = true;
+    }
+
+    phase_report();
+    if (shot) {
+        const ViewCell *cell = &cfg.view.cells[focus >= 0 ? focus : 0];
+        if (cell->r) {
+            if (r_gpu && !r_gpu_shot(r_gpu, shot))
+                log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
+        } else if (!(machines[cell->machine].last.picture == LINK_PICTURE_RGB &&
+                     ship_shot_png(shot, machines[cell->machine].last.width, machines[cell->machine].last.height,
+                                   3, machines[cell->machine].rgb))) {
+            log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
+        }
+    }
+    for (int i = 0; i < count; i++) {
+        const LinkFrame *f = &machines[i].last;
+        printf("[%c] %u frames, %llu %s\n", tag_of(&machines[i]), f->frame,
+               (unsigned long long)f->instructions_lo | (unsigned long long)f->instructions_hi << 32,
+               machines[i].kind == MACHINE_M ? "PAL clock ticks" : "core ticks");
+    }
+    if (r_fields[0] || r_fields[1] || r_fields[2]) {
+        printf("[R] %u scene fields, %u video, %u blank; %llu scene bytes, max %u; recorder %.1f ms; draw submission %.1f ms;"
+               " %u scenes dropped; %llu projections checked; %llu classic RGB bytes while recording R\n",
+               r_fields[1], r_fields[2], r_fields[0], (unsigned long long)r_bytes, r_largest, r_record_ns / 1e6, r_draw_ns / 1e6,
+               r_dropped, (unsigned long long)r_projection, (unsigned long long)r_scene_rgb_bytes);
+    }
+    if (race_samples) printf("[R] %lu independent gameplay ticks\n", race_samples);
+    if (player_substeps) printf("[R] %lu intermediate player physics steps\n", player_substeps);
+    for (int c = 1; c < count; c++) {
+        if (compared[c] && !different[c])
+            log_printf(stdout, LOG_MATCH, "%s vs %s: %u race frames compared, identical throughout\n",
+                       machines[REF].name, machines[c].name, compared[c]);
+        else if (compared[c])
+            log_printf(stdout, LOG_DIFFERENCE,
+                       "%s vs %s: %u race frames compared, %u different, the last at race frame %u\n",
+                       machines[REF].name, machines[c].name, compared[c], different[c], last_different[c]);
+    }
+    bool semantic_ok = true;
+    for (int c = 1; c < count; c++)
+        if (semantic[c]) {
+            semantic_finish(semantic[c], stdout);
+            semantic_report(semantic[c], stdout, verbose);
+            semantic_ok = semantic_ok && semantic_passed(semantic[c]);
+            semantic_free(semantic[c]);
+        }
+    bool replay_ok = true;
+    if (play_path) {
+        for (int i = 0; i < count; i++) {
+            const uint32_t reached = checks_seen[i] + checks_menu[i];
+            if (reached != demo_checks || !demo_over(played, &machines[i].cursor))
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: incomplete playback -- %u of %u checkpoints reached, %u mismatching\n",
+                       tag_of(&machines[i]), reached, demo_checks, checks_bad[i]);
+            else if (!demo_checks)
+                printf("[%c] demo: completed input playback (no picture checkpoints recorded)\n", tag_of(&machines[i]));
+            else if (!checks_seen[i])
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: verified nothing -- no checkpoint was reached\n", tag_of(&machines[i]));
+            else if (!checks_bad[i])
+                log_printf(stdout, LOG_MATCH, "[%c] demo: %u checkpoints, all matching the recording (%u under a race menu)\n",
+                       tag_of(&machines[i]), checks_seen[i], checks_menu[i]);
+            else
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: %u of %u checkpoints do not match the recording (%u under a race menu)\n",
+                       tag_of(&machines[i]), checks_bad[i], checks_seen[i], checks_menu[i]);
+        }
+        for (int i = 0; i < count; i++)
+            if (machines[i].cursor.skipped)
+                log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: went off the rails -- %u held buttons dropped on screens it went past\n",
+                       tag_of(&machines[i]), machines[i].cursor.skipped);
+        for (int i = 0; i < count; i++)
+            replay_ok = replay_ok && (!demo_checks || checks_seen[i]) && checks_seen[i] + checks_menu[i] == demo_checks
+                      && demo_over(played, &machines[i].cursor)
+                      && !checks_bad[i] && !machines[i].cursor.skipped;
+        /* The semantic profile holds the pictures (video.picture) itself. */
+        replay_ok = replay_ok && !starts_bad;
+        replay_ok = replay_ok && semantic_ok;
+    }
+    if (manual_native && !failed) {
+        if (demo_record_copy(recording, record_path))
+            log_printf(stdout, LOG_MATCH, "recorded: %s\n", record_path);
+        else {
+            log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", record_path);
+            failed = true;
+        }
+    }
+    demo_close(played);
+    demo_close(watched);
+    demo_close(recording);
+    demo_close(race_rec);
+    demo_close(completed_race);
+    free(shot_frames);
+#ifndef __EMSCRIPTEN__
+    disc_session_stop(&disc);
+#endif
+
+    dev_close(&dev); /* dev: */
+    for (int i = 0; i < count; i++) {
+        if (machines[i].thread) stop_thread(&machines[i], failed);
+#ifdef SHIP_PROCESSES
+        else stop_process(&machines[i], failed);
+#endif
+        if (machines[i].texture) SDL_DestroyTexture(machines[i].texture);
+        free(machines[i].rgb);
+        free(machines[i].video);
+        free(machines[i].semantic);
+        free(machines[i].spu_writes);
+        free(machines[i].spu_state);
+        free(machines[i].scene);
+        free(machines[i].menu);
+        free(machines[i].race_ghost);
+        for (int s = 0; s < SRC_COUNT; s++) free(machines[i].pcm[s]);
+    }
+    for (size_t g = 0; g < gamepad_slots; g++) {
+        HostGamepad *pad = &gamepads[g];
+        if (!pad->handle) continue;
+        gamepad_rumble(pad, 0, 0);
+        gamepad_adaptive_airbrakes(pad, 0, 0);
+        SDL_CloseGamepad(pad->handle);
+    }
+    r_gpu_destroy(r_gpu);
+    r_scene_free(&r_scene);
+    menu_ink_clear(&classic_menu);
+    menu_ink_clear(&remastered_menu);
+    r_trace_close(); /* dev: */
+#ifndef __EMSCRIPTEN__
+    music_setup_close(&music_setup);
+#endif
+    SDL_DestroyRenderer(renderer);
+    destroy_gpu_adapters(adapters, &adapter_count);
+    r_profile_quit();
+    SDL_DestroyWindow(window);
+    SDL_Quit();
+    return failed || !replay_ok ? 1 : 0;
+}

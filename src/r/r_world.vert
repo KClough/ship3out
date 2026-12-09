@@ -1,0 +1,54 @@
+#version 450
+layout(location = 0) in vec3 position;
+layout(location = 1) in vec2 uv;
+layout(location = 2) in vec4 color;
+layout(location = 3) in uint material;
+layout(location = 4) in vec4 volume_point;
+layout(location = 5) in uint contact;
+
+layout(set = 1, binding = 0, std140) uniform View {
+    vec2 scale;
+    vec2 origin;
+    float max_depth;
+} view;
+layout(set = 1, binding = 1, std140) uniform Tile { vec2 scale, shift; } tile;
+
+layout(location = 0) out vec2 texcoord;
+layout(location = 1) out vec3 rgb;
+layout(location = 2) flat out uint state;
+layout(location = 5) flat out uint atlas_bounds;
+layout(location = 6) out vec4 volume;
+layout(location = 9) flat out uint contact_range;
+layout(location = 10) out vec3 contact_point;
+// A flare's light centre on screen, the depth an occluder of it must
+// exceed, and its light's radius in screen units; w is 0 for others.
+layout(location = 12) flat out vec4 flare;
+
+void main() {
+    texcoord = uv;
+    rgb = color.rgb;
+    state = material;
+    atlas_bounds = packUnorm4x8(color);
+    volume = volume_point;
+    flare = vec4(0.0);
+    if (volume_point.w < 0.0) {
+        vec4 c = vec4(view.scale * volume_point.xy + view.origin * volume_point.z, 1.0, volume_point.z);
+        // The light is a ball as deep as its occlusion tolerance. Compare
+        // against copied depth in the world's viewport range, not clip depth.
+        float radius = (volume_point.z + volume_point.w) / volume_point.z;
+        flare = vec4(c.w > 0.0 ? c.xy / c.w : vec2(1e9), view.max_depth / -volume_point.w,
+                     max(abs(view.scale.y) * radius, 1e-9));
+        volume = vec4(0.0);
+    }
+    contact_range = contact;
+    contact_point = position;
+    vec4 clip;
+    if ((material & (1u << 27)) != 0u) {
+        clip = vec4(position, 1.0);
+    } else {
+        // SDL GPU clip space has depth 0..1. Reverse Z and use an infinite far plane.
+        clip = vec4(view.scale * position.xy + view.origin * position.z, 1.0, position.z);
+    }
+    clip.xy = clip.xy * tile.scale + tile.shift * clip.w;
+    gl_Position = clip;
+}

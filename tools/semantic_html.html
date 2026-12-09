@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Searchable semantic comparison registry and source-state inventory, with complete per-item contracts.">
+<title>ship3out · Semantic catalogue</title>
+<style>
+:root { color-scheme: light dark; --fg: light-dark(#17212e,#e5eaf0); --muted: light-dark(#536174,#aab5c4); --border: light-dark(#ced7e1,#394658); --surface: light-dark(#f3f6fa,#1a2432); --accent: light-dark(#1457a5,#8abaff); --warning: light-dark(#795300,#ebc36e); }
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--fg); background: light-dark(#fff,#111923); font: 15px/1.55 system-ui,sans-serif; }
+a { color: var(--accent); text-underline-offset: .18em; }
+button,input,select { font: inherit; color: inherit; }
+button,select,input { border: 1px solid var(--border); border-radius: 6px; background: var(--surface); padding: .5rem .7rem; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+header { padding: 1.7rem 2rem 1rem; border-bottom: 1px solid var(--border); }
+h1 { font-size: 1.65rem; letter-spacing: -.035em; margin: 0; }
+h2 { margin: 0; font-size: 1.3rem; }
+p { margin: .6rem 0; }
+.eyebrow { color: var(--muted); text-transform: uppercase; letter-spacing: .12em; font-size: .75rem; }
+.subtitle { color: var(--muted); max-width: 85ch; }
+.layout { display: grid; grid-template-columns: 235px minmax(0,1fr); min-height: 75vh; }
+nav { padding: 1.3rem 1rem; border-right: 1px solid var(--border); }
+nav button { display: flex; justify-content: space-between; gap: .8rem; width: 100%; margin-bottom: .45rem; text-align: left; border-color: transparent; background: none; }
+nav button[aria-current="page"] { color: var(--accent); background: var(--surface); border-color: var(--border); font-weight: 650; }
+nav small { font-variant-numeric: tabular-nums; color: var(--muted); }
+nav p { color: var(--muted); font-size: .85rem; padding: .6rem; }
+main { padding: 1.5rem 2rem 3rem; min-width: 0; }
+.controls { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; margin: 1rem 0; }
+label { display: grid; gap: .3rem; color: var(--muted); font-size: .85rem; }
+.search { flex: 1; min-width: min(100%,280px); }
+input[type="search"] { width: 100%; }
+#count { color: var(--muted); font-variant-numeric: tabular-nums; }
+.notes { max-width: 100ch; font-size: .9rem; color: var(--muted); }
+.notice { border-left: 3px solid var(--warning); padding-left: .8rem; }
+.table-wrap { overflow: auto; border: 1px solid var(--border); border-radius: 8px; margin-top: 1rem; }
+table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+caption { text-align: left; padding: .6rem .8rem; color: var(--muted); }
+th { text-align: left; background: var(--surface); font-weight: 600; white-space: nowrap; }
+th,td { padding: .65rem .8rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+tr:last-child td { border-bottom: none; }
+tbody tr:hover { background: var(--surface); }
+td { overflow-wrap: anywhere; min-width: 90px; }
+td:first-child { min-width: 230px; }
+code { font: .88em/1.5 ui-monospace,monospace; overflow-wrap: anywhere; }
+#empty { padding: 2rem 0; color: var(--muted); }
+details { margin-top: 1.5rem; color: var(--muted); }
+summary { cursor: pointer; }
+dialog { width: min(880px,94vw); max-height: 92vh; padding: 0; color: var(--fg); background: light-dark(#fff,#111923); border: 1px solid var(--border); border-radius: 12px; }
+dialog::backdrop { background: #0008; }
+.dialog-head { position: sticky; top: 0; background: inherit; padding: 1.2rem 1.5rem; border-bottom: 1px solid var(--border); display: flex; align-items: start; gap: 1rem; }
+.dialog-head div { flex: 1; min-width: 0; }
+#item-title { overflow-wrap: anywhere; font-family: ui-monospace,monospace; font-size: 1.1rem; }
+#item-category { color: var(--muted); font-size: .85rem; }
+#item-detail { padding: .5rem 1.5rem 1rem; overflow-wrap: anywhere; }
+#item-detail li { margin: .65rem 0; }
+#item-detail ul { padding-left: 1.3rem; }
+#item-detail li ul li { margin: .3rem 0; }
+#item-detail dt { color: var(--muted); margin-top: 1rem; font-weight: 650; }
+#item-detail dd { margin: .25rem 0; }
+.permalink { display: block; padding: 0 1.5rem 1.3rem; }
+.permalink input { width: 100%; font: .8rem ui-monospace,monospace; }
+[hidden] { display: none !important; }
+@media (max-width: 760px) { header { padding: 1rem; } .layout { display: block; } nav { display: flex; flex-wrap: wrap; gap: .4rem; border-right: none; border-bottom: 1px solid var(--border); padding: .8rem; } nav button { width: auto; margin: 0; font-size: .8rem; } nav p { display: none; } main { padding: 1rem; } .dialog-head { padding: 1rem; } #item-detail { padding: .5rem 1rem; } }
+@media print { nav,.controls,.permalink,button { display: none; } .layout { display: block; } main { padding: 0; } .table-wrap { overflow: visible; } dialog[open] { position: static; max-height: none; width: 100%; } }
+</style>
+</head>
+<body>
+<header>
+<div class="eyebrow">ship3out / comparison evidence</div>
+<h1>Semantic catalogue</h1>
+<p class="subtitle">Named observations and original-source storage, including unresolved coverage. Select an item to inspect its full contract or source record.</p>
+<p class="notice subtitle">Required means required when exercised, not a passing result. Valid unexercised rows are coverage-only, not requirements for that run. Missing or invalid data and actual differences still fail. Observed bytes do not establish semantic completeness. This document contains definitions, not live replay results.</p>
+</header>
+<noscript><p>This interactive catalogue requires JavaScript. The complete source catalogues remain in <code>docs/semantic-registry.md</code> and <code>docs/semantic-state-inventory.md</code>.</p></noscript>
+<div class="layout">
+<nav aria-label="Catalogue sections" id="sections"></nav>
+<main>
+<h2 id="section-title"></h2>
+<div class="controls">
+<label class="search">Search names, descriptions, evidence and sources across the catalogue
+<input id="search" type="search" placeholder="e.g. physics, 8017c484, not implemented…" autocomplete="off"></label>
+<label id="filter-label">Meaning / disposition<select id="filter" aria-label="Meaning or disposition"></select></label>
+<label id="native64-label">Makes sense for native64?<select id="native64" aria-label="Native64 applicability">
+<option value="">All applicability</option><option>yes</option><option>canonicalize</option><option>no</option><option>needs audit</option>
+</select></label>
+<button type="button" id="reset">Reset filters</button>
+</div>
+<p id="count" role="status" aria-live="polite"></p>
+<div id="notes" class="notes"></div>
+<div class="table-wrap" id="table-wrap"><table id="items"><caption>Item names open full details. Section counts reflect the search.</caption><thead></thead><tbody></tbody></table></div>
+<p id="empty" hidden>No items match. Reset the filters or select another section with matches.</p>
+<details><summary>Generation, scope and inventory limitations</summary><div id="provenance" class="notes"></div></details>
+</main>
+</div>
+<dialog id="item" aria-labelledby="item-title">
+<div class="dialog-head"><div><p id="item-category"></p><h2 id="item-title"></h2></div><button type="button" id="close" aria-label="Close item details">Close</button></div>
+<div id="item-detail"></div>
+<label class="permalink">Shareable item link<input id="permalink" type="text" readonly aria-label="Shareable item link"></label>
+</dialog>
+<script type="application/json" id="catalogue-data">@@CATALOGUE_DATA@@</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("catalogue-data").textContent);
+const sections = data.sections;
+const records = new Map();
+const navigation = document.getElementById("sections");
+const search = document.getElementById("search");
+const filter = document.getElementById("filter");
+const native64 = document.getElementById("native64");
+const dialog = document.getElementById("item");
+const scratch = document.createElement("div");
+let active = sections[0];
+let current = null;
+for (const section of sections) {
+    const button = document.createElement("button");
+    button.type = "button";
+    const title = document.createElement("span");
+    title.textContent = section.title;
+    const count = document.createElement("small");
+    button.append(title,count);
+    button.addEventListener("click", () => { location.hash = encodeURIComponent(section.id); });
+    navigation.append(button);
+    section.button = button;
+    section.count = count;
+    for (const record of section.records) {
+        scratch.innerHTML = record.cells.join(" ") + " " + record.detail;
+        record.search = (scratch.textContent + " " + record.tag).toLocaleLowerCase();
+        record.section = section;
+        records.set(record.id,record);
+    }
+}
+const navNote = document.createElement("p");
+navNote.textContent = "Offline, self-contained. No external scripts, fonts or data requests. Escape closes details; each item has a link.";
+navigation.append(navNote);
+document.getElementById("provenance").innerHTML = data.registryIntro + data.inventoryIntro;
+
+function render() {
+    const terms = search.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+    const matches = record => terms.every(term => record.search.includes(term)) &&
+        (!native64.value || record.native64 === native64.value);
+    for (const section of sections) {
+        section.count.textContent = section.records.filter(matches).length + " / " + section.records.length;
+        if (section === active) section.button.setAttribute("aria-current","page");
+        else section.button.removeAttribute("aria-current");
+    }
+    const visible = active.records.filter(record => matches(record) && (!filter.value || record.tag === filter.value));
+    document.getElementById("section-title").textContent = active.title;
+    document.getElementById("count").textContent = visible.length + " of " + active.records.length + " items · definitions, not run results";
+    document.getElementById("notes").innerHTML = active.notes;
+    const header = document.createElement("tr");
+    for (const name of active.headers) {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = name;
+        header.append(cell);
+    }
+    document.querySelector("#items thead").replaceChildren(header);
+    const rows = document.createDocumentFragment();
+    for (const record of visible) {
+        const row = document.createElement("tr");
+        row.dataset.id = record.id;
+        record.cells.forEach((value,index) => {
+            const cell = document.createElement("td");
+            if (index === 0) {
+                const link = document.createElement("a");
+                link.href = "#" + encodeURIComponent(record.id);
+                link.innerHTML = value;
+                cell.append(link);
+            } else cell.innerHTML = value;
+            row.append(cell);
+        });
+        rows.append(row);
+    }
+    document.querySelector("#items tbody").replaceChildren(rows);
+    document.getElementById("table-wrap").hidden = !visible.length;
+    document.getElementById("empty").hidden = Boolean(visible.length);
+}
+
+function selectSection(section) {
+    active = section;
+    filter.replaceChildren(new Option("All meanings / dispositions",""));
+    for (const tag of [...new Set(section.records.map(record => record.tag).filter(Boolean))].sort()) {
+        filter.add(new Option(tag,tag));
+    }
+    document.getElementById("filter-label").hidden = filter.options.length === 1;
+    render();
+}
+
+function followHash() {
+    let id;
+    try { id = decodeURIComponent(location.hash.slice(1)); }
+    catch { return; }
+    const record = records.get(id);
+    if (record) {
+        if (record.section !== active) selectSection(record.section);
+        current = record;
+        document.getElementById("item-category").textContent = record.section.title + (record.tag ? " · " + record.tag : "");
+        document.getElementById("item-title").textContent = record.title;
+        document.getElementById("item-detail").innerHTML = record.detail;
+        document.getElementById("permalink").value = location.href;
+        if (!dialog.open) dialog.showModal();
+        return;
+    }
+    current = null;
+    if (dialog.open) dialog.close();
+    const section = sections.find(section => section.id === id);
+    if (section) selectSection(section);
+}
+
+// Delegation also handles links between inventory records and observations.
+// Opening the same hash twice must work after a dialog has been dismissed.
+document.addEventListener("click", event => {
+    const link = event.target.closest("a[href^='#']");
+    if (!link) return;
+    let id;
+    try { id = decodeURIComponent(link.hash.slice(1)); }
+    catch { return; }
+    if (!records.has(id)) return;
+    event.preventDefault();
+    if (location.hash === "#" + encodeURIComponent(id)) followHash();
+    else location.hash = encodeURIComponent(id);
+});
+document.getElementById("close").addEventListener("click", () => dialog.close());
+dialog.addEventListener("close", () => {
+    if (current) {
+        current = null;
+        history.replaceState(null,"","#" + encodeURIComponent(active.id));
+    }
+});
+search.addEventListener("input",render);
+filter.addEventListener("change",render);
+native64.addEventListener("change",render);
+document.getElementById("reset").addEventListener("click", () => {
+    search.value = "";
+    filter.value = "";
+    native64.value = "";
+    render();
+    search.focus();
+});
+window.addEventListener("hashchange",followHash);
+selectSection(active);
+followHash();
+</script>
+</body>
+</html>

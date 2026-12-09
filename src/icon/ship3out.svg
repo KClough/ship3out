@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="643.5 347 330 330">
+  <rect x="643.5" y="347" width="330" height="330" rx="60" fill="#272a29"/>
+  <g id="detail">
+    <rect x="668" y="379" width="10" height="10" fill="#39b8c8"/>
+    <rect x="684" y="380" width="7" height="3" fill="#39b8c8"/>
+    <rect x="692" y="634" width="10" height="10" fill="#39b8c8"/>
+    <rect x="708" y="637" width="6" height="3" fill="#e3e5d5"/>
+    <rect x="904" y="637" width="6" height="3" fill="#e3e5d5"/>
+    <rect x="916" y="634" width="10" height="10" fill="#39b8c8"/>
+    <rect x="668" y="648" width="5" height="5" fill="#3a4448"/>
+  </g>
+  <path fill="#39b8c8" d="M692 404H810V444H732V491H772V531H692ZM692 539H732V579H810V619H692Z"/>
+  <rect x="818" y="404" width="44" height="40" fill="#334c4f"/>
+  <path fill="#334c4f" d="M818 579H858L818 619Z"/>
+  <path fill="#e3e5d5" d="M772 452H787L847 512L787 572H772V540L800 512L772 484ZM815 452H840L900 512L840 572H815L875 512Z"/>
+  <path fill="#39b8c8" d="M840 452H865L925 512L865 572H840L900 512Z"/>
+</svg>

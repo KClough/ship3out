@@ -1,0 +1,75 @@
+#version 450
+
+#ifdef WEBGPU
+#extension GL_EXT_samplerless_texture_functions : require
+layout(set = 0, binding = 0) uniform texture2D raster;
+#else
+layout(set = 0, binding = 0) uniform sampler2D raster;
+#endif
+layout(local_size_x = 64) in;
+layout(set = 1, binding = 0, rgba8) writeonly uniform image2D target;
+layout(set = 2, binding = 0, std140) uniform Resolve {
+    int factor, mode;
+    ivec2 origin;
+    ivec2 size;
+    int span;
+} resolve;
+
+shared uvec3 partial[64];
+
+void store_box(ivec2 box, uvec3 sum) {
+    ivec2 pixel = resolve.origin + box;
+    int n = resolve.factor;
+    int area = n * n;
+    ivec3 code = ivec3(roundEven(vec3(sum) / float(area)));
+    // A floating-point reciprocal can move exact half-byte ties. Correct
+    // with the original integer sum before applying the colour mode.
+    ivec3 delta = 2 * (ivec3(sum) - code * area);
+    ivec3 edge = ivec3(area) - (code & 1);
+    code += ivec3(greaterThan(delta, edge)) - ivec3(lessThan(delta, -edge));
+    if (resolve.mode != 2) {
+        const int matrix[16] = int[16](-4, 0, -3, 1, 2, -2, 3, -1, -3, 1, -4, 0, 3, -1, 2, -2);
+        int offset = resolve.mode == 1 ? matrix[(pixel.y & 3) * 4 + (pixel.x & 3)] : 0;
+        code = clamp(code + offset, 0, 255) >> 3;
+        code = (code << 3) | (code >> 2);
+    }
+    imageStore(target, pixel, vec4(vec3(code) / 255.0, 1.0));
+}
+
+void main() {
+    int n = resolve.factor;
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 box = ivec2(gl_WorkGroupID.xy);
+    vec3 sum = vec3(0);
+    if (resolve.span == 8) {
+        // For small boxes, 64 independent pixels avoid workgroup barriers.
+        box = box * 8 + ivec2(lane % 8, lane / 8);
+        if (all(lessThan(box, resolve.size))) {
+            ivec2 start = box * n;
+            for (int y = 0; y < n; ++y)
+                for (int x = 0; x < n; ++x)
+                    sum += texelFetch(raster, start + ivec2(x, y), 0).rgb;
+            store_box(box, uvec3(roundEven(sum * 255.0)));
+        }
+    } else {
+        // Large boxes use one workgroup per pixel. Keep barriers in this
+        // uniform branch, separate from the small boxes' per-lane bounds check.
+        ivec2 start = box * n;
+        if (64 % n == 0) {
+            start += ivec2(lane % n, lane / n);
+            for (int y = 0; y < n; y += 64 / n)
+                sum += texelFetch(raster, start + ivec2(0, y), 0).rgb;
+        } else {
+            for (int i = lane; i < n * n; i += 64)
+                sum += texelFetch(raster, start + ivec2(i % n, i / n), 0).rgb;
+        }
+        // Recover the original RGBA8 byte sums before combining partials.
+        partial[lane] = uvec3(roundEven(sum * 255.0));
+        barrier();
+        for (int half_size = 32; half_size > 1; half_size >>= 1) {
+            if (lane < half_size) partial[lane] += partial[lane + half_size];
+            barrier();
+        }
+        if (lane == 0) store_box(box, partial[0] + partial[1]);
+    }
+}

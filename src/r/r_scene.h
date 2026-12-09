@@ -1,0 +1,123 @@
+/* The window's copy of M's scene stream (wipe/scene.h, docs/r-design.md). */
+#ifndef WIPE_R_SCENE_H
+#define WIPE_R_SCENE_H
+
+#include "wipe/scene.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum { R_VIEWS_MAX = 4, R_SHIP_WALLS = 12, R_KEYED_CONTACTS = 256 };
+
+typedef struct {
+    SceneView view;
+    SceneSky sky;
+    SceneWallPlane ship_walls[SCENE_SHIP_COUNT][R_SHIP_WALLS]; /* see SCENE_SHIP_WALL */
+    uint8_t ship_wall_count[SCENE_SHIP_COUNT];
+    SceneWallPlane wreck_floors[SCENE_SHIP_COUNT];
+    uint16_t supported_wrecks;
+    SceneContact contacts[R_KEYED_CONTACTS]; /* see SCENE_CONTACT, in record order */
+    uint16_t contact_count;
+    SceneShadow shadows[SCENE_SHIP_COUNT];
+    size_t first, sky_first, end;
+    size_t instances_first, instances_end;
+    size_t effects_first, effects_end;
+    size_t overlays_first, overlays_end;
+    float gauge_fill[SCENE_GAUGES];
+    uint8_t gauges;
+    bool has_sky;
+} RView;
+
+typedef struct { size_t first; unsigned count; } RModel;
+typedef struct { SceneEffect draw; uint32_t camera; } REffect;
+typedef struct { uint32_t key, index; } REffectPose;
+typedef struct {
+    union { SceneHeader head; SceneOverlay draw; SceneHudDigits digits; };
+    uint32_t camera;
+} ROverlay;
+typedef struct { uint32_t seen, serial; int32_t delta_y[4]; } RTrackMotion;
+typedef struct {
+    uint32_t glows, glints[SCENE_ROAD_GLINTS];
+    SceneRoadGlow glow[SCENE_SHIP_COUNT];
+    int32_t glint[SCENE_SHIP_COUNT * SCENE_ROAD_GLINTS][3];
+    uint8_t glint_pixels[SCENE_SHIP_COUNT * SCENE_ROAD_GLINTS]; /* half-width in source pixels */
+} RRoadSample;
+
+typedef struct {
+    SceneField field;
+    SceneRaceMotion motion;
+    uint32_t held, generation, view_count;
+    RView views[R_VIEWS_MAX];
+    /* Only interpolation endpoints survive from the previous scene. */
+    RView previous_views[R_VIEWS_MAX];
+    SceneInstance *previous_poses;
+    size_t pose_end[R_VIEWS_MAX + 1], pose_cap;
+    REffectPose *previous_effects;
+    size_t effect_pose_end[R_VIEWS_MAX + 1], effect_pose_cap;
+    REffect *previous_effect_draws;
+    size_t previous_effect_cap;
+    uint64_t sample_ns, span_ns;
+    bool previous; /* the previous_* endpoints hold this scene's predecessor */
+    uint32_t hud_clock_ms; /* display offset within the current detached 1X tick */
+    SceneMesh *meshes;
+    RTrackMotion *track_motion; /* only strip faces use mutable circuit points */
+    uint64_t resource_epoch, track_bank_version;
+    SceneTextureTile (*track_banks)[SCENE_TRACK_TILES];
+    bool bank_present[SCENE_TRACK_BANKS];
+    SceneDraw *draws;
+    size_t draw_count, draw_cap;
+    size_t sky_vertices, world_semis;
+    RModel *models;
+    size_t model_count, model_cap;
+    int16_t (*points)[3];
+    size_t point_count, point_cap;
+    uint8_t *instances;
+    size_t instance_bytes, instance_cap, model_faces;
+    size_t model_instances, model_semis;
+    bool screen_faces;
+    SceneEffectCamera *effect_cameras;
+    size_t effect_camera_count, effect_camera_cap;
+    REffect *effects;
+    size_t effect_count, effect_cap, effect_faces;
+    /* PAL 2X-8X: the last read's substep effects (SCENE_STEP_VIEW), per
+     * view; they replace SCENE_EFFECT_STEPPED effects at step_phase. */
+    SceneEffectCamera *step_effect_cameras;
+    size_t step_effect_camera_count, step_effect_camera_cap;
+    REffect *step_effects;
+    size_t step_effect_count, step_effect_cap, step_effect_faces;
+    size_t step_first[R_VIEWS_MAX], step_end[R_VIEWS_MAX];
+    RRoadSample road_samples[2][R_VIEWS_MAX];
+    unsigned road_sample;
+    bool road_previous; /* the adjacent phase (or PAL update) is available */
+    bool road_paced;    /* interpolate within the substep when presenting on the clock */
+    uint32_t step_phase;
+    ROverlay *overlays;
+    size_t overlay_count, overlay_cap, overlay_quads;
+    uint16_t *vram;
+    uint64_t texture_version, motion_version;
+} RScene;
+
+/* The retail event system routes direct-color screen halves at x=0/256
+ * to the displayed VRAM bank. The CLUT is unused and always zero. */
+static inline bool r_screen_material(const SceneModelFace *face)
+{
+    return (face->flags & SCENE_DRAW_TEXTURED) && !face->clut &&
+           (face->tpage & 0x1ebu) == 0x120u;
+}
+
+typedef struct { float normal[3], distance; } RWallPlane;
+/* Contact plane in the half-unit, aspect-scaled track projection. */
+RWallPlane r_scene_wall_plane(const SceneWallPlane *wall, const SceneView *view, const float rotation[9]);
+
+/* Reads one field's section. sample_ns is its scheduled simulation time,
+ * or zero when stepping or running unpaced. On failure scene is unusable. */
+bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t sample_ns,
+                  char *error, size_t error_size);
+const SceneInstance *r_scene_previous_pose(const RScene *scene, unsigned view, uint32_t owner);
+const REffect *r_scene_previous_effect(const RScene *scene, unsigned view, uint32_t key);
+/* The ship's pose at the published substep, or NULL to use the PAL scene. */
+const SceneRacePose *r_scene_live_pose(const SceneRaceMotion *motion, unsigned ship);
+void r_scene_free(RScene *scene);
+
+#endif

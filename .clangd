@@ -1,0 +1,3 @@
+# Show diagnostics in the editor for vendored sources compiled with -w.
+CompileFlags:
+  Remove: [-w]

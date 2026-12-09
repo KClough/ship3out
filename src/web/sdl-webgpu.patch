@@ -1,0 +1,310 @@
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2164,6 +2164,7 @@ typedef struct SDL_GPUDepthStencilTargetInfo
+     bool cycle;                            /**< true cycles the texture if the texture is bound and any load ops are not LOAD */
+     Uint8 clear_stencil;                   /**< The value to clear the stencil component to at the beginning of the render pass. Ignored if SDL_GPU_LOADOP_CLEAR is not used. */
+     Uint8 mip_level;                       /**< The mip level to use as the depth stencil target. */
+     Uint8 layer;                           /**< The layer index to use as the depth stencil target. */
++    bool depth_read_only;                  /**< Test and sample depth without writing it. Requires READ_ONLY_DEPTH, LOAD/STORE, and no cycling. */
+ } SDL_GPUDepthStencilTargetInfo;
+ 
+@@ -2705,6 +2706,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUDe
+ #define SDL_PROP_GPU_DEVICE_NAME_STRING               "SDL.gpu.device.name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
++#define SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN   "SDL.gpu.device.read_only_depth"
+ 
+ 
+diff --git a/src/gpu/webgpu/SDL_gpu_webgpu.c b/src/gpu/webgpu/SDL_gpu_webgpu.c
+--- a/src/gpu/webgpu/SDL_gpu_webgpu.c
++++ b/src/gpu/webgpu/SDL_gpu_webgpu.c
+@@ -807,6 +807,7 @@ typedef enum WebGPUBindGroupLayoutEntryType
+     WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_BUFFER,
+     WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_BUFFER_READWRITE,
+     WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE,
++    WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_WRITEONLY,
+     WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_READWRITE,
+ } WebGPUBindGroupLayoutEntryType;
+ 
+@@ -1396,7 +1397,7 @@
+ static SDL_PropertiesID WEBGPU_GetDeviceProperties(
+     SDL_GPUDevice *device)
+ {
+-    WebGPURenderer *renderer = (WebGPURenderer *)device;
++    WebGPURenderer *renderer = (WebGPURenderer *)device->driverData;
+     return renderer->props;
+ }
+ 
+@@ -1930,24 +1931,21 @@
+ 
+ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(WebGPUCommandBuffer *cmdBuf)
+ {
+-    WGPUBindGroupLayoutEntry *samplerEntriesVert = NULL;
+-    WGPUBindGroupLayoutEntry *samplerEntriesFrag = NULL;
++    enum { MAX_GRAPHICS_LAYOUT_ENTRIES = 2 * MAX_TEXTURE_SAMPLERS_PER_STAGE +
++                                         MAX_STORAGE_TEXTURES_PER_STAGE + MAX_STORAGE_BUFFERS_PER_STAGE };
++    WGPUBindGroupLayoutEntry samplerEntriesVert[MAX_GRAPHICS_LAYOUT_ENTRIES];
++    WGPUBindGroupLayoutEntry samplerEntriesFrag[MAX_GRAPHICS_LAYOUT_ENTRIES];
+     WGPUBindGroupLayoutDescriptor samplerLayoutVertDesc = { 0 };
+     WGPUBindGroupLayoutDescriptor samplerLayoutFragDesc = { 0 };
+ 
+     Uint32 samplerEntryCountVertex = 0;
+     Uint32 samplerEntryCountFragment = 0;
+-    Uint32 samplerEntryVertCapacity = 0;
+-    Uint32 samplerEntryFragCapacity = 0;
+ 
+     Uint32 offsetVert = 0;
+     Uint32 offsetFrag = 0;
+ 
+-    // Temporary.
+-    // 1024 was just arbitrarily picked since that's never gonna be too small.
+-    // Should probably just have this be a dynamically allocated array.
+-    WebGPUBindGroupLayoutEntryType entriesVert[1024] = { 0 };
+-    WebGPUBindGroupLayoutEntryType entriesFrag[1024] = { 0 };
++    WebGPUBindGroupLayoutEntryType entriesVert[MAX_GRAPHICS_LAYOUT_ENTRIES];
++    WebGPUBindGroupLayoutEntryType entriesFrag[MAX_GRAPHICS_LAYOUT_ENTRIES];
+     Uint32 entriesVertOffset = 0;
+     Uint32 entriesFragOffset = 0;
+ 
+@@ -1989,8 +1987,8 @@
+                                                        WGPUTextureSampleType_UnfilterableFloat
+                                                    ? WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_SAMPLER_NONFILTERING
+                                                    : WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_SAMPLER;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesVert, samplerEntryVertCapacity, samplerEntryCountVertex, WGPUBindGroupLayoutEntry, textureEntry);
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesVert, samplerEntryVertCapacity, samplerEntryCountVertex, WGPUBindGroupLayoutEntry, samplerEntry);
++            samplerEntriesVert[samplerEntryCountVertex++] = textureEntry;
++            samplerEntriesVert[samplerEntryCountVertex++] = samplerEntry;
+         }
+ 
+         if (textureViewFrag) {
+@@ -2024,8 +2022,8 @@
+                                                        WGPUTextureSampleType_UnfilterableFloat
+                                                    ? WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_SAMPLER_NONFILTERING
+                                                    : WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_SAMPLER;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesFrag, samplerEntryFragCapacity, samplerEntryCountFragment, WGPUBindGroupLayoutEntry, textureEntry);
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesFrag, samplerEntryFragCapacity, samplerEntryCountFragment, WGPUBindGroupLayoutEntry, samplerEntry);
++            samplerEntriesFrag[samplerEntryCountFragment++] = textureEntry;
++            samplerEntriesFrag[samplerEntryCountFragment++] = samplerEntry;
+         }
+     }
+ 
+@@ -2045,7 +2043,7 @@
+             };
+ 
+             entriesVert[entriesVertOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesVert, samplerEntryVertCapacity, samplerEntryCountVertex, WGPUBindGroupLayoutEntry, storageTextureEntry);
++            samplerEntriesVert[samplerEntryCountVertex++] = storageTextureEntry;
+         }
+ 
+         if (textureViewFrag) {
+@@ -2060,7 +2058,7 @@
+             };
+ 
+             entriesFrag[entriesFragOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesFrag, samplerEntryFragCapacity, samplerEntryCountFragment, WGPUBindGroupLayoutEntry, storageTextureEntry);
++            samplerEntriesFrag[samplerEntryCountFragment++] = storageTextureEntry;
+         }
+     }
+ 
+@@ -2081,7 +2079,7 @@
+             };
+ 
+             entriesVert[entriesVertOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_BUFFER;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesVert, samplerEntryVertCapacity, samplerEntryCountVertex, WGPUBindGroupLayoutEntry, storageBufferEntry);
++            samplerEntriesVert[samplerEntryCountVertex++] = storageBufferEntry;
+         }
+ 
+         if (storageBufferFrag) {
+@@ -2097,15 +2095,18 @@
+             };
+ 
+             entriesFrag[entriesFragOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_BUFFER;
+-            WEBGPU_INTERNAL_InsertElementIntoArray(samplerEntriesFrag, samplerEntryFragCapacity, samplerEntryCountFragment, WGPUBindGroupLayoutEntry, storageBufferEntry);
+-        }
+-    }
+-
+-    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, (void *)&entriesVert, sizeof(WebGPUBindGroupLayoutEntryType) * 1024);
+-    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, (void *)&entriesFrag, sizeof(WebGPUBindGroupLayoutEntryType) * 1024);
++            samplerEntriesFrag[samplerEntryCountFragment++] = storageBufferEntry;
++        }
++    }
++
++    // Only the populated layout entries contribute to the cache key.
++    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, &entriesVertOffset, sizeof(entriesVertOffset));
++    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, entriesVert, sizeof(WebGPUBindGroupLayoutEntryType) * entriesVertOffset);
++    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, &entriesFragOffset, sizeof(entriesFragOffset));
++    hash = WEBGPU_INTERNAL_GenFNV1aHash(hash, entriesFrag, sizeof(WebGPUBindGroupLayoutEntryType) * entriesFragOffset);
+ 
+     if (cmdBuf->boundGraphicsPipeline->currentPipelineHash == hash && hash != 0xAAAA1BEE) {
+-        goto finish;
++        return;
+     }
+ 
+     samplerLayoutVertDesc.entries = samplerEntriesVert;
+@@ -2131,11 +2132,6 @@
+     cmdBuf->boundGraphicsPipeline->fragmentBindGroupLayouts.uniformBindGroupLayout = cmdBuf->renderer->uniformBufferBindGroupLayouts[1]; // frg
+ 
+     cmdBuf->boundGraphicsPipeline->currentPipelineHash = hash;
+-
+-    goto finish;
+-finish:
+-    SDL_free(samplerEntriesVert);
+-    SDL_free(samplerEntriesFrag);
+ }
+ 
+ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentComputeBinds(WebGPUCommandBuffer *cmdBuf)
+@@ -2216,15 +2212,16 @@ static void WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentComputeBinds(WebGP
+                 .visibility = WGPUShaderStage_Compute,
+             };
+ 
+-            // if the texture format doesn't support simu read-write, we'll fall back to write-only
+-            storageTextureEntry.storageTexture.access =
+-                WEBGPU_INTERNAL_TextureFormatSupportsStorageAccess(
+-                    cmdBuf->renderer, storageTextureEntry.storageTexture.format, WGPUStorageTextureAccess_ReadWrite)
+-                    ? WGPUStorageTextureAccess_ReadWrite
+-                    : WGPUStorageTextureAccess_WriteOnly;
++            // Match the shader's access to the advertised texture usage.
++            const bool readWrite = (textureViewRW->parent->usage & SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_SIMULTANEOUS_READ_WRITE) != 0;
++            storageTextureEntry.storageTexture.access = readWrite
++                ? WGPUStorageTextureAccess_ReadWrite
++                : WGPUStorageTextureAccess_WriteOnly;
+ 
+             WEBGPU_INTERNAL_InsertElementIntoArray(readWriteEntries, readWriteEntryCapacity, readWriteEntryCount, WGPUBindGroupLayoutEntry, storageTextureEntry);
+-            entriesHashStuff[entriesOffset++] = WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_READWRITE;
++            entriesHashStuff[entriesOffset++] = readWrite
++                ? WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_READWRITE
++                : WEBGPU_BIND_GROUP_LAYOUT_ENTRY_TYPE_STORAGE_TEXTURE_WRITEONLY;
+         }
+ 
+         if (textureViewRO) {
+@@ -3237,6 +3234,10 @@ static bool WEBGPU_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer,
+         goto fail;
+     }
+ 
++#ifndef __EMSCRIPTEN__
++    // Browsers pace getCurrentTexture themselves. Firefox resolves
++    // onSubmittedWorkDone only from a 100 ms device poll (bug 1870699), so
++    // a frames-in-flight limit there caps presentation near 10 fps.
+     if (cmdBuf->renderer->submittedCommandBufferCount >= cmdBuf->renderer->maxFramesInFlight) {
+         if (width) {
+             *width = 0;
+@@ -3248,6 +3249,7 @@ static bool WEBGPU_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer,
+ 
+         return true;
+     }
++#endif
+ 
+     WEBGPU_INTERNAL_ConfigureSurfaceIfNeeded(cmdBuf->renderer, windowData);
+     wgpuSurfaceGetCurrentTexture(windowData->surface, &surfaceTexture);
+@@ -3381,7 +3383,9 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(WebGPURenderer *rendere
+         .depthBias = (Uint32)pipeline->createInfo.rasterizer_state.depth_bias_constant_factor,
+         .depthBiasClamp = pipeline->createInfo.rasterizer_state.depth_bias_clamp,
+         .depthBiasSlopeScale = pipeline->createInfo.rasterizer_state.depth_bias_slope_factor,
+-        .depthCompare = SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.compare_op],
++        .depthCompare = pipeline->createInfo.depth_stencil_state.enable_depth_test
++                            ? SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.compare_op]
++                            : WGPUCompareFunction_Always,
+         .depthWriteEnabled = pipeline->createInfo.depth_stencil_state.enable_depth_write,
+         .stencilBack = pipeline->createInfo.depth_stencil_state.enable_stencil_test ? (WGPUStencilFaceState){
+                                                                                           .compare = SDLToWebGPU_CompareFunc[pipeline->createInfo.depth_stencil_state.back_stencil_state.compare_op],
+@@ -3408,7 +3412,8 @@ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(WebGPURenderer *rendere
+     for (int i = 0; i < pipeline->createInfo.target_info.num_color_targets; i++) {
+         const SDL_GPUColorTargetDescription *targetDesc = &pipeline->createInfo.target_info.color_target_descriptions[i];
+ 
+-        if (WEBGPU_INTERNAL_TextureFormatSupportsBlending(SDLToWebGPU_TextureFormat[targetDesc->format], renderer)) {
++        if (targetDesc->blend_state.enable_blend &&
++            WEBGPU_INTERNAL_TextureFormatSupportsBlending(SDLToWebGPU_TextureFormat[targetDesc->format], renderer)) {
+             colorTargetBlendStates[i].color = (WGPUBlendComponent){
+                 .dstFactor = SDLToWebGPU_BlendFactor[targetDesc->blend_state.dst_color_blendfactor],
+                 .srcFactor = SDLToWebGPU_BlendFactor[targetDesc->blend_state.src_color_blendfactor],
+@@ -4656,12 +4661,14 @@ static void WEBGPU_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SDL
+ 
+     if (depthStencilTargetInfo != NULL) {
+         SDL_GPUTextureFormat textureFormat = ((WebGPUTextureContainer *)depthStencilTargetInfo->texture)->header.info.format;
+         depthStencilAttachment = (WGPURenderPassDepthStencilAttachment *)SDL_calloc(1, sizeof(*depthStencilAttachment));
+ 
++        const bool depthReadOnly = depthStencilTargetInfo->depth_read_only;
++        depthStencilAttachment->depthReadOnly = depthReadOnly;
+         depthStencilAttachment->depthClearValue = depthStencilTargetInfo->clear_depth;
+-        depthStencilAttachment->depthLoadOp = SDLToWebGPU_LoadOp[depthStencilTargetInfo->load_op];
+-        depthStencilAttachment->depthStoreOp = SDLToWebGPU_StoreOp[depthStencilTargetInfo->store_op];
++        depthStencilAttachment->depthLoadOp = depthReadOnly ? WGPULoadOp_Undefined : SDLToWebGPU_LoadOp[depthStencilTargetInfo->load_op];
++        depthStencilAttachment->depthStoreOp = depthReadOnly ? WGPUStoreOp_Undefined : SDLToWebGPU_StoreOp[depthStencilTargetInfo->store_op];
+         depthStencilAttachment->stencilClearValue = IsStencilFormat(textureFormat) ? depthStencilTargetInfo->clear_stencil : 0;
+         depthStencilAttachment->stencilLoadOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_LoadOp[depthStencilTargetInfo->stencil_load_op] : WGPULoadOp_Undefined;
+         depthStencilAttachment->stencilStoreOp = IsStencilFormat(textureFormat) ? SDLToWebGPU_StoreOp[depthStencilTargetInfo->stencil_store_op] : WGPUStoreOp_Undefined;
+         depthStencilAttachment->view =
+@@ -4807,6 +4814,13 @@
+ // Will bind a deferred graphics pipeline if it hasn't already been bound
+ static void WEBGPU_INTERNAL_EnsureGraphicsPipelineIsBound(WebGPUCommandBuffer *cmdBuf)
+ {
++    // Pipeline changes clear the bindings; resource binds mark their stage outdated.
++    if (cmdBuf->hasBoundGraphicsPipeline &&
++        !cmdBuf->vertexStageBinds.samplerStorageBindGroupOutdated &&
++        !cmdBuf->fragmentStageBinds.samplerStorageBindGroupOutdated) {
++        return;
++    }
++
+     WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(cmdBuf);
+     WEBGPU_INTERNAL_EnsureGraphicsPipelineExists(cmdBuf->renderer, cmdBuf->boundGraphicsPipeline);
+ 
+@@ -4991,8 +5005,6 @@
+ 
+ static void WEBGPU_INTERNAL_BindQueuedGraphicsResources(WebGPUCommandBuffer *cmdBuf)
+ {
+-    WEBGPU_INTERNAL_GenerateBindGroupLayoutsForCurrentGraphicsBinds(cmdBuf);
+-
+     WGPUBindGroup bindGroups[4] = {
+         cmdBuf->vertexStageBinds.samplerStorageBindGroupOutdated ? WEBGPU_INTERNAL_GetBindGroup(cmdBuf, WEBGPU_BINDGROUP_VERTEXSAMPLERSTORAGE) : NULL,
+         cmdBuf->vertexStageBinds.uniformBindGroupOutdated ? WEBGPU_INTERNAL_GetBindGroup(cmdBuf, WEBGPU_BINDGROUP_VERTEXUNIFORMS) : NULL,
+@@ -5334,6 +5346,10 @@ static void WEBGPU_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window)
+         return;
+     }
+ 
++#ifdef __EMSCRIPTEN__
++    // SDL resets the canvas to 0x0 when destroying the window.
++    wgpuSurfaceUnconfigure(windowData->surface);
++#endif
+     SDL_WGPU_DestroySurface(windowData->surface);
+     SDL_ClearProperty(window->props, WINDOW_PROPERTY_DATA);
+ 
+@@ -5945,6 +5957,7 @@ static SDL_GPUDevice *WEBGPU_CreateDevice(bool debugMode, bool preferLowPower, SD
+     }
+ 
+     renderer->queue = wgpuDeviceGetQueue(renderer->device);
++    SDL_SetBooleanProperty(renderer->props, SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN, true);
+ 
+     WEBGPU_INTERNAL_InitUniformResources(renderer);
+     WEBGPU_INTERNAL_InitBlitResources(renderer);
+diff --git a/src/render/gpu/SDL_shaders_gpu.c b/src/render/gpu/SDL_shaders_gpu.c
+index 6bd1935..e4b9106 100644
+--- a/src/render/gpu/SDL_shaders_gpu.c
++++ b/src/render/gpu/SDL_shaders_gpu.c
+@@ -248,6 +248,12 @@ bool GPU_InitShaders(GPU_Shaders *shaders, SDL_GPUDevice *device)
+         if (i == FRAG_SHADER_TEXTURE_CUSTOM) {
+             continue;
+         }
++#ifdef __EMSCRIPTEN__
++        // A browser canvas uses SDR. The WebGPU backend has no PQ shader yet.
++        if (i == FRAG_SHADER_COLOR_PQ) {
++            continue;
++        }
++#endif
+         shaders->frag_shaders[i] = CompileShader(
+             &frag_shader_sources[i], device, SDL_GPU_SHADERSTAGE_FRAGMENT);
+         if (shaders->frag_shaders[i] == NULL) {
+diff --git a/src/timer/unix/SDL_systimer.c b/src/timer/unix/SDL_systimer.c
+--- a/src/timer/unix/SDL_systimer.c
++++ b/src/timer/unix/SDL_systimer.c
+@@ -52,7 +52,8 @@
+ #ifdef HAVE_CLOCK_GETTIME
+ // Older Android phones have a buggy CLOCK_MONOTONIC_RAW, use CLOCK_MONOTONIC
+ // See fix: https://github.com/torvalds/linux/commit/dbb236c1ceb697a559e0694ac4c9e7b9131d0b16
+-#if defined(CLOCK_MONOTONIC_RAW) && !defined(__ANDROID__)
++// Emscripten defines CLOCK_MONOTONIC_RAW, but rejects it and falls back to Date.now().
++#if defined(CLOCK_MONOTONIC_RAW) && !defined(__ANDROID__) && !defined(SDL_PLATFORM_EMSCRIPTEN)
+ #define SDL_MONOTONIC_CLOCK CLOCK_MONOTONIC_RAW
+ #else
+ #define SDL_MONOTONIC_CLOCK CLOCK_MONOTONIC

@@ -1,0 +1,36 @@
+#version 450
+layout(local_size_x = 32) in; // One lane per triangle in a 4x4 strip.
+
+// One pair per face: vertex base (high bit marks strips), then index base.
+layout(set = 0, binding = 0, std430) readonly buffer Visibility { uvec2 face[]; } visible;
+#if defined(DEKO3D)
+// sdl3-nx numbers a compute pass's read-write buffers after its read-only ones.
+layout(binding = 1, std430) writeonly buffer Indices { uint index[]; } output_indices;
+#elif !defined(WEBGPU)
+layout(set = 1, binding = 0, std430) writeonly buffer Indices { uint index[]; } output_indices;
+#else
+layout(set = 1, binding = 0, std430) buffer Indices { uint index[]; } output_indices;
+#endif
+layout(set = 2, binding = 0, std140) uniform Scene { uint face_count, columns; } scene;
+
+void main() {
+    uint face = gl_WorkGroupID.x + gl_WorkGroupID.y * scene.columns;
+    if (face >= scene.face_count) return;
+    uvec2 ranges = visible.face[face];
+    uint triangle = gl_LocalInvocationIndex;
+    uint base = ranges.x & 0x7fffffffu;
+    uvec3 vertices;
+    if ((ranges.x & 0x80000000u) != 0u) {
+        uint tile = triangle >> 1;
+        base += tile * 4u;
+        vertices = ((triangle & 1u) == 0u) ? uvec3(0, 1, 2) : uvec3(1, 3, 2);
+    } else {
+        if (triangle >= 4u) return;
+        vertices = uvec3(triangle, triangle + 1u, 5);
+    }
+
+    uint first = ranges.y + triangle * 3u;
+    output_indices.index[first] = base + vertices.x;
+    output_indices.index[first + 1u] = base + vertices.y;
+    output_indices.index[first + 2u] = base + vertices.z;
+}

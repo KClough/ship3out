@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='643.5 347 330 330'%3E %3Crect x='643.5' y='347' width='330' height='330' rx='60' fill='%23272a29'/%3E %3Cpath fill='%2339b8c8' d='M692 404H810V444H732V491H772V531H692ZM692 539H732V579H810V619H692Z'/%3E %3Crect x='818' y='404' width='44' height='40' fill='%23334c4f'/%3E %3Cpath fill='%23334c4f' d='M818 579H858L818 619Z'/%3E %3Cpath fill='%23e3e5d5' d='M772 452H787L847 512L787 572H772V540L800 512L772 484ZM815 452H840L900 512L840 572H815L875 512Z'/%3E %3Cpath fill='%2339b8c8' d='M840 452H865L925 512L865 572H840L900 512Z'/%3E %3C/svg%3E">
+<title>Ship3out</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; background: #15171b; color: #e9ecf0; }
+body { margin: 0; }
+header, footer { width: min(100% - 2rem, 64rem); margin-inline: auto; }
+header { padding-block: 1rem .65rem; }
+footer { padding-bottom: 1rem; }
+h1 { margin: 0; font-size: 1.35rem; letter-spacing: .02em; }
+form, .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+button, input, select { font: inherit; max-width: 100%; }
+button { padding: .35rem .75rem; border-radius: .35rem; }
+#launch button { background: #a2e1dc; color: #102926; border: 1px solid transparent; font-weight: 650; }
+#launch button:disabled { opacity: .55; }
+output, .hint { color: #bcc5d0; font-size: .9rem; overflow-wrap: anywhere; }
+output:empty { display: none; }
+details { margin-top: .65rem; border-top: 1px solid #373d46; padding-top: .6rem; }
+summary { cursor: pointer; font-size: .95rem; width: fit-content; }
+#disc-drop { margin-top: .65rem; padding: .75rem; border: 1px dashed #576373; border-radius: .4rem; }
+#disc-drop p { margin: 0 0 .6rem; }
+#disc-drop output { display: block; margin-top: .5rem; }
+#disc-drop output:empty, #disc-missing:empty, [hidden] { display: none; }
+#missing { margin-top: .75rem; }
+main { display: flex; justify-content: center; }
+canvas { display: block; max-width: 100%; max-height: calc(100dvh - 9rem); object-fit: contain; touch-action: none; }
+@media (max-height: 32rem) { canvas { max-height: calc(100dvh - 3.75rem); } }
+canvas:fullscreen { max-height: 100dvh; }
+#music-dialog { max-width: min(28rem, calc(100% - 3rem)); }
+#music-dialog button, #music-dialog input[type=file]::file-selector-button { min-height: 48px; }
+#music-reconnect { margin-top: .6rem; }
+</style>
+<script defer src="@RUNTIME@/ship3out.js"></script>
+<script type="module" src="@RUNTIME@/game-page.js"></script>
+</head>
+<body>
+<header>
+<div class="toolbar">
+<h1>Ship3out</h1>
+<form id="launch">
+<button disabled>Start</button>
+<output id="status" role="status">Loading game scripts…</output>
+</form>
+</div>
+<form id="missing" hidden>
+<label>Locate <span></span> <input type="file" required></label>
+<button>Use file</button> <button id="cancel-file" type="button">Cancel</button>
+</form>
+</header>
+<main><canvas id="canvas" tabindex="0" aria-label="Ship3out game"></canvas></main>
+<footer>
+<details id="disc-import">
+<summary>Import disc</summary>
+<div id="disc-drop">
+<p class="hint">For a CHD, select or drop the single file. For a CUE, select or drop the .cue file and every .bin file it lists. The .cue file alone is not enough. Your disc stays in this browser.</p>
+<label>Disc files <input id="disc-files" type="file" accept=".chd,.cue,.bin" multiple disabled></label>
+<output id="disc-status" role="status"></output>
+<ul id="disc-missing"></ul>
+</div>
+</details>
+<details id="music">
+<summary>Add music</summary>
+<p class="hint">Add <span id="music-formats">WAV</span> tracks. Copy or link folders without flattening them. Replacing the disc does not remove your music.</p>
+<div class="toolbar">
+<label>Music files <input id="music-files" type="file" multiple disabled></label>
+<button id="choose-music" type="button" disabled>Choose music folder</button>
+</div>
+<output id="music-status" role="status"></output>
+</details>
+<dialog id="music-dialog" aria-labelledby="music-dialog-title">
+<h2 id="music-dialog-title">Add music</h2>
+<p id="music-choice-hint">Choose a folder that contains music.</p>
+<label id="browse-music-files" hidden>Choose folder <input id="music-folder" type="file" webkitdirectory></label>
+<div class="toolbar">
+<button id="browse-music" type="button">Choose folder</button>
+<button id="music-copy" type="button" hidden>Copy</button>
+<button id="music-link" type="button" hidden>Play from location</button>
+<button id="music-cancel" type="button">Cancel</button>
+</div>
+<div id="music-reconnect" class="toolbar"></div>
+</dialog>
+<output id="save-warning" aria-live="polite"></output>
+<details id="memory-cards"><summary>Memory cards</summary>
+<p>Import replaces the selected card. Export a backup first if you want to keep it. Quit the game before importing.</p>
+<form id="card-transfer">
+<label>Slot <select name="slot"><option value="1">1</option><option value="2">2</option></select></label>
+<label>Raw card image <input name="image" type="file" accept=".mcd,.srm,.mcr,.mc,.bin"></label>
+<button id="import-card" disabled>Import and replace</button>
+<button id="export-card" disabled>Export</button>
+<output id="card-status" aria-live="polite"></output>
+</form>
+</details>
+</footer>
+</body>
+</html>

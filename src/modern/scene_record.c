@@ -1,0 +1,975 @@
+/* R's recorder; see scene_record.h. */
+#include "scene_record.h"
+#include "cpu_profile.h"
+#include "gte_native.h"
+#include "asset.h"
+#include "billboard_shape.h"
+
+#include "wipe/link.h"
+
+#include <stdio.h>
+#include "ship_abort.h"
+#include <string.h>
+#include <time.h>
+
+bool ship_scene_on;
+ShipCpuProfile ship_cpu_profile;
+
+typedef struct {
+    uint8_t *bytes;
+    size_t used, cap;
+    uint32_t serial, views, generation;
+    int16_t display[4];
+    bool skipped_draw;
+    bool ui;
+    uint32_t banks[SCENE_TRACK_BANKS / 32];
+} SceneBuffer;
+
+/* Closed scenes wait in queue order for the display; the frame queue holds
+ * at most 8 commands, so at most 8 scenes wait. */
+enum { SCENE_WAITING = 8 };
+
+static SceneBuffer open_scene, waiting[SCENE_WAITING];
+static unsigned waiting_first, waiting_count;
+static bool open_partial;         /* recording began inside the open scene */
+static bool camera_set;
+static bool ui_set;
+static bool overlay_field;
+static uint8_t overlay_layout;
+static ShipSceneCamera camera;
+static uint8_t hud_flags;
+static int64_t draw_distance;
+static uint32_t next_serial = 1;
+static uint32_t sent_serial;      /* the scene whose records the window holds */
+static bool reset_pending;
+static bool failed;
+static char failure[96];
+static uint32_t dropped;
+static uint64_t record_ns;
+static bool time_records = true;
+static uint32_t generation = 1, geometry_revision = 1, sent_generation, projection_checks;
+static bool check_projection;
+static Gte projection_gte;
+static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
+static uint16_t track_pulses[SCENE_MESH_BATCH / 2];
+static bool sent_banks[SCENE_TRACK_BANKS];
+static SceneBuffer publication;
+static SceneBuffer published_models;
+static uint32_t model_count;
+static size_t model_start, instance_at;
+static uint32_t model_xy[SCENE_MODEL_VERTICES];
+static SceneEffectCamera effect_camera, trail_camera;
+static bool effect_camera_set, trail_model;
+static int32_t trail_anchor[3];
+static int16_t trail_xyz[SCENE_MODEL_VERTICES][3];
+static uint32_t exhaust_face, exhaust_layer, trail_face;
+static const int32_t *exhaust_offset;
+static uint16_t mirror[SCENE_VRAM_W * SCENE_VRAM_H];
+/* Gaps come from the mirror, not from pixels M drew there since. */
+static struct { uint16_t lo, hi; } dirty[SCENE_VRAM_H];
+static bool textures_dirty;
+
+static uint64_t now_ns(void)
+{
+    if (!time_records && !ship_cpu_profile.enabled) return 0;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
+}
+
+static void record_time(uint64_t start)
+{
+    const uint64_t now = now_ns(), elapsed = now - start;
+    if (time_records) record_ns += elapsed;
+    ship_cpu_record(now, elapsed);
+}
+
+/* A scene larger than the link carries stops the machine at the next
+ * field; the records written so far stay as they are. */
+static void *scene_append(SceneBuffer *scene, size_t bytes)
+{
+    if (failed) return NULL;
+    if (scene->used + bytes > LINK_MAX_SCENE - sizeof(SceneField)) {
+        failed = true;
+        snprintf(failure, sizeof failure, "a scene over %u bytes", LINK_MAX_SCENE);
+        return NULL;
+    }
+    if (scene->used + bytes > scene->cap) {
+        size_t cap = scene->cap ? scene->cap * 2 : 4096;
+        while (cap < scene->used + bytes) cap *= 2;
+        uint8_t *grown = realloc(scene->bytes, cap);
+        if (!grown) {
+            fprintf(stderr, "[M] out of memory recording a scene\n");
+            abort();
+        }
+        scene->bytes = grown;
+        scene->cap = cap;
+    }
+    void *at = scene->bytes + scene->used;
+    scene->used += bytes;
+    return at;
+}
+
+/* Resolve the queued model from its snapshot, not the live asset. Identical
+ * geometry (including repeated clones and bird poses) shares a resident id. */
+static uint32_t publish_model(const SceneModel *snapshot)
+{
+    const uint8_t *data = (const uint8_t *)(snapshot + 1);
+    const size_t bytes = snapshot->head.bytes - sizeof *snapshot;
+    uint32_t hash = 2166136261u;
+    for (size_t i = 0; i < bytes; i++) hash = (hash ^ data[i]) * 16777619u;
+    for (size_t at = 0; at < published_models.used;) {
+        const uint32_t *key = (const void *)(published_models.bytes + at);
+        const SceneModel *model = (const void *)(key + 1);
+        if (*key == hash && model->vertices == snapshot->vertices && !memcmp(model + 1, data, bytes))
+            return model->id;
+        at += sizeof *key + model->head.bytes;
+    }
+    void *wire = scene_append(&publication, snapshot->head.bytes);
+    uint32_t *key = scene_append(&published_models, sizeof *key + snapshot->head.bytes);
+    if (!key || !wire) return 0;
+    *key = hash;
+    SceneModel *model = (void *)(key + 1);
+    memcpy(model, snapshot, snapshot->head.bytes);
+    model->id = model_count++;
+    memcpy(wire, model, model->head.bytes);
+    return model->id;
+}
+
+void ship_scene_texture(const uint16_t *vram, int x, int y, int w, int h)
+{
+    const uint64_t start = now_ns();
+    for (int dx = 0; dx < w;) {
+        int left = (x + dx) & (SCENE_VRAM_W - 1);
+        int count = SCENE_VRAM_W - left;
+        if (count > w - dx) count = w - dx;
+        for (int dy = 0; dy < h; dy++) {
+            int row = (y + dy) & (SCENE_VRAM_H - 1);
+            size_t at = (size_t)row * SCENE_VRAM_W + left;
+            memcpy(mirror + at, vram + at, (size_t)count * 2);
+            if (!dirty[row].hi || left < dirty[row].lo) dirty[row].lo = left;
+            if (left + count > dirty[row].hi) dirty[row].hi = left + count;
+        }
+        dx += count;
+    }
+    textures_dirty = true;
+    record_time(start);
+}
+
+static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    size_t pixels = (size_t)w * h * 2, aligned = (pixels + 3) & ~(size_t)3;
+    SceneTexture *tex = scene_append(&publication, sizeof *tex + aligned);
+    if (!tex) return;
+    *tex = (SceneTexture){ .head = { SCENE_TEXTURE, 0, sizeof *tex + aligned },
+                           .x = x, .y = y, .w = w, .h = h };
+    uint8_t *out = (uint8_t *)(tex + 1);
+    for (unsigned row = 0; row < h; row++)
+        memcpy(out + (size_t)row * w * 2, mirror + (size_t)(y + row) * SCENE_VRAM_W + x, (size_t)w * 2);
+    if (aligned != pixels) memset(out + pixels, 0, aligned - pixels);
+}
+
+void ship_scene_circuit(void)
+{
+    if (++generation == 0) abort();
+    geometry_revision = 1;
+    memset(track_pulses, 0, sizeof track_pulses);
+}
+
+void ship_scene_geometry_changed(void)
+{
+    if (++geometry_revision == 0) abort();
+}
+
+void ship_scene_track_pulse(unsigned face, uint16_t pulse)
+{
+    if (face < SCENE_MESH_BATCH / 2) track_pulses[face] = pulse;
+}
+
+bool ship_scene_original_distance(void)
+{
+    return draw_distance == SCENE_DRAW_ORIGINAL;
+}
+
+bool ship_scene_in_range(int32_t x, int32_t y, int32_t z)
+{
+    if (!camera_set) return false;
+    if (draw_distance >= SCENE_DRAW_ALL) return true;
+    const int64_t offset[3] = { (int64_t)x + camera.position[0], (int64_t)y + camera.position[1],
+                               (int64_t)z + camera.position[2] };
+    uint64_t squared = 0;
+    for (unsigned a = 0; a < 3; a++) {
+        if (offset[a] < -draw_distance || offset[a] > draw_distance) return false;
+        squared += offset[a] * offset[a];
+    }
+    return squared <= (uint64_t)(draw_distance * draw_distance);
+}
+
+void ship_scene_track_bank(uint32_t id, const uint8_t *tiles)
+{
+    const uint32_t mask = 1u << (id % 32);
+    if (open_scene.banks[id / 32] & mask) return;
+    SceneTrackBank *out = scene_append(&open_scene, sizeof *out);
+    if (!out) return;
+    open_scene.banks[id / 32] |= mask;
+    out->head = (SceneHeader){ SCENE_TRACK_BANK, 0, sizeof *out };
+    out->bank = id;
+    for (unsigned i = 0; i < SCENE_TRACK_TILES; i++, tiles += 12) {
+        out->tile[i].tpage = ship_asset_u16(tiles);
+        out->tile[i].clut = ship_asset_u16(tiles + 2);
+        for (unsigned k = 0; k < 4; k++) out->tile[i].uv[k] = ship_asset_u16(tiles + 4 + k * 2);
+    }
+}
+
+void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw)
+{
+    if (!camera_set) return;
+    if (id >= SCENE_MESH_LIMIT) {
+        failed = true;
+        snprintf(failure, sizeof failure, "scene mesh id %u out of range", id);
+        return;
+    }
+    const uint64_t start = now_ns();
+    /* Filter resident geometry at take: a queued scene can be dropped. */
+    SceneMesh *mesh = scene_append(&open_scene, sizeof *mesh + sizeof draw);
+    if (mesh) {
+        *mesh = (SceneMesh){ .head = { SCENE_MESH, 0, sizeof *mesh }, .id = id, .generation = generation,
+                             .revision = id < SCENE_MESH_SKY ? geometry_revision : 1 };
+        memcpy(mesh->xyz, xyz, sizeof mesh->xyz);
+        draw.head = (SceneHeader){ SCENE_TRACK, 0, sizeof draw };
+        draw.mesh = id;
+        if (id < SCENE_MESH_BATCH) draw.pad_pulse = track_pulses[id / 2];
+        memcpy(mesh + 1, &draw, sizeof draw);
+    }
+    record_time(start);
+}
+
+static void load_rotation(Gte *g, unsigned base, const int16_t rotation[9])
+{
+    for (unsigned i = 0; i < 5; i++) {
+        const uint32_t hi = i == 4 ? 0 : (uint16_t)rotation[2 * i + 1];
+        gte_write_ctrl(g, base + i, (uint16_t)rotation[2 * i] | hi << 16);
+    }
+}
+
+SceneEffectCamera ship_scene_effect_camera(const Gte *gte)
+{
+    SceneEffectCamera view = { .head = { SCENE_EFFECT_CAMERA, 0, sizeof view },
+                               .screen = gte_read_ctrl(gte, 26) };
+    for (unsigned i = 0; i < 5; i++) {
+        uint32_t word = gte_read_ctrl(gte, i);
+        view.rotation[2 * i] = word;
+        if (i < 4) view.rotation[2 * i + 1] = word >> 16;
+    }
+    for (unsigned a = 0; a < 3; a++) view.translation[a] = gte_read_ctrl(gte, 5 + a);
+    for (unsigned a = 0; a < 2; a++) view.geometry[a] = gte_read_ctrl(gte, 24 + a);
+    return view;
+}
+
+void ship_scene_effect_verify(const SceneEffectCamera *view, const SceneEffect *effect,
+                              const uint32_t *classic_xy, const char *site)
+{
+    if (!classic_xy || !ship_scene_check_projection()) return;
+    Gte g = projection_gte;
+    load_rotation(&g, 0, view->rotation);
+    for (unsigned a = 0; a < 3; a++) gte_write_ctrl(&g, 5 + a, view->translation[a]);
+    for (unsigned a = 0; a < 2; a++) gte_write_ctrl(&g, 24 + a, view->geometry[a]);
+    gte_write_ctrl(&g, 26, view->screen);
+
+    const bool billboard = effect->kind == SCENE_EFFECT_BILLBOARD;
+    if (billboard || effect->kind == SCENE_EFFECT_FAN) {
+        const int32_t *point = billboard ? effect->billboard.anchor : effect->sprite.anchor;
+        int32_t xy[4][2];
+        if (billboard)
+            ship_billboard_shape(effect->billboard.width, effect->billboard.height,
+                (int32_t)effect->billboard.turn - effect->billboard.captured_roll,
+                effect->billboard.captured_aspect, xy);
+        for (unsigned a = 0; a < 3; a++)
+            gte_write_data(&g, 9 + a, (int16_t)(billboard ? point[a] >> 1 : point[a]));
+        gte_execute(&g, SHIP_GTE_RTIRTR);
+        int32_t anchor[3];
+        for (unsigned a = 0; a < 3; a++) anchor[a] = gte_read_data(&g, 9 + a);
+        ship_gte_vector(&g, 0, 0, 0, 0);
+        gte_write_ctrl(&g, 7, anchor[2]);
+        for (unsigned k = 0; k < effect->corners; k++) {
+            for (unsigned a = 0; a < 2; a++) {
+                uint32_t p = (uint32_t)anchor[a] + (uint32_t)(billboard ? xy[k][a] : effect->sprite.offset[k][a]);
+                gte_write_ctrl(&g, 5 + a, billboard ? p : (uint32_t)(int32_t)(int16_t)p);
+            }
+            gte_execute(&g, SHIP_GTE_RTPS);
+            ship_scene_projection(gte_read_data(&g, 14), classic_xy[k], site);
+        }
+        return;
+    }
+    const bool pixel = effect->kind == SCENE_EFFECT_PIXELS;
+    for (unsigned k = 0; k < (pixel ? 1u : effect->corners); k++) {
+        const int32_t *p = pixel ? effect->sprite.anchor : effect->xyz[k];
+        ship_gte_vector(&g, 0, p[0], p[1], p[2]);
+        gte_execute(&g, SHIP_GTE_RTPS);
+        ship_scene_projection(gte_read_data(&g, 14), classic_xy[k], site);
+    }
+}
+
+/* PAL 2X-8X: the substep block (ship_scene_step_begin) and the open scene's
+ * stepped scope (ship_scene_effects_stepped). */
+static SceneBuffer step_block;
+static SceneBuffer *effect_target = &open_scene;
+static uint32_t step_phase;
+static bool effects_stepped, step_saved_camera_set, step_saved_effect_set;
+static ShipSceneCamera step_saved_camera;
+static SceneEffectCamera step_saved_effect_camera;
+
+static bool record_effect_camera(const SceneEffectCamera *view)
+{
+    if (effect_camera_set && !memcmp(&effect_camera, view, sizeof *view)) return true;
+    SceneEffectCamera *out = scene_append(effect_target, sizeof *out);
+    if (!out) return false;
+    *out = effect_camera = *view;
+    effect_camera_set = true;
+    return true;
+}
+
+void ship_scene_exhaust_begin(unsigned ship, unsigned layer)
+{
+    exhaust_layer = SCENE_EFFECT_KEY_EXHAUST | ((ship * SCENE_EXHAUST_LAYERS + layer) << 20);
+    exhaust_face = 0;
+    exhaust_offset = NULL;
+}
+
+void ship_scene_exhaust_begin_at(unsigned ship, unsigned layer, const int32_t offset[3])
+{
+    ship_scene_exhaust_begin(ship, layer);
+    exhaust_offset = offset;
+}
+
+void ship_scene_exhaust_end(void)
+{
+    exhaust_layer = 0;
+    exhaust_offset = NULL;
+}
+
+void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
+                       const uint32_t *classic_xy, const char *site)
+{
+    if (!camera_set) return;
+    const uint64_t start = now_ns();
+    if (!record_effect_camera(view)) {
+        record_time(start);
+        return;
+    }
+    const size_t bytes = effect->space & (SCENE_EFFECT_WALL | SCENE_EFFECT_PARTICLE) ? sizeof *effect
+                                                                                   : SCENE_EFFECT_BASE_BYTES;
+    SceneEffect *out = scene_append(effect_target, bytes);
+    if (out) {
+        memcpy(out, effect, bytes);
+        out->head = (SceneHeader){ SCENE_EFFECT, 0, bytes };
+        if (exhaust_layer) out->motion_key = exhaust_layer | exhaust_face++;
+        if (exhaust_offset) {
+            out->space |= SCENE_EFFECT_SOCKET;
+            const bool points = out->kind == SCENE_EFFECT_POLY || out->kind == SCENE_EFFECT_LINE;
+            for (unsigned k = 0; k < (points ? out->corners : 1); ++k) {
+                int32_t *xyz = points ? out->xyz[k] : out->sprite.anchor;
+                for (unsigned a = 0; a < 3; ++a) xyz[a] = (uint32_t)xyz[a] + (uint32_t)exhaust_offset[a];
+            }
+        }
+        if (effects_stepped && effect_target == &open_scene) out->space |= SCENE_EFFECT_STEPPED;
+    }
+    record_time(start);
+    ship_scene_effect_verify(view, effect, classic_xy, site);
+}
+
+bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed, unsigned vertices)
+{
+    if (!camera_set || !instance->owner) return false;
+    if (!vertices || vertices > SCENE_MODEL_VERTICES) {
+        failed = true;
+        snprintf(failure, sizeof failure, "model owner %u: %u vertices", instance->owner, vertices);
+        return false;
+    }
+    const uint64_t start = now_ns();
+    trail_model = (instance->owner & 0xffff0000u) == SCENE_OWNER_TRAIL;
+    int16_t (*xyz)[3];
+    if (trail_model) {
+        const unsigned layer = (instance->owner & 0xffffu) * SCENE_EXHAUST_LAYERS + SCENE_EXHAUST_RIBBON;
+        trail_face = SCENE_EFFECT_KEY_EXHAUST | (layer << 20);
+        trail_camera = (SceneEffectCamera){ .head = { SCENE_EFFECT_CAMERA, 0, sizeof trail_camera },
+            .geometry = { camera.geometry[0] * 65536, camera.geometry[1] * 65536 }, .screen = camera.screen };
+        for (unsigned a = 0; a < 3; a++)
+            trail_anchor[a] = (uint32_t)instance->translation[a] + camera.position[a];
+        xyz = trail_xyz;
+    } else {
+        const size_t padded = (vertices * 6u + 3u) & ~3u;
+        model_start = open_scene.used;
+        instance_at = model_start + sizeof(SceneModel) + padded;
+        SceneModel *mesh = scene_append(&open_scene, sizeof *mesh + padded + sizeof *instance);
+        if (!mesh) {
+            record_time(start);
+            return false;
+        }
+        *mesh = (SceneModel){ .head = { SCENE_MODEL, 0, sizeof *mesh + padded }, .vertices = vertices };
+        xyz = (void *)(mesh + 1);
+        if (vertices & 1) ((int16_t *)(void *)(mesh + 1))[vertices * 3] = 0;
+        memcpy(open_scene.bytes + instance_at, instance, sizeof *instance);
+    }
+    for (unsigned i = 0; i < vertices; i++) {
+        const int16_t *p = packed + i * 3;
+        xyz[i][0] = p[i & 1 ? 1 : 0];
+        xyz[i][1] = p[i & 1 ? 2 : 1];
+        xyz[i][2] = p[i & 1 ? 0 : 2];
+    }
+    record_time(start);
+    if (check_projection && !trail_model && instance->mode != SCENE_MODEL_ORIENTED) {
+        Gte g = projection_gte;
+        if (instance->mode == SCENE_MODEL_RESOLVED) {
+            load_rotation(&g, 0, instance->rotation);
+            for (unsigned a = 0; a < 3; a++) gte_write_ctrl(&g, 5 + a, instance->translation[a]);
+        } else if (instance->mode == SCENE_MODEL_HULL) {
+            load_rotation(&g, 8, instance->rotation);
+        }
+        for (unsigned i = 0; i < vertices; i++) {
+            int32_t point[3] = { xyz[i][0], xyz[i][1], xyz[i][2] };
+            if (instance->mode == SCENE_MODEL_HULL) {
+                ship_gte_vector(&g, 0, point[0], point[1], point[2]);
+                gte_execute(&g, SHIP_GTE_LLV0);
+                for (unsigned a = 0; a < 3; a++) point[a] = gte_read_data(&g, 9 + a);
+            }
+            if (instance->mode != SCENE_MODEL_RESOLVED) {
+                for (unsigned a = 0; a < 3; a++) {
+                    const uint32_t relative = (uint32_t)camera.position[a] + (uint32_t)instance->translation[a] + (uint32_t)point[a];
+                    point[a] = instance->mode == SCENE_MODEL_WORLD ? relative >> 1 : relative;
+                }
+            }
+            ship_gte_vector(&g, 0, point[0], point[1], point[2]);
+            gte_execute(&g, SHIP_GTE_RTPS);
+            model_xy[i] = gte_read_data(&g, 14);
+        }
+    }
+    return true;
+}
+
+void ship_scene_model_face(const SceneModelFace *face, const uint32_t *classic_xy)
+{
+    if (trail_model) {
+        SceneEffect effect = { .kind = SCENE_EFFECT_POLY, .corners = face->corners,
+                               .flags = face->flags & ~(SCENE_DRAW_RAMP | SCENE_DRAW_FADE), .tpage = 1u << 5,
+                               .space = SCENE_EFFECT_SOCKET };
+        /* Match corresponding PAL faces by topology. Ribbons with substep
+         * samples use fresh records and do not look up these keys. */
+        effect.motion_key = trail_face;
+        for (unsigned k = 0; k < face->corners; k++) {
+            effect.motion_key |= (uint32_t)(face->indices[k] & 31u) << (k * 5);
+            for (unsigned a = 0; a < 3; a++)
+                effect.xyz[k][a] = trail_xyz[face->indices[k]][a] + (uint32_t)trail_anchor[a];
+        }
+        memcpy(effect.color, face->color, sizeof effect.color);
+        ship_scene_effect(&trail_camera, &effect, NULL, "ship trail");
+        return;
+    }
+    if (!classic_xy) {
+        const uint64_t start = now_ns();
+        SceneModelFace *out = scene_append(&open_scene, sizeof *face);
+        if (out) {
+            *out = *face;
+            const SceneInstance *instance = (const void *)(open_scene.bytes + instance_at);
+            /* The checkpoint's untextured core is a light contribution,
+             * like its textured shell. Black phases must not dim the road. */
+            if ((instance->owner & 0xffff0000u) == SCENE_OWNER_MARKER &&
+                (face->flags & (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI)) == SCENE_DRAW_SEMI)
+                out->tpage = 1u << 5;
+        }
+        record_time(start);
+    }
+    if (classic_xy && check_projection) {
+        const SceneModel *mesh = (const void *)(open_scene.bytes + model_start);
+        const SceneInstance *instance = (const void *)(open_scene.bytes + instance_at);
+        static const char *const sites[] = { NULL, "track object", "ship", "droid", "route marker",
+                                           "bird", "animation model", "weapon model" };
+        const char *site = sites[instance->owner >> 16];
+        for (unsigned i = 0; i < face->corners; i++) {
+            if (face->indices[i] >= mesh->vertices) {
+                failed = true;
+                snprintf(failure, sizeof failure, "%s vertex %u outside %u", site, face->indices[i], mesh->vertices);
+                return;
+            }
+            ship_scene_projection(model_xy[face->indices[i]], classic_xy[i], site);
+        }
+    }
+}
+
+void ship_scene_model_end(void)
+{
+    if (trail_model) return;
+    if (open_scene.used == instance_at + sizeof(SceneInstance)) {
+        open_scene.used = model_start;
+        return;
+    }
+    SceneInstance *instance = (void *)(open_scene.bytes + instance_at);
+    instance->head = (SceneHeader){ SCENE_INSTANCE, 0, open_scene.used - instance_at };
+}
+
+static SceneWallPlane face_plane(const TrackFace *face, const TrackPoint *points)
+{
+    const TrackPoint *p = &points[face->point[0]];
+    return (SceneWallPlane){ {p->vx, p->vy, p->vz}, {face->normal.vx, face->normal.vy, face->normal.vz} };
+}
+
+void ship_scene_ship_contact(uint16_t type, unsigned ship, const TrackFace *face, const TrackPoint *points)
+{
+    if (!camera_set) return;
+    SceneShipContact *out = scene_append(&open_scene, sizeof *out);
+    if (!out) return;
+    *out = (SceneShipContact){ .head = {type, 0, sizeof *out}, .ship = ship, .plane = face_plane(face, points) };
+}
+
+void ship_scene_contact(uint32_t key, const SceneWallPlane *plane)
+{
+    if (!camera_set) return;
+    SceneContact *out = scene_append(&open_scene, sizeof *out);
+    if (!out) return;
+    *out = (SceneContact){ .head = {SCENE_CONTACT, 0, sizeof *out}, .key = key, .plane = *plane };
+}
+
+void ship_scene_floor_contacts(uint32_t key, const Section *section, const Circuit *circuit)
+{
+    if (!camera_set || !section || !circuit) return;
+    /* Its section's and the neighbouring ones': the road it rides on. */
+    const Section *around[3] = {section->prev, section, section->next};
+    for (unsigned s = 0; s < 3; ++s) {
+        if (!around[s]) continue;
+        for (int32_t i = 0; i < around[s]->face_count; i++) {
+            const TrackFace *face = &circuit->faces[around[s]->face + i];
+            if (!(face->flags & 1)) continue;
+            const SceneWallPlane plane = face_plane(face, circuit->points);
+            ship_scene_contact(key, &plane);
+        }
+    }
+}
+
+void ship_scene_shadow(const SceneShadow *shadow)
+{
+    if (!camera_set) return;
+    SceneShadow *out = scene_append(&open_scene, sizeof *out);
+    if (!out) return;
+    *out = *shadow;
+    out->head = (SceneHeader){ SCENE_SHADOW, 0, sizeof *out };
+}
+
+void ship_scene_sky(const SceneSky *sky)
+{
+    if (!camera_set) return;
+    SceneSky *out = scene_append(&open_scene, sizeof *sky);
+    if (out) *out = *sky;
+}
+
+void ship_scene_overlay_field(bool whole_field)
+{
+    overlay_field = whole_field;
+}
+
+void ship_scene_overlay_layout(uint8_t layout)
+{
+    overlay_layout = layout;
+}
+
+void ship_scene_overlay(const SceneOverlay *draw, const SceneEffectCamera *anchor_view)
+{
+    if (!camera_set && !overlay_field && !ui_set) return;
+    const uint64_t start = now_ns();
+    if (anchor_view && !record_effect_camera(anchor_view)) {
+        record_time(start);
+        return;
+    }
+    SceneOverlay *out = scene_append(&open_scene, sizeof *out);
+    if (out) {
+        *out = *draw;
+        out->head = (SceneHeader){ anchor_view ? SCENE_ANCHORED_OVERLAY : SCENE_OVERLAY, 0, sizeof *out };
+        if (overlay_field) out->space |= SCENE_OVERLAY_FIELD;
+        out->layout = overlay_layout;
+    }
+    record_time(start);
+}
+
+void ship_scene_hud_timing(uint8_t flags)
+{
+    hud_flags = flags;
+}
+
+void ship_scene_hud_digits(const SceneHudDigits *digits)
+{
+    if (!camera_set) return;
+    const uint64_t start = now_ns();
+    SceneHudDigits *out = scene_append(&open_scene, sizeof *out);
+    if (out) {
+        *out = *digits;
+        out->head = (SceneHeader){ SCENE_HUD_DIGITS, 0, sizeof *out };
+        out->layout = overlay_layout;
+    }
+    record_time(start);
+}
+
+void ship_scene_overlay_check(const SceneEffectCamera *view, const int16_t anchor[3],
+                             uint32_t classic_xy, const char *site)
+{
+    SceneEffect witness = { .kind = SCENE_EFFECT_PIXELS,
+                            .sprite.anchor = { anchor[0], anchor[1], anchor[2] } };
+    ship_scene_effect_verify(view, &witness, &classic_xy, site);
+}
+
+bool ship_scene_check_projection(void)
+{
+    return camera_set && check_projection;
+}
+
+void ship_scene_projection(uint32_t expected, uint32_t actual, const char *site)
+{
+    projection_checks++;
+    if (expected == actual || failed) return;
+    failed = true;
+    snprintf(failure, sizeof failure, "%s projection: recorded %08x, classic %08x", site, expected, actual);
+}
+
+void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const char *site)
+{
+    uint16_t relative[3];
+    for (unsigned a = 0; a < 3; a++)
+        relative[a] = (uint16_t)(((uint32_t)xyz[a] + (uint32_t)camera.position[a]) >> 1);
+    gte_write_data(&projection_gte, 0, relative[0] | (uint32_t)relative[1] << 16);
+    gte_write_data(&projection_gte, 1, relative[2]);
+    gte_execute(&projection_gte, 0x4a180001);
+    ship_scene_projection(gte_read_data(&projection_gte, 14), actual, site);
+}
+
+static void scene_clear(SceneBuffer *scene)
+{
+    scene->used = 0;
+    scene->views = 0;
+    scene->serial = 0;
+    scene->skipped_draw = false;
+    scene->ui = false;
+    memset(scene->banks, 0, sizeof scene->banks);
+}
+
+static void waiting_clear(void)
+{
+    for (unsigned i = 0; i < waiting_count; i++) scene_clear(&waiting[(waiting_first + i) % SCENE_WAITING]);
+    waiting_first = waiting_count = 0;
+}
+
+void ship_scene_enable(uint32_t distance)
+{
+    if (distance > SCENE_DRAW_ALL && distance != SCENE_DRAW_ORIGINAL) abort();
+    const bool on = distance != 0;
+    draw_distance = distance;
+    if (on == ship_scene_on) return;
+    ship_scene_on = on;
+    scene_clear(&open_scene);
+    waiting_clear();
+    camera_set = false;
+    ui_set = false;
+    open_partial = on;
+    check_projection = on && getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
+    if (on) ship_scene_reset();
+}
+
+void ship_scene_reset(void)
+{
+    reset_pending = true;
+    sent_serial = 0;
+    sent_generation = 0;
+}
+
+void ship_scene_camera(const ShipSceneCamera *view_camera)
+{
+    camera = *view_camera;
+    camera_set = true;
+    effect_camera_set = false;
+    hud_flags = 0;
+    if (check_projection) {
+        int16_t m[9];
+        for (unsigned i = 0; i < 9; i++)
+            m[i] = i / 3 == 1 ? (int16_t)((int64_t)camera.rotation[i] * camera.aspect >> 8) : camera.rotation[i];
+        load_rotation(&projection_gte, 0, m);
+        gte_write_ctrl(&projection_gte, 7, camera.distance >> 1);
+        gte_write_ctrl(&projection_gte, 24, (uint32_t)(uint16_t)camera.geometry[0] << 16);
+        gte_write_ctrl(&projection_gte, 25, (uint32_t)(uint16_t)camera.geometry[1] << 16);
+        gte_write_ctrl(&projection_gte, 26, camera.screen);
+    }
+}
+
+void ship_scene_ui(void)
+{
+    ui_set = true;
+}
+
+bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool skip_world, bool skip_ui)
+{
+    if (!camera_set && !ui_set) return false;
+    const uint64_t start = now_ns();
+    const bool ui = !camera_set;
+    const ShipSceneCamera *c = ui ? &(ShipSceneCamera){0} : &camera;
+    open_scene.ui = ui;
+    ui_set = false;
+    camera_set = false;
+    SceneView *view = scene_append(&open_scene, sizeof *view);
+    if (view) {
+        *view = (SceneView){
+            .head = { .type = SCENE_VIEW, .bytes = sizeof *view },
+            .view = open_scene.views++,
+            .clip = { environment->clip.x, environment->clip.y, environment->clip.w, environment->clip.h },
+            .offset = { environment->ofs[0], environment->ofs[1] },
+            .geometry = { c->geometry[0], c->geometry[1] },
+            .clear_on = environment->isbg,
+            .position = { c->position[0], c->position[1], c->position[2] },
+            .aspect = c->aspect, .screen = c->screen, .distance = c->distance,
+            .clear = { color[0], color[1], color[2] },
+            .hud_flags = ui ? 0 : hud_flags,
+        };
+        memcpy(view->rotation, c->rotation, sizeof view->rotation);
+    }
+    record_time(start);
+    const bool skip = view && !open_partial && (ui ? skip_ui : skip_world);
+    open_scene.skipped_draw |= skip;
+    return skip;
+}
+
+uint32_t ship_scene_close(const DISPENV *display)
+{
+    camera_set = false;
+    ui_set = false;
+    step_block.used = 0;
+    step_phase = 0;
+    if (open_partial || !open_scene.views) {
+        open_partial = false;
+        scene_clear(&open_scene);
+        return 0;
+    }
+    if (waiting_count == SCENE_WAITING) {
+        /* Never shown: the display went past it while the link was not
+         * looking, which the queue's depth rules out. */
+        scene_clear(&waiting[waiting_first]);
+        waiting_first = (waiting_first + 1) % SCENE_WAITING;
+        waiting_count--;
+        dropped++;
+    }
+    SceneBuffer *slot = &waiting[(waiting_first + waiting_count++) % SCENE_WAITING];
+    const SceneBuffer spare = *slot;
+    *slot = open_scene;
+    slot->serial = next_serial++;
+    slot->generation = generation;
+    slot->display[0] = display->disp.x;
+    slot->display[1] = display->disp.y;
+    slot->display[2] = display->disp.w;
+    slot->display[3] = display->disp.h;
+    open_scene = spare;
+    scene_clear(&open_scene);
+    return slot->serial;
+}
+
+void ship_scene_discard(void)
+{
+    camera_set = false;
+    ui_set = false;
+    open_partial = false;
+    if (open_scene.used) dropped++;
+    scene_clear(&open_scene);
+}
+
+void ship_scene_effects_stepped(bool on)
+{
+    effects_stepped = on;
+}
+
+ShipSceneCamera ship_scene_open_camera(void)
+{
+    return camera;
+}
+
+uint32_t ship_scene_open_view(void)
+{
+    return open_scene.views;
+}
+
+void ship_scene_step_begin(uint32_t phase)
+{
+    step_block.used = 0;
+    step_phase = phase;
+    effect_target = &step_block;
+    step_saved_camera = camera;
+    step_saved_camera_set = camera_set;
+    step_saved_effect_camera = effect_camera;
+    step_saved_effect_set = effect_camera_set;
+}
+
+void ship_scene_step_view(uint32_t view, const ShipSceneCamera *view_camera)
+{
+    camera = *view_camera;
+    camera_set = true;
+    effect_camera_set = false;
+    SceneStepView *out = scene_append(&step_block, sizeof *out);
+    if (out) *out = (SceneStepView){ { SCENE_STEP_VIEW, 0, sizeof *out }, view, step_phase };
+}
+
+void ship_scene_step_end(void)
+{
+    effect_target = &open_scene;
+    camera = step_saved_camera;
+    camera_set = step_saved_camera_set;
+    effect_camera = step_saved_effect_camera;
+    effect_camera_set = step_saved_effect_set;
+}
+
+const uint8_t *ship_scene_step_block(uint32_t phase, size_t *bytes)
+{
+    *bytes = 0;
+    if (!phase || phase != step_phase || !step_block.used) return NULL;
+    *bytes = step_block.used;
+    return step_block.bytes;
+}
+
+static void retire_scenes(uint32_t shown)
+{
+    /* Scenes older than the one on display were shown already or never. */
+    while (shown && waiting_count && waiting[waiting_first].serial < shown) {
+        scene_clear(&waiting[waiting_first]);
+        waiting_first = (waiting_first + 1) % SCENE_WAITING;
+        waiting_count--;
+    }
+}
+
+const char *ship_scene_defer(uint32_t shown)
+{
+    retire_scenes(shown);
+    record_ns = 0;
+    time_records = false;
+    projection_checks = 0;
+    return failed ? failure : NULL;
+}
+
+void ship_scene_drawn(uint32_t serial)
+{
+    for (unsigned i = 0; i < waiting_count; i++) {
+        SceneBuffer *scene = &waiting[(waiting_first + i) % SCENE_WAITING];
+        if (scene->serial == serial) scene->skipped_draw = false;
+    }
+}
+
+bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const uint8_t **records,
+                     size_t *bytes, bool *skipped_draw, char *detail, size_t detail_size)
+{
+    *records = NULL;
+    *bytes = 0;
+    *skipped_draw = false;
+    time_records = true;
+    if (failed) {
+        snprintf(detail, detail_size, "%s", failure);
+        return false;
+    }
+    retire_scenes(shown);
+    const SceneBuffer *scene = NULL;
+    if (shown && waiting_count && waiting[waiting_first].serial == shown) {
+        scene = &waiting[waiting_first];
+        *skipped_draw = scene->skipped_draw;
+    }
+    /* Keep the classic scene until it flips out, but don't show an older pose
+     * in R if reduced timing is turned off before that flip. */
+    if (sent_serial > ready) ready = sent_serial;
+    if (scene && ready > shown) {
+        for (unsigned i = 1; i < waiting_count; i++) {
+            const SceneBuffer *queued = &waiting[(waiting_first + i) % SCENE_WAITING];
+            if (queued->serial != ready) continue;
+            scene = queued;
+            break;
+        }
+    }
+    const uint64_t start = now_ns();
+    publication.used = 0;
+    *field = (SceneField){
+        .head = { .type = SCENE_FIELD, .bytes = sizeof *field },
+        .dropped = dropped, .projection_checks = projection_checks,
+    };
+    projection_checks = 0;
+    /* Video and blank fields never sample the atlas. Accumulate their
+     * changes until the next scene instead of sending movie VRAM writes. */
+    const bool publish_dirty = scene || reset_pending;
+    if (reset_pending) {
+        field->head.flags |= SCENE_FIELD_RESET;
+        publish_texture(0, 0, SCENE_VRAM_W, SCENE_VRAM_H);
+        reset_pending = false;
+    } else if (publish_dirty && textures_dirty) {
+        for (unsigned y = 0, end; y < SCENE_VRAM_H; y = end) {
+            end = y + 1;
+            if (!dirty[y].hi) continue;
+            while (end < SCENE_VRAM_H && dirty[end].lo == dirty[y].lo && dirty[end].hi == dirty[y].hi) end++;
+            publish_texture(dirty[y].lo, y, dirty[y].hi - dirty[y].lo, end - y);
+        }
+    }
+    if (publish_dirty && textures_dirty) {
+        memset(dirty, 0, sizeof dirty);
+        textures_dirty = false;
+    }
+    if (scene) {
+        if (scene->ui) field->head.flags |= SCENE_FIELD_UI;
+        field->serial = scene->serial;
+        field->generation = scene->generation;
+        field->views = scene->views;
+        memcpy(field->display, scene->display, sizeof field->display);
+        if (scene->serial != sent_serial) {
+            if (sent_generation != scene->generation) {
+                memset(sent_meshes, 0, sizeof sent_meshes);
+                memset(sent_banks, 0, sizeof sent_banks);
+                published_models.used = 0;
+                model_count = 0;
+                sent_generation = scene->generation;
+            }
+            uint32_t model = 0;
+            for (size_t at = 0; !failed && at < scene->used;) {
+                const SceneHeader *head = (const void *)(scene->bytes + at);
+                at += head->bytes;
+                if (head->type == SCENE_MODEL) {
+                    model = publish_model((const void *)head);
+                    continue;
+                }
+                if (head->type == SCENE_MESH) {
+                    const SceneMesh *mesh = (const void *)head;
+                    SceneMesh *known = &sent_meshes[mesh->id].mesh;
+                    uint32_t *last_scene = &sent_meshes[mesh->id].last_scene;
+                    if (known->generation) {
+                        if (memcmp(known->xyz, mesh->xyz, sizeof mesh->xyz) == 0) {
+                            known->revision = mesh->revision;
+                            *last_scene = scene->serial;
+                            continue;
+                        }
+                        if (known->revision >= mesh->revision || *last_scene == scene->serial) {
+                            failed = true;
+                            snprintf(failure, sizeof failure, "mesh %u changed without a new revision", mesh->id);
+                            continue;
+                        }
+                    }
+                    *last_scene = scene->serial;
+                    *known = *mesh;
+                }
+                if (head->type == SCENE_TRACK_BANK) {
+                    const SceneTrackBank *bank = (const void *)head;
+                    if (sent_banks[bank->bank]) continue;
+                    sent_banks[bank->bank] = true;
+                }
+                void *out = scene_append(&publication, head->bytes);
+                if (out) {
+                    memcpy(out, head, head->bytes);
+                    if (head->type == SCENE_INSTANCE) ((SceneInstance *)out)->mesh = model;
+                }
+            }
+            sent_serial = scene->serial;
+        }
+    }
+    record_time(start);
+    if (failed) {
+        snprintf(detail, detail_size, "%s", failure);
+        return false;
+    }
+    *records = publication.bytes;
+    *bytes = publication.used;
+    field->record_ns = record_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)record_ns;
+    record_ns = 0;
+    return true;
+}
