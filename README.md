@@ -7,15 +7,11 @@ You must supply your own legally obtained copy of the game. Ship3out distributes
 ## Getting started
 
 Run the game by launching its executable.
-On desktop, launching it again requests focus for the existing window instead of opening another copy. On Wayland, use the desktop launcher so the compositor can authorize the focus change.
 Select a CUE or CHD file. You can use one of two modes: "Extract and play" and "Play from image". You can switch the modes later in options.
-Extraction writes `manifest.txt`, `files/`, and `music/original/` directly into the assets folder.
 
 ## Custom music
 
-Open **Options → Audio Setup → Add Music** and choose a folder. Desktop and
-Switch builds browse folders in the game menu; Android and browser builds use
-the system folder picker.
+Open **Options → Audio Setup → Add Music** and choose a folder. 
 
 **Copy** puts
 the folder and its supported tracks under `music/`, keeping subfolders.
@@ -44,11 +40,7 @@ Replacing the disc does not remove your added music. WAV-only builds accept WAV 
 
 You can view them side by side, i.e. `--view m,r` shows M and R.
 
-At **4:3**, both renderers use the original race framing. In **Auto**, Original
-(M) stays 4:3 while Remastered (R) follows the window. At **16:9**, M stretches
-the original picture and enables the game's widescreen race camera; R widens
-its field of view without using that camera. R's **Draw Distance** can use the
-game's track visibility (**Original**) or draw the full track (**Full**).
+
 
 ## Controls
 
@@ -83,9 +75,7 @@ These are defaults that can be remapped
 - **F11**: fullscreen. 
 - **F12**: save a screenshot to `screenshots/`.
 
-When you watch a recording, **West** hides or shows the race HUD. **North** switches between the recorded player's view and the circuit's replay cameras. **Start** or **Esc** returns to Recordings. Recorded pauses fast-forward; **P** still pauses playback.
-
-After a post-race replay, choose **Watch Replay Again**, **Save Replay**, or **Continue**. If auto-record already saved the race to Recordings, the menu shows **Replay Saved** instead of offering a second save.
+When you watch a recording, F9 hides or shows the race HUD. F8 switches between the recorded player's view and the circuit's replay. **Esc** returns to Recordings. 
 
 ## Settings and files
 
