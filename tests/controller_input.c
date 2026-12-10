@@ -65,6 +65,25 @@ static void test_gamepads(void)
     assert(route.auto_pad[0] == pads[0].id && route.auto_pad[1] == pads[1].id);
     assert(route.pads[0] == 1 && route.pads[1] == 2 && route.primary[0] == 0 && route.primary[1] == 1);
     const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 3, .route = &route};
+    bool keyboard_last[2] = {false, false};
+    const HostKeyboards keyboards = {0};
+    SDL_Event event = {.key = {.type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_Z}};
+    host_rumble_source(keyboard_last, &cfg, &route, pads, 3, &keyboards, &event);
+    assert(keyboard_last[0] && !keyboard_last[1]);
+    event.key.scancode = SDL_SCANCODE_KP_0;
+    host_rumble_source(keyboard_last, &cfg, &route, pads, 3, &keyboards, &event);
+    assert(keyboard_last[0] && keyboard_last[1]);
+    event = (SDL_Event){.gbutton = {.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN, .which = pads[0].id,
+                                    .button = SDL_GAMEPAD_BUTTON_SOUTH}};
+    host_rumble_source(keyboard_last, &cfg, &route, pads, 3, &keyboards, &event);
+    assert(!keyboard_last[0] && keyboard_last[1]);
+    event = (SDL_Event){.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .which = pads[1].id,
+                                  .axis = SDL_GAMEPAD_AXIS_LEFTX, .value = -500}};
+    host_rumble_source(keyboard_last, &cfg, &route, pads, 3, &keyboards, &event);
+    assert(!keyboard_last[0] && keyboard_last[1]);
+    event.gaxis.value = -24000;
+    host_rumble_source(keyboard_last, &cfg, &route, pads, 3, &keyboards, &event);
+    assert(!keyboard_last[0] && !keyboard_last[1]);
 
     SDL_Joystick *one = SDL_GetGamepadJoystick(pads[0].handle), *two = SDL_GetGamepadJoystick(pads[1].handle);
     assert(SDL_SetJoystickVirtualButton(one, SDL_GAMEPAD_BUTTON_SOUTH, true));

@@ -2,6 +2,7 @@
 #define SHIP_HOST_INPUT_H
 
 #include "wipe/config.h"
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_gamepad.h>
 #include <SDL3/SDL_keyboard.h>
 
@@ -17,6 +18,7 @@ typedef struct {
     uint32_t capture_ignore;
     uint16_t motors;
     unsigned adaptive;
+    int8_t activity_direction[SDL_GAMEPAD_AXIS_COUNT];
     bool e_digital, e_chord;
 } HostGamepad;
 
@@ -66,6 +68,9 @@ void host_e_controller_mode(HostGamepad *pad);
 void host_keyboard_event(HostKeyboards *keyboards, SDL_KeyboardID id, const char *name, SDL_Scancode key, bool down);
 /* A key press's device: its named keyboard when SDL tells several apart, else any keyboard. */
 unsigned host_keyboard_device(Config *cfg, const HostKeyboards *keyboards, SDL_KeyboardID id);
+/* Track new mapped player inputs in SDL event order, independently of motor capability. */
+void host_rumble_source(bool keyboard_last[2], const Config *cfg, const HostRoute *route,
+                        HostGamepad *pads, size_t count, const HostKeyboards *keys, const SDL_Event *ev);
 
 bool host_map_pad(const HostInputs *in, unsigned device, size_t slot);
 bool host_map_held(const HostInputs *in, unsigned page, unsigned row);

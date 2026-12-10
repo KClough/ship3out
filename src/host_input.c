@@ -222,6 +222,53 @@ static bool route_pad(const Config *cfg, const HostRoute *route, const HostGamep
     return pad_named(cfg, device, pad);
 }
 
+void host_rumble_source(bool keyboard_last[2], const Config *cfg, const HostRoute *route,
+                        HostGamepad *pads, size_t count, const HostKeyboards *keys, const SDL_Event *ev)
+{
+    const bool keyboard = ev->type == SDL_EVENT_KEY_DOWN;
+    const char *name = NULL;
+    HostGamepad *pad = NULL;
+    unsigned code;
+    if (keyboard) {
+        if (ev->key.repeat) return;
+        code = ev->key.scancode;
+        if (keys->distinct)
+            for (unsigned k = 0; k < HOST_KEYBOARDS; k++)
+                if (keys->keyboard[k].id == ev->key.which) { name = keys->keyboard[k].name; break; }
+    } else {
+        const bool axis = ev->type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
+        if (!axis && ev->type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return;
+        const SDL_JoystickID id = axis ? ev->gaxis.which : ev->gbutton.which;
+        for (size_t i = 0; i < count; i++)
+            if (pads[i].handle && pads[i].id == id) { pad = &pads[i]; break; }
+        if (!pad) return;
+        if (axis) {
+            const unsigned a = ev->gaxis.axis;
+            if (a >= SDL_GAMEPAD_AXIS_COUNT) return;
+            const int direction = (ev->gaxis.value > PAD_THRESHOLD) - (ev->gaxis.value < -PAD_THRESHOLD);
+            if (direction == pad->activity_direction[a]) return;
+            pad->activity_direction[a] = direction;
+            if (!direction) return;
+            code = PAD_BIND_AXIS | (a + 1) | (direction < 0 ? PAD_BIND_NEGATIVE : 0);
+        } else code = ev->gbutton.button + 1;
+    }
+    for (unsigned p = 0; p < 2; p++) {
+        for (unsigned r = 0; r < LINK_MAP_PLAYER_ACTIONS; r++)
+            for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
+                const InputMapping m = cfg->map[p][r][s];
+                if (!m.device || m.code != (stick_row(p, r) ? code & ~PAD_BIND_NEGATIVE : code)) continue;
+                if (keyboard) {
+                    if (!config_map_keyboard(cfg, m.device)) continue;
+                    const MapDevice *entry = map_entry(cfg, m.device);
+                    if (entry && keys->distinct && (!name || strcmp(name, entry->id))) continue;
+                } else if (!route_pad(cfg, route, pad, m.device)) continue;
+                keyboard_last[p] = keyboard;
+                goto next_player;
+            }
+        next_player: ;
+    }
+}
+
 bool host_map_pad(const HostInputs *in, unsigned device, size_t slot)
 {
     return slot < in->count && route_pad(in->cfg, in->route, &in->pads[slot], device);

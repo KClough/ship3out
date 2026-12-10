@@ -3154,6 +3154,7 @@ int main(int argc, char **argv)
     HostGamepad gamepads[LINK_PAD_SLOTS] = {0};
     HostRoute route = {0};
     HostKeyboards keyboards = {.distinct = keyboards_distinct()};
+    bool keyboard_last[2] = {false, false};
     bool hotkey_held[LINK_HOTKEYS] = {0};
     uint32_t hotkey_release = 0; /* hotkeys that must be let go before they act again */
     MenuRepeat menu_held_repeat = {0};
@@ -3373,7 +3374,10 @@ int main(int argc, char **argv)
                 while (g < gamepad_slots && gamepads[g].handle) g++;
                 if (g == gamepad_slots) continue;
                 SDL_Gamepad *handle = SDL_OpenGamepad(ev.gdevice.which);
-                if (handle) host_gamepad_opened(&gamepads[g], handle, ev.gdevice.which);
+                if (handle) {
+                    host_gamepad_opened(&gamepads[g], handle, ev.gdevice.which);
+                    host_route(&route, &cfg, gamepads, gamepad_slots);
+                }
             } else if (ev.type == SDL_EVENT_GAMEPAD_REMOVED) {
                 for (size_t g = 0; g < gamepad_slots; g++) {
                     HostGamepad *pad = &gamepads[g];
@@ -3384,6 +3388,8 @@ int main(int argc, char **argv)
                     *pad = (HostGamepad){0};
                     break;
                 }
+            } else if (!capture.target.op) {
+                host_rumble_source(keyboard_last, &cfg, &route, gamepads, gamepad_slots, &keyboards, &ev);
             }
         }
 #ifdef __ANDROID__
@@ -3644,7 +3650,8 @@ int main(int argc, char **argv)
                 HostGamepad *pad = &gamepads[g];
                 if (!pad->handle) continue;
                 const int p = route.pads[0] >> g & 1 ? 0 : route.pads[1] >> g & 1 ? 1 : -1;
-                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count ? feedback_frame->motors[p] : 0, now);
+                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p]
+                                     ? feedback_frame->motors[p] : 0, now);
                 unsigned triggers = 0;
                 const unsigned feedback = native && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
                 if (active && feedback && (last->native_flags & (LINK_NATIVE_DRIVING_1 << p))) {
