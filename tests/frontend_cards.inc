@@ -164,5 +164,28 @@ static void frontend_cards_check(void)
     assert(!unlink(path));
     frontend_game_save_check(directory);
     assert(!rmdir(directory));
+
+    /* Enter and leave retail Game Setup with distinct non-default card words.
+     * Neither word is a volume control; both must survive the image transfer. */
+    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendMenuPage *options = &front->pages[11];
+    const int rows = ship_asset_u16(options->title + 0x42);
+    int setup = 0;
+    while (setup < rows && ship_asset_u16(options->items[setup].retained + 0xe0) != 12) ++setup;
+    assert(setup < rows && options->items[setup].enabled);
+    front->screen = 11;
+    options->selected = (int16_t)setup;
+    game.port_settings.values.flags &= ~LINK_SETTINGS_CATEGORIES;
+    game.entry.card_word_0c = -123;
+    game.entry.card_word_0e = 231;
+    race_primary_racer->pressed_pad_buttons = PAD_CROSS;
+    ship_game_frontend_input(&game);
+    assert(front->screen == 12 && ship_asset_u16(front->card + 0x0c) == (uint16_t)-123 &&
+           ship_asset_u16(front->card + 0x0e) == 231);
+    game.entry.card_word_0c = game.entry.card_word_0e = 0;
+    front->pages[12].selected = 7;
+    ship_game_frontend_input(&game);
+    assert(front->screen == 11 && game.entry.card_word_0c == -123 && game.entry.card_word_0e == 231);
+    race_primary_racer->pressed_pad_buttons = 0;
     puts("frontend cards: both ports, own/foreign blocks, icon VRAM, removal and invalid layouts pass");
 }

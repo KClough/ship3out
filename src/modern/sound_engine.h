@@ -10,12 +10,11 @@ typedef struct {
 } ShipSoundEngine;
 
 /* 800e54dc: count <=20; nonpositive count accesses no records/configuration.
- * Positive count requires native script/object/transform links and six readable
- * configuration bytes. The event byte selects sample+47, not a pointer/asset
+ * Positive count requires native script/object/transform links. The event byte selects sample+47, not a pointer/asset
  * word. Updates position xyz only (pad survives); mode 8 preserves all gains. */
 void ship_sound_sources_register(ShipSoundSpatial *spatial, ShipSoundGeometry *geometry,
                                  const ScriptValue *records, int16_t count,
-                                 const uint8_t *configuration);
+                                 uint8_t track_id);
 /* 801364ac: single active guard, real reset/protected playback and spatial reset.
  * Resident samples 3/15 must map to existing samples; other levels/mappings and
  * the listener position tail survive. This is engine ownership, not SDK/game init. */

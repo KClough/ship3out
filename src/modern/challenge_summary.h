@@ -29,7 +29,7 @@
  * a flat track name past the 32nd, a ship above 7, an unterminated name or a
  * kind above 3 (retail links an unwritten stack slot) aborts. */
 int32_t ship_challenge_summary(const ShipMenuText *menu, ShipExtendedTextRenderer *extended, int32_t mode,
-                               const ChallengeResult *result, const uint8_t *setup, uint16_t texture_base,
+                               const ChallengeResult *result, const RosterEntry *setup, uint16_t texture_base,
                                const char speed_classes[8][8], const char tracks[4][8][64],
                                const char teams[8][64]);
 

@@ -32,18 +32,36 @@ static void restart_retired(FILE *out,size_t count)
 {
     for(size_t i=0;i<count;++i)assert(fputc(0x5c,out)!=EOF);
 }
-/* Retail 0x58..0xe4, then 0x344..0x368 and 0x370..0x394 around the camera
- * pointers, with the retired bytes as fixture fill. */
-#define RR(first,last) restart_raw(out,&r->first,offsetof(Racer,last)+sizeof r->last-(offsetof(Racer,first)))
-static void restart_racer_runs(FILE *out,const Racer *r)
+/* Which reset last stored the retired grid-reset fields: none (they keep the
+ * fill), the grid reset ship_racers_reset (retail stores at ra 80133bf0 and
+ * 80133e60: +0xdc, +0xe0, +0x104 clear, +0xf4 256, +0x374..+0x37a 320, 256,
+ * 512, 256) or the single racer ship_racer_restart (the same less +0xdc and
+ * +0x104). */
+typedef enum { RETIRED_FILL, RETIRED_GRID_RESET, RETIRED_RESTART } RetiredReset;
+static void restart_retired_stored(FILE *out,const void *value,size_t count,bool stored)
 {
-    RR(destroyed,place);restart_retired(out,0x7a);RR(unknown_d4,unknown_d4);restart_retired(out,4);
-    RR(unknown_dc,unknown_dc);restart_retired(out,3);RR(unknown_e0,unknown_e0);
+    if(stored)restart_raw(out,value,count);else restart_retired(out,count);
 }
-static void restart_racer_tail(FILE *out,const Racer *r)
+static const int32_t retired_zero,retired_f4=256;
+static const int16_t retired_374[4]={320,256,512,256};
+/* Retail 0x58..0xe4 and 0xec..0x118, then 0x344..0x368 and 0x370..0x394
+ * around the camera pointers, with the retired bytes as the fixture fill or
+ * what `reset` stored. */
+#define RR(first,last) restart_raw(out,&r->first,offsetof(Racer,last)+sizeof r->last-(offsetof(Racer,first)))
+static void restart_racer_runs(FILE *out,const Racer *r,RetiredReset reset)
+{
+    RR(destroyed,place);restart_retired(out,0x7a+8);
+    restart_retired_stored(out,&retired_zero,1,reset==RETIRED_GRID_RESET);restart_retired(out,3);
+    restart_retired_stored(out,&retired_zero,4,reset!=RETIRED_FILL);
+    RR(geom_offset_x,geom_offset_y);restart_retired_stored(out,&retired_f4,4,reset!=RETIRED_FILL);
+    RR(rival_arrow_frame,rival_arrow_step_ticks);restart_retired_stored(out,&retired_zero,4,reset==RETIRED_GRID_RESET);
+    RR(route_icon_running,route_icon_phase);
+}
+static void restart_racer_tail(FILE *out,const Racer *r,RetiredReset reset)
 {
     RR(checkpoint_time_remaining,replay_camera_timer);restart_retired(out,2);
-    RR(camera_left,unknown_37a);restart_retired(out,4);RR(lap_banner_timer,lap_banner_timer);restart_retired(out,2);
+    RR(camera_left,camera_right);restart_retired_stored(out,retired_374,sizeof retired_374,reset!=RETIRED_FILL);
+    restart_retired(out,4);RR(lap_banner_timer,lap_banner_timer);restart_retired(out,2);
     RR(target,target_pad_bytes);
 }
 #undef RR
@@ -58,9 +76,9 @@ static void restart_racer_dump(FILE *out,const Racer *r,const Racer *before,unsi
 {
     racer_head_capture(out,r,0x34,0x5c);
     restart_raw(out,&r->feedback,sizeof r->feedback);
-    restart_racer_runs(out,r);
-    restart_raw(out,&r->geom_offset_x,offsetof(Racer,route_icon_phase)+sizeof r->route_icon_phase-offsetof(Racer,geom_offset_x));
-    restart_racer_tail(out,r);
+    const RetiredReset reset=index<count?RETIRED_GRID_RESET:RETIRED_FILL;
+    restart_racer_runs(out,r,reset);
+    restart_racer_tail(out,r,reset);
     assert(memcmp((const uint8_t *)r+offsetof(Racer,recording),(const uint8_t *)before+offsetof(Racer,recording),
         offsetof(Racer,checkpoint_time_remaining)-offsetof(Racer,recording))==0);
     assert(r->engine_trail_bank==before->engine_trail_bank&&r->wingtip_trail_0==before->wingtip_trail_0&&r->wingtip_trail_1==before->wingtip_trail_1);
@@ -97,7 +115,7 @@ static unsigned race_restart_cases(FILE *out)
     unsigned calls=0;
     for(unsigned n=0;n<42;++n){
         arenas();memset(o,0,sizeof *o);memset(racers,0x5c,15*sizeof *racers);
-        memset(ships,0x5c,15*sizeof *ships);memset(cameras,0x5c,15*sizeof *cameras);memset(setup,0,256);
+        memset(ships,0x5c,15*sizeof *ships);memset(cameras,0x5c,15*sizeof *cameras);memset(setup,0,sizeof *setup);
         const unsigned count=(unsigned[]){0,1,2,4,14,15}[n%6],primary=(n*7+3)%15;
         uint8_t entrants[16];for(unsigned i=0;i<16;++i)entrants[i]=(uint8_t)(i%15);
         const unsigned participants=n%3==0?2:0,mode=(unsigned[]){0,1,99}[n/6%3];
@@ -133,8 +151,8 @@ static unsigned race_restart_cases(FILE *out)
             s->flags_ec=0x8000;s->cls=(uint8_t)(i%8);
             s->handler=(void (*)())ai_trap;
         }
-        setup[5]=13;setup[8]=(uint8_t)(n%4);setup[0x85]=(uint8_t)count;
-        ship_asset_put16(setup+20,0x6f7d);
+        setup->track_id=13;setup->speed_class=(uint8_t)(n%4);setup->entrant_count=(uint8_t)count;
+        setup->race_menu_state=0x6f7d;
         memset(&loading_sound,0,sizeof loading_sound);
         loading_sound.reverb.enabled=n%7!=0;loading_sound.ready=1;
         loading_sound.master_volume[0]=101;loading_sound.master_volume[1]=97;loading_sound.cd_volume=83;
@@ -188,7 +206,7 @@ static unsigned race_restart_cases(FILE *out)
             for(unsigned i=0;i<32;++i){gte_write_data(live_gte,i,0x13579bdfu+i*977u);gte_write_ctrl(live_gte,i,0x2468ace0u-i*613u);}
             ShipParticleStorage particles={.records=o->particles};
             ShipRaceRestart restart={.field=&field,.runtime=&runtime,.timing=&timing,.countdown=countdown,
-                .setting=(int16_t *)(setup+20),.challenge=challenge,.scores=scores,.tallies=tallies,
+                .setting=&setup->race_menu_state,.challenge=challenge,.scores=scores,.tallies=tallies,
                 .sound=&loading_sound,.spatial=&spatial,.geometry=&sound_geometry,.engine=&engine,.output_mode=2,
                 .circuit=&o->circuit,.weapons=o->weapons,.entries=o->entries,.four_reserved=&four_reserved,
                 .targeted=targeted,.type8=&type8,.main_camera=&main_camera,.active_camera=&active_camera,
@@ -210,7 +228,8 @@ static unsigned race_restart_cases(FILE *out)
             restart_raw(out,loading_sound.samples,sizeof loading_sound.samples);
             sound_tables_capture(out,&loading_sound);
             if(loading_sound.reverb.enabled){assert(spu_read_reg(0x1f801d80)==0x3fc0&&spu_read_reg(0x1f801d82)==0x3fc0);}
-            restart_raw(out,countdown,sizeof *countdown);restart_raw(out,setup,256);
+            uint8_t wire[256]={0};roster_capture(wire,setup);
+            restart_raw(out,countdown,sizeof *countdown);restart_raw(out,wire,sizeof wire);
             restart_raw(out,challenge,sizeof *challenge);restart_raw(out,scores,16*4);restart_raw(out,tallies,31);
             for(unsigned a=0;a<4;++a)restart_raw(out,arrays[a],16*4);
             assert(memcmp(expected_particles,o->particles,sizeof expected_particles)==0);

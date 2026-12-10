@@ -28,7 +28,7 @@ typedef struct {
     ShipRenderer *renderer;
     ShipSoundState *sound;
     const ShipSoundSpatial *spatial;
-    const uint8_t *setup;
+    const RosterEntry *setup;
     int32_t mode, last_character;
     const uint8_t *alphabet, *commit_alphabet;
     size_t alphabet_size, commit_size;

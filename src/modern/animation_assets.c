@@ -135,7 +135,7 @@ void ship_animations_load(ShipAnimationAssets *assets, const ShipTextureStore *t
             if (!child) {
                 if (assets->count < 0 || (size_t)assets->count >= assets->capacity) abort();
                 script = &assets->scripts[assets->count++];
-                script->obj = object; script->unknown_70 = 0; script->flags = curly ? 1 : 0;
+                script->obj = object; script->flags = curly ? 1 : 0;
                 if (curly) ship_object_recolour(&object->list, assets->recolour);
                 ship_matrix_copy((MATRIX *)object->transform, &script->base);
             }

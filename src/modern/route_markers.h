@@ -4,6 +4,7 @@
 #ifndef SHIP_MODERN_ROUTE_MARKERS_H
 #define SHIP_MODERN_ROUTE_MARKERS_H
 #include "game_renderer.h"
+#include "roster_entry.h"
 #include "billboards.h"
 #include "game/route_marker.h"
 #include "quad_texture.h"
@@ -24,7 +25,7 @@ typedef struct {
     int32_t *glow_count;
     int32_t game_mode;
     uint8_t strip_glow, white_pads, challenge_kind;
-    const uint8_t *bonus_options, *setup;
+    const RosterEntry *bonus_options, *setup;
 } ShipSectionMarkers;
 
 typedef struct {

@@ -20,7 +20,6 @@ typedef struct {
 typedef struct {
     s32 mask;
     s32 index;
-    s32 unknown_08;
     DebrisRecord *records;
     struct ShipDebrisWall *walls; /* native presentation only */
     u16 lifetimes[128];          /* generation of each native presentation slot */

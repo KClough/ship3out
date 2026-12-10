@@ -2,6 +2,7 @@
 #ifndef SHIP_MODERN_STARTUP_LOADING_H
 #define SHIP_MODERN_STARTUP_LOADING_H
 #include "frame.h"
+#include "roster_entry.h"
 #include "texture_store.h"
 #include "sound_engine.h"
 
@@ -18,7 +19,7 @@ typedef struct {
     heap_blk *temp, *main, **active;
     const Ship *ships;
     Racer *racers; /* Sixteen rows, including the spare row. */
-    u8 *setup;
+    RosterEntry *setup;
     u8 link_status;
     s32 primary, secondary;
     u16 *texture_count;

@@ -123,9 +123,9 @@ static void frontend_card_sync(ShipGame *game, int mode)
         save->weapons_enabled = card[5];
         save->camera_preset = card[7];
         save->music_volume = (int16_t)ship_asset_u16(card + 8);
-        save->unknown_22 = (int16_t)ship_asset_u16(card + 0xc);
+        save->card_word_0c = (int16_t)ship_asset_u16(card + 0xc);
         save->sfx_volume = (int16_t)ship_asset_u16(card + 0xa);
-        save->unknown_24 = (int16_t)ship_asset_u16(card + 0xe);
+        save->card_word_0e = (int16_t)ship_asset_u16(card + 0xe);
         save->music_selection = save->saved_music_selection = card[0x10];
         save->mono_audio = card[0x12];
     } else {
@@ -133,9 +133,9 @@ static void frontend_card_sync(ShipGame *game, int mode)
         card[7] = save->camera_preset;
         card[0x115] = event_script_flags;
         ship_asset_put16(card + 8, (uint16_t)save->music_volume);
-        ship_asset_put16(card + 0xc, (uint16_t)save->unknown_22);
+        ship_asset_put16(card + 0xc, (uint16_t)save->card_word_0c);
         ship_asset_put16(card + 0xa, (uint16_t)save->sfx_volume);
-        ship_asset_put16(card + 0xe, (uint16_t)save->unknown_24);
+        ship_asset_put16(card + 0xe, (uint16_t)save->card_word_0e);
         card[0x10] = save->music_selection;
         stop = save->saved_music_selection;
         if ((int8_t)stop != (int8_t)save->music_selection) save->music_selection = stop;

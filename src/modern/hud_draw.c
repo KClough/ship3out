@@ -51,7 +51,7 @@ void ship_hud_draw(ShipHudWidgets *ctx, const ShipHudFrame *frame, Ship *ships, 
             ship_hud_plate(ctx);
             ship_hud_energy(ctx, ship, row, frame->energies[index], frame->fractions[index],
                             &ctx->resources->energy_icon_blinks[index]);
-            ship_hud_pulse(ctx, ship, (int8_t)frame->setup[8]);
+            ship_hud_pulse(ctx, ship, (int8_t)frame->setup->speed_class);
             ship_hud_bar_frames(ctx);
             if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_CENTER);
             ship_hud_route_icon(ctx, &frame->route, ship, row, &ctx->resources->route_icon_blinks[index]);

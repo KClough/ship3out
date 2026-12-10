@@ -53,7 +53,7 @@ void ship_race_finish(const ShipRaceFinish *state, Gte *gte)
             if ((ships[i].flags_ec & 0x8000) && (ships[i].flags & 0x40)) {
                 ships[i].flags &= ~UINT32_C(0x10044);
                 racers[i].destroyed = ships[i].flags_ec & 4 ? 3 : 4;
-                racers[i].place = (uint8_t)(state->setup[0x85] - 1);
+                racers[i].place = (uint8_t)(state->setup->entrant_count - 1);
                 countdown->started = 2;
                 racers[i].f39c = state->chase;
                 if (ship_racers_all_inactive(racers, runtime->count) && runtime->race_mode == 6)
@@ -78,7 +78,7 @@ void ship_race_finish(const ShipRaceFinish *state, Gte *gte)
                     ships[i].handler = state->autopilot;
                     racers[i].f39c = state->camera;
                     racers[i].destroyed = 1;
-                    if (runtime->race_mode == 8 || state->setup[0x85] >= 3 || runtime->race_mode == 1) {
+                    if (runtime->race_mode == 8 || state->setup->entrant_count >= 3 || runtime->race_mode == 1) {
                         if (runtime->participant_mode == 2) {
                             ship_race_records(state->records, (int32_t)i);
                             if (runtime->race_mode == 8 && state->challenge->result == 0)
@@ -98,12 +98,12 @@ void ship_race_finish(const ShipRaceFinish *state, Gte *gte)
             if (runtime->race_mode == 7) {
                 if ((ships[i].flags & 0x40) && state->tallies[i] >= state->tallies[30]) {
                     ship_boost_speed(ships, (int32_t)i);
-                    for (unsigned j = 0; j < state->setup[0x85]; ++j) {
+                    for (unsigned j = 0; j < state->setup->entrant_count; ++j) {
                         int32_t index = state->field->order[j];
                         if (index < 0 || index >= 15) abort();
                         ships[index].flags &= ~UINT32_C(0x10040);
                         racers[index].place = (uint8_t)ship_race_place(ships, racers,
-                            state->field->order, state->setup[0x85], index, gte);
+                            state->field->order, state->setup->entrant_count, index, gte);
                         if (ship_racer_type_zero(racers, index)) {
                             if (state->wrecks[index] < 0) ships[index].handler = state->autopilot;
                             ships[index].timer = 0;
@@ -120,19 +120,19 @@ void ship_race_finish(const ShipRaceFinish *state, Gte *gte)
         } else if (runtime->race_mode != 7) {
             if (ships[i].lap_number > state->records->laps && (ships[i].flags & 0x40)) {
                 racers[i].place = (uint8_t)ship_race_place(ships, racers,
-                    state->field->order, state->setup[0x85], (int32_t)i, gte);
+                    state->field->order, state->setup->entrant_count, (int32_t)i, gte);
                 ships[i].flags &= ~UINT32_C(0x40);
                 racers[i].destroyed = 1;
             }
         } else {
             if (*state->elimination_active == 0) *state->elimination_active = 1;
             if ((ships[i].flags & 0x40) && state->tallies[i] >= state->tallies[30]) {
-                for (unsigned j = 0; j < state->setup[0x85]; ++j) {
+                for (unsigned j = 0; j < state->setup->entrant_count; ++j) {
                     int32_t index = state->field->order[j];
                     if (index < 0 || index >= 15) abort();
                     if (ships[index].flags & 0x40) {
                         racers[index].place = (uint8_t)ship_race_place(ships, racers,
-                            state->field->order, state->setup[0x85], index, gte);
+                            state->field->order, state->setup->entrant_count, index, gte);
                         if (ship_racer_type_zero(racers, index)) {
                             ships[index].handler = state->autopilot;
                             ships[index].timer = 0;

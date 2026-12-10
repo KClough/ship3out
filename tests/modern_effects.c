@@ -675,7 +675,7 @@ static void owner_cases(FILE *out)
         DebrisRecord *records = debris.debris.records, *trail_records = debris.trails.records;
         word(out, debris.debris.mask);
         word(out, debris.debris.index);
-        word(out, debris.debris.unknown_08);
+        word(out, 0); /* Retired retail +0x08, cleared by the debris init. */
         for (unsigned i = 0; i < 381; ++i) {
             word(out, debris.lines[i].len);
             word(out, debris.lines[i].code);
@@ -1518,8 +1518,6 @@ static void standing_cases(FILE *out)
         const uint8_t game_type = (uint8_t)((s >> 14) % 5), selection_mode = (uint8_t)((s >> 17) % 4),
                       checkpoints = (s >> 19) % 3 == 0;
         static const char wrong[] = "WRONGWAY", last[] = "LASTLAP";
-        char *config = (char *)aux + 24576;
-        config[0x87] = (char)checkpoints;
         memcpy((char *)aux + 28672, wrong, sizeof wrong);
         memcpy((char *)aux + 28700, last, sizeof last);
         const uint8_t *messages[328] = {0};
@@ -1685,9 +1683,6 @@ static void hud_draw_cases(FILE *out)
         uint8_t game_type = (uint8_t)((q >> 11) % 5), selection_mode = (uint8_t)((q >> 14) % 4);
         uint8_t checkpoints = (q >> 16) % 3 == 0;
         int32_t standing_target = (int32_t)((q >> 18) % 16);
-        uint8_t *config = aux + 24576;
-        config[8] = control;
-        config[0x87] = checkpoints;
         memcpy((char *)aux + 28672, wrong, sizeof wrong);
         memcpy((char *)aux + 28700, last, sizeof last);
         for (unsigned i = 3; i < 8; ++i) {
@@ -1765,7 +1760,7 @@ static void hud_draw_cases(FILE *out)
             .fractions = fraction,
             .timers5 = timers5,
             .timers11 = timers11,
-            .setup = config,
+            .setup = &(RosterEntry){.speed_class = control},
             .link_target = target,
             .pause = pause,
             .view = view};

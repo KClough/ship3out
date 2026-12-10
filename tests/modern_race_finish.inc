@@ -25,15 +25,16 @@ static void finish_racer_dump(FILE *out,const Racer *r,const Racer *before,const
     restart_raw(out,&r->feedback,sizeof r->feedback);
     assert(!r->engine_trail_bank&&!r->wingtip_trail_0&&!r->wingtip_trail_1&&!r->drawenv_page_0);
     assert(!r->drawenv_page_1&&!r->saved_f39c);
-#define FR(first,last) restart_raw(out,&r->first,offsetof(Racer,last)+sizeof r->last- offsetof(Racer,first))
-    restart_racer_runs(out,r);FR(geom_offset_x,route_icon_phase);
+    /* A finish restarts a racer through ship_racer_restart, whose kept stores
+     * include camera_right 160; the fixture fill is 0x5c5c. */
+    const RetiredReset reset=r->camera_right==160?RETIRED_RESTART:RETIRED_FILL;
+    restart_racer_runs(out,r,reset);
     restart_raw(out,&r->recording,offsetof(Recording,bits));
     restart_raw(out,&r->remote,offsetof(Recording,bits));
     assert(r->recording.bits==GUEST((u16 *)o->streams[0])&&r->remote.bits==GUEST((u16 *)o->streams[1]));
     assert(memcmp(&r->droid,&before->droid,sizeof r->droid)==0);
     assert(r->droid_model==before->droid_model);
-    restart_racer_tail(out,r);word(out,(u32)r->pickup_blink_timer);
-#undef FR
+    restart_racer_tail(out,r,reset);word(out,(u32)r->pickup_blink_timer);
     assert(r->camera==before->camera&&r->camera_transform==before->camera_transform&&r->target_section==before->target_section);
     unsigned callback=r->f39c==camera_trap?0:r->f39c==finish_camera?1:r->f39c==finish_chase?2:r->f39c==finish_replay?3:4;
     assert(callback<4);word(out,callback);
@@ -62,9 +63,10 @@ static unsigned race_finish_cases(FILE *out)
         const unsigned entrants=count+(count&&scenario==11),viewed=(n*7+3)%15;
         memset(o,0,sizeof *o);memset(racers,0x5c,15*sizeof *racers);memset(ships,0x6b,15*sizeof *ships);
         memset(cameras,0x39,15*sizeof *cameras);memset(profile,0x97,sizeof *profile);memset(entry,0x35,sizeof *entry);
-        memset((u8 *)profile+0x1b80,0,0x21b0-0x1b80);memset(setup,0,256);
-        for(unsigned i=0;i<4;++i)memset(setup+0x30+i*9,'A'+(int)i,8);
-        setup[5]=(u8)((unsigned[]){5,13,18,21}[scenario%4]);setup[8]=(u8)(scenario%4);setup[0x85]=(u8)entrants;
+        memset((u8 *)profile+0x1b80,0,0x21b0-0x1b80);memset(setup,0,sizeof *setup);
+        memset(setup->local_p1_name,'A',8);memset(setup->local_p2_name,'B',8);
+        memset(setup->remote_p1_name,'C',8);memset(setup->remote_p2_name,'D',8);
+        setup->track_id=(u8)((unsigned[]){5,13,18,21}[scenario%4]);setup->speed_class=(u8)(scenario%4);setup->entrant_count=(u8)entrants;
         const u8 lap_limit=(u8)(scenario%4?3:0);
         memset(challenge,0,sizeof *challenge);challenge->kind=(u8)(scenario%4);challenge->slot=(u8)(scenario%8);
         memcpy(challenge->score,(u8[]){200,100,30},3);memcpy(challenge->place,(u8[]){1,2,3},3);
@@ -125,7 +127,7 @@ static unsigned race_finish_cases(FILE *out)
         runtime=(ShipRacerRuntime){.racers=racers,.ships=ships,.capacity=15,.count=(u16)count,
             .race_mode=mode,.viewport_mode=(int32_t)(scenario==10),.participant_mode=(u8)(scenario%3==0?0:2)};
         ShipRaceConstruction field={.ships=ships,.racers=racers,.circuit=&o->circuit,.laps=laps,
-            .order=order,.start=o->ring,.race_mode=mode,.track=setup[5],.count=(u8)entrants,.resource_flags=(u8)(scenario%2)};
+            .order=order,.start=o->ring,.race_mode=mode,.track=setup->track_id,.count=(u8)entrants,.resource_flags=(u8)(scenario%2)};
         ShipRaceRecords records={.ships=ships,.profile=profile,.entry=entry,.setup=setup,.mode=mode,
             .primary=(int32_t)viewed,.secondary=2,.third=3,.challenge_kind=challenge->kind,.laps=lap_limit};
         ShipProgressionAwards progression={.profile=profile,.entry=entry,.notes=&notes,.messages=messages,
@@ -165,7 +167,8 @@ static unsigned race_finish_cases(FILE *out)
             loading_spu_capture=false;word(out,(u32)loading_spu_write_count);
             restart_raw(out,loading_spu_writes,loading_spu_write_count*sizeof loading_spu_writes[0]);
             restart_raw(out,profile,sizeof *profile);restart_raw(out,entry,sizeof *entry);restart_raw(out,challenge,sizeof *challenge);
-            restart_raw(out,countdown,sizeof *countdown);restart_raw(out,setup,256);restart_raw(out,movie,8);
+            uint8_t wire[256]={0};roster_capture(wire,setup);
+            restart_raw(out,countdown,sizeof *countdown);restart_raw(out,wire,sizeof wire);restart_raw(out,movie,8);
             restart_raw(out,tallies,31);restart_raw(out,league,176);restart_raw(out,controls,16*2);restart_raw(out,targeted,16);
             for(unsigned a=0;a<5;++a)restart_raw(out,arrays[a],16*4);
             assert(memcmp(o->messages,before_owners.messages,sizeof o->messages)==0);

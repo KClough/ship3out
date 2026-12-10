@@ -21,13 +21,13 @@ static void bounded(const char *text, size_t size)
         abort();
 }
 void ship_standings_championship(const ShipMenuText *menu, const Standing table[15], const Racer *racers,
-                                 const Ship *ships, const uint8_t *setup, const uint8_t *league, uint8_t rounds,
+                                 const Ship *ships, const RosterEntry *setup, const uint8_t *league, uint8_t rounds,
                                  const char tracks[4][8][64], PlayerProfile *profile, int32_t first, int32_t last)
 {
     char text[160];
     ship_menu_message(menu, 0x102, menu->columns[0], menu->rows[1], 15);
     const int32_t row = ship_standings_list(menu, table, racers, first, last, 3, 0, 2) + 1;
-    const int32_t count = setup[0x85], class = (int8_t)setup[0x8a], round = league[0xa5] + rounds;
+    const int32_t count = setup->entrant_count, class = setup->track_group, round = league[0xa5] + rounds;
     if (last != count)
         return;
     if (league[0xa6] >= round + 1) {
@@ -54,7 +54,7 @@ void ship_standings_championship(const ShipMenuText *menu, const Standing table[
         const Standing *entry = &table[i];
         if (!ship_racer_type_zero(racers, entry->ship))
             continue;
-        const int32_t speed = (int8_t)setup[8];
+        const int32_t speed = (int8_t)setup->speed_class;
         if (class < 0 || class > 3 || speed < 0 || speed > 3)
             abort();
         BestRound *best = &profile->best[class][speed];
@@ -91,9 +91,9 @@ void ship_standings_championship(const ShipMenuText *menu, const Standing table[
     for (int32_t i = 0; i < tied; ++i) {
         if (table[i].ship > 14)
             abort();
-        if (!ship_racer_type_zero(racers, table[i].ship) || (int8_t)setup[8] >= 3)
+        if (!ship_racer_type_zero(racers, table[i].ship) || (int8_t)setup->speed_class >= 3)
             continue;
-        const int64_t at = (int64_t)offsetof(PlayerProfile, trial_unlocks) + ((int8_t)setup[8] + 1) * 9 + class * 36;
+        const int64_t at = (int64_t)offsetof(PlayerProfile, trial_unlocks) + ((int8_t)setup->speed_class + 1) * 9 + class * 36;
         if (at < 0 || at >= (int64_t)sizeof *profile)
             abort();
         ((uint8_t *)profile)[at] = 1;

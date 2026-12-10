@@ -68,18 +68,13 @@ typedef struct Racer {
     RacerResetBlock *wingtip_trail_1;
     u8 destroyed;
     u8 place;
-    s32 unknown_d4;             /* 0xd4 */
-    u8 unknown_dc;              /* 0xdc */
-    s32 unknown_e0;             /* 0xe0 */
     DRAWENV *drawenv_page_0;
     DRAWENV *drawenv_page_1;
     s32 geom_offset_x;             /* 0xec */
     s32 geom_offset_y;             /* 0xf0 */
-    s32 unknown_f4;             /* 0xf4 */
     s32 rival_arrow_frame;             /* 0xf8 */
     s32 rival_arrow_target_frame;             /* 0xfc */
     s32 rival_arrow_step_ticks;            /* 0x100 */
-    s32 unknown_104;            /* 0x104 */
     s32 route_icon_running;            /* 0x108 */
     s32 route_icon_closing;            /* 0x10c */
     s32 route_icon_substep;            /* 0x110 */
@@ -100,10 +95,6 @@ typedef struct Racer {
     ViewObject *camera_transform; /* 0x36c */
     s16 camera_left;            /* 0x370 */
     s16 camera_right;            /* 0x372 */
-    s16 unknown_374;            /* 0x374 */
-    s16 unknown_376;            /* 0x376 */
-    s16 unknown_378;            /* 0x378 */
-    s16 unknown_37a;            /* 0x37a */
     s16 lap_banner_timer;
     s32 target[3];              /* 0x384: point the ship is steered to */
     u8 target_pad_bytes[4]; /* 92%: Fourth word after rescue target XYZ. */

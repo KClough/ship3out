@@ -35,7 +35,7 @@ void ship_event_emitters_register(ShipEventEmitters *emitters, EventScript *scri
  * Sound registration always runs, even when restoration is skipped. */
 void ship_animations_restore(ShipAnimationAssets *assets, ShipSoundSpatial *spatial,
                               ShipSoundGeometry *geometry, const ScriptValue *sources,
-                              int16_t source_count, const uint8_t *configuration);
+                              int16_t source_count, uint8_t track_id);
 /* First prefix match, not exact-name matching. Nonpositive count reads neither
  * scripts nor name; positive count requires live named native object owners. */
 ObjectHeader *ship_event_object_find(const EventScript *scripts, int16_t count,

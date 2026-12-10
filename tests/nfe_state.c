@@ -11,6 +11,7 @@
 #include "asset.h"
 #include "heap.h"
 #include "test_assets.h"
+#include "roster_capture.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -279,7 +280,7 @@ static void challenge_launch_cases(void)
         word(seed); word((uint32_t)recording); word((uint32_t)result); word((uint32_t)ready);
         word((uint32_t)pickup); word(speed);
         assert(fwrite(limits, sizeof limits, 1, out) == 1);
-        assert(fwrite(entry, sizeof *entry, 1, out) == 1);
+        roster_fixture_write(out, entry, 0x5a, false, false);
         assert(fwrite(challenge, sizeof *challenge, 1, out) == 1);
         assert(fwrite(classes, 15, 1, out) == 1 && fwrite(entrants, 15, 1, out) == 1);
         for (unsigned i = 0; i < 15; ++i) { word(ships[i].flags_ec); word(ships[i].cls); }
@@ -336,7 +337,7 @@ static void race_start_cases(void)
                         .secondary = secondary, .class_index = class_index,
                     };
                     ship_frontend_race_start(&start, entry);
-                    assert(fwrite(entry, sizeof *entry, 1, out) == 1);
+                    roster_fixture_write(out, entry, (uint8_t)(0x5a + n), false, false);
                     assert(fwrite(challenge, sizeof *challenge, 1, out) == 1);
                     assert(fwrite(tallies, 0x24, 1, out) == 1 && fwrite(league, 0xac, 1, out) == 1);
                     assert(fwrite(tracks, 4, 1, out) == 1 && fwrite(font_selection, 2, 1, out) == 1);

@@ -1,5 +1,6 @@
 /* Included by the loading fixture; all game/SDK callees remain real. */
 #include "roster_entry.h"
+#include "roster_capture.h"
 #include "rand_record.h"
 #include "event_script.h"
 #include "startup_assets.h"
@@ -44,7 +45,8 @@ static void startup_roster_cases(FILE *out)
   if(scenario&1)entry.startup_tag=0x25345327;
   ShipBiosRandom random={seed};
   ship_roster_defaults(&entry,&codes,poll,&random,names[0],names[1]);
-  assert(fwrite(&entry,sizeof entry,1,out)==1);assert(fwrite(&codes,sizeof codes,1,out)==1);
+  roster_fixture_write(out,&entry,fill,true,!(scenario&1));
+  assert(fwrite(&codes,sizeof codes,1,out)==1);
   assert(fwrite(poll->calibration,sizeof poll->calibration,1,out)==1);
   word(out,random.state);
  }
@@ -235,7 +237,9 @@ static void startup_asset_cases(FILE *out)
    assert(fwrite(script,4,1,out)==1);assert(fwrite(script->matrix,64,1,out)==1);
    assert(fwrite(&script->base,32,1,out)==1);
    for(unsigned i=0;i<8;++i)assert(fputc(fill,out)!=EOF); /* retired retail +0x68..+0x6f: droid's fill */
-   assert(fwrite(&script->unknown_70,68,1,out)==1);
+   word(out,0); /* Retired retail +0x70: cleared by the loader. */
+   assert(fwrite(script->active,12,1,out)==1&&fwrite(script->pos,12,1,out)==1);
+   assert(fwrite(script->counter,8,1,out)==1&&fwrite(script->last,24,1,out)==1&&fwrite(script->pending,8,1,out)==1);
    startup_object_capture(out,host(script->obj),root);
   }
   Gte *live=&gte;
@@ -273,8 +277,9 @@ static void frontend_state_cases(FILE *out)
    .remote_secondary=remote,.link_enabled=link,.link_status=status};
   memset(racer_class_by_slot,fill,15);memset(racer_ship_by_slot,fill^0x55,15);
   if(direct)ship_frontend_grid(&state);else ship_frontend_players(&state,entry);
-  assert(fwrite(players,sizeof *players,1,out)==1);assert(fwrite(entry,sizeof *entry,1,out)==1);
-  assert(fwrite(config,sizeof *config,1,out)==1);word(out,seed);
+  assert(fwrite(players,sizeof *players,1,out)==1);
+  roster_fixture_write(out,entry,fill,false,false);
+  roster_fixture_write(out,config,fill,false,false);word(out,seed);
   assert(fwrite(racer_class_by_slot,15,1,out)==1);assert(fwrite(racer_ship_by_slot,15,1,out)==1);
  }
  static const s16 directions[]={-32768,-1,0,1,2,3,4,5,6,7,8,9,10,11,12,32767};

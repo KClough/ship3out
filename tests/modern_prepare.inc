@@ -60,7 +60,7 @@ static void prepare_route_cases(FILE *out)
 {
     static const int32_t modes[]={0,1,7,8,12};
     for(unsigned scenario=0;scenario<92;++scenario){
-        arenas();memset(geometry,0x5b,0x6000);memset(setup,0,256);
+        arenas();memset(geometry,0x5b,0x6000);memset(setup,0,sizeof *setup);
         bool large=scenario>=90;
         unsigned topology=large?0:scenario%3,section_count=large?321:5;
         TrackPoint *points=(TrackPoint *)(geometry+0x100);
@@ -74,8 +74,8 @@ static void prepare_route_cases(FILE *out)
         int32_t *count=(int32_t *)(geometry+0x5a00),*main_count,*route_count;
         int16_t (*routes)[3]=(int16_t (*)[3])(geometry+0x5b00);
         uint16_t *counter=(uint16_t *)(geometry+0x5c00);
-        uint8_t *options=geometry+0x5d00;memset(options,0,0x100);options[0x28]=(scenario&4)!=0;
-        setup[0x87]=(scenario&8)!=0;
+        const RosterEntry options={.weapons_enabled=(scenario&4)!=0};
+        setup->checkpoints_enabled=(scenario&8)!=0;
         markers=(RouteMarker *)(geometry+0x5000);glow=(TrackFace **)(geometry+0x5400);
         int32_t gc=123,mc=-1,rc=-2;glow_count=&gc;main_count=&mc;route_count=&rc;
         Gte *live=&gte;
@@ -108,7 +108,7 @@ static void prepare_route_cases(FILE *out)
         *count=scenario%3;*counter=scenario&1?UINT16_MAX:17;gte_reset(live);
         ShipSectionMarkers state={.gte=live,.circuit=c,.markers=markers,.glow_faces=glow,.glow_count=glow_count,
             .game_mode=modes[scenario%5],.strip_glow=(scenario&1)!=0,.white_pads=(scenario&2)!=0,
-            .challenge_kind=scenario%3,.bonus_options=options,.setup=setup};
+            .challenge_kind=scenario%3,.bonus_options=&options,.setup=setup};
         ship_circuit_markers_build(&state,bonus,count,counter,routes,main_count,route_count);
         assert(*route_count==(large?321:topology==0?3:topology==1?5:6));
         assert(*main_count==(large?321:topology==2?4:3));

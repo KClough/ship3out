@@ -99,8 +99,8 @@ static void capture(void)
         word((uint16_t)states[i].index);word((uint16_t)states[i].slot);word(states[i].flags);
         word(states[i].flags&2?identity(3,states[i].target.section):identity(4,states[i].target.object));
         raw(&scripts[i].flags,4);raw(scripts[i].matrix,sizeof scripts[i].matrix);raw(&scripts[i].base,sizeof scripts[i].base);
-        static const uint8_t retired[8]; /* Retail +0x68..+0x6f, retired in M: setup's zero fill. */
-        raw(retired,sizeof retired);word((uint32_t)scripts[i].unknown_70);
+        static const uint8_t retired[12]; /* Retail +0x68..+0x73: setup's zero fill. */
+        raw(retired,sizeof retired);
         raw(scripts[i].active,sizeof scripts[i].active);raw(scripts[i].pos,sizeof scripts[i].pos);
         raw(scripts[i].counter,sizeof scripts[i].counter);raw(scripts[i].counter_pad,sizeof scripts[i].counter_pad);
         raw(scripts[i].last,sizeof scripts[i].last);raw(scripts[i].pending,sizeof scripts[i].pending);

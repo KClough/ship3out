@@ -22,11 +22,11 @@ void ship_recording_initialize(const ShipRecordingInit *in, int32_t index, Recor
     rec->previous_action_5_axis=0;
     rec->offsets[0]=0;
     rec->previous_button_word=0;
-    rec->track_id=in->setup[5];
-    rec->speed_class=in->setup[8];
+    rec->track_id=in->setup->track_id;
+    rec->speed_class=in->setup->speed_class;
     rec->clock=999999;
     rec->race_phase=(uint8_t)in->phase;
-    rec->racer_count=in->setup[0x85];
+    rec->racer_count=in->setup->entrant_count;
     memcpy(rec->classes,in->classes,15);
     memcpy(rec->ships,in->ships,15);
     memset(rec->bits,0,0x3000u);

@@ -1,6 +1,7 @@
 #ifndef SHIP_MODERN_PROGRESSION_H
 #define SHIP_MODERN_PROGRESSION_H
 #include "game/player_profile.h"
+#include "roster_entry.h"
 #include "challenge_result.h"
 #include "code_state.h"
 #include <stdbool.h>
@@ -55,5 +56,5 @@ typedef struct {
  * Track 0 (retail leaves the class uninitialized), a class 1 slot outside
  * 0..7 (retail reads its stack copy), a craft above 7 or a byte outside
  * PROFILE aborts. */
-int32_t ship_next_course(const PlayerProfile *profile, const uint8_t *setup, int32_t advance, ShipCourseMenu *menu);
+int32_t ship_next_course(const PlayerProfile *profile, const RosterEntry *setup, int32_t advance, ShipCourseMenu *menu);
 #endif

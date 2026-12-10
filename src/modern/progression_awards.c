@@ -237,8 +237,8 @@ void ship_race_awards(const ShipRaceAwards *ctx, int32_t index)
     if (index < 0 || index >= 15)
         abort();
     const ShipProgressionAwards *awards = ctx->progression;
-    uint32_t track = (uint32_t)ctx->setup[5] - 1;
-    const int8_t speed = (int8_t)ctx->setup[8];
+    uint32_t track = (uint32_t)ctx->setup->track_id - 1;
+    const int8_t speed = (int8_t)ctx->setup->speed_class;
     const uint8_t craft = ctx->ships[index].cls;
     ShipResultNotes *notes = awards->notes;
     notes->shown = 0;
@@ -301,7 +301,7 @@ void ship_race_awards(const ShipRaceAwards *ctx, int32_t index)
         if (grade == 0)
             return;
         uint8_t *cell = profile_byte(awards, CHALLENGE +
-            (int8_t)ctx->setup[0x8a] * 32 + kind * 8 + (int32_t)track);
+            ctx->setup->track_group * 32 + kind * 8 + (int32_t)track);
         const int improved = *cell < grade;
         if (improved)
             *cell = (uint8_t)grade;

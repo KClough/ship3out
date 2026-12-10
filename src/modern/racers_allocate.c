@@ -19,7 +19,6 @@ void ship_racers_allocate(ShipRacerRuntime *runtime, int32_t count)
         racer->camera = ship_heap_alloc_rear(ship_active_heap, sizeof *racer->camera);
         if (!racer->camera) abort();
         racer->recording.bits = NULL;
-        racer->unknown_d4 = 0;
         racer->engine_trail_bank = NULL;
         TransformObject *object = ship_view_allocate();
         racer->camera->object = (ViewObject *)object;

@@ -95,6 +95,7 @@ GAME_BOOT_STAGES := boot startup frontend pages assets init poll draw entry idle
 GAME_BOOT_SPLIT_STAGES := split split-eliminator split-legacy
 $(BUILD)/modern/check-game-boot: tests/game_boot.c tests/frontend_cards.inc tests/frontend_music.inc tests/frontend_movies.inc tests/frontend_split.inc $(GAME_MAIN_LIBS) $(GAME_MAIN_HEADERS) $(GAME_MAIN_HOST) src/demo.c include/wipe/race_action_pad.h src/modern/game_main.mk Makefile $(DISC_IMAGE_OBJS) $(BUILD)/config.o
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $< $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) $(GAME_MAIN_HOST) src/demo.c $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
+$(BUILD)/modern/check-game-boot: tests/roster_capture.h $(SEMANTIC_HEADERS)
 ifneq ($(strip $(DISC_IMAGE_OBJS)),)
 .PHONY: check-disc-image
 check-disc-image: $(BUILD)/ship3out $(BUILD)/modern/check-game-boot

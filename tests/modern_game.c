@@ -8,6 +8,7 @@
 #include "startup_loading.h"
 #include <libspu.h>
 #endif
+#include "roster_capture.h"
 #include "controller.h"
 #include "pal.h"
 #include <libapi.h>
@@ -90,7 +91,8 @@ static Ship *ships;
 static ViewCamera *cameras;
 static ViewObject *views;
 static Section *sections;
-static u8 *setup,*geometry;
+static RosterEntry setup_storage, *setup=&setup_storage;
+static u8 *geometry;
 static QuadTextureResource *texture_records;
 static s16 (*indices)[21];
 static ShipDisplay display;
@@ -126,11 +128,11 @@ static void asset_bytes(u32 address,void *bytes,size_t count){u8 header[32];rewi
 static u32 asset_word(u32 address){u8 bytes[4];asset_bytes(address,bytes,4);return ship_asset_u32(bytes);}
 static void initialize(void){
  temp=malloc(0x30000);main_heap=malloc(0x20000);racers=malloc(16*sizeof *racers);ships=malloc(15*sizeof *ships);
- cameras=malloc(15*sizeof *cameras);views=malloc(30*sizeof *views);sections=malloc(3*sizeof *sections);setup=malloc(256);
+ cameras=malloc(15*sizeof *cameras);views=malloc(30*sizeof *views);sections=malloc(3*sizeof *sections);
  geometry=malloc(0x6000);assert(geometry);
  texture_records=malloc(32*sizeof *texture_records);indices=malloc(4*sizeof *indices);
  for(unsigned i=0;i<2;++i){display.ot[i]=calloc(1074,sizeof *display.ot[i]);display.packets[i]=malloc(81920);assert(display.ot[i]&&display.packets[i]);}
- display.packet_capacity=81920;assert(temp&&main_heap&&racers&&ships&&cameras&&views&&sections&&setup&&texture_records&&indices);
+ display.packet_capacity=81920;assert(temp&&main_heap&&racers&&ships&&cameras&&views&&sections&&texture_records&&indices);
 #if UINTPTR_MAX>UINT32_MAX
  assert((uintptr_t)racers>UINT32_MAX&&(uintptr_t)display.ot[0]>UINT32_MAX);
 #endif
@@ -179,7 +181,7 @@ static s32 environment_index(const void *value){if(!value)return -1;
 static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mode,unsigned participant){
  arenas();unsigned secondary=(primary+1)%4,klass=(viewport*12+primary*4+mode*2+participant)%13;
  memset(racers,0x5c,15*sizeof *racers);memset(ships,0x5c,15*sizeof *ships);memset(cameras,0x5c,15*sizeof *cameras);
- memset(views,0x5c,30*sizeof *views);memset(sections,0,3*sizeof *sections);memset(setup,0,256);setup[0x85]=4;
+ memset(views,0x5c,30*sizeof *views);memset(sections,0,3*sizeof *sections);memset(setup,0,sizeof *setup);setup->entrant_count=4;
  for(unsigned i=0;i<3;++i){sections[i].pos[0]=i*1111;sections[i].pos[1]=-(s32)i*350;sections[i].pos[2]=i*4000+1;
   sections[i].prev=&sections[(i+2)%3];sections[i].next=&sections[(i+1)%3];
  }
@@ -200,15 +202,19 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
  ship_racers_init(&runtime);
  word(out,runtime.selected-racers);word(out,runtime.active-racers);word(out,runtime.extra-racers);
  word(out,game.aspect);word(out,game.screen);word(out,game.distance);word(out,renderer.screen);word(out,renderer.horizontal);word(out,renderer.vertical);word(out,renderer.near);
- assert(fwrite(&tracking,sizeof tracking,1,out)==1);
+ assert(fwrite(&tracking,offsetof(CameraTracking,previous_velocity),1,out)==1);
+ word(out,64);word(out,8);word(out,32); /* Frozen retail grid-reset words. */
+ assert(fwrite(tracking.previous_velocity,sizeof tracking.previous_velocity,1,out)==1);
  for(unsigned i=0;i<4;++i){Racer *r=&racers[i];racer_head_capture(out,r,8,0x5c);
  word(out,r->feedback.enabled);word(out,r->feedback.request_value);word(out,r->feedback.request_priority);
  word(out,r->feedback.effect_value);word(out,r->feedback.effect_priority);word(out,r->feedback.effect_payload);
 #define FIELD(name) word(out,(u32)r->name)
- FIELD(held_pad_buttons);FIELD(previous_pad_buttons);FIELD(pressed_pad_buttons);FIELD(destroyed);FIELD(place);FIELD(unknown_dc);FIELD(unknown_e0);
- FIELD(geom_offset_x);FIELD(geom_offset_y);FIELD(unknown_f4);FIELD(rival_arrow_frame);FIELD(rival_arrow_target_frame);FIELD(rival_arrow_step_ticks);FIELD(unknown_104);FIELD(route_icon_running);
+ /* Retired +0xdc, +0xe0, +0xf4, +0x104 and +0x374..+0x37a hold what the grid
+  * reset (ra 80133bf0) stores in them: 0, 0, 256, 0 and 320, 256, 512, 256. */
+ FIELD(held_pad_buttons);FIELD(previous_pad_buttons);FIELD(pressed_pad_buttons);FIELD(destroyed);FIELD(place);word(out,0);word(out,0);
+ FIELD(geom_offset_x);FIELD(geom_offset_y);word(out,256);FIELD(rival_arrow_frame);FIELD(rival_arrow_target_frame);FIELD(rival_arrow_step_ticks);word(out,0);FIELD(route_icon_running);
  FIELD(route_icon_closing);FIELD(route_icon_substep);FIELD(route_icon_phase);FIELD(checkpoint_time_remaining);FIELD(camera_sink);FIELD(replay_camera_timer);FIELD(camera_left);FIELD(camera_right);
- FIELD(unknown_374);FIELD(unknown_376);FIELD(unknown_378);FIELD(unknown_37a);FIELD(pickup_blink_timer);
+ word(out,320);word(out,256);word(out,512);word(out,256);FIELD(pickup_blink_timer);
 #undef FIELD
  assert(fwrite(r->lap_best_marks,8,1,out)==1);
  word(out,environment_index(r->drawenv_page_0));word(out,environment_index(r->drawenv_page_1));assert(r->f39c==camera_trap);
@@ -1596,7 +1602,7 @@ static unsigned result_cases(FILE *out)
  for(unsigned i=0;i<9;++i){
   messages[message_text[i].id]=(const u8 *)message_text[i].text;
  }
- memset(setup,0,256);memcpy(setup+0x30,"P1 Ab-9",8);memcpy(setup+0x39,"cpu.z:",7);
+ memset(setup,0,sizeof *setup);memcpy(setup->local_p1_name,"P1 Ab-9",8);memcpy(setup->local_p2_name,"cpu.z:",7);
  static const s32 layouts[2][13]={{28,78,128,320,30,48,66,84,102,120,138,156,174},
   {-5,0,0,INT32_MAX-3,INT32_MAX-2,-7,100,0x7fff,3,5,-32768,9,11}};
  static const s32 lap_times[]={0,-1,4321,59999,INT32_MAX,123456,6000,-6000};
@@ -1623,7 +1629,7 @@ static unsigned result_cases(FILE *out)
   racers[player].destroyed=(u8)(column?racers[player].destroyed:state);
   racers[viewed].held_pad_kind=(u16)(column&&link==0?0:1+(n&1)*0x7fff);
   if(column&&k%12>=8)for(unsigned i=0;i<15;++i){racers[i].control_type=0;racers[i].participant_enabled=1;racers[i].held_pad_kind=1;}
-  ((u8 *)block)[0x801ce98c+(s8)lap_slots[n%4]-EXT_FONT_BASE]=laps;setup[8]=lap_slots[n%4];
+  ((u8 *)block)[0x801ce98c+(s8)lap_slots[n%4]-EXT_FONT_BASE]=laps;setup->speed_class=lap_slots[n%4];
   unsigned buffer=n&1;
   memset(tpolys,0xa5,RESULT_TEXT*sizeof *tpolys);memset(epolys,0xa5,RESULT_EXT*sizeof *epolys);
   for(unsigned i=0;i<RESULT_EXT;++i){text_link((ShipOrderingTag *)&epolys[i],0xffffff,9);epolys[i].code=0x2c|(i&1);
@@ -1708,8 +1714,8 @@ static unsigned standings_screen_cases(FILE *out)
   const unsigned e=n%3;const s32 first=firsts[n/3%4],last=first+4;const s32 *layout=layouts[n/12%2];
   const s32 link=(s32)(n/24%3),font_override=(s32)(n/72%2);
   const u8 rounds=(u8)(n/6%4);
-  memset(setup,0,256);
-  setup[0x85]=(u8)(n%5<3?(u32)last:2+controller_random()%7);setup[0x8a]=(u8)(n/9%4);setup[8]=(u8)(n/36%4);
+  memset(setup,0,sizeof *setup);
+  setup->entrant_count=(u8)(n%5<3?(u32)last:2+controller_random()%7);setup->track_group=(u8)(n/9%4);setup->speed_class=(u8)(n/36%4);
   u32 bits=controller_random();
   for(unsigned i=0;i<0xa8;++i)league[i]=(u8)controller_random();
   league[0xa5]=(u8)(bits%5);league[0xa6]=(u8)(bits/5%8);
@@ -1823,7 +1829,7 @@ static unsigned records_cases(FILE *out)
  for(unsigned n=0;n<384;++n){
   const s32 speed=(s32)(n%4),game_mode=modes[n/16%3],link=(s32)(n/5%3),font_override=(s32)(n/7%2),shade=shades[n%4];
   const u8 medal=(u8)(n/4%4),note_bits=(u8)(n/48%8),track=(u8)(n*7%22+1);const s32 *layout=layouts[n/11%2];
-  memset(setup,0,256);setup[8]=(u8)speed;setup[5]=track;
+  memset(setup,0,sizeof *setup);setup->speed_class=(u8)speed;setup->track_id=track;
   for(size_t i=0;i<records_size;i+=sizeof(RecordEntry)){RecordEntry *r=(RecordEntry *)(records+i);u32 bits=controller_random();
    memset(r,(int)(bits&0xff),sizeof *r);memcpy(r->name,names[(bits>>8)%8],sizeof names[0]);
    r->time=(u32)(times[(bits>>11)%10]+(s32)((bits>>16)%100));}
@@ -1867,8 +1873,8 @@ static unsigned course_cases(FILE *out)
   const unsigned density=n/5%4;
   for(size_t i=0;i<size;++i){u32 r=controller_random();
    bytes[i]=(u8)(i<offsetof(PlayerProfile,unlocks)-first?(r%4<density?3:r%4):r%5<density+1?1:(r>>4)%3);}
-  memset(setup,0,256);
-  setup[5]=(u8)(n%30+1);setup[8]=(u8)(n/30%4);setup[0x8a]=(u8)(n/7%4);setup[0x81]=(u8)(n/3%8);
+  memset(setup,0,sizeof *setup);
+  setup->track_id=(u8)(n%30+1);setup->speed_class=(u8)(n/30%4);setup->track_group=(u8)(n/7%4);setup->ship_class_pool[0]=(u8)(n/3%8);
   const s32 advance=(s32)(n%2?n/2%10:0);
   ShipCourseMenu menu={.slot=0x1111,.mode=0x2222,.craft=0x3333,.page=0x4444};
   s32 result=ship_next_course(&profile,setup,advance,&menu);
@@ -1909,7 +1915,7 @@ static unsigned summary_cases(FILE *out)
   u8 *bytes=(u8 *)result;for(size_t i=0;i<sizeof *result;++i)bytes[i]=(u8)controller_random();
   result->kind=(u8)kind;result->track=selected;result->speed_class=(u8)(n/12%8);result->player_ship=(u8)(n/3%8);
   if(n%5==0)for(unsigned i=0;i<3;++i)result->place[i]=(u8)(i+1+n/5%3);
-  memset(setup,0,256);setup[0x8a]=(u8)class_id;
+  memset(setup,0,sizeof *setup);setup->track_group=(u8)class_id;
   memset(tpolys,0xa5,RESULT_TEXT*sizeof *tpolys);memset(epolys,0xa5,RESULT_EXT*sizeof *epolys);
   for(unsigned i=0;i<RESULT_EXT;++i){text_link((ShipOrderingTag *)&epolys[i],0xffffff,9);epolys[i].code=0x2c|(i&1);
    epolys[i].r0=(u8)(0x90+i);epolys[i].g0=(u8)(0x40+i);epolys[i].b0=(u8)(0x10+i);}
@@ -2116,7 +2122,7 @@ static unsigned timing_cases(FILE *out)
   const s16 lap_length=per_lap[TR(6)];const s32 marker_count=counts[TR(4)];
   const u8 ranking=rankings[TR(4)];const s32 phase=phases[TR(4)];
   for(unsigned k=0;k<4;++k)laps_by[k]=(u8)timing_random();
-  laps_by[lap_index]=laps;setup[8]=lap_index;setup[0x85]=ranking;
+  laps_by[lap_index]=laps;setup->speed_class=lap_index;setup->entrant_count=ranking;
   memset(state,0,sizeof *state);state->started=wide?0:(u8)TR(2);state->halt=(u8)TR(3);state->run_on=(u8)TR(2);
   const s32 poll=TR(4)?(s32)timing_random():(s32)TR(1000);
   const s32 clock=poll/10;
@@ -2241,11 +2247,11 @@ static void race_rules_cases(FILE *out)
   for(unsigned c=0;c<4;++c)for(unsigned i=0;i<6;++i)
    bonus[c][i]=(FaceSlot){(s16)TR(6),(s16)((s32)TR(400)-100),(s16)timing_random()};
   for(unsigned i=0;i<15;++i){racers[i].checkpoint_time_remaining=(s16)timing_random();for(unsigned k=0;k<3;++k)racers[i].checkpoint_bonus_last_laps[k]=(s16)timing_random();}
-  challenge[8]=(u8)TR(4);challenge[0x85]=(u8)TR(9);setup[5]=(u8)(1+TR(22));
+  challenge[8]=(u8)TR(4);challenge[0x85]=(u8)TR(9);setup->track_id=(u8)(1+TR(22));
   const s32 start_origin=(s32)TR(6),start_phase=(s32)TR(3);const unsigned start=TR(RING);
   origin=start_origin;phase=start_phase;
   ship_challenge_start(&(ShipChallengeStart){.racers=racers,.circuit=circuit,.start=&ring[start],.bonuses=bonus,
-   .origin_route=origin,.phase=phase,.challenge_class=challenge[8],.entrants=challenge[0x85],.track=setup[5]});
+   .origin_route=origin,.phase=phase,.challenge_class=challenge[8],.entrants=challenge[0x85],.track=setup->track_id});
   for(unsigned i=0;i<15;++i){word(out,(u32)(u16)racers[i].checkpoint_time_remaining);for(unsigned k=0;k<3;++k)word(out,(u32)(u16)racers[i].checkpoint_bonus_last_laps[k]);}
   for(unsigned f=0;f<RING*FACES;++f)word(out,faces[f].texture_index);
 
@@ -2268,7 +2274,7 @@ static void view_proximity_cases(FILE *out)
  static const s32 ranges[]={1200*8,2898*8,3001*8,0x10000};
  for(unsigned scenario=0;scenario<1024;++scenario){
   const u32 frame=timing_random()&~3u;const s32 mode=(s32)TR(4);const unsigned viewers=TR(4);
-  setup[0x85]=(u8)TR(16);
+  setup->entrant_count=(u8)TR(16);
   for(unsigned i=0;i<15;++i)order[i]=(s16)(scenario%5==0?i:TR(15));
   for(unsigned k=0;k<3;++k){
    memset(&sections[k],0,sizeof *sections);
@@ -2298,7 +2304,7 @@ static void view_proximity_cases(FILE *out)
    s->section=GUEST(&sections[TR(3)]);
   }
   gte_reset(live_gte);
-  ship_view_proximity(&(ShipViewProximity){.ships=ships,.racers=racers,.order=order,.count=setup[0x85],
+  ship_view_proximity(&(ShipViewProximity){.ships=ships,.racers=racers,.order=order,.count=setup->entrant_count,
    .viewers=viewers,.frame=frame,.mode=mode},&gte);
   for(unsigned i=0;i<15;++i){
    word(out,ships[i].flags);word(out,ships[i].flags_ec);word(out,(u32)ships[i].camera_distance_sq);word(out,ships[i].view_mask);
@@ -2390,7 +2396,7 @@ static unsigned finish_records_cases(FILE *out)
  static ChallengeResult challenge_storage;ChallengeResult *challenge=&challenge_storage;
  u8 lap_storage[4],*laps_by=lap_storage;Gte *live_gte=&gte;
  static PlayerProfile profile_before;
- Ship ships_before[15];u8 setup_before[256],laps_before[4];ChallengeResult challenge_before;
+ Ship ships_before[15];RosterEntry setup_before;u8 setup_wire[256],laps_before[4];ChallengeResult challenge_before;
  unsigned calls=0;controller_seed=0x7ec04d8u;
  for(unsigned n=0;n<CASES;++n){
   const unsigned group=n<MATRIX?0:n<MATRIX+ALIASES?1:2;
@@ -2408,9 +2414,10 @@ static unsigned finish_records_cases(FILE *out)
   for(size_t i=0;i<sizeof *profile;++i)((u8 *)profile)[i]=(u8)controller_random();
   for(size_t i=0;i<sizeof *entry;++i)((u8 *)entry)[i]=(u8)controller_random();
   for(size_t i=0;i<sizeof *challenge;++i)((u8 *)challenge)[i]=(u8)controller_random();
-  for(unsigned i=0;i<256;++i)setup[i]=(u8)controller_random();
+  for(unsigned i=0;i<sizeof setup_wire;++i)setup_wire[i]=(u8)controller_random();
+  roster_fixture_read(setup,setup_wire);
   for(unsigned i=0;i<4;++i)laps_by[i]=(u8)controller_random();
-  setup[5]=(u8)(track+1);setup[8]=(u8)speed;laps_by[speed]=laps;challenge->kind=kind;
+  setup->track_id=(u8)(track+1);setup->speed_class=(u8)speed;laps_by[speed]=laps;challenge->kind=kind;
   entry->entry.pending[0]=pending[pending_index][0];entry->entry.pending[1]=pending[pending_index][1];
   for(unsigned i=0;i<15;++i){
    memset(&ships[i],(int)(0x31+i),sizeof ships[i]);
@@ -2446,18 +2453,19 @@ static unsigned finish_records_cases(FILE *out)
    /* Reuse the resulting pending bits/profile. Equal finishes must not
     * replace time/class/name, but still reselect the entry's packed name.
     * The third finish changes times/class without reinitializing records. */
+   char *const names[]={setup->local_p1_name,setup->local_p2_name,setup->remote_p1_name,setup->remote_p2_name};
    for(unsigned choice=0;choice<4;++choice)for(unsigned b=0;b<9;++b)
-    setup[0x30+choice*9+b]=(u8)(n*11+choice*47+b*19+step*61);
+    names[choice][b]=(char)(n*11+choice*47+b*19+step*61);
    if(step==2){
     for(unsigned j=0;j<5;++j)ship->lap_times[j]=17;
     ship->completed_lap_time=17;ship->timer=17;ship->race_time=23;ship->phase0=17;ship->cls^=0xff;
    }
-   memcpy(ships_before,ships,sizeof ships_before);memcpy(setup_before,setup,sizeof setup_before);
+   memcpy(ships_before,ships,sizeof ships_before);memcpy(&setup_before,setup,sizeof setup_before);
    memcpy(laps_before,laps_by,sizeof laps_before);challenge_before=*challenge;profile_before=*profile;
    const ShipRaceRecords context={.ships=ships,.profile=profile,.entry=entry,.setup=setup,.mode=mode,
-    .primary=primary,.secondary=secondary,.third=tertiary,.challenge_kind=challenge->kind,.laps=laps_by[(s8)setup[8]]};
+    .primary=primary,.secondary=secondary,.third=tertiary,.challenge_kind=challenge->kind,.laps=laps_by[(s8)setup->speed_class]};
    ship_race_records(&context,index);
-   assert(memcmp(ships_before,ships,sizeof ships_before)==0&&memcmp(setup_before,setup,sizeof setup_before)==0);
+   assert(memcmp(ships_before,ships,sizeof ships_before)==0&&memcmp(&setup_before,setup,sizeof setup_before)==0);
    assert(memcmp(laps_before,laps_by,sizeof laps_before)==0&&memcmp(&challenge_before,challenge,sizeof *challenge)==0);
    assert(memcmp(&gte_before,live_gte,sizeof gte_before)==0);
    if(step==1)assert(memcmp(&profile_before,profile,sizeof *profile)==0);
@@ -2469,7 +2477,8 @@ static unsigned finish_records_cases(FILE *out)
     assert(fwrite(&ships[i],0xd8,1,out)==1);word(out,0);word(out,0);word(out,0);
     assert(fwrite(&ships[i].flags,0x16c-0xe4,1,out)==1);
    }
-   assert(fwrite(setup,256,1,out)==1&&fwrite(challenge,sizeof *challenge,1,out)==1&&fwrite(laps_by,4,1,out)==1);
+   roster_capture(setup_wire,setup);
+   assert(fwrite(setup_wire,sizeof setup_wire,1,out)==1&&fwrite(challenge,sizeof *challenge,1,out)==1&&fwrite(laps_by,4,1,out)==1);
    word(out,(u32)mode);word(out,(u32)primary);word(out,(u32)secondary);word(out,(u32)tertiary);word(out,(u32)index);
    assert(fwrite(live_gte,sizeof *live_gte,1,out)==1);++calls;
   }
@@ -2644,7 +2653,7 @@ static void race_reset_cases(FILE *out)
         PROGRESS_AT=0xc8, SCORE_WORDS=17, CHALLENGES=256, TRACKS=524, ALIASES=32 };
  u8 *window=malloc(WINDOW_BYTES);assert(window);
  u32 score_storage[SCORE_WORDS];u32 *score_words=score_storage;
- u8 setup_storage[256];u8 *settings=setup_storage;Gte *live_gte=&gte;
+ u8 settings[256];Gte *live_gte=&gte;
  u8 permutation[8];
  asset_bytes(0x8016dd60,permutation,sizeof permutation);
  u8 expected[WINDOW_BYTES],settings_before[256];u32 expected_scores[SCORE_WORDS];
@@ -2654,7 +2663,7 @@ static void race_reset_cases(FILE *out)
   for(unsigned i=0;i<SCORE_WORDS;++i)score_words[i]=controller_random()|1u;
   for(unsigned i=0;i<256;++i)settings[i]=(u8)controller_random();
   ChallengeResult *challenge=(ChallengeResult *)(window+CHALLENGE_AT);
-  u8 *progress=window+PROGRESS_AT,*live_settings=settings;
+  u8 *progress=window+PROGRESS_AT;
   unsigned alias=UINT32_MAX;
   if(n<CHALLENGES){
    challenge->kind=(u8)n;challenge->slot=(u8)(255-n);challenge->result=(u16)(n*257u+1u);
@@ -2667,8 +2676,7 @@ static void race_reset_cases(FILE *out)
    }else{
     const unsigned which=at-TRACKS;
     alias=which<15?which:which<30?which+15:which==30?15:29;
-    live_settings=progress+alias-0x8a;
-    live_settings[0x8a]=1;
+    progress[alias]=1;
     progress[0xa5]=which<30?(u8)(which*17+129):3;
    }
   }
@@ -2688,7 +2696,8 @@ static void race_reset_cases(FILE *out)
    const unsigned track=expected[PROGRESS_AT+0xa5];
    expected[PROGRESS_AT+0xa7]=class_byte==0?(u8)(track+14):class_byte==2?(u8)(track+8):
     class_byte==1?permutation[track]:1;
-   ship_race_progress_reset(progress,live_settings);
+   const RosterEntry roster={.track_group=(int8_t)settings[0x8a]};
+   ship_race_progress_reset(progress,alias==UINT32_MAX?&roster.track_group:(const int8_t *)(progress+alias));
   }
   assert(memcmp(expected,window,sizeof expected)==0);
   assert(memcmp(expected_scores,score_words,sizeof expected_scores)==0);
@@ -3068,7 +3077,7 @@ static void startup_cases(FILE *out)
   memcpy(expected,racers,16*sizeof *racers);
   for(unsigned i=0;i<16;++i)expected[i].held_pad_buttons=expected[i].previous_pad_buttons=expected[i].pressed_pad_buttons=0;
   memset(ships,0,15*sizeof *ships);ships[2].cls=4;ships[9].cls=(scenario&2)?3:4;
-  memset(setup,0x5a,256);setup[0x81]=0x17;
+  memset(setup,0x5a,sizeof *setup);setup->ship_class_pool[0]=0x17;
   u8 link=(scenario&4)?1:2,active=(u8)((scenario>>3)%3);
   loading_mutation=0;loading_sound_prepare(0,0);
   loading_sound.output_mode=(scenario&1)?2:1;
@@ -3089,8 +3098,9 @@ static void startup_cases(FILE *out)
   loading_spu_capture=false;
   assert(temp->flag==0 && temp->next==NULL && temp->size==0x30000-sizeof *temp);
   assert(texture_count==texture_end && memcmp(expected,racers,16*sizeof *racers)==0);
-  assert(setup[0x82]==(link==2 && !(scenario&2)?0x17:0x5a));
-  word(out,texture_count);assert(fwrite(setup,256,1,out)==1);
+  assert(setup->ship_class_pool[1]==(link==2 && !(scenario&2)?0x17:0x5a));
+  uint8_t wire[256];memset(wire,0x5a,sizeof wire);roster_capture(wire,setup);
+  word(out,texture_count);assert(fwrite(wire,sizeof wire,1,out)==1);
   for(unsigned i=0;i<16;++i)racer_head_capture(out,&racers[i],0x34,0x31+(int)scenario);
   assert(fwrite(&spatial,sizeof spatial,1,out)==1);loading_sound_capture(out);
   for(unsigned i=0;i<2;++i){

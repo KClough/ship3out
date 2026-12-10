@@ -37,7 +37,7 @@ typedef struct {
     const Ship *ships;
     PlayerProfile *profile;
     CodeState *entry;
-    const uint8_t *setup;   /* actual names at +0x30/+0x39/+0x42/+0x4b */
+    const RosterEntry *setup;
     int32_t mode, primary, secondary, third;
     uint8_t challenge_kind;
     uint8_t laps;           /* decoded DAT_801ce98c[(s8)setup[8]] */
@@ -53,7 +53,7 @@ void ship_race_records(const ShipRaceRecords *, int32_t index);
 typedef struct {
     ShipRaceConstruction *field;
     ShipRacerRuntime *runtime;
-    const uint8_t *setup;
+    const RosterEntry *setup;
     int32_t playback_mode;  /* 801973cc; independent of runtime viewport layout */
     CountdownState *countdown;
     ChallengeResult *challenge;

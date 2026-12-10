@@ -79,8 +79,8 @@ int main(void)
     race_racers[0].remote = (Recording){.clock = -5678, .classes = {[14] = 5}, .ships = {7},
                                       .extra = 0, .stream_ptr_pad = {0xfe, 0xdc, 0xba}};
     ShipDroid *droid = &race_racers[0].droid;
-    *droid = (ShipDroid){.section = &c->sections[2], .unknown_04 = 0xbeef,
-                        .pos = {-3, 4, 5, 0x12345678}, .yaw = -5, .timer = 0x1234,
+    *droid = (ShipDroid){.section = &c->sections[2], .pos = {-3, 4, 5, 0x12345678},
+                        .yaw = -5, .turn = 67, .timer = 0x1234,
                         .handler = unknown_callback, .state = 3, .height = -1234};
     droid->push_pad[3] = 0x81;
     game.assets.weapons = (CallbackRecord *)(game.main_heap + 0x20000);
@@ -122,26 +122,37 @@ int main(void)
     game.sound.master_volume[0] = 0x17;
     game.sound.master_volume[1] = 0x28;
     game.sound.voice_cursor = 0x13;
-    uint8_t *roster = (uint8_t *)&game.entry;
-    for (unsigned i = 0; i < sizeof game.entry; ++i) roster[i] = 0x35 + i;
-    game.entry.music_volume = -1234;
+    game.entry = (RosterEntry){
+        .startup_tag = 0x25345327, .track_id = 6, .boot_random_roll = 12, .speed_class = 3,
+        .music_volume = -1234, .sfx_volume = 77, .card_word_0c = -13, .card_word_0e = 91,
+        .card_entry_04 = 42, .weapons_enabled = 1, .card_entry_06 = 15, .camera_preset = 2,
+        .display_offset_x = -16, .display_offset_y = 18,
+        .local_p1_name = "FIRST", .local_p2_name = "SECOND",
+        .remote_p1_name = "THIRD", .remote_p2_name = "FOURTH",
+        .split_vertical = 1, .widescreen = 0, .ship_class_pool = {2, 4, 6, 1}, .entrant_count = 7,
+    };
     race_roster_entry = &game.entry;
     capture(SEM_AT_SESSION_ENTER);
     capture(SEM_AT_START);
-    static const struct { SemObs obs; unsigned offset, count; } roster_rows[] = {
-        {SEM_RACE_SETUP_PREFIX, 0x00, 6}, {SEM_RACE_SETUP_BOOT_ROLL, 0x06, 1},
-        {SEM_RACE_SETUP_PREFIX_TAIL, 0x07, 23},
-        {SEM_RACE_SETUP_CONFIG0, 0x20, 32}, {SEM_RACE_SETUP_CONFIG1, 0x40, 32},
-        {SEM_RACE_SETUP_CONFIG2, 0x60, 32}, {SEM_RACE_SETUP_CONFIG3, 0x80, 1},
-        {SEM_RACE_SETUP_CLASSES, 0x81, 4}, {SEM_RACE_SETUP_RACER_COUNT, 0x85, 1},
-    };
-    for (unsigned i = 0; i < sizeof roster_rows / sizeof *roster_rows; ++i) {
-        Value v = value(roster_rows[i].obs, 0);
-        assert(v.status == SEM_OK && v.arity == roster_rows[i].count);
-        for (unsigned j = 0; j < v.arity; ++j)
-            assert(sem_get32(v.values + j * 4) == 0x35 + roster_rows[i].offset + j);
-    }
-    equals(SEM_RACE_SETUP_HALFWORD, 0, (uint32_t)-1234);
+    equals(SEM_RACE_SETUP_STARTUP_TAG, 0, 0x25345327);
+    equals(SEM_RACE_SETUP_TRACK, 0, 6);
+    equals(SEM_RACE_SETUP_BOOT_ROLL, 0, 12);
+    equals(SEM_RACE_SETUP_SPEED, 0, 3);
+    equals(SEM_RACE_SETUP_MUSIC_VOLUME, 0, (uint32_t)-1234);
+    equals(SEM_RACE_SETUP_SFX_VOLUME, 0, 77);
+    Value card_words = value(SEM_RACE_SETUP_CARD_WORDS, 0);
+    assert(card_words.status == SEM_OK && card_words.arity == 2 &&
+           sem_get32(card_words.values) == (uint32_t)-13 && sem_get32(card_words.values + 4) == 91);
+    Value card_options = value(SEM_RACE_SETUP_CARD_OPTIONS, 0);
+    assert(card_options.status == SEM_OK && card_options.arity == 4 &&
+           sem_get32(card_options.values) == 42 && sem_get32(card_options.values + 4) == 1 &&
+           sem_get32(card_options.values + 8) == 15 && sem_get32(card_options.values + 12) == 2);
+    Value local_names = value(SEM_RACE_SETUP_LOCAL_NAMES, 0), remote_names = value(SEM_RACE_SETUP_REMOTE_NAMES, 0);
+    assert(local_names.status == SEM_OK && local_names.arity == 18 &&
+           sem_get32(local_names.values) == 'F' && sem_get32(local_names.values + 9 * 4) == 'S');
+    assert(remote_names.status == SEM_OK && remote_names.arity == 18 &&
+           sem_get32(remote_names.values) == 'T' && sem_get32(remote_names.values + 9 * 4) == 'F');
+    equals(SEM_RACE_SETUP_RACER_COUNT, 0, 7);
     equals(SEM_RACER_RECORDING_CLOCK, 0, 1234);
     equals(SEM_RACER_REMOTE_CLOCK, 0, (uint32_t)-5678);
     Value remote_roster = value(SEM_RACER_REMOTE_ROSTER, 0);
@@ -155,16 +166,15 @@ int main(void)
     equals(SEM_SHIP_RACE_SECTION, 0, 3);
     equals(SEM_SHIP_CONTROL_HANDLER, 0, 0x800e2d00u);
     equals(SEM_RACER_UNKNOWN_2F0, 0, 2);
-    Value droid_prefix = value(SEM_RACER_UNKNOWN_2F4, 0);
-    assert(droid_prefix.status == SEM_OK && droid_prefix.arity == 1 && sem_get32(droid_prefix.values) == 0xbeef);
     Value droid_vectors = value(SEM_RACER_UNKNOWN_2F8, 0);
     assert(droid_vectors.status == SEM_OK && droid_vectors.arity == 12 &&
            sem_get32(droid_vectors.values) == (uint32_t)-3 &&
            sem_get32(droid_vectors.values + 12) == 0x12345678 &&
            sem_get32(droid_vectors.values + 44) == 0x81000000);
     Value droid_turn = value(SEM_RACER_UNKNOWN_328, 0);
-    assert(droid_turn.status == SEM_OK && droid_turn.arity == 7 &&
-           sem_get32(droid_turn.values) == (uint16_t)-5 && sem_get32(droid_turn.values + 24) == 0x1234);
+    assert(droid_turn.status == SEM_OK && droid_turn.arity == 4 &&
+           sem_get32(droid_turn.values) == (uint16_t)-5 && sem_get32(droid_turn.values + 12) == 67);
+    equals(SEM_RACER_DROID_TIMER, 0, 0x1234);
     equals(SEM_RACER_RACE_STATE, 0, 3);
     equals(SEM_RACER_RACE_RESCUE, 0, (uint32_t)-1234);
     equals(SEM_WEAPON_LIFE, 29, (uint32_t)-7);

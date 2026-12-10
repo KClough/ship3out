@@ -32,7 +32,7 @@ typedef struct {
     const Ship *ships;
     const Racer *racers, *selected;
     const uint32_t *scores;
-    const uint8_t *setup;
+    const RosterEntry *setup;
     const ChallengeResult *challenge;
     int32_t split;
 } ShipRaceAwards;

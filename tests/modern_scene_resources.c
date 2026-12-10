@@ -16,13 +16,11 @@
 enum { TEMP_BYTES = 65536, MAIN_BYTES = 16384, PREFIX = 16384 };
 static heap_blk *temp, *main_heap;
 static u32 *toc;
-static u8 *setup;
 static FILE *capture;
 static u16 vram[VRAM_W * VRAM_H];
 static u8 temp_storage[TEMP_BYTES] __attribute__((aligned(16)));
 static u8 main_storage[MAIN_BYTES] __attribute__((aligned(16)));
 static u32 native_toc[6];
-static u8 native_setup[6];
 /* The reader borrows staged entries; native temp never holds an archive. */
 static u8 native_stage[PREFIX] __attribute__((aligned(16)));
 #define STAGE native_stage
@@ -57,7 +55,7 @@ static void initialize(void)
     assert((uintptr_t)temp_storage > UINT32_MAX && (uintptr_t)scene_grid_primitives > UINT32_MAX);
 #endif
     temp = (heap_blk *)temp_storage; main_heap = (heap_blk *)main_storage;
-    toc = native_toc; setup = native_setup;
+    toc = native_toc;
     ResetGraph(0);
     /* The guest branch's fixture registers the game's queue completion as the
      * draw callback; the native upload barrier waits on the same retirement. */
@@ -230,7 +228,6 @@ int main(int argc, char **argv)
                     memcpy(STAGE + toc[3], packing & 2 ? packed.bytes : (u8 *)image, toc[5]);
                     cursor_at(1);
                     free(image);
-                    memset(setup, 0, 6); setup[5] = modes[mode];
                     LIVE(texture_palette_cursor_x) = placement == 1 ? 1008 : 960;
                     LIVE(texture_palette_cursor_y) = 480;
                     LIVE(texture_pixels_cursor_x) = placement == 1 ? 576 : 512;
@@ -244,7 +241,7 @@ int main(int argc, char **argv)
                     memset(LIVE(scene_grid_primitives), 0, sizeof LIVE(scene_grid_primitives));
                     gpu_gp1(0); gpu_gp0(0x02000000); gpu_gp0(0); gpu_gp0(0x02000400);
                     capture = out;
-                    ship_scene_load_resources(setup);
+                    ship_scene_load_resources(modes[mode]);
                     capture = NULL;
                     check_free(temp, TEMP_BYTES);
                     assert(cursor() == UINT32_MAX);

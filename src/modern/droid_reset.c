@@ -16,10 +16,8 @@ void ship_droid_reset(Racer racers[15], EventScript *script, int32_t phase, int3
         droid->pos.vx = droid->pos.vy = droid->pos.vz = 0;
         for (unsigned k = 0; k < 3; ++k) droid->vel[k] = droid->push[k] = 0;
         droid->yaw = droid->pitch = droid->roll = droid->turn = 0;
-        droid->unknown_40 = droid->unknown_42 = 0;
         droid->height = 0;
         droid->timer = 0;
-        droid->unknown_04 = 0;
         droid->handler = handler;
         racer->droid_model = ship_model_instance_clone(script->obj);
     }

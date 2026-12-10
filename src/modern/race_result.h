@@ -2,6 +2,7 @@
 #define SHIP_MODERN_RACE_RESULT_H
 
 #include "ship.h"
+#include "roster_entry.h"
 #include "racer.h"
 #include "menu_text.h"
 
@@ -38,7 +39,7 @@ void ship_race_result_finish(const ShipRaceResult *, const Ship *ships, const Ra
  * message 202 (state 4) or 203 (state 3) on row 3, or message 204 (row 3),
  * message 9 (row 5), the place (font 16, color 128, row 6), message 11
  * (row 7) and the total time (row 8). Columns advance with wrapping. */
-void ship_race_result(const ShipRaceResult *, const uint8_t *setup, const Ship *ships,
+void ship_race_result(const ShipRaceResult *, const RosterEntry *setup, const Ship *ships,
                       const Racer *racers, const Racer *viewed, int32_t player, uint8_t laps);
 
 #endif

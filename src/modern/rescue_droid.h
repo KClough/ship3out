@@ -14,8 +14,8 @@
 
 /* 800efee4: every racer's droid handler and state are cleared. Racers passing
  * ship_racer_type_zero, or the selected racer in phase 1, also get a zeroed
- * droid (section, pos/vel/push, angles, timer, height, +0x2f4 and +0x330/
- * +0x332), `handler` and a clone of script->obj in unknown_340. Ends with
+ * droid (section, pos/vel/push, angles, timer, height), `handler` and a clone
+ * of script->obj in droid_model. Ends with
  * ship_droid_animation_reset(script). */
 void ship_droid_reset(Racer racers[15], EventScript *script, int32_t phase, int32_t selected,
                       void (*handler)());

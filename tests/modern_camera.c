@@ -2065,12 +2065,21 @@ static void begin_cases(void)
         const unsigned index=playback_random()%3,remote=n&1;
         racers[index].control_kind=(uint8_t)playback_random();
         const uint32_t seed=playback_random(),random=playback_random(); const int32_t phase=(int32_t)playback_random();
-        const int32_t view=viewed[playback_random()%4]; uint16_t row[2]; uint8_t setup_bytes[0x100],classes[15],slots[15];
+        const int32_t view=viewed[playback_random()%4]; uint16_t row[2]; uint8_t classes[15],slots[15];
+        RosterEntry roster={0};
         for(unsigned p=0;p<2;++p) row[p]=rows[playback_random()%5];
-        for(unsigned i=0;i<0x100;++i) setup_bytes[i]=(uint8_t)playback_random();
+        /* Retain the retail fixture's random stream for the following slot inputs. */
+        for(unsigned i=0;i<0x100;++i) {
+            const uint8_t value=(uint8_t)playback_random();
+            switch(i) {
+            case 5: roster.track_id=value; break;
+            case 8: roster.speed_class=value; break;
+            case 0x85: roster.entrant_count=value; break;
+            }
+        }
         for(unsigned i=0;i<15;++i) { classes[i]=(uint8_t)playback_random(); slots[i]=(uint8_t)playback_random(); }
         static ShipControlMap map; map.action[5][0][1]=row[0]; map.action[5][1][1]=row[1];
-        const ShipRecordingSetup setup={seed,random,phase,setup_bytes,classes,slots,&map,view};
+        const ShipRecordingSetup setup={seed,random,phase,&roster,classes,slots,&map,view};
         Racer *r=&racers[index];
         ship_recording_begin(remote?&r->remote:&r->recording,r,(int32_t)index,&setup);
         playback_capture(0); ++begin_calls;
@@ -2366,7 +2375,7 @@ static void pickup_roll_cases(void)
 {
     static const int32_t phases[]={7,8,0,6,-1,9};
     static const uint8_t slots[]={0,1,7,8,16,24,236,244,252,255};
-    uint8_t setup[16],enabled[2][4][8]; ChallengeResult challenge_storage,*challenge=&challenge_storage;
+    uint8_t enabled[2][4][8]; ChallengeResult challenge_storage,*challenge=&challenge_storage;
     for(unsigned p=0;p<6;++p) for(unsigned control=0;control<30;++control) for(unsigned kind=0;kind<5;++kind)
         for(unsigned s=0;s<10;++s) {
             if(phases[p]!=8&&(kind||s)) continue;
@@ -2375,11 +2384,10 @@ static void pickup_roll_cases(void)
             else if(phases[p]==8&&kind!=2&&kind<4) selected=(uint8_t)(slots[s]+(kind==0?4:kind==1?12:20));
             if(selected>=29||(!selected&&control>3)) continue;
             for(unsigned i=0;i<64;++i) ((uint8_t *)enabled)[i]=(uint8_t)pickup_random();
-            memset(setup,0xa5,16); setup[8]=(uint8_t)control;
             memset(challenge,0x5a,sizeof *challenge); challenge->kind=(uint8_t)kind; challenge->slot=slots[s];
             int16_t thresholds[2][8]; uint8_t profile;
             memset(thresholds,0xc3,32); profile=0x77;
-            ship_pickup_weights(thresholds,&profile,phases[p],setup[8],challenge,
+            ship_pickup_weights(thresholds,&profile,phases[p],(uint8_t)control,challenge,
                                 challenge_pickup_weight_profiles,(const uint8_t (*)[4][8])enabled);
             for(unsigned i=0;i<16;++i) word((uint32_t)(int32_t)thresholds[i/8][i%8]);
             word(profile); ++weight_calls; weight_profiles+=profile!=0;
@@ -2406,8 +2414,7 @@ static void pickup_roll_cases(void)
         if(!ships[index].pickup&&!roll_terminates(thresholds[kind],enabled[kind][control],kind,four_first,type8,reserved,previous[pv])){
             ++roll_skips; continue;
         }
-        setup[8]=(uint8_t)control;
-        const ShipPickupRoll roll={&state,&reserved,type8,four_first,(int8_t)setup[8],(const int16_t (*)[8])thresholds,(const uint8_t (*)[4][8])enabled};
+        const ShipPickupRoll roll={&state,&reserved,type8,four_first,(int8_t)control,(const int16_t (*)[8])thresholds,(const uint8_t (*)[4][8])enabled};
         ship_pickup_roll(ships,(int32_t)index,kind,&roll);
         word((uint32_t)state); word(reserved);
         for(unsigned i=0;i<3;++i) control_capture_ship(&ships[i]);
@@ -2973,21 +2980,22 @@ static void update_capture_racer(const Racer *r)
 {
     raw(r,5); fill(3); raw((const uint8_t *)r+8,0x4c-8);
     assert(!r->engine_trail_bank && !r->wingtip_trail_0 && !r->wingtip_trail_1);
-    word(0); word(0); word(0); raw(&r->destroyed,2); fill(0x7a); raw(&r->unknown_d4,4); fill(4);
-    raw(&r->unknown_dc,1); fill(3); raw(&r->unknown_e0,4);
+    word(0); word(0); word(0); raw(&r->destroyed,2); fill(0x8a);
     assert(!r->drawenv_page_0); word(0);
     assert(!r->drawenv_page_1);
-    word(0); raw(&r->geom_offset_x,0x118-0xec); raw(&r->recording.rng_seed,0x200-0x118);
+    word(0); raw(&r->geom_offset_x,8); fill(4); raw(&r->rival_arrow_frame,12); fill(4);
+    raw(&r->route_icon_running,16); raw(&r->recording.rng_seed,0x200-0x118);
     assert(!r->recording.bits); word(0);
     raw(&r->remote.rng_seed,0x2ec-0x204); assert(!r->remote.bits); word(0);
     assert(!r->droid.section); word(0);
-    raw(&r->droid.unknown_04,2); fill(2);
-    raw(&r->droid.pos,offsetof(ShipDroid,timer)+sizeof r->droid.timer-offsetof(ShipDroid,pos)); fill(2);
+    fill(4);
+    raw(&r->droid.pos,offsetof(ShipDroid,turn)+sizeof r->droid.turn - offsetof(ShipDroid,pos));
+    fill(4); raw(&r->droid.timer,2); fill(2);
     assert(!r->droid.handler); word(0);
     raw(&r->droid.state,1); fill(1); raw(&r->droid.height,2); assert(!r->droid_model); word(0);
     raw(&r->checkpoint_time_remaining,0x366-0x344); fill(2);
     assert(r->camera==camera && r->camera_transform==object);
-    word(0); word(0); raw(&r->camera_left,12); fill(4); raw(&r->lap_banner_timer,2); fill(2);
+    word(0); word(0); raw(&r->camera_left,4); fill(12); raw(&r->lap_banner_timer,2); fill(2);
     raw(r->target,0x394-0x384); word(geometry_section_id(r->target_section));
     word((uint32_t)r->pickup_blink_timer); assert(!r->f39c); word(0);
     assert(!r->saved_f39c);
@@ -3563,7 +3571,11 @@ static void alternate_camera_cases(void)
             ship_camera_alternate(camera, &racers[2], ships, history, gte);
             assert(!memcmp(ships_before, ships, sizeof ships_before));
             assert(!memcmp(racers_before, racers, sizeof racers_before));
-            raw(history, sizeof *history);
+            raw(history, offsetof(CameraTracking, previous_velocity));
+            /* This fixture seeds the retired retail words without resetting. */
+            const uint32_t fill = pattern ? 0xa7a7a7a7u : 0x5b5b5b5bu;
+            raw((const uint32_t[]){fill, fill, fill}, 12);
+            raw(history->previous_velocity, sizeof history->previous_velocity);
             capture_camera();
             ++alternate_camera_calls;
         }

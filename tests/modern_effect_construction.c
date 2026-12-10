@@ -202,7 +202,7 @@ static void weather_cases(void)
             unsigned byte=pattern?0xa7:0x5b; inputs(byte); lane_inputs(byte); reset_heap(byte); seed(seeds[s]);
             lanes->lane_count=count;
             ship_weather_lanes_init(lanes,ship_temp_heap,&random_state,circuit,&native_gte);
-            ++lane_calls; raw(lanes,20);
+            ++lane_calls; raw(lanes,16); word(byte*0x01010101u); /* Retired retail +0x10: the fill. */
             for (unsigned lane=0;lane<2;++lane) word(section_id(lanes->start[lane]));
             for (int32_t lane=0;lane<count;++lane) {
                 const LaneSlot *rows=live(lanes->slots[lane],31*sizeof *rows);
@@ -234,7 +234,7 @@ static void weather_gpu_cases(void)
                 ship_weather_init(&weather,ship_temp_heap,&random_state,circuit,&native_gte);
                 assert((uintptr_t)weather.tiles>UINT32_MAX || sizeof(void *)==4);
                 assert(lanes->lane_count==2 && lanes->params[0]==720 && lanes->params[1]==200 && lanes->params[2]==200);
-                raw(lanes,20);
+                raw(lanes,16); word(retained); /* Retired retail +0x10: the fill. */
                 for (unsigned lane=0;lane<2;++lane) {
                     Section *expected=owner(2,0);
                     for (int32_t visited=0;visited<counts[variant];++visited) {
@@ -325,7 +325,7 @@ static void update_cases(void)
             seed(0x9432abcdu+variant);
             for(unsigned again=0;again<2;++again) {
                 ship_weather_update(lanes,&random_state,test_view);
-                ++update_calls; raw(lanes,20);
+                ++update_calls; raw(lanes,16); word(byte*0x01010101u); /* Retired retail +0x10: the fill. */
                 for(unsigned lane=0;lane<2;++lane) for(unsigned row=0;row<31;++row)
                     capture_slot(&update_rows[lane][row],row<30,byte);
                 capture_rng(); capture_gte();
@@ -351,16 +351,22 @@ static void bank_cases(void)
             capture_rng(); capture_gte();
         }
 }
+static unsigned debris_fill;
 static void reset_debris(unsigned byte,int32_t mask,int32_t index)
 {
     memset(debris_records,byte,128*sizeof *debris_records); memset(debris_ring,byte,sizeof *debris_ring);
     debris_ring->mask=mask; debris_ring->index=index;
     debris_ring->records=debris_records;
     debris_ring->walls=NULL;
+    debris_fill=byte*0x01010101u;
+}
+static void capture_ring(void)
+{
+    raw(debris_ring,8); word(debris_fill); /* Retired retail +0x08: the fill. */
 }
 static void capture_debris(void)
 {
-    raw(debris_ring,12);
+    capture_ring();
     assert(debris_ring->records==debris_records);
     word(1); raw(debris_records,128*sizeof *debris_records); capture_rng(); capture_gte();
 }
@@ -388,7 +394,7 @@ static void camera_debris_cases(void)
             ship_effect_debris_camera(debris_ring,previous,test_view,changes[c]);
             assert(debris_ring->records==(masks[m]>0?debris_records:NULL));
             assert(previous[0]==test_view->x && previous[1]==test_view->y && previous[2]==test_view->z);
-            raw(previous,12); raw(debris_ring,12);
+            raw(previous,12); capture_ring();
             for(unsigned i=0;i<128;++i) {
                 const DebrisRecord *record=&debris_records[i];
                 bool reached=(int32_t)i<masks[m] && before[i].lifecycle[0] && before[i].lifecycle[2]==1;

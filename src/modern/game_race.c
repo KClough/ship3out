@@ -148,7 +148,7 @@ void ship_game_race_resources(ShipGame *game)
     race->chunk_count = 0;
     race->chunk_indices = ship_texture_indices(&race->chunk_count);
     game->textures.count = saved;
-    ship_scene_load_resources((const uint8_t *)entry);
+    ship_scene_load_resources(entry->track_id);
     ship_race_samples_load(&game->sound, game->spatial.samples);
     ship_circuit_config_load(race->config, race->config_entries, &event_script_flags);
     race->scene_texture_base = game->textures.count;
@@ -200,7 +200,7 @@ void ship_game_race_build(ShipGame *game)
         .glow_faces = race->glow_faces, .glow_count = &race->glow_count,
         .game_mode = race_phase, .strip_glow = race_roster_ready != 0,
         .white_pads = race_cheat_flags.mirror_and_craft_cheats[1],
-        .bonus_options = (const uint8_t *)&game->entry, .setup = (const uint8_t *)&game->entry,
+        .bonus_options = &game->entry, .setup = &game->entry,
     };
     race->section_marker_count = 0;
     race->route_marker_count = 0;
@@ -379,7 +379,7 @@ void ship_game_race_begin(ShipGame *game)
     }
     VSync(0);
     race->recording = (ShipRecordingInit){
-        .racers = race_racers, .count = race_racer_count, .setup = (const uint8_t *)&game->entry,
+        .racers = race_racers, .count = race_racer_count, .setup = &game->entry,
         .classes = race->classes, .ships = racer_ship_by_slot, .views = game->controls.action[5],
         .seed_a = game->random_master, .seed_b = (uint32_t)game->random_pickup,
         .viewed = race_primary_racer_index, .phase = race_phase, .no_local_start = game->frontend.trial.loaded,
@@ -573,7 +573,7 @@ void ship_game_race_unload(ShipGame *game)
     game->race.track_workspace = NULL;
     ShipRaceUnload unload = {
         .temp = ship_temp_heap, .main = ship_main_heap, .active = &ship_active_heap,
-        .ships = race_ships, .racers = race_racers, .setup = (uint8_t *)&game->entry,
+        .ships = race_ships, .racers = race_racers, .setup = &game->entry,
         .link_status = race_link_mode, .primary = race_primary_racer_index, .secondary = race_secondary_racer_index,
         .texture_count = &texture_slot_count, .texture_end = &game->race.base_textures,
         .sound = &game->sound, .spatial = &game->spatial, .geometry = &game->sound_geometry,
@@ -587,7 +587,7 @@ void ship_game_race_unload(ShipGame *game)
 
 void ship_game_race_session(ShipGame *game)
 {
-    ship_race_progress_reset(game->league, (const uint8_t *)&game->entry);
+    ship_race_progress_reset(game->league, &game->entry.track_group);
     game->race.round = 0;
 }
 

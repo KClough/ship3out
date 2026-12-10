@@ -231,20 +231,12 @@
       "placement counts a racer with destroyed 1 or 5 ahead and skips any nonzero one (race_place.c)") \
     F(RACER_RACE_PLACE, "racer[].race.place", place, 0x59, U8, 1, NONE, RACE, ESTABLISHED, "place", \
       "race position, 1 first", "the racer's place", "the finish summary 80126e94 prints it as the place") \
-    F(RACER_UNKNOWN_D4, "racer[].unknown_d4", unknown_d4, 0xd4, S32, 1, NONE, RACE, PROVISIONAL, "w", "", \
-      "unnamed word", "not audited") \
-    F(RACER_UNKNOWN_DC, "racer[].unknown_dc", unknown_dc, 0xdc, U8, 1, NONE, RACE, PROVISIONAL, "b", "", \
-      "unnamed byte", "not audited") \
-    F(RACER_UNKNOWN_E0, "racer[].unknown_e0", unknown_e0, 0xe0, S32, 1, NONE, RACE, PROVISIONAL, "w", "", \
-      "unnamed word", "not audited") \
-    F(RACER_UNKNOWN_EC, "racer[].unknown_ec", geom_offset_x, 0xec, S32, 3, NONE, RACE, PROVISIONAL, \
-      "unknown_ec,unknown_f0,unknown_f4", "", "unnamed words", "not audited") \
+    F(RACER_UNKNOWN_EC, "racer[].unknown_ec", geom_offset_x, 0xec, S32, 2, NONE, RACE, PROVISIONAL, \
+      "unknown_ec,unknown_f0", "", "unnamed words", "not audited") \
     F(RACER_HUD_RIVAL_ARROW, "racer[].hud.rival_arrow", rival_arrow_frame, 0xf8, S32, 3, NONE, HUD, ESTABLISHED, \
       "shown,wanted,steps", "arrow frame 0..14, -1 none; updates", \
       "the rival arrow: the frame shown, the frame wanted and the updates since the shown frame stepped", \
       "ship_hud_rival_arrow (hud_rival_arrow.c) sets wanted, steps shown toward it every second update") \
-    F(RACER_UNKNOWN_104, "racer[].unknown_104", unknown_104, 0x104, S32, 1, NONE, HUD, PROVISIONAL, "w", "", \
-      "unnamed word", "not audited") \
     F(RACER_HUD_ROUTE_ICON, "racer[].hud.route_icon", route_icon_running, 0x108, S32, 4, NONE, HUD, ESTABLISHED, \
       "running,closing,substep,phase", "flag, flag, updates, icon phase 0..20", \
       "the route icon's animation: whether it runs, its direction, and its phase", \
@@ -295,12 +287,12 @@
       "extra,unknown_e5_0..2", "", "the remote recording's extra flag and padding bytes", REC_NOTE) \
     F(RACER_UNKNOWN_2F0, "racer[].unknown_2f0", droid_section, 0x2f0, U32, 1, SECTION, RACE, ESTABLISHED, "section_index", \
       "index into the circuit sections", "the rescue droid's section", "droid_state.h; rescue_droid.c follows this Section pointer") \
-    F(RACER_UNKNOWN_2F4, "racer[].unknown_2f4", unknown_2f4, 0x2f4, U16, 1, NONE, RACE, PROVISIONAL, \
-      "unknown_2f4", "", "unnamed halfword", "not audited") \
     F(RACER_UNKNOWN_2F8, "racer[].unknown_2f8", droid_pos_x, 0x2f8, U32, 12, NONE, RACE, PROVISIONAL, \
       "unknown_2f8..unknown_324", "", "three groups of three words and a padding word", "not audited") \
-    F(RACER_UNKNOWN_328, "racer[].unknown_328", droid_yaw, 0x328, U16, 7, NONE, RACE, PROVISIONAL, \
-      "unknown_328..unknown_334", "", "unnamed halfwords", "not audited") \
+    F(RACER_UNKNOWN_328, "racer[].unknown_328", droid_yaw, 0x328, U16, 4, NONE, RACE, PROVISIONAL, \
+      "yaw,pitch,roll,turn", "", "the rescue droid's orientation and turn", "retail Chaser; rescue_droid.c") \
+    F(RACER_DROID_TIMER, "racer[].droid.timer", unknown_334, 0x334, U16, 1, NONE, RACE, ESTABLISHED, \
+      "timer", "race ticks", "the rescue droid's return countdown", "800f0014 decrements by speed_scale while returning") \
     F(RACER_RACE_STATE, "racer[].race.state", state, 0x33c, U8, 1, NONE, RACE, ESTABLISHED, "state", "", \
       "the racer's state; 2 while rescued", "800f04e8's rescue install sets 2") \
     F(RACER_RACE_RESCUE, "racer[].race.rescue", droid_height, 0x33e, S16, 1, NONE, RACE, ESTABLISHED, \
@@ -320,8 +312,8 @@
       "camera_reverse.c) add length >> 7, subtract sink >> 4 and lower the camera by it") \
     F(RACER_UNKNOWN_364, "racer[].unknown_364", replay_camera_timer, 0x364, S16, 1, NONE, CAMERA, PROVISIONAL, \
       "unknown_364", "", "unnamed halfword", "not audited") \
-    F(RACER_UNKNOWN_370, "racer[].unknown_370", camera_left, 0x370, S16, 6, NONE, CAMERA, PROVISIONAL, \
-      "unknown_370..unknown_37a", "", "unnamed halfwords; the original stores 0x370 as two bytes", \
+    F(RACER_UNKNOWN_370, "racer[].unknown_370", camera_left, 0x370, S16, 2, NONE, CAMERA, PROVISIONAL, \
+      "unknown_370,unknown_372", "", "unnamed halfwords; the original stores 0x370 as two bytes", \
       "RacerView in racer.h") \
     F(RACER_UNKNOWN_380, "racer[].unknown_380", lap_banner_timer, 0x380, S16, 1, NONE, CAMERA, PROVISIONAL, \
       "unknown_380", "", "unnamed halfword", "not audited") \
@@ -525,7 +517,7 @@
     F(PICKUP_ELEVEN_TIMERS, "weapon.eleven_timers", _, 0x801e9e04, S32, 15, NONE, WEAPONS, ESTABLISHED, "ship slots 0..14", "updates", "pickup-eleven lifetime per ship", "semantic_native.c: ShipWeapons.timers11") \
     F(PARTICLE_FREE_COUNT, "effect.particle.free_count", _, 0x801762bc, U32, 1, NONE, ANIMATION, ESTABLISHED, "count", "slots", "number of free particle indices", "effect_particle_spawn.c consumes the last index; rebuild repopulates the stack") \
     F(PARTICLE_FREE_STACK, "effect.particle.free_indices", _, 0x801e2178, U32, 31, NONE, ANIMATION, ESTABLISHED, "pool slot indices in allocation order", "slots", "particle free stack including retained unused entries", "particle_pool.h; effect_particle_rebuild.c and effect_particle_spawn.c") \
-    F(DEBRIS_RING, "effect.debris.ring", _, 0x801e1b10, S32, 3, NONE, ANIMATION, PROVISIONAL, "mask,index,unknown_08", "", "debris ring cursor and mask", "effect_debris_init.c and effect_debris_spawn.c") \
+    F(DEBRIS_RING, "effect.debris.ring", _, 0x801e1b10, S32, 2, NONE, ANIMATION, PROVISIONAL, "mask,index", "", "debris ring cursor and mask", "effect_debris_init.c and effect_debris_spawn.c") \
     F(TRAIL_RING, "effect.trail.ring", _, 0x801e1f08, S32, 2, NONE, ANIMATION, PROVISIONAL, "mask,index", "", "trail ring cursor and mask", "effect_debris_init.c and effect_debris_update.c") \
     F(TRAIL_ENABLED, "effect.trail.enabled", _, 0x80176280, U8, 1, NONE, ANIMATION, ESTABLISHED, "enabled", "flag", "whether the debris trail bank is allocated", "effect_debris_init.c guards allocation and effect_debris_update.c guards updates") \
     F(BACKDROP_COUNTS, "effect.backdrop.counts", _, 0x801e21f4, S32, 7, NONE, ANIMATION, PROVISIONAL, "sprites,tiles,unknown_08,objects,polys,groups,unknown_18", "", "backdrop pool configuration", "backdrop.h and backdrop_init.c") \

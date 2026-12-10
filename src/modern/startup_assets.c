@@ -33,8 +33,7 @@ void ship_roster_defaults(RosterEntry *entry, CodeState *codes,
     if (entry->startup_tag != 0x25345327) {
         entry->startup_tag = 0x25345327;
         entry->music_selection = 1;
-        entry->unknown_0e = 150;
-        entry->music_volume = entry->sfx_volume = entry->unknown_22 = entry->unknown_24 = 75;
+        entry->music_volume = entry->sfx_volume = entry->card_word_0c = entry->card_word_0e = 75;
         entry->mono_audio = 1;
         entry->speed_class = 0;
     }
@@ -45,25 +44,19 @@ void ship_roster_defaults(RosterEntry *entry, CodeState *codes,
     ship_controller_calibrate(poll, 0, 0, 6, 80, 0, 255);
     ship_controller_calibrate(poll, 4, entry->p2_twist_center_offset, entry->p2_twist_dead_zone, entry->p2_twist_endpoint, 0, 255);
     entry->checkpoints_enabled = entry->split_vertical = 1;
-    entry->widescreen = entry->unknown_26 = 0;
+    entry->widescreen = 0;
     s32 roll = ship_bios_rand(random);
     entry->track_id = 1;
-    entry->speed_class = entry->unknown_0b = entry->unknown_0a = entry->unknown_09 = entry->unknown_07 = 0;
-    entry->unknown_0d = entry->unknown_1c = 1;
-    entry->race_menu_state = entry->unknown_27 = 0;
+    entry->speed_class = 0;
+    entry->race_menu_state = entry->card_entry_04 = 0;
     entry->weapons_enabled = 1;
-    entry->unknown_29 = 0;
+    entry->card_entry_06 = 0;
     entry->boot_random_roll = roll % 15;
     strcpy(entry->local_p1_name, first_name);
     strcpy(entry->local_p2_name, second_name);
     ship_challenge_encode(codes, (const u8 *)entry->local_p1_name, codes->p1_name_indices);
     ship_challenge_encode(codes, (const u8 *)entry->local_p2_name, codes->p2_name_indices);
-    memset(entry->unknown_54, 0, sizeof entry->unknown_54);
-    entry->unknown_54[4] = 1;
-    entry->unknown_7d = entry->unknown_7e = 0;
     entry->entrant_count = entry->configured_grid_size = 12;
-    memset(entry->unknown_60, 0, sizeof entry->unknown_60);
-    memset(entry->unknown_6f, 0, sizeof entry->unknown_6f);
     entry->display_offset_x = 16;
     entry->display_offset_y = 18;
 }

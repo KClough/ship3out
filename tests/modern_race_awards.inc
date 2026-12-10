@@ -15,8 +15,8 @@ static unsigned race_awards_cases(FILE *out)
  static Racer racer_storage[15];Racer *case_racers=racer_storage;
  static u8 message_storage[MESSAGES][WIDTH];u8 (*message_bytes)[WIDTH]=message_storage;
  const u8 *messages[347]={0};
- u8 setup_storage[256],reward_storage[2],special_storage;
- u8 *setup=setup_storage,*class_rewards=reward_storage,*special_reward=&special_storage;
+ RosterEntry setup_storage,*setup=&setup_storage;
+ u8 reward_storage[2],special_storage,*class_rewards=reward_storage,*special_reward=&special_storage;
  u32 score_storage[15];u32 *scores=score_storage;
  ChallengeResult challenge_storage;ChallengeResult *challenge=&challenge_storage;
  Gte *live_gte=&gte;
@@ -47,8 +47,8 @@ static unsigned race_awards_cases(FILE *out)
   memset(entry,0x3d,sizeof *entry);entry->medal_index=grades[local%6];
   memset(case_ships,0x5c,15*sizeof *case_ships);memset(case_racers,0x6b,15*sizeof *case_racers);
   case_racers[selected_row].ship_index=(int16_t)selected_ship;
-  memset(setup,0x42,256);setup[5]=(u8)(group==2?local/32+1:1);setup[8]=(u8)(group==2?local/8%4:0);
-  setup[0x8a]=(u8)cls;case_ships[index].cls=(u8)(group==2?local%8:7);
+  memset(setup,0x42,sizeof *setup);setup->track_id=(u8)(group==2?local/32+1:1);setup->speed_class=(u8)(group==2?local/8%4:0);
+  setup->track_group=(u8)cls;case_ships[index].cls=(u8)(group==2?local%8:7);
   memset(challenge,0xa7,sizeof *challenge);challenge->kind=kind;challenge->slot=slot;
   memcpy(challenge->score,(u8[]){200,100,30},3);memcpy(challenge->place,(u8[]){1,2,3},3);
   memcpy(challenge->time,(u16[]){100,200,300},6);
@@ -57,7 +57,7 @@ static unsigned race_awards_cases(FILE *out)
    bytes[0x1ee0+cls*32+kind*8+slot]=grades[scenario%6];
   }else{
    if(local%17==0)memset(bytes+0x1b80,1,22*32);
-   bytes[0x1b80+(setup[5]-1)*32+(int8_t)setup[8]*8+case_ships[index].cls]=grades[local%6];
+   bytes[0x1b80+(setup->track_id-1)*32+(int8_t)setup->speed_class*8+case_ships[index].cls]=grades[local%6];
   }
   *special_reward=(u8)(local%2);class_rewards[0]=(u8)(local%3);class_rewards[1]=(u8)(local%5);
   ShipResultNotes notes={.shown=0xff,.first=bytes+0x22b1,.second=bytes+0x22d1,.third=bytes+0x22f1,.fourth=bytes+0x2311};
@@ -74,8 +74,8 @@ static unsigned race_awards_cases(FILE *out)
    scores[index]=step==0?score_values[scenario]:step==1?255:0;
    scores[selected_ship]=step==0?score_values[(scenario+5)%12]:step==1?255:0;
    memcpy(ships_before,case_ships,sizeof ships_before);memcpy(racers_before,case_racers,sizeof racers_before);
-   ChallengeResult challenge_before=*challenge;u8 setup_before[256];u32 scores_before[15];
-   memcpy(setup_before,setup,256);memcpy(scores_before,scores,sizeof scores_before);
+   ChallengeResult challenge_before=*challenge;RosterEntry setup_before;u32 scores_before[15];
+   memcpy(&setup_before,setup,sizeof setup_before);memcpy(scores_before,scores,sizeof scores_before);
    ship_race_awards(&context,(int32_t)index);
    word(out,notes.shown);
    const u8 *identities[]={notes.first,notes.second,notes.third,notes.fourth};
@@ -84,7 +84,7 @@ static unsigned race_awards_cases(FILE *out)
     word(out,identities[i]?SCREEN_PROFILE+(u32)(identities[i]-bytes):0);
    }
    assert(memcmp(case_ships,ships_before,sizeof ships_before)==0&&memcmp(case_racers,racers_before,sizeof racers_before)==0);
-   assert(memcmp(challenge,&challenge_before,sizeof *challenge)==0&&memcmp(setup,setup_before,256)==0);
+   assert(memcmp(challenge,&challenge_before,sizeof *challenge)==0&&memcmp(setup,&setup_before,sizeof setup_before)==0);
    assert(memcmp(scores,scores_before,sizeof scores_before)==0&&memcmp(message_bytes,message_before,sizeof message_before)==0);
    assert(memcmp(class_rewards,rewards_before,2)==0&&memcmp(live_gte,&gte_before,sizeof gte_before)==0);
    assert(fwrite(profile,sizeof *profile,1,out)==1&&fwrite(entry,sizeof *entry,1,out)==1);

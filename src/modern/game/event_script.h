@@ -9,7 +9,6 @@ typedef struct EventScript {
     void *obj;
     MATRIX matrix[2];
     MATRIX base;
-    s32 unknown_70;
     s16 active[6];
     s16 pos[6];
     u8 counter[6];

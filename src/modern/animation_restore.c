@@ -8,7 +8,7 @@
 
 void ship_animations_restore(ShipAnimationAssets *assets, ShipSoundSpatial *spatial,
                               ShipSoundGeometry *geometry, const ScriptValue *sources,
-                              int16_t source_count, const uint8_t *configuration)
+                              int16_t source_count, uint8_t track_id)
 {
     if (event_updates_active != 0) {
         for (int32_t i = 0; i < assets->count; ++i) {
@@ -45,5 +45,5 @@ void ship_animations_restore(ShipAnimationAssets *assets, ShipSoundSpatial *spat
         }
         assets->pending = 0;
     }
-    ship_sound_sources_register(spatial, geometry, sources, source_count, configuration);
+    ship_sound_sources_register(spatial, geometry, sources, source_count, track_id);
 }

@@ -40,7 +40,7 @@ static ObjectHeader *objects[4];
 static s16 model_count;
 static heap_blk *temp, *main_heap;
 static TransformObject *parent;
-static u8 *wire, *setup;
+static u8 *wire;
 static FILE *capture;
 static u8 stride[12] = {0,12,24,12,24,20,28,24,36,0,14,14};
 static void *host(const void *p) { return (void *)p; }
@@ -50,7 +50,7 @@ void __wrap_gpu_gp0(uint32_t word)
 static void initialize(void)
 {
     temp=malloc(TEMP_BYTES); main_heap=malloc(0x200000); wire=malloc(0x10000);
-    parent=malloc(sizeof *parent); setup=malloc(6); assert(temp&&main_heap&&wire&&parent&&setup);
+    parent=malloc(sizeof *parent); assert(temp&&main_heap&&wire&&parent);
 #if UINTPTR_MAX > UINT32_MAX
     assert((uintptr_t)temp>UINT32_MAX && (uintptr_t)parent>UINT32_MAX);
 #endif
@@ -66,7 +66,6 @@ static void arenas(unsigned mirror, unsigned track)
     memset(temp,0,TEMP_BYTES);
     memset(main_heap,0,0x200000);
     memset(parent,0x23,sizeof *parent);
-    memset(setup,0,6); setup[5]=track;
     ship_heap_init(temp,TEMP_BYTES,main_heap,0x200000);
     memset(&textures,0,sizeof textures); memset(texture_table,0,sizeof texture_table);
     textures.textures=texture_table; textures.capacity=512; textures.count=7;
@@ -114,7 +113,7 @@ static void snapshot_animations(FILE *out,unsigned copies_count,const u8 *source
     assert(fwrite(&count,2,1,out)==1&&fwrite(&base,2,1,out)==1&&fwrite(&timer,4,1,out)==1&&fwrite(status,2,1,out)==1);
     for(s32 i=0;i<count;++i) {
         EventScript *script=&live[i]; ObjectHeader *object=host(script->obj); snapshot_object(out,object,1,0);
-        assert(fwrite(&script->flags,1,1,out)==1&&fwrite(&script->unknown_70,4,1,out)==1); matrix(out,&script->base);
+        assert(fwrite(&script->flags,1,1,out)==1&&fwrite(&(const u32){0},4,1,out)==1); matrix(out,&script->base); /* Retired retail +0x70. */
         assert(fwrite(script->active,12,1,out)==1&&fwrite(script->pos,12,1,out)==1&&fwrite(script->counter,6,1,out)==1);
         assert(fwrite(script->last,24,1,out)==1&&fwrite(script->pending,6,1,out)==1);
         for(unsigned channel=0;channel<6;++channel) if(script->active[channel]) {

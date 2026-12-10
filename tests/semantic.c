@@ -45,8 +45,8 @@ static void layouts_tiled(void)
      * any retail access to them. */
     static const Span racer[] = {
         {0x200, 4}, {0x2ec, 4}, {0x338, 4}, {0x340, 4},
-        {0x05, 3}, {0x5a, 0x7a}, {0xd8, 4}, {0xdd, 3}, {0x2f6, 2}, {0x336, 2}, {0x33d, 1},
-        {0x366, 2}, {0x37c, 4}, {0x382, 2},
+        {0x05, 3}, {0x5a, 0x8a}, {0xf4, 4}, {0x104, 4}, {0x2f4, 4}, {0x330, 4}, {0x336, 2}, {0x33d, 1},
+        {0x366, 2}, {0x374, 0xc}, {0x382, 2},
     };
     tiled(SEM_OWNER_RACER, SEM_GUEST_RACER_BYTES, SPANS(racer));
     static const Span camera[] = {{0x0e, 6}, {0x1a, 2}, {0x1d, 3}};
@@ -58,9 +58,14 @@ static void layouts_tiled(void)
     tiled(SEM_OWNER_SOUND_VOICE, SEM_GUEST_VOICE_BYTES, SPANS(voice));
     tiled(SEM_OWNER_SOUND_SLOT, SEM_GUEST_SLOT_BYTES, SPANS(slot));
     static const Span scene_pointer[] = {{0, 4}};
+    static const Span roster[] = {
+        {0x04, 1}, {0x07, 1}, {0x09, 3}, {0x0d, 3}, {0x13, 1}, {0x1c, 2},
+        {0x26, 1}, {0x2b, 1}, {0x54, 0x2b},
+    };
 #define POOL_TILED(id, access, root, offset, stride, count, ...) \
-    tiled(SEM_OWNER_##id, stride, SEM_OWNER_##id == SEM_OWNER_SCENE_SLOT ? scene_pointer : NULL, \
-          SEM_OWNER_##id == SEM_OWNER_SCENE_SLOT ? 1 : 0);
+    if (SEM_OWNER_##id == SEM_OWNER_RACE_SETUP) tiled(SEM_OWNER_##id, stride, SPANS(roster)); \
+    else if (SEM_OWNER_##id == SEM_OWNER_SCENE_SLOT) tiled(SEM_OWNER_##id, stride, SPANS(scene_pointer)); \
+    else tiled(SEM_OWNER_##id, stride, NULL, 0);
     SEM_POOL_OWNERS(POOL_TILED)
 #undef POOL_TILED
 }
@@ -594,9 +599,9 @@ int main(int argc, char **argv)
         v.clock_status = SEM_UNAVAILABLE;
         assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == (bird_counts[i] == SEM_BIRD_UNUSED_COUNT));
     }
-    /* Only the never-read roster boot roll (+6) is excluded; the prefix
-     * (+0..5, track at +5) and the tail from +7 stay exact. */
-    const SemObs setup_rows[] = {SEM_RACE_SETUP_PREFIX, SEM_RACE_SETUP_BOOT_ROLL, SEM_RACE_SETUP_PREFIX_TAIL};
+    /* The boot roll is capture-only; compared setup fields, including the
+     * retained card settings, must still detect mismatches. */
+    const SemObs setup_rows[] = {SEM_RACE_SETUP_TRACK, SEM_RACE_SETUP_BOOT_ROLL, SEM_RACE_SETUP_CARD_WORDS};
     for (unsigned i = 0; i < sizeof setup_rows / sizeof *setup_rows; i++) {
         Variation ref = SAME;
         ref.clock_field = setup_rows[i];

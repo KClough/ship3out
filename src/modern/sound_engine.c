@@ -5,7 +5,7 @@
 
 void ship_sound_sources_register(ShipSoundSpatial *spatial, ShipSoundGeometry *geometry,
                                  const ScriptValue *records, int16_t count,
-                                 const uint8_t *configuration)
+                                 uint8_t track_id)
 {
     for (int32_t i = 0; i < count; ++i) {
         const ObjectHeader *object = records[i].script->obj;
@@ -15,7 +15,7 @@ void ship_sound_sources_register(ShipSoundSpatial *spatial, ShipSoundGeometry *g
         geometry->positions[row].vy = transform->local_ty;
         spatial->source[row].sample = records[i].value+47;
         geometry->positions[row].vz = transform->local_tz;
-        if (configuration[5] == 8) {
+        if (track_id == 8) {
             if (i < 6 || i == 8) spatial->source[row].sample = -1;
         } else spatial->source[row].gain = 8192;
     }

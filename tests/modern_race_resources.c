@@ -143,8 +143,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
     race_speed_class.sky_row_spacing = 128;
     race_speed_class.grid_azimuth_offset = 0;
     race_speed_class.grid_primitive_variant = 0;
-    const u8 setup[6] = {0};
-    ship_scene_load_resources(setup);
+    ship_scene_load_resources(0);
     ShipModelLoader ship_loader = {.textures =
                                        (const QuadTextureResource *const *)textures.textures,
                                    .texture_count = (u16)textures.count,

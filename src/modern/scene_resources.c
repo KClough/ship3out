@@ -3,7 +3,7 @@
 #include "graphics.h"
 #include "asset.h"
 
-void ship_scene_load_resources(const u8 setup[6])
+void ship_scene_load_resources(u8 track_id)
 {
     u8 *data = (u8 *)ship_archive_entry(0);
     GridPrimitiveSet *record;
@@ -23,7 +23,7 @@ void ship_scene_load_resources(const u8 setup[6])
     if (blue >= 9U) scene_clear_blue = blue + 4;
     texture = ship_texture_upload_indexed(data, 0);
     ship_archive_next();
-    ship_backdrop_setup(ship_archive_entry(0), setup[5]);
+    ship_backdrop_setup(ship_archive_entry(0), track_id);
     ship_archive_next();
     record = scene_grid_primitives;
     for (i = 2; i >= 0; i--) {

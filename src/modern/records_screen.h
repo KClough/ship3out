@@ -2,6 +2,7 @@
 #define SHIP_MODERN_RECORDS_SCREEN_H
 
 #include "game/player_profile.h"
+#include "roster_entry.h"
 #include "menu_text.h"
 
 /* Result notes written by 800ff7b8: SHOWN is 80173410; FIRST, SECOND, THIRD
@@ -23,7 +24,7 @@ typedef struct {
  * a used medal above 3, a record name without a NUL in its nine bytes, or a
  * class line of 64 or more characters (retail's stack buffer) aborts. */
 void ship_records_screen(const ShipMenuText *menu, ShipExtendedTextRenderer *extended, int32_t shade,
-                         const uint8_t *setup, int32_t game_mode, uint8_t medal, const char speed_classes[8][8],
+                         const RosterEntry *setup, int32_t game_mode, uint8_t medal, const char speed_classes[8][8],
                          const PlayerProfile *profile, const ShipResultNotes *notes);
 
 #endif

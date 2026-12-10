@@ -2,6 +2,7 @@
 #ifndef SHIP_MODERN_RACER_RECORDING_H
 #define SHIP_MODERN_RACER_RECORDING_H
 #include <stdint.h>
+#include "roster_entry.h"
 #include <stdbool.h>
 #include "control_map.h"
 #include "countdown_state.h"
@@ -155,7 +156,7 @@ void ship_recording_play_remote(const ShipRecordingPlayback *, Racer *racers, Sh
 typedef struct {
     uint32_t seed, random;          /* 80173a90 master seed, 80173a98 RNG */
     int32_t phase;                  /* 80194b90 */
-    const uint8_t *setup;           /* 801d1b7c: bytes 5, 8 and 0x85 */
+    const RosterEntry *setup;
     const uint8_t *classes, *ships; /* racer_class_by_slot, racer_ship_by_slot (15 each) */
     const ShipControlMap *map;
     int32_t viewed;                 /* 8019be44 */

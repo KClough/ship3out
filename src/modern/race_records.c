@@ -7,8 +7,8 @@ void ship_race_records(const ShipRaceRecords *ctx, int32_t index)
 {
     if (!ctx || !ctx->setup)
         abort();
-    const int32_t speed = (int8_t)ctx->setup[8];
-    const int32_t track = ctx->setup[5] - 1;
+    const int32_t speed = (int8_t)ctx->setup->speed_class;
+    const int32_t track = ctx->setup->track_id - 1;
     const unsigned kind = ctx->mode == 1 || (ctx->mode == 8 && ctx->challenge_kind == 2);
     if (speed < 0 || speed >= 4 || track < 0 || track >= 22 ||
         index < 0 || index >= 15 || !ctx->ships || !ctx->profile)
@@ -55,10 +55,10 @@ void ship_race_records(const ShipRaceRecords *ctx, int32_t index)
     entry->medal_index = 0;
     if (entry->entry.any) {
         memset(entry, 0, 8);
-        const unsigned name = index == ctx->primary ? 0x30 :
-                              index == ctx->secondary ? 0x39 :
-                              index == ctx->third ? 0x42 : 0x4b;
-        memcpy(entry->flags, ctx->setup + name, 8);
+        const char *name = index == ctx->primary ? ctx->setup->local_p1_name :
+                           index == ctx->secondary ? ctx->setup->local_p2_name :
+                           index == ctx->third ? ctx->setup->remote_p1_name : ctx->setup->remote_p2_name;
+        memcpy(entry->flags, name, 8);
         entry->character_count = 0;
         entry->alphabet_index = entry->flags[0];
     }

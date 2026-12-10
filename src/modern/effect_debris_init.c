@@ -19,7 +19,6 @@ void ship_effect_debris_init(ShipDebrisEffects *effects, heap_blk *heap)
         effects->walls[i].point = NULL;
     }
     memset(effects->debris.lifetimes, 0, sizeof effects->debris.lifetimes);
-    effects->debris.unknown_08 = 0;
     if (effects->trails_enabled) {
         effects->trails.mask = 31;
         effects->trails.index = 0;

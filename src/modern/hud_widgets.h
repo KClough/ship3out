@@ -2,6 +2,7 @@
 #define SHIP_MODERN_HUD_WIDGETS_H
 
 #include "renderer.h"
+#include "roster_entry.h"
 #include "ship.h"
 #include "racer.h"
 #include "hud_resources.h"
@@ -183,7 +184,7 @@ typedef struct {
     const int32_t *energies;          /* 801ea75c */
     const int32_t *fractions;         /* 801ea798 */
     const int32_t *timers5, *timers11; /* 801e9d68, 801e9e04 */
-    const uint8_t *setup;             /* 801d1b7c; byte 8 is the thrust control */
+    const RosterEntry *setup;
     int32_t link_target;              /* 8019be44 */
     int32_t pause;                    /* 80175f70: -1 without the pause menu */
     int32_t view;                     /* 801973cc: 2 is the replay view */

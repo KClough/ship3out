@@ -30,7 +30,7 @@ int main(void)
     uint16_t *bits=malloc(0x3000),*other_bits=malloc(0x3000);assert(bits && other_bits);
     memset(bits,0x96,0x3000);memset(other_bits,0x96,0x3000);
     r->bits=bits;other->bits=other_bits;
-    uint8_t setup[0x86]={0};setup[5]=7;setup[8]=2;setup[0x85]=9;
+    const RosterEntry setup={.track_id=7,.speed_class=2,.entrant_count=9};
     uint8_t classes[15],ships[15];
     for(unsigned i=0;i<15;++i){classes[i]=i;ships[i]=14u-i;}
     uint16_t views[2][3]={{0,0x8fef,0},{0,0x8ff1,0}};
@@ -38,7 +38,7 @@ int main(void)
     ShipRecordingInit in={0};
     /* 80104858 begins Racer+0x204 (remote), 801048f8 Racer+0x118 (local). */
     in.racers=racers;in.count=15;in.remote[2]=r;in.local[2]=other;
-    in.setup=setup;in.classes=classes;in.ships=ships;in.views=views;
+    in.setup=&setup;in.classes=classes;in.ships=ships;in.views=views;
     in.seed_a=0x12345678;in.seed_b=0x9abcdef0;
     in.viewed=2;in.phase=1;in.selected=&selected;
     in.remote_pending=&pending;in.remote_mode=&remote_mode;

@@ -115,10 +115,14 @@ static void racer_dump(FILE *out, unsigned i, unsigned primary)
     assert(fwrite(r, 5, 1, out) == 1); retired(out, 0x5c, 3);
     assert(fwrite(&r->feedback, sizeof r->feedback, 1, out) == 1);
 #define FIELD(f) word(out, r->f)
-    FIELD(unknown_d4); FIELD(unknown_e0); FIELD(unknown_f4); FIELD(destroyed); FIELD(place);
-    FIELD(rival_arrow_frame); FIELD(rival_arrow_target_frame); FIELD(unknown_104); FIELD(route_icon_running); FIELD(route_icon_closing);
-    FIELD(route_icon_substep); FIELD(route_icon_phase); FIELD(camera_left); FIELD(camera_right); FIELD(unknown_374);
-    FIELD(unknown_376); FIELD(unknown_378); FIELD(unknown_37a); FIELD(pickup_blink_timer);
+    /* Retired +0xd4, +0xe0, +0xf4, +0x104 and +0x374..+0x37a: the allocation
+     * clears +0xd4 (ra 80133a3c), the grid reset stores 0, 256, 0 and 320, 256,
+     * 512, 256 in the rest (ra 80133bf0, 80133e60), and the restart repeats all
+     * but +0x104. */
+    word(out, 0); word(out, 0); word(out, 256); FIELD(destroyed); FIELD(place);
+    FIELD(rival_arrow_frame); FIELD(rival_arrow_target_frame); word(out, 0); FIELD(route_icon_running); FIELD(route_icon_closing);
+    FIELD(route_icon_substep); FIELD(route_icon_phase); FIELD(camera_left); FIELD(camera_right); word(out, 320);
+    word(out, 256); word(out, 512); word(out, 256); FIELD(pickup_blink_timer);
 #undef FIELD
     assert(fwrite(r->lap_best_marks, 8, 1, out) == 1);
     word(out, r->engine_trail_bank == NULL); word(out, r->recording.bits == NULL);
@@ -202,23 +206,23 @@ static void save_capture(FILE *out)
         save_raw(out, r, 5); retired(out, 0x95, 3); save_raw(out, &r->visibility_override, 0x4c - 8);
         assert(!r->engine_trail_bank && !r->wingtip_trail_0 && !r->wingtip_trail_1);
         word(out, 0); word(out, 0); word(out, 0);
-        save_raw(out, &r->destroyed, 2); retired(out, 0x95, 0x7a); save_raw(out, &r->unknown_d4, 4);
-        retired(out, 0x95, 4); save_raw(out, &r->unknown_dc, 1); retired(out, 0x95, 3);
-        save_raw(out, &r->unknown_e0, 4);
+        save_raw(out, &r->destroyed, 2); retired(out, 0x95, 0x8a);
         assert(!r->drawenv_page_1);
         assert(!r->drawenv_page_0); word(out, 0); word(out, 0);
-        save_raw(out, &r->geom_offset_x, 0x2c);
+        save_raw(out, &r->geom_offset_x, 8); retired(out, 0x95, 4); save_raw(out, &r->rival_arrow_frame, 12);
+        retired(out, 0x95, 4); save_raw(out, &r->route_icon_running, 16);
         save_raw(out, &LOCAL(i), 0xe8); save_pointer(out, LOCAL(i).bits);
         save_raw(out, &REMOTE(i), 0xe8); save_pointer(out, REMOTE(i).bits);
         assert(!r->droid.section); word(out, 0);
-        save_raw(out, &r->droid.unknown_04, 2); retired(out, 0x95, 2);
-        save_raw(out, &r->droid.pos, offsetof(ShipDroid, timer) + sizeof r->droid.timer - offsetof(ShipDroid, pos));
+        retired(out, 0x95, 4);
+        save_raw(out, &r->droid.pos, offsetof(ShipDroid, turn) + sizeof r->droid.turn - offsetof(ShipDroid, pos));
+        retired(out, 0x95, 4); save_raw(out, &r->droid.timer, 2);
         retired(out, 0x95, 2);
         assert(!r->droid.handler && !r->droid_model); word(out, 0);
         save_raw(out, &r->droid.state, 1); retired(out, 0x95, 1); save_raw(out, &r->droid.height, 2); word(out, 0);
         save_raw(out, &r->checkpoint_time_remaining, 0x22); retired(out, 0x95, 2);
         assert(!r->camera && !r->camera_transform); word(out, 0); word(out, 0);
-        save_raw(out, &r->camera_left, 12); retired(out, 0x95, 4); save_raw(out, &r->lap_banner_timer, 2);
+        save_raw(out, &r->camera_left, 4); retired(out, 0x95, 12); save_raw(out, &r->lap_banner_timer, 2);
         retired(out, 0x95, 2); save_raw(out, r->target, 0x394 - 0x384);
         assert(!r->target_section); word(out, 0); word(out, r->pickup_blink_timer);
         assert(!r->f39c);

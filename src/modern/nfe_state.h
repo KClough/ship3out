@@ -2,6 +2,7 @@
 #ifndef SHIP_MODERN_NFE_STATE_H
 #define SHIP_MODERN_NFE_STATE_H
 #include "game/player_profile.h"
+#include "roster_entry.h"
 #include "control_map.h"
 #include "code_state.h"
 #include <stddef.h>
@@ -63,9 +64,9 @@ void ship_frontend_card_events_open(uint32_t software[4], uint32_t hardware[4]);
  * 800c0278 uses the same priority during card loading. */
 int32_t ship_frontend_card_wait(const uint32_t events[4]);
 int32_t ship_frontend_card_load_wait(const uint32_t events[4]);
-/* 800d4708: disjoint serialized settings/card records; name <=31 bytes,
+/* 800d4708: disjoint settings and serialized card records; name <=31 bytes,
  * label <=41 bytes. Unwritten bytes survive. */
-void ship_frontend_card_import(uint8_t settings[0x87], uint8_t card[0x118],
+void ship_frontend_card_import(RosterEntry *settings, uint8_t card[0x118],
                                 const uint8_t *player, const uint8_t *flags, const char *label);
 /* 800dfed0: refresh monotonic unlocks and active record slots. Menu storage
  * extends through page 43's selection; profile/menu/flags are disjoint. */

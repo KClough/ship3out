@@ -18,12 +18,12 @@ static void record(const ShipMenuText *menu, const RecordEntry *entry, int32_t r
     ship_text_string(menu->text, entry->name, end + 48, y, 0x12, menu->link_mode, menu->font_override);
 }
 void ship_records_screen(const ShipMenuText *menu, ShipExtendedTextRenderer *extended, int32_t shade,
-                         const uint8_t *setup, int32_t game_mode, uint8_t medal, const char speed_classes[8][8],
+                         const RosterEntry *setup, int32_t game_mode, uint8_t medal, const char speed_classes[8][8],
                          const PlayerProfile *profile, const ShipResultNotes *notes)
 {
     /* Wide enough for every bounded argument, so the 64-byte check runs after formatting. */
     char text[8 + 32 + 64 + 3];
-    const int32_t speed = (int8_t)setup[8], track = setup[5] - 1, split = game_mode == 1;
+    const int32_t speed = (int8_t)setup->speed_class, track = setup->track_id - 1, split = game_mode == 1;
     if (speed < 0 || speed > 3 || track < 0 || track > 21)
         abort();
     bounded(speed_classes[speed], 8);

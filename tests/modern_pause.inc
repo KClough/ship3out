@@ -45,12 +45,12 @@ static void pause_cases(FILE *out)
  }
  s32 columns[4]={40,80,120,160},rows[16];for(unsigned i=0;i<16;++i)rows[i]=(s32)i*12;
  for(unsigned n=0;n<384;++n)for(unsigned kind=0;kind<5;++kind){
-  memset(setup,0,256);RosterEntry *entry=(RosterEntry *)setup;
+  RosterEntry *entry=setup;memset(entry,0,sizeof *entry);
   entry->track_id=(u8)(1+n%21);entry->speed_class=(u8)(n%3);entry->track_group=(s8)(n%2);
   entry->ship_class_pool[0]=(u8)(n%8);entry->entrant_count=8;entry->music_selection=(u8)(1+n%15);
   entry->music_volume=(s16)((n%15)*10-20);entry->sfx_volume=(s16)((n%14)*10-10);
-  memcpy(setup+0x30,"PLAYER A",9);memcpy(setup+0x39,"PLAYER B",9);
-  memcpy(setup+0x42,"REMOTE A",9);memcpy(setup+0x4b,"REMOTE B",9);
+  memcpy(entry->local_p1_name,"PLAYER A",9);memcpy(entry->local_p2_name,"PLAYER B",9);
+  memcpy(entry->remote_p1_name,"REMOTE A",9);memcpy(entry->remote_p2_name,"REMOTE B",9);
   CountdownState countdown={0};countdown.halt=(u8)((n/8)%2);countdown.pause_owner=(u8)(n%13==0?255:n%4);
   countdown.run_on=(u8)((n/16)%2);
   static const u16 presses[]={0,0x10,0x40,0x50,0x80,0x20,0x1000,0x4000,8,0x1040,0x4020,0x1080};
@@ -78,7 +78,7 @@ static void pause_cases(FILE *out)
   s8 advance_race=0,advance_challenge=0,course_state=-1;s16 challenge_slot=(s16)(n%8),challenge_group=(s16)(n%4);
   ShipCourseMenu course={.slot=(s16)(n%8),.mode=(s16)(n%4),.craft=(s16)(n%8),.page=-1};
   s32 split=(n&4)?2:0;u8 status=(n&8)?2:0;unsigned selected=n%4;
-  if(kind==0)memset(setup+(selected==3?0x42:0x4b),'X',9);
+  if(kind==0)memset(selected==3?entry->remote_p1_name:entry->remote_p2_name,'X',9);
   memset(&profile,1,sizeof profile);memset(&challenge,0,sizeof challenge);
   challenge.kind=(u8)(n%4);challenge.slot=(u8)((n/8)%8);challenge.track=1;challenge.player_ship=2;
   s16 link=0;
@@ -124,7 +124,8 @@ static void pause_cases(FILE *out)
   assert(fwrite(values,sizeof values,1,out)==1);word(out,(u16)course.slot);word(out,(u16)course.mode);word(out,(u16)course.craft);
   word(out,(u16)challenge_slot);word(out,(u16)challenge_group);word(out,(u8)advance_race);word(out,(u8)advance_challenge);
   word(out,(u8)course_state);word(out,remote_track);word(out,initial);word(out,claimed);word(out,exit_pending);word(out,analog);
-  assert(fwrite(&countdown,sizeof countdown,1,out)==1&&fwrite(entry,sizeof *entry,1,out)==1);
+  assert(fwrite(&countdown,sizeof countdown,1,out)==1);
+  roster_fixture_write(out,entry,0,false,false);
   assert(fwrite(&challenge,sizeof challenge,1,out)==1);
   assert(fwrite(standings,15*sizeof *standings,1,out)==1&&fwrite(saved_scores,15*4,1,out)==1);
   for(unsigned i=0;i<15;++i){word(out,racers[i].pressed_pad_buttons);word(out,racers[i].missing_pad_timer);

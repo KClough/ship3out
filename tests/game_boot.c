@@ -59,6 +59,7 @@
 #include "wipe/demo.h"
 #include "wipe/pad.h"
 #include "test_assets.h"
+#include "roster_capture.h"
 
 static FILE *out, *frames, *displays;
 static FILE *trail_codes;
@@ -70,9 +71,16 @@ static void word(uint32_t value) { bytes(&value, 4); }
  * retired-span table traps any other access), so the capture reports zeros. */
 static void retired(size_t count)
 {
-    static const uint8_t zero[0x7a];
+    static const uint8_t zero[0x8a];
     assert(count <= sizeof zero);
     bytes(zero, count);
+}
+/* Retired racer +0x374..+0x37b, like +0xf4 (256): constants retail's grid
+ * reset (ra 80133bf0) stores, with no known reader. Every capture follows a reset. */
+static void retired_grid_halves(void)
+{
+    static const int16_t halves[4] = {320, 256, 512, 256};
+    bytes(halves, sizeof halves);
 }
 static void racer_prefix(const Racer *r) { bytes(r, 5); retired(3); bytes((const uint8_t *)r + 8, 0x34 - 8); }
 
@@ -561,7 +569,7 @@ static void draw_env(const uint8_t scalars[28], uint8_t length, const uint32_t c
 }
 
 /* Startup-owned retail scalars and pointer-free records: address, symbol, bytes. */
-#define STARTUP_SCALARS(X) \
+#define STARTUP_SCALARS(X, TRACKING) \
     X(0x801d1b3c, race_countdown_state, 14) X(0x801757a0, countdown_seconds, 2) X(0x801757a2, countdown_frames, 2) \
     X(0x80173ac0, race_link_enabled, 2) X(0x801d1b14, serial_link_phase, 2) X(0x801d1b24, DAT_801d1b24, 2) \
     X(0x801d1b28, DAT_801d1b28, 2) X(0x801d1b34, serial_link_dtr_toggle, 2) X(0x801d1b38, serial_link_rts_toggle, 2) \
@@ -572,22 +580,25 @@ static void draw_env(const uint8_t scalars[28], uint8_t length, const uint32_t c
     X(0x8019be44, race_primary_racer_index, 4) X(0x8018ae98, race_secondary_racer_index, 4) X(0x8019be9c, race_remote_primary_index, 4) \
     X(0x8019bea0, race_remote_secondary_index, 4) X(0x80194b90, race_phase, 4) X(0x8018ae94, race_split_screen, 4) \
     X(0x80194b28, race_replay_target_index, 4) X(0x8018ae44, frontend_code_state, 60) X(0x80198628, race_racer_count, 2) \
-    X(0x8017ed38, race_camera_tracking, 72) X(0x80173ad2, texture_slot_count, 2) \
+    TRACKING() X(0x80173ad2, texture_slot_count, 2) \
     X(0x8017f848, rescue_droid_texture_base, 2) X(0x80173a94, cosmetic_random, 4) \
     X(0x801e9808, ship_archive.next, 4) \
     X(0x801cd964, game.controls.action[0], 12) X(0x801cd958, game.controls.action[1], 12) X(0x80197398, game.controls.action[2], 12) \
     X(0x801a4b6c, game.controls.action[3], 12) X(0x801a5810, game.controls.action[4], 12) X(0x801cd98c, game.controls.action[5], 12) \
     X(0x8019be48, game.controls.action[6], 12) X(0x8018f0b8, game.controls.action[7], 12)
 /* Startup's texture records begin at main's 0x113 count; lower slots belong to later owners. */
-enum { GUEST_RACER = 0x3a4, ROSTER_BYTES = 152, STARTUP_TEXTURES = 0x113, ROSTER_SEEDED = 6 };
+enum { GUEST_RACER = 0x3a4, STARTUP_TEXTURES = 0x113, ROSTER_SEEDED = 6 };
 enum { PROFILE_BYTES = 0x2330, CODE_STATE_BYTES = 60, CHEAT_FLAG_BYTES = 16 };
 
 /* Roster +6 is rand()%15 after srand(counter 1): a counter-1 seed product,
  * reported like the boot seeds. No retail or NFE code reads it directly. */
-static void roster_record(const uint8_t *roster)
+static void roster_record(const RosterEntry *entry)
 {
+    uint8_t roster[ROSTER_WIRE_BYTES] = {0};
+    roster_fixture_defaults(roster, true);
+    roster_capture(roster, entry);
     bytes(roster, ROSTER_SEEDED);
-    bytes(roster + ROSTER_SEEDED + 1, ROSTER_BYTES - ROSTER_SEEDED - 1);
+    bytes(roster + ROSTER_SEEDED + 1, sizeof roster - ROSTER_SEEDED - 1);
     printf("startup roster seeded byte %u\n", roster[ROSTER_SEEDED]);
 }
 
@@ -679,21 +690,27 @@ static void startup_record(void)
         word((uint32_t)v->vx); word((uint32_t)v->vy); word((uint32_t)v->vz); word((uint32_t)v->pad);
     }
 #define NATIVE_SCALAR(address, symbol, size) assert(sizeof symbol == size); bytes(&symbol, size);
-    STARTUP_SCALARS(NATIVE_SCALAR)
+#define NATIVE_TRACKING() \
+    bytes(&race_camera_tracking, offsetof(CameraTracking, previous_velocity)); \
+    word(64); word(8); word(32); /* Frozen retail grid-reset words. */ \
+    bytes(race_camera_tracking.previous_velocity, sizeof race_camera_tracking.previous_velocity);
+    STARTUP_SCALARS(NATIVE_SCALAR, NATIVE_TRACKING)
+#undef NATIVE_TRACKING
 #undef NATIVE_SCALAR
     word((uint32_t)racer_index(race_primary_racer)); word((uint32_t)racer_index(race_secondary_racer));
     word((uint32_t)racer_index(race_active_racer));
-    assert(sizeof game.entry == ROSTER_BYTES && race_roster_entry == &game.entry);
-    roster_record((const uint8_t *)&game.entry);
+    assert(race_roster_entry == &game.entry);
+    roster_record(&game.entry);
     word((uint32_t)game.music_toc_count); bytes(game.music_toc, (size_t)game.music_toc_count * 4);
     for (unsigned i = 0; i < race_racer_count; ++i) {
         const Racer *r = &race_racers[i];
         racer_prefix(r); bytes(&r->feedback, 0x18);
         word(r->engine_trail_bank != NULL); word(r->wingtip_trail_0 != NULL); word(r->wingtip_trail_1 != NULL);
-        bytes(&r->destroyed, 2); retired(0x7a); bytes(&r->unknown_d4, 4); retired(4); bytes(&r->unknown_dc, 1);
-        retired(3); bytes(&r->unknown_e0, 4); word(r->drawenv_page_0 != NULL); word(r->drawenv_page_1 != NULL);
-        bytes(&r->geom_offset_x, 0x2c); bytes(r->lap_best_marks, 0x16); retired(2);
-        word(r->camera != NULL); word(r->camera_transform != NULL); bytes(&r->camera_left, 12); retired(4);
+        bytes(&r->destroyed, 2); retired(0x8a); word(r->drawenv_page_0 != NULL); word(r->drawenv_page_1 != NULL);
+        bytes(&r->geom_offset_x, 8); word(256); bytes(&r->rival_arrow_frame, 12); retired(4);
+        bytes(&r->route_icon_running, 0x10); bytes(r->lap_best_marks, 0x16); retired(2);
+        word(r->camera != NULL); word(r->camera_transform != NULL); bytes(&r->camera_left, 4); retired_grid_halves();
+        retired(4);
         word((uint32_t)r->pickup_blink_timer);
         word(r->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown ? 1 : r->f39c ? 2 : 0);
     }
@@ -758,7 +775,7 @@ static void assets_record(void)
         pad_state(racers[i]->pad_sample, 10); pad_state(&racers[i]->held_pad_buttons, 8);
     }
     for (unsigned i = 0; i < 15; ++i) bytes(&race_racers[i].local_view_slot, 1);
-    roster_record((const uint8_t *)&game.entry);
+    roster_record(&game.entry);
 }
 static void init_record(void)
 {
@@ -1185,8 +1202,8 @@ int main(int argc, char **argv)
                         if (!droid->handler) continue;
                         word(droid->section != NULL); bytes(&droid->pos.vx, 12);
                         bytes(droid->vel, 12); bytes(droid->push, 12); bytes(&droid->yaw, 8);
-                        bytes(&droid->unknown_40, 4); bytes(&droid->height, 2);
-                        bytes(&droid->timer, 2); bytes(&droid->unknown_04, 2);
+                        retired(4); bytes(&droid->height, 2);
+                        bytes(&droid->timer, 2); retired(2);
                         const ObjectHeader *model = racer->droid_model;
                         bytes(model->list.name, 16); word(model->list.vertex_count); word((uint16_t)model->list.count);
                         word((uint32_t)model->list.xz_radius); word(model->next != NULL);
@@ -1200,7 +1217,7 @@ int main(int argc, char **argv)
                     const ShipDebrisEffects *debris = &race->debris;
                     bytes(&game.entry.track_id, 1); word(debris->trails_enabled);
                     word((uint32_t)debris->debris.mask); word((uint32_t)debris->debris.index);
-                    word((uint32_t)debris->debris.unknown_08);
+                    word(0); /* Retired retail +0x08, cleared by the debris init. */
                     for (unsigned i = 0; i < 127 * 3; ++i) {
                         word((uint32_t)getlen(&debris->lines[i])); bytes(&debris->lines[i].r0 + 3, 1);
                     }
@@ -1651,7 +1668,7 @@ int main(int argc, char **argv)
                 if (menu_until >= 68) {
                     word((uint32_t)race->effect_aspect);
                     bytes(game.droid.pending, sizeof game.droid.pending);
-                    bytes(&game.droid.flags, 1); word((uint32_t)game.droid.unknown_70);
+                    bytes(&game.droid.flags, 1); word(0); /* Retired retail +0x70, cleared by the loader. */
                     const MATRIX *matrices[] = {&game.droid.matrix[0], &game.droid.matrix[1], &game.droid.base};
                     for (unsigned i = 0; i < 3; ++i) {
                         bytes(matrices[i]->m, 18); bytes(matrices[i]->t, 12);
@@ -1730,7 +1747,7 @@ int main(int argc, char **argv)
                 ship_game_close(&game); assert(!fclose(out)); return 0;
             }
             if (menu_until == 46) {
-                bytes(&game.entry, sizeof game.entry);
+                roster_fixture_write(out, &game.entry, 0, true, true);
                 word((uint32_t)cosmetic_random); word(texture_slot_count); word(ship_archive.next);
                 bytes(&race_speed_class, sizeof race_speed_class);
                 bytes(game.race.config, sizeof game.race.config);
@@ -1742,7 +1759,7 @@ int main(int argc, char **argv)
                 frontend_texture_vram();
                 ship_game_close(&game); assert(!fclose(out)); return 0;
             }
-            bytes(&game.entry, sizeof game.entry);
+            roster_fixture_write(out, &game.entry, 0, true, true);
             word(front->quit); word(front->screen);
             word(race_roster_ready); word(race_phase); word(race_link_mode);
             word(race_primary_racer_index); word(race_split_screen); word(race_secondary_racer_index); word(racer_class_index);

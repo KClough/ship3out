@@ -59,7 +59,7 @@ static unsigned record_name_cases(FILE *out)
   unsigned player=(n*7)%15,selected=(player+1)%15,count=(unsigned[]){0,1,2,15}[n/4%4],primary=(n*11)%15;
   int32_t mode=(int32_t[]){0,1,6,7,8,-1}[n/16%6];
   memset(profile,0xa7,sizeof *profile);memset(entry,0x39,sizeof *entry);memset(flags,0,sizeof *flags);
-  memset(setup,0x93,256);setup[5]=(u8)(1+n%22);setup[8]=(u8)(n/22%4);
+  memset(setup,0x93,sizeof *setup);setup->track_id=(u8)(1+n%22);setup->speed_class=(u8)(n/22%4);
   memset(countdown,0x4b,sizeof *countdown);countdown->halt=(u8)(n%3);
   countdown->pause_owner=(u8)(n%16);countdown->run_on=(u8)(n%4==0);
   for(unsigned i=0;i<9;++i){entry->edit_indices[i]=(u8)(1+(n+i*3)%36);entry->flags[i]=(u8)(1+(n+i*5)%37);}
@@ -89,7 +89,7 @@ static unsigned record_name_cases(FILE *out)
   }
   int32_t columns[4]={28,80,160,240},rows[16];for(unsigned i=0;i<16;++i)rows[i]=(int32_t)i*18;
   if(n%13==0)for(unsigned i=0;i<16;++i)rows[i]=0;
-  for(unsigned i=0;i<2;++i)profile->records[mode==1][setup[5]-1][i][setup[8]].time=(u32)(i?12345+n:54321+n);
+  for(unsigned i=0;i<2;++i)profile->records[mode==1][setup->track_id-1][i][setup->speed_class].time=(u32)(i?12345+n:54321+n);
   memset(&loading_sound,0,sizeof loading_sound);loading_sound.reverb.enabled=1;loading_sound.ready=1;
   loading_sound.master_volume[0]=101;loading_sound.master_volume[1]=97;
   for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){0x2000+i*64,64,0,0,4096};
@@ -128,7 +128,8 @@ static unsigned record_name_cases(FILE *out)
    loading_spu_capture=false;assert(bytes<=65536);word(out,n);word(out,pass);
    record_name_packets(out,pool,bytes,&text_heads[buffer]);
    restart_raw(out,profile,sizeof *profile);restart_raw(out,entry,sizeof *entry);restart_raw(out,flags,sizeof *flags);
-   restart_raw(out,&repeat,sizeof repeat);word(out,analog);restart_raw(out,countdown,sizeof *countdown);restart_raw(out,setup,256);
+   uint8_t wire[256];memset(wire,0x93,sizeof wire);roster_capture(wire,setup);
+   restart_raw(out,&repeat,sizeof repeat);word(out,analog);restart_raw(out,countdown,sizeof *countdown);restart_raw(out,wire,sizeof wire);
    for(unsigned i=0;i<15;++i){racer_head_capture(out,&racers[i],0x34,0x59);
     assert(memcmp((u8 *)&racers[i]+0x34,(u8 *)&before[i]+0x34,sizeof(Racer)-0x34)==0);}
    word(out,loading_sound.voice_cursor);word(out,loading_sound.mute_ticks);
@@ -141,7 +142,7 @@ static unsigned record_name_cases(FILE *out)
   if(n==383){ /* keyboard entry; the oracle has none: unshowable keys, a ninth character and Backspace */
    memset(entry,0,sizeof *entry);entry->entry.pending[0]=1;
    for(unsigned i=0;i<9;++i)entry->flags[i]=1;
-   entry->alphabet_index=1;setup[5]=3;setup[8]=2;state.mode=0;input.count=0;
+   entry->alphabet_index=1;setup->track_id=3;setup->speed_class=2;state.mode=0;input.count=0;
    ShipTextInput typed={0};state.text=&typed;
    { /* Detached samples between editor passes must neither close the field nor lose typed keys. */
     ShipTextInput held={0};

@@ -2,6 +2,7 @@
 #define SHIP_MODERN_LEAGUE_STANDINGS_H
 
 #include "game/player_profile.h"
+#include "roster_entry.h"
 #include "menu_text.h"
 #include "racer.h"
 #include "ship.h"
@@ -59,7 +60,7 @@ void ship_standings_round(const ShipMenuText *, const Standing table[15], const 
  * than eight rounds, a name longer than eight, text of 40 bytes or more
  * (the stack buffer) or a flag byte outside PROFILE; and as the list. */
 void ship_standings_championship(const ShipMenuText *, const Standing table[15], const Racer *racers,
-                                 const Ship *ships, const uint8_t *setup, const uint8_t *league, uint8_t rounds,
+                                 const Ship *ships, const RosterEntry *setup, const uint8_t *league, uint8_t rounds,
                                  const char tracks[4][8][64], PlayerProfile *profile, int32_t first, int32_t last);
 
 #endif

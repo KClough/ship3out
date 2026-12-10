@@ -34,7 +34,7 @@ static ObjectHeader *objects[4];
 static s16 model_count;
 static heap_blk *temp, *main_heap;
 static TransformObject *parent;
-static u8 *wire, *setup;
+static u8 *wire;
 static FILE *capture;
 static u8 stride[12] = {0,12,24,12,24,20,28,24,36,0,14,14};
 static void *host(const void *p) { return (void *)p; }
@@ -49,7 +49,7 @@ static void initialize(void)
     assert(fseek(file,0,SEEK_END)==0); exe_size=(size_t)ftell(file); rewind(file);
     exe_image=malloc(exe_size); assert(exe_image&&fread(exe_image,exe_size,1,file)==1&&fclose(file)==0);
     temp=malloc(TEMP_BYTES); main_heap=malloc(MAIN_BYTES); wire=malloc(WIRE_BYTES);
-    parent=malloc(sizeof *parent); setup=malloc(6); assert(temp&&main_heap&&wire&&parent&&setup);
+    parent=malloc(sizeof *parent); assert(temp&&main_heap&&wire&&parent);
 #if UINTPTR_MAX > UINT32_MAX
     assert((uintptr_t)temp>UINT32_MAX && (uintptr_t)parent>UINT32_MAX);
 #endif
@@ -63,7 +63,6 @@ static void initialize(void)
 static void arenas(unsigned mirror, unsigned track)
 {
     memset(temp,0,TEMP_BYTES); memset(main_heap,0,MAIN_BYTES); memset(parent,0x23,sizeof *parent);
-    memset(setup,0,6); setup[5]=track;
     ship_heap_init(temp,TEMP_BYTES,main_heap,MAIN_BYTES);
     memset(&textures,0,sizeof textures); memset(texture_table,0,sizeof texture_table);
     textures.textures=texture_table; textures.capacity=512; textures.count=7;
@@ -111,7 +110,7 @@ static void snapshot_animations(FILE *out,unsigned copies_count,const u8 *source
     assert(fwrite(&count,2,1,out)==1&&fwrite(&base,2,1,out)==1&&fwrite(&timer,4,1,out)==1&&fwrite(status,2,1,out)==1);
     for(s32 i=0;i<count;++i) {
         EventScript *script=&live[i]; ObjectHeader *object=host(script->obj); snapshot_object(out,object,1,0);
-        assert(fwrite(&script->flags,1,1,out)==1&&fwrite(&script->unknown_70,4,1,out)==1); matrix(out,&script->base);
+        assert(fwrite(&script->flags,1,1,out)==1&&fwrite(&(const u32){0},4,1,out)==1); matrix(out,&script->base); /* Retired retail +0x70. */
         assert(fwrite(script->active,12,1,out)==1&&fwrite(script->pos,12,1,out)==1&&fwrite(script->counter,6,1,out)==1);
         assert(fwrite(script->last,24,1,out)==1&&fwrite(script->pending,6,1,out)==1);
         for(unsigned channel=0;channel<6;++channel) if(script->active[channel]) {
@@ -237,7 +236,7 @@ static void droid_load_case(FILE *out,unsigned mirror,unsigned track,s16 count)
         assert(t&&fwrite(t,sizeof *t,1,out)==1);
     }
     snapshot_object(out,host(script.obj),1,0);
-    assert(fwrite(&script.flags,4,1,out)==1&&fwrite(&script.unknown_70,4,1,out)==1); matrix(out,&script.base);
+    assert(fwrite(&script.flags,4,1,out)==1&&fwrite(&(const u32){0},4,1,out)==1); matrix(out,&script.base); /* Retired retail +0x70. */
     matrix(out,&script.matrix[0]); matrix(out,&script.matrix[1]);
     assert(fwrite(script.active,12,1,out)==1&&fwrite(script.pos,12,1,out)==1&&fwrite(script.counter,8,1,out)==1);
     assert(fwrite(script.last,24,1,out)==1&&fwrite(script.pending,8,1,out)==1);
@@ -261,7 +260,7 @@ int main(int argc,char **argv)
     for(unsigned mirror=0;mirror<2;++mirror) for(unsigned track=0;track<2;++track)
         for(unsigned c=0;c<3;++c,++droid_loads) droid_load_case(out,mirror,track?15:1,(s16[]){7,32,200}[c]);
     assert(fclose(out)==0);
-    free(temp);free(main_heap);free(wire);free(parent);free(setup);
+    free(temp);free(main_heap);free(wire);free(parent);
     free(exe_image);
     printf("rescue droid load: %u retail-bank/model loads (texture base, uploads, script decode)\n",droid_loads);
     printf("scene models: 8 real loaders including track15 overlapping states plus 32 all-kind/UV/material/channel/child/copy cases, pointer=%zu\n",sizeof(void *));

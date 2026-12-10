@@ -47,8 +47,8 @@ static unsigned marker_build_cases(FILE *out)
         ShipSectionMarker *bonus=(ShipSectionMarker *)(geometry+0xa00);memset(bonus,0x97,8*sizeof *bonus);
         u16 *counter=(u16 *)(geometry+0xb00);*counter=scenario&1?65535:17;
         s16 (*routes)[3]=(s16 (*)[3])(geometry+0xb20);
-        u8 *options=geometry+0xc00;memset(options,0,0x100);options[0x28]=(scenario&4)!=0;
-        memset(setup,0,256);setup[0x87]=(scenario&8)!=0;
+        const RosterEntry options={.weapons_enabled=(scenario&4)!=0};
+        memset(setup,0,sizeof *setup);setup->checkpoints_enabled=(scenario&8)!=0;
         s32 mode=modes[scenario%5];
         for(unsigned f=0;f<2;++f)for(unsigned v=0;v<4;++v){
             s32 x=(s32)f*800+((v==2||v==3)?800:0)+(s32)scenario*19;
@@ -91,7 +91,7 @@ static unsigned marker_build_cases(FILE *out)
         ShipRouteMarkerMaterial material={texture,31+(u16)scenario,levels,(const u8 (*)[4])palette,name};
         ShipSectionMarkers state={.gte=live,.circuit=circuit,.markers=markers,.glow_faces=glow,.glow_count=&glow_count,
             .game_mode=mode,.strip_glow=(scenario&1)!=0,.white_pads=(scenario&2)!=0,
-            .challenge_kind=scenario%3,.bonus_options=options,.setup=setup};
+            .challenge_kind=scenario%3,.bonus_options=&options,.setup=setup};
         ship_route_marker_initialize(live,&markers[0],circuit,&faces[1],section);
         ++calls;marker_dump(out,&markers[0],faces,section);
         s32 count=2;

@@ -53,8 +53,8 @@ extern u16 texture_pixels_cursor_x, texture_pixels_cursor_y; /* Retail: DAT_801a
 
 /* Retail 80110894: consumes indexed texture then 8x64 RGB colors from the
  * live resource stack, synchronously uploads both image planes, and builds
- * all three native grid/strip records. setup[5] is the scene mode. The retail
+ * all three native grid/strip records. The track ID is the scene mode. The retail
  * saved-register return is indeterminate; M exposes no invented status. */
-void ship_scene_load_resources(const u8 setup[6]);
+void ship_scene_load_resources(u8 track_id);
 
 #endif

@@ -25,25 +25,8 @@ _Static_assert(offsetof(Ship, pickup_trigger_down_held) == offsetof(Ship, last_r
 /* The droid rows retain packed scalar runs but skip its native pointers. */
 _Static_assert(offsetof(ShipDroid, yaw) == offsetof(ShipDroid, pos) + 48,
                "contiguous droid position, velocity and push");
-_Static_assert(offsetof(ShipDroid, timer) == offsetof(ShipDroid, yaw) + 12,
-               "contiguous droid orientation and timer halfwords");
 _Static_assert(offsetof(Racer, droid_model) == offsetof(Racer, droid) + sizeof(ShipDroid),
                "droid storage ends at the model pointer");
-
-/* The race setup observations tile the same packed prefix in RosterEntry
- * and retail. Keep the capture ending at entrant_count, not the full roster. */
-enum { ROSTER_CAPTURE_BYTES = offsetof(RosterEntry, entrant_count) + sizeof(uint8_t) };
-_Static_assert(offsetof(RosterEntry, startup_tag) == 0x00 &&
-               offsetof(RosterEntry, boot_random_roll) == 0x06 &&
-               offsetof(RosterEntry, unknown_07) == 0x07 &&
-               offsetof(RosterEntry, music_volume) == 0x1e &&
-               offsetof(RosterEntry, sfx_volume) == 0x20 &&
-               offsetof(RosterEntry, local_p2_name[7]) == 0x40 &&
-               offsetof(RosterEntry, unknown_60) == 0x60 &&
-               offsetof(RosterEntry, widescreen) == 0x80 &&
-               offsetof(RosterEntry, ship_class_pool) == 0x81 &&
-               ROSTER_CAPTURE_BYTES == 0x86,
-               "roster prefix matches the retail race setup capture");
 
 typedef struct { size_t offset; } NativeField;
 #define MEMBER(T, id, nm, member, ...) [SEM_##id] = {offsetof(T, member)},
@@ -62,9 +45,9 @@ static const NativeField native_fields[SEM_OBS_COUNT] = {
 #define unknown_34 feedback
 #define unknown_3a0 saved_f39c
 #define droid_section droid.section
-#define unknown_2f4 droid.unknown_04
 #define droid_pos_x droid.pos
 #define droid_yaw droid.yaw
+#define unknown_334 droid.timer
 #define state droid.state
 #define droid_height droid.height
 #define NATIVE_RECORDING_MEMBER(F, id, name, guest, native, ...) F(id, name, native, __VA_ARGS__)
@@ -72,9 +55,9 @@ static const NativeField native_fields[SEM_OBS_COUNT] = {
 #undef NATIVE_RECORDING_MEMBER
 #undef droid_height
 #undef state
+#undef unknown_334
 #undef droid_yaw
 #undef droid_pos_x
-#undef unknown_2f4
 #undef droid_section
 #undef unknown_3a0
 #undef unknown_34
@@ -153,11 +136,15 @@ _Static_assert(sizeof(RacerResetEntry) == 72 && offsetof(RacerResetEntry, axis_b
 #define POOL_MEMBER_RESET_C(member, off) (off)
 #define POOL_MEMBER_DRAWENV_A(member, off) offsetof(DRAWENV, member)
 #define POOL_MEMBER_DRAWENV_B(member, off) offsetof(DRAWENV, member)
-#define POOL_MEMBER_RACE_SETUP(member, off) (off)
+#define POOL_ROSTER(F, owner, id, name, guest, native, ...) F(owner, id, name, native, __VA_ARGS__)
+#define POOL_MEMBER_RACE_SETUP(member, off) offsetof(RosterEntry, member)
 #define POOL_FIELD(owner, id, nm, member, off, ...) \
     [SEM_##id] = {POOL_MEMBER_##owner(member, off) + \
         (SEM_##id == SEM_PARTICLE_PAD_1E ? 2 : SEM_##id == SEM_PARTICLE_CODE ? 3 : 0)},
-static const NativeField pool_fields[SEM_OBS_COUNT] = { SEM_POOL_FIELDS(POOL_FIELD) };
+static const NativeField pool_fields[SEM_OBS_COUNT] = {
+    SEM_POOL_FIELDS_WITH_ROSTER(POOL_FIELD, POOL_ROSTER)
+};
+#undef POOL_ROSTER
 
 static struct {
     uint8_t bytes[LINK_MAX_SEMANTIC];
@@ -336,7 +323,7 @@ static void collect(const ShipGame *game)
     ROWS(RECORD_ENTRY, &frontend_code_state, 1);
     ROWS(HUD_ENERGY_BLINK, game->hud.energy_icon_blinks, 15);
     ROWS(HUD_ROUTE_BLINK, game->hud.route_icon_blinks, 15);
-    rows(game, SEM_OWNER_RACE_SETUP, race_roster_entry, ROSTER_CAPTURE_BYTES, 1, SEM_ABSENT);
+    ROWS(RACE_SETUP, race_roster_entry, 1);
     const ShipBirds *birds = &r->birds;
     ROWS(BIRD, birds->entries, (unsigned)birds->count);
     for (unsigned k = 0; k < 17; ++k) {

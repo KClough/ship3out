@@ -25,8 +25,8 @@ void ship_menu_controller(ShipPauseMenu *s, int32_t index)
         if (!racer->held_pad_kind) goto idle;
         if (s->link_status == 2) {
             int32_t width = ship_menu_message(m, 0xeb, x, m->rows[2], 15);
-            const uint8_t *name = (const uint8_t *)r->setup + (index == r->primary ? 0x39 : 0x30);
-            ship_text_string(m->text, name, s->split == 2 ? x : x + width + 12,
+            const char *name = index == r->primary ? r->setup->local_p2_name : r->setup->local_p1_name;
+            ship_text_string(m->text, (const uint8_t *)name, s->split == 2 ? x : x + width + 12,
                              m->rows[s->split == 2 ? 3 : 2], 15, m->link_mode, m->font_override);
         } else if (s->split == 2) {
             ship_menu_message(m, 0xeb, x, m->rows[2], 15);
@@ -52,9 +52,10 @@ idle:
     } else {
         racer->missing_pad_timer = 2;
         if (*r->recording_mode != 2 && (uint32_t)s->ships[index].timer - 151u < 129u) {
-            unsigned offset = index == r->primary ? 0x30 : index == s->secondary ? 0x39 :
-                              index == s->remote_primary ? 0x42 : 0x4b;
-            ship_text_string(m->text, (const uint8_t *)r->setup + offset, x, m->rows[1], 15,
+            const char *name = index == r->primary ? r->setup->local_p1_name :
+                               index == s->secondary ? r->setup->local_p2_name :
+                               index == s->remote_primary ? r->setup->remote_p1_name : r->setup->remote_p2_name;
+            ship_text_string(m->text, (const uint8_t *)name, x, m->rows[1], 15,
                              m->link_mode, m->font_override);
         }
     }
@@ -169,10 +170,10 @@ static int32_t menu_choices(ShipPauseMenu *s, int32_t menu)
         if (s->link_status != 2) enabled = true;
         else if (s->split) {
             if (*r->phase != 6) {
-                ship_next_course(s->profile, (const uint8_t *)r->setup, 1, &s->course);
+                ship_next_course(s->profile, r->setup, 1, &s->course);
                 *r->level = s->course.page; enabled = true;
             }
-        } else if (*r->phase == 0 && ship_next_course(s->profile, (const uint8_t *)r->setup, 0, &s->course)) {
+        } else if (*r->phase == 0 && ship_next_course(s->profile, r->setup, 0, &s->course)) {
             *r->level = s->course.page; enabled = true;
         } else if (*r->phase == 8) {
             enabled = ship_challenge_next_slot(s->profile, r->setup->track_group, s->challenge,
@@ -331,7 +332,7 @@ void ship_menu_course_confirm(ShipPauseMenu *s)
         uint8_t saved = s->challenge->slot;
         const ChallengeSettings *settings = &s->settings[(uint8_t)r->setup->track_group][s->challenge->kind][*s->challenge_slot];
         challenge_settings(s->challenge, settings);
-        y = ship_challenge_summary(m, s->extended, 0, s->challenge, (const uint8_t *)r->setup,
+        y = ship_challenge_summary(m, s->extended, 0, s->challenge, r->setup,
                                    s->summary_texture, s->speed_names, s->tracks, s->teams);
         settings = &s->settings[(uint8_t)r->setup->track_group][s->challenge->kind][saved];
         challenge_settings(s->challenge, settings);
@@ -432,7 +433,7 @@ void ship_menu_pause(ShipPauseMenu *s)
     }
     *r->level = 8;
     if (*r->phase == 8) {
-        ship_challenge_summary(r->text, s->extended, 0, s->challenge, (const uint8_t *)r->setup,
+        ship_challenge_summary(r->text, s->extended, 0, s->challenge, r->setup,
                                 s->summary_texture, s->speed_names, s->tracks, s->teams);
         if (ship_menu_input(r->input, 5) || ship_menu_input(r->input, 4) || ship_menu_input(r->input, 6)) {
             ship_sound_effect_play(r->sound, r->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});

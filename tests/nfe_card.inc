@@ -10,26 +10,29 @@ static void glyph_work_cases(void)
 
 static void card_import_cases(void)
 {
-    uint8_t *settings = malloc(0x87), *card = malloc(0x118);
-    assert(settings && card);
+    uint8_t settings[ROSTER_WIRE_BYTES], card[0x118];
     for (unsigned n = 0; n < 64; ++n) {
-        for (unsigned i = 0; i < 0x87; ++i) settings[i] = (uint8_t)(i * 173 + n);
+        for (unsigned i = 0; i < sizeof settings; ++i) settings[i] = (uint8_t)(i * 173 + n);
         memset(card, 0xa5, 0x118);
         memset(settings + 0x30, 'A' + (int)(n % 26), 32);
         settings[0x30 + n % 32] = 0;
         char label[42]; memset(label, 'Z' - (int)(n % 26), sizeof label);
         label[n & 32 ? 41 : 0] = 0;
         uint8_t player = (uint8_t)(n * 71), flags = (uint8_t)(n * 137);
-        uint8_t before[0x87]; memcpy(before, settings, sizeof before);
-        ship_frontend_card_import(settings, card, &player, &flags, label);
+        RosterEntry roster;
+        roster_fixture_read(&roster, settings);
+        uint8_t before[ROSTER_WIRE_BYTES]; memcpy(before, settings, sizeof before);
+        ship_frontend_card_import(&roster, card, &player, &flags, label);
         before[0x85] = before[0x86];
+        roster_capture(settings, &roster);
         assert(!memcmp(before, settings, sizeof before));
-        assert(card[0x111] == settings[0x86] && card[0x115] == flags && card[0x16] == player);
+        assert(card[0x111] == roster.configured_grid_size && card[0x115] == flags && card[0x16] == player);
+        assert(card[4] == before[0x27] && card[6] == before[0x29]);
+        assert(!memcmp(card + 0x0c, before + 0x22, 4));
         assert(!strcmp((char *)card + 0xa0, (char *)settings + 0x30));
         assert(!strcmp((char *)card + 0xcc, label));
         assert(fwrite(settings, 0x87, 1, out) == 1 && fwrite(card, 0x118, 1, out) == 1);
     }
-    free(settings); free(card);
 }
 
 static void unlock_refresh_cases(void)

@@ -165,9 +165,8 @@ static void emit_script_tail(FILE *output, const EventScript *script)
 {
     emit_u8(output, script->flags);
     assert(fwrite(script->flags_pad, sizeof script->flags_pad, 1, output) == 1);
-    /* Retail +0x68..+0x6f, retired in M: the 0xa5 init_script prepared. */
-    for (unsigned i = 0; i < 8; ++i) emit_u8(output, 0xa5);
-    emit_u32(output, (uint32_t)script->unknown_70);
+    /* Retired retail +0x68..+0x73: the 0xa5 init_script prepared. */
+    for (unsigned i = 0; i < 12; ++i) emit_u8(output, 0xa5);
     for (unsigned i = 0; i < 6; ++i) emit_u16(output, (uint16_t)script->active[i]);
     for (unsigned i = 0; i < 6; ++i) emit_u16(output, (uint16_t)script->pos[i]);
     assert(fwrite(script->counter, sizeof script->counter, 1, output) == 1);

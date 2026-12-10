@@ -15,9 +15,9 @@ static int32_t track_of(int32_t slot, int32_t class_id)
         abort();
     return ship_challenge_track(slot, class_id);
 }
-int32_t ship_next_course(const PlayerProfile *profile, const uint8_t *setup, int32_t advance, ShipCourseMenu *menu)
+int32_t ship_next_course(const PlayerProfile *profile, const RosterEntry *setup, int32_t advance, ShipCourseMenu *menu)
 {
-    const int32_t mode = (int8_t)setup[8], class_id = (int8_t)setup[0x8a], id = setup[5] - 1;
+    const int32_t mode = (int8_t)setup->speed_class, class_id = setup->track_group, id = setup->track_id - 1;
     menu->page = 8;
     menu->mode = (int16_t)mode;
     if (id < 0)
@@ -26,7 +26,7 @@ int32_t ship_next_course(const PlayerProfile *profile, const uint8_t *setup, int
     const int32_t first = ship_challenge_class(id, &start_class);
     const int32_t start = ship_challenge_class(ship_progression_track(first, start_class, challenge_track_order_one),
                                                &start_class);
-    const int32_t craft = ship_challenge_craft_order(setup[0x81]);
+    const int32_t craft = ship_challenge_craft_order(setup->ship_class_pool[0]);
     menu->craft = (int16_t)craft;
     const int64_t tracks = offsetof(PlayerProfile, unlocks.rows[0].tracks), groups = offsetof(PlayerProfile, unlocks.rows[0].groups),
                   awards = offsetof(PlayerProfile, race_awards);

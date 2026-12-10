@@ -1386,7 +1386,7 @@ void ship_game_race_frame_finish(ShipGame *game)
     RacePhysics physics;
     race_physics_bind(&physics, game);
     const ShipRaceRecords records = {.ships = race_ships, .profile = &player_profile,
-        .entry = &frontend_code_state, .setup = (const uint8_t *)&game->entry, .mode = race_phase,
+        .entry = &frontend_code_state, .setup = &game->entry, .mode = race_phase,
         .primary = race_primary_racer_index, .secondary = race_secondary_racer_index, .third = race_remote_primary_index,
         .challenge_kind = game->challenge.kind, .laps = race->limits[(int8_t)game->entry.speed_class]};
     const ShipProgressionAwards progression = {.profile = &player_profile, .entry = &frontend_code_state,
@@ -1396,14 +1396,14 @@ void ship_game_race_frame_finish(ShipGame *game)
         .class_rewards = ship_executable_at(&game->executable, 0x80175eec, 2), .mode = race_phase};
     const ShipRaceAwards awards = {.progression = &progression, .ships = race_ships,
         .racers = race_racers, .selected = race_active_racer, .scores = game->challenge_scores,
-        .setup = (const uint8_t *)&game->entry, .challenge = &game->challenge, .split = race_split_screen};
+        .setup = &game->entry, .challenge = &game->challenge, .split = race_split_screen};
     const ShipRecordingSave recording = {.racers = race_racers, .ships = race_ships,
         .selected = &race_primary_racer_index, .result_pending = &game->frontend.result_pending};
     const ShipRacePoints points = {.ships = race_ships, .racers = race_racers, .order = race->grid_order,
         .count = game->entry.entrant_count, .league = game->league, .league_bytes = sizeof game->league,
         .round = race->round, .mode = race_phase};
     const ShipRaceFinish finish = {.field = &race->grid, .runtime = &game->racers,
-        .setup = (const uint8_t *)&game->entry, .playback_mode = race->playback_mode,
+        .setup = &game->entry, .playback_mode = race->playback_mode,
         .countdown = &race_countdown_state, .challenge = &game->challenge, .tallies = game->challenge_tallies,
         .wrecks = race->wrecks, .energy = race->energy, .energy_fraction = race->energy_fraction,
         .previous_energy = race->previous_energy, .energy_display = race->energy_display,

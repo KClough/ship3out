@@ -1,7 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/modern/UPSTREAM_NOTICE. */
 #include "race_result.h"
 #include "racer_effects.h"
-void ship_race_result(const ShipRaceResult *ctx, const uint8_t *setup, const Ship *ships,
+void ship_race_result(const ShipRaceResult *ctx, const RosterEntry *setup, const Ship *ships,
                       const Racer *racers, const Racer *viewed, int32_t player, uint8_t laps)
 {
     const int32_t *rows = ctx->menu.rows;
@@ -35,7 +35,7 @@ void ship_race_result(const ShipRaceResult *ctx, const uint8_t *setup, const Shi
         const Racer *racer = &racers[index];
         if (!ship_racer_type_zero_mode_one(racers, index) || !racer->held_pad_kind)
             continue;
-        ship_text_extended_string(ctx->extended, setup + (index == player ? 0x30 : 0x39), (int32_t)x,
+        ship_text_extended_string(ctx->extended, (const uint8_t *)(index == player ? setup->local_p1_name : setup->local_p2_name), (int32_t)x,
                                   rows[1], 16, 0, ctx->shade);
         if (racer->destroyed == 4) {
             ship_menu_message(&ctx->menu, 202, (int32_t)x, rows[3], 15);

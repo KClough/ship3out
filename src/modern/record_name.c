@@ -257,7 +257,7 @@ bool ship_record_name(ShipRecordName *s, int32_t player)
     if ((uint32_t)player >= 15 || s->input->count > 15 ||
         (uint32_t)s->entry->character_count >= offsetof(CodeState, alphabet_index) || s->last_character < 0 ||
         s->last_character == INT32_MAX || (size_t)s->last_character >= s->alphabet_size) abort();
-    const int32_t speed = (int8_t)s->setup[8], track = s->setup[5] - 1, split = s->mode == 1;
+    const int32_t speed = (int8_t)s->setup->speed_class, track = s->setup->track_id - 1, split = s->mode == 1;
     if (speed < 0 || speed > 3 || track < 0 || track > 21 ||
         !memchr(s->speed_names[speed], 0, 8)) abort();
     const ShipMenuText *menu = s->menu;

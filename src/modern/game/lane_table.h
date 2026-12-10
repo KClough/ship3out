@@ -20,7 +20,6 @@ typedef struct {
 typedef struct {
     s32 params[3];
     s32 lane_count;
-    s32 unknown_10;
     LaneSlot *slots[2];
     Section *start[2];
 } LaneTable;

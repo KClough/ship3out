@@ -23,11 +23,11 @@ void ship_recording_begin(Recording *recording, const Racer *racer, int32_t inde
     recording->previous_action_5_axis = 0;
     recording->offsets[0] = 0;
     recording->previous_button_word = 0;
-    recording->track_id = setup->setup[5];
-    recording->speed_class = setup->setup[8];
+    recording->track_id = setup->setup->track_id;
+    recording->speed_class = setup->setup->speed_class;
     recording->clock = 999999;
     recording->race_phase = (uint8_t)setup->phase;
-    recording->racer_count = setup->setup[0x85];
+    recording->racer_count = setup->setup->entrant_count;
     memcpy(recording->classes, setup->classes, sizeof recording->classes);
     memcpy(recording->ships, setup->ships, sizeof recording->ships);
     memset(recording->bits, 0, 0x3000);

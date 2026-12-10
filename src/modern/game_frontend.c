@@ -160,7 +160,7 @@ void ship_game_frontend_assets(ShipGame *game)
     ShipFrontendRuntime *front = &game->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     uint8_t player = (uint8_t)race_primary_racer_index;
-    ship_frontend_card_import((uint8_t *)&game->entry, front->card, &player, &event_script_flags, "Game");
+    ship_frontend_card_import(&game->entry, front->card, &player, &event_script_flags, "Game");
     game->entry.saved_music_selection = game->entry.music_selection;
 
     front->texture_base = game->textures.count;
@@ -558,9 +558,7 @@ static void merge_profile(const uint8_t source[PROFILE_BYTES])
         }
 }
 
-/* Roster option and control bytes the save keeps, and its digital action order. */
-static const uint8_t save_options[] = {0x10, 0x12, 0x28, 0x2a, 0x7f, 0x80, 0x86, 0x87, 0x88, 0x89};
-static const uint8_t save_controls[] = {0x16, 0x1a, 0x18, 0x17, 0x1b, 0x19};
+/* Digital action order in the save. */
 static const uint8_t save_actions[] = {5, 1, 0, 2, 4, 3, 6, 7};
 
 /* Shared progress; automatic saves keep the card's retail settings while
@@ -592,15 +590,28 @@ static void load_progress(ShipGame *game, const uint8_t *data)
 static void save_payload(const ShipGame *game, const uint8_t *card, uint8_t *data)
 {
     const RosterEntry *entry = &game->entry;
-    const uint8_t *e = (const uint8_t *)entry;
     ship_asset_put16(data, entry->music_volume);
     ship_asset_put16(data + 2, entry->sfx_volume);
     ship_asset_put16(data + 4, entry->display_offset_x);
     ship_asset_put16(data + 6, entry->display_offset_y);
-    for (unsigned i = 0; i < sizeof save_options; ++i) data[8 + i] = e[save_options[i]];
+    data[0x08] = entry->music_selection;
+    data[0x09] = entry->mono_audio;
+    data[0x0a] = entry->weapons_enabled;
+    data[0x0b] = entry->camera_preset;
+    data[0x0c] = entry->split_vertical;
+    data[0x0d] = entry->widescreen;
+    data[0x0e] = entry->configured_grid_size;
+    data[0x0f] = entry->checkpoints_enabled;
+    data[0x10] = entry->p1_rumble_enabled;
+    data[0x11] = entry->p2_rumble_enabled;
     save_progress(game, data);
     memcpy(data + SAVE_CONTROLS, card + 0x34, sizeof game->frontend.controls);
-    for (unsigned i = 0; i < sizeof save_controls; ++i) data[0x2326 + i] = e[save_controls[i]];
+    data[0x2326] = entry->p1_twist_center_offset;
+    data[0x2327] = entry->p1_twist_dead_zone;
+    data[0x2328] = entry->p1_twist_endpoint;
+    data[0x2329] = (uint8_t)entry->p2_twist_center_offset;
+    data[0x232a] = entry->p2_twist_dead_zone;
+    data[0x232b] = entry->p2_twist_endpoint;
 }
 
 static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES])
@@ -610,15 +621,28 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES]
         ship_asset_u16(data) > 100 || ship_asset_u16(data + 2) > 255) return SHIP_SAVE_ERROR;
     RosterEntry *entry = &game->entry;
     ShipFrontendRuntime *front = &game->frontend;
-    uint8_t *e = (uint8_t *)entry;
     entry->music_volume = ship_asset_u16(data);
     entry->sfx_volume = ship_asset_u16(data + 2);
     entry->display_offset_x = ship_asset_u16(data + 4);
     entry->display_offset_y = ship_asset_u16(data + 6);
-    for (unsigned i = 0; i < sizeof save_options; ++i) e[save_options[i]] = data[8 + i];
+    entry->music_selection = data[0x08];
+    entry->mono_audio = data[0x09];
+    entry->weapons_enabled = data[0x0a];
+    entry->camera_preset = data[0x0b];
+    entry->split_vertical = data[0x0c];
+    entry->widescreen = data[0x0d];
+    entry->configured_grid_size = data[0x0e];
+    entry->checkpoints_enabled = data[0x0f];
+    entry->p1_rumble_enabled = data[0x10];
+    entry->p2_rumble_enabled = data[0x11];
     entry->saved_music_selection = entry->music_selection;
     game->music_extended = 0;
-    for (unsigned i = 0; i < sizeof save_controls; ++i) e[save_controls[i]] = data[0x2326 + i];
+    entry->p1_twist_center_offset = data[0x2326];
+    entry->p1_twist_dead_zone = data[0x2327];
+    entry->p1_twist_endpoint = data[0x2328];
+    entry->p2_twist_center_offset = (int8_t)data[0x2329];
+    entry->p2_twist_dead_zone = data[0x232a];
+    entry->p2_twist_endpoint = data[0x232b];
     load_progress(game, data);
     for (unsigned p = 0; p < 2; ++p)
         for (unsigned mode = 0; mode < 3; ++mode) {

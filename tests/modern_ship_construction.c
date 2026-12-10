@@ -29,7 +29,7 @@ static Circuit *circuit;
 static LapSlot *laps;
 static ShipRaceTuning *tuning;
 static ShipRaceTuning retail_tuning;
-static uint8_t *entrants, *setup;
+static uint8_t *entrants;
 static int16_t *order;
 static ShipListEntry *active;
 static ShipRaceConstruction state;
@@ -115,7 +115,7 @@ static struct {
     Racer racers[SHIP_COUNT]; Section sections[SECTION_COUNT];
     TrackFace faces[FACE_COUNT]; TrackPoint points[POINT_COUNT];
     Circuit circuit; LapSlot laps[SECTION_COUNT]; ShipRaceTuning tuning;
-    uint8_t entrants[16], setup[0x90]; int16_t order[16];
+    uint8_t entrants[16]; int16_t order[16];
     ShipListEntry active[SHIP_COUNT]; ShipRaceConstruction state; Gte gte;
 } before;
 static void retain(void)
@@ -128,7 +128,6 @@ static void retain(void)
     memcpy(&before.circuit, circuit, sizeof before.circuit);
     memcpy(&before.tuning, tuning, sizeof before.tuning);
     memcpy(before.entrants, entrants, sizeof before.entrants);
-    memcpy(before.setup, setup, sizeof before.setup);
     memcpy(before.order, order, sizeof before.order);
     memcpy(before.active, active, sizeof before.active);
     memcpy(&before.state, &state, sizeof state);
@@ -144,7 +143,6 @@ static void capture(unsigned kind)
     assert(!memcmp(&before.circuit, circuit, sizeof *circuit));
     assert(!memcmp(&before.tuning, tuning, sizeof *tuning));
     assert(!memcmp(before.entrants, entrants, sizeof before.entrants));
-    assert(!memcmp(before.setup, setup, sizeof before.setup));
     assert(!memcmp(&before.gte, gte, sizeof *gte));
     if (kind != 3) {
         assert(!memcmp(before.order, order, sizeof before.order));
@@ -197,7 +195,7 @@ static void reset(unsigned variant, unsigned geometry, unsigned scan, unsigned b
     memset(faces, 0x47, FACE_COUNT * sizeof *faces);
     memset(points, 0x25, POINT_COUNT * sizeof *points);
     memset(laps, 0xb6, SECTION_COUNT * sizeof *laps);
-    memset(circuit, 0x83, sizeof *circuit); memset(setup, 0x92, 0x90);
+    memset(circuit, 0x83, sizeof *circuit);
     static const int32_t coordinates[][3] = {
         {101,-303,777}, {INT32_MAX,INT32_MAX-1,INT32_MIN},
         {INT32_MIN,INT32_MIN+1,INT32_MAX}, {0,-1,1},
@@ -264,7 +262,6 @@ static void reset(unsigned variant, unsigned geometry, unsigned scan, unsigned b
 }
 static void bind_inputs(void)
 {
-    setup[5] = state.track; setup[8] = (uint8_t)state.speed_mode; setup[0x85] = state.count;
     retain();
 }
 static void placement_suite(void)
@@ -387,18 +384,18 @@ static void restart_racer_dump(const Racer *racer)
     RUN(control_type, player_ordinal); racer_retired(3); RUN(visibility_override, feedback);
     word(owner_role(racer->engine_trail_bank)); word(owner_role(racer->wingtip_trail_0));
     word(owner_role(racer->wingtip_trail_1));
-    RUN(destroyed, place); racer_retired(0x7a); RUN(unknown_d4, unknown_d4); racer_retired(4);
-    RUN(unknown_dc, unknown_dc); racer_retired(3); RUN(unknown_e0, unknown_e0);
+    RUN(destroyed, place); racer_retired(0x8a);
     word(owner_role(racer->drawenv_page_0)); word(owner_role(racer->drawenv_page_1));
-    RUN(geom_offset_x, route_icon_phase);
+    RUN(geom_offset_x, geom_offset_y); racer_retired(4); RUN(rival_arrow_frame, rival_arrow_step_ticks); racer_retired(4);
+    RUN(route_icon_running, route_icon_phase);
     recording_dump(&racer->recording); recording_dump(&racer->remote);
-    word(section_role(racer->droid.section)); RUN(droid.unknown_04, droid.unknown_04); racer_retired(2);
-    RUN(droid.pos, droid.timer); racer_retired(2);
+    word(section_role(racer->droid.section)); racer_retired(4);
+    RUN(droid.pos, droid.turn); racer_retired(4); RUN(droid.timer, droid.timer); racer_retired(2);
     word(owner_role(racer->droid.handler)); RUN(droid.state, droid.state); racer_retired(1);
     RUN(droid.height, droid.height);
     word(owner_role(racer->droid_model)); RUN(checkpoint_time_remaining, replay_camera_timer); racer_retired(2);
     word(owner_role(racer->camera)); word(owner_role(racer->camera_transform));
-    RUN(camera_left, unknown_37a); racer_retired(4); RUN(lap_banner_timer, lap_banner_timer); racer_retired(2);
+    RUN(camera_left, camera_right); racer_retired(12); RUN(lap_banner_timer, lap_banner_timer); racer_retired(2);
     RUN(target, target_pad_bytes);
     word(section_role(racer->target_section)); word(racer->pickup_blink_timer);
     word(camera_role(racer->f39c)); word(camera_role(racer->saved_f39c));
@@ -485,7 +482,6 @@ static void restart_capture(unsigned kind)
     assert(!memcmp(before.laps, laps, sizeof before.laps));
     assert(!memcmp(&before.circuit, circuit, sizeof *circuit));
     assert(!memcmp(&before.tuning, tuning, sizeof *tuning));
-    assert(!memcmp(before.setup, setup, sizeof before.setup));
     assert(!memcmp(&before.gte, gte, sizeof *gte));
     assert(!memcmp(&retained_owners, restart_owners, sizeof retained_owners));
     if (kind == 4) {
@@ -629,9 +625,9 @@ static void initialize(void)
     sections = malloc(SECTION_COUNT * sizeof *sections); faces = malloc(FACE_COUNT * sizeof *faces);
     points = malloc(POINT_COUNT * sizeof *points); circuit = malloc(sizeof *circuit);
     laps = malloc(SECTION_COUNT * sizeof *laps); tuning = malloc(sizeof *tuning);
-    setup = malloc(0x90); entrants = malloc(16); order = malloc(16 * sizeof *order);
+    entrants = malloc(16); order = malloc(16 * sizeof *order);
     active = malloc(SHIP_COUNT * sizeof *active);
-    assert(ships && racers && sections && faces && points && circuit && laps && tuning && setup && entrants && order && active);
+    assert(ships && racers && sections && faces && points && circuit && laps && tuning && entrants && order && active);
 #if UINTPTR_MAX > UINT32_MAX
     assert((uintptr_t)ships > UINT32_MAX && (uintptr_t)racers > UINT32_MAX &&
            (uintptr_t)sections > UINT32_MAX && (uintptr_t)circuit > UINT32_MAX &&
@@ -657,7 +653,7 @@ int main(int argc, char **argv)
     assert(ftell(output) == 130145910L);
     assert(!fclose(output));
     free(ships); free(racers); free(sections); free(faces); free(points); free(circuit);
-    free(laps); free(tuning); free(setup); free(entrants); free(order); free(active);
+    free(laps); free(tuning); free(entrants); free(order); free(active);
     free(classes); free(restart_owners);
     printf("ship construction: %u placements, %u boosts, %u complete fields; %u single restarts, %u recording restores, %u replay initializers; all Ship/Racer scalar backing and actual owner identities, retained tails/streams, writable slots, replay globals and full GTE\n",
            placement_cases, boost_cases, field_cases, restart_cases, restore_cases, replay_cases);

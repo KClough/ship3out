@@ -75,7 +75,7 @@ void ship_race_unload(ShipRaceUnload *state)
 {
     if(state->link_status==2 && state->secondary>=0 &&
        state->ships[state->primary].cls==state->ships[state->secondary].cls)
-        state->setup[0x82]=state->setup[0x81];
+        state->setup->ship_class_pool[1]=state->setup->ship_class_pool[0];
     *state->active=state->main;
     ship_heap_reset(state->temp,NULL);
     ship_sound_engine_start(state->sound,state->spatial,state->geometry,state->engine);

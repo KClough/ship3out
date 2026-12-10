@@ -174,9 +174,9 @@ static void script_capture(const EventScript *script)
 {
     bytes(script, 4); word(identity(script->obj, 1));
     bytes(script->matrix, sizeof script->matrix); bytes(&script->base, sizeof script->base);
-    /* Retail +0x68..+0x6f, retired in M: the 0xa5 the scripts were prepared with. */
-    uint8_t retired[8]; memset(retired, 0xa5, sizeof retired);
-    bytes(retired, sizeof retired); word((uint32_t)script->unknown_70);
+    /* Retired retail +0x68..+0x73, untouched since fixture fill. */
+    uint8_t retired[12]; memset(retired, 0xa5, sizeof retired);
+    bytes(retired, sizeof retired);
     bytes(script->active, sizeof script->active); bytes(script->pos, sizeof script->pos);
     bytes(script->counter, sizeof script->counter); bytes(script->counter_pad, sizeof script->counter_pad);
     bytes(script->last, sizeof script->last); bytes(script->pending, sizeof script->pending);
@@ -231,7 +231,7 @@ static void restore_cases(void)
                         copies[i].state->last[0] = (s32[]){136,20,0}[span];
                     }
                     memset(&spatial, 0x5b, sizeof spatial); memset(&geometry, 0x6b, sizeof geometry);
-                    uint8_t configuration[6] = {0, 0, 0, 0, 0, mode ? 8 : 3};
+                    const uint8_t track_id = mode ? 8 : 3;
                     for (unsigned i = 0; i < 20; ++i) sources[i] = (ScriptValue){script_link(i % COUNT), (uint8_t)(i * 13)};
                     assets = (ShipAnimationAssets){.scripts = scripts, .copies = copies,
                         .copy_count = COUNT, .count = counts[count], .pending = 0xa5};
@@ -245,7 +245,7 @@ static void restore_cases(void)
                     for (unsigned visit = 0; visit < 2; ++visit) {
                         ship_animations_restore(&assets, &spatial, &geometry,
                             source_counts[source_count] > 0 ? sources : NULL, source_counts[source_count],
-                            source_counts[source_count] > 0 ? configuration : NULL);
+                            track_id);
                         assert(memcmp(saved_before, saved, sizeof saved_before) == 0);
                         assert(memcmp(copies_before, copies, sizeof copies_before) == 0);
                         assert(memcmp(states_before, saved_states, sizeof states_before) == 0);

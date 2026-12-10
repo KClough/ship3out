@@ -383,18 +383,19 @@ static u32 droid_random(void)
     droid_seed = droid_seed * 1103515245u + 12345u;
     return droid_seed >> 9 ^ droid_seed << 11;
 }
-static void droid_script_fill(EventScript *script)
+static u32 droid_script_fill(EventScript *script)
 {
     for (unsigned k = 0; k < 6; ++k) {
         script->active[k] = (s16)(droid_random() % 3 ? 0 : droid_random());
         script->pos[k] = (s16)droid_random(); script->counter[k] = (u8)droid_random();
         script->last[k] = (s32)droid_random(); script->pending[k] = (u8)droid_random();
     }
-    script->flags = (u8)droid_random(); script->unknown_70 = (s32)droid_random();
+    script->flags = (u8)droid_random();
+    return droid_random(); /* Retired retail +0x70, still recorded in the capture. */
 }
-static void droid_script_emit(FILE *c, const EventScript *script)
+static void droid_script_emit(FILE *c, const EventScript *script, u32 retired_70)
 {
-    emit(c, &script->flags, 1); emit32(c, (u32)script->unknown_70);
+    emit(c, &script->flags, 1); emit32(c, retired_70);
     emit(c, script->active, sizeof script->active); emit(c, script->pos, sizeof script->pos);
     emit(c, script->counter, sizeof script->counter); emit(c, script->last, sizeof script->last);
     emit(c, script->pending, sizeof script->pending);
@@ -422,15 +423,15 @@ static void droid_reset_cases(FILE *c)
         for (unsigned i = 0; i < 15; ++i) {
             Racer *r = &racers[i]; ShipDroid *d = &r->droid; const u32 *f = fields[i];
             r->control_type = types[i];
-            d->section = f[0] & 1 ? &droid_section : NULL; d->unknown_04 = (u16)f[1];
+            d->section = f[0] & 1 ? &droid_section : NULL;
             d->pos = (VECTOR){(s32)f[2], (s32)f[3], (s32)f[4], (s32)f[5]};
             for (unsigned k = 0; k < 3; ++k) { d->vel[k] = (s32)f[6 + k]; d->push[k] = (s32)f[9 + k]; }
             d->yaw = (s16)f[12]; d->pitch = (s16)(f[12] >> 16); d->roll = (s16)f[13]; d->turn = (s16)(f[13] >> 16);
-            d->unknown_40 = (u16)f[14]; d->unknown_42 = (u16)(f[14] >> 16); d->timer = (s16)f[15];
+            d->timer = (s16)f[15];
             d->handler = f[16] & 1 ? droid_handler : NULL; d->state = (u8)f[17]; d->height = (s16)f[18];
             r->droid_model = f[19] & 1 ? &droid_model : NULL;
         }
-        droid_script_fill(&script); script.obj = source;
+        const u32 retired_70 = droid_script_fill(&script); script.obj = source;
         memcpy(before, racers, sizeof before); script_before = script;
         if (animation_only) ship_droid_animation_reset(&script);
         else ship_droid_reset(racers, &script, phase, selected, droid_handler);
@@ -446,11 +447,13 @@ static void droid_reset_cases(FILE *c)
         u32 out[15][21]; uintptr_t models[15];
         for (unsigned i = 0; i < 15; ++i) {
             const ShipDroid *d = &racers[i].droid; u32 *o = out[i];
-            o[0] = d->section == &droid_section ? 1 : d->section ? 2 : 0; o[1] = d->unknown_04;
+            const bool cleared = !animation_only && (types[i] == 0 || (phase == 1 && (s32)i == selected));
+            o[0] = d->section == &droid_section ? 1 : d->section ? 2 : 0;
+            o[1] = cleared ? 0 : (u16)fields[i][1];
             o[2] = (u32)d->pos.vx; o[3] = (u32)d->pos.vy; o[4] = (u32)d->pos.vz; o[5] = (u32)d->pos.pad;
             for (unsigned k = 0; k < 3; ++k) { o[6 + k] = (u32)d->vel[k]; o[9 + k] = (u32)d->push[k]; }
             o[12] = (u16)d->yaw | (u32)(u16)d->pitch << 16; o[13] = (u16)d->roll | (u32)(u16)d->turn << 16;
-            o[14] = d->unknown_40 | (u32)d->unknown_42 << 16; o[15] = (u16)d->timer;
+            o[14] = cleared ? 0 : fields[i][14]; o[15] = (u16)d->timer;
             o[16] = d->handler == droid_handler ? 2 : d->handler ? 3 : 0;
             o[17] = d->state; o[18] = (u16)d->height;
             models[i] = (uintptr_t)racers[i].droid_model;
@@ -477,7 +480,7 @@ static void droid_reset_cases(FILE *c)
             ++droid_resets;
         }
         for (unsigned k = 0; k < 6; ++k) droid_restarts += after->active[k] != 0;
-        droid_script_emit(c, after);
+        droid_script_emit(c, after, retired_70);
         if (animation_only) ++droid_animation_calls; else ++droid_reset_calls;
     }
 }

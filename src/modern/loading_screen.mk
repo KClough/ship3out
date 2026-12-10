@@ -16,6 +16,7 @@ all: $(BUILD)/modern/loading-screen.a
 
 LOADING_TEST_LIBS := $(BUILD)/modern/loading-screen.a $(BUILD)/modern/cd-stream.a $(BUILD)/modern/camera.a $(BUILD)/modern/sound-game.a $(GAME_TEST_LIBS) $(BUILD)/modern/sound-state.a $(BUILD)/modern/sound-reverb.a $(SOUND_INIT_LIBS)
 $(BUILD)/modern/check-loading-screen-sanitize $(BUILD)/modern/check-loading-screen: tests/modern_startup.inc tests/modern_services.inc tests/modern_race_samples.inc tests/modern_frontend_race.inc tests/modern_pause.inc
+$(BUILD)/modern/check-loading-screen-sanitize $(BUILD)/modern/check-loading-screen: tests/roster_capture.h $(SEMANTIC_HEADERS)
 $(BUILD)/modern/check-loading-screen-sanitize $(BUILD)/modern/check-loading-screen: tests/modern_race_restart.inc
 $(BUILD)/modern/check-loading-screen-sanitize $(BUILD)/modern/check-loading-screen: tests/modern_race_finish.inc
 $(BUILD)/modern/check-loading-screen-sanitize $(BUILD)/modern/check-loading-screen: tests/modern_record_name.inc
@@ -48,13 +49,14 @@ NFE_STATE_SRCS := src/gte.c src/modern/nfe_draw.c src/modern/effect_flat_line.c 
     src/modern/archive.c src/modern/resource_lzss.c \
     $(MODERN_FRAME_SRCS) $(MODERN_HEAP_SRCS) $(MODERN_HEAP_SUPPORT)
 NFE_STATE_HEADERS := src/modern/game_scalars.h src/modern/nfe_draw.h src/modern/frontend_race.h src/modern/frontend_state.h src/modern/effects.h src/modern/nfe_save.h src/modern/nfe_state.h src/modern/control_map.h src/modern/game/player_profile.h \
-    src/modern/game/code_state.h src/modern/progression.h src/modern/nfe_pages.h src/modern/race_selection.h
+    src/modern/game/code_state.h src/modern/game/roster_entry.h src/modern/progression.h src/modern/nfe_pages.h src/modern/race_selection.h
 $(BUILD)/modern/check-nfe-state: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/modern/loading_screen.mk Makefile
 	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK)
 $(BUILD)/modern/check-nfe-state-sanitize: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/modern/loading_screen.mk Makefile
 	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK)
 NFE_STATE_TARGETS := $(addprefix $(BUILD)/modern/check-nfe-state,-sanitize) $(BUILD)/modern/check-nfe-state
 $(NFE_STATE_TARGETS): tests/nfe_save.inc tests/nfe_draw.inc tests/nfe_card.inc tests/nfe_pages.inc | $(BUILD)/modern
+$(NFE_STATE_TARGETS): tests/roster_capture.h $(SEMANTIC_HEADERS)
 $(NFE_STATE_TARGETS): LDFLAGS += -Wl,--wrap=gpu_gp0
 check-nfe-state: $(NFE_STATE_TARGETS)
 	$(call RUN_CAPTURE,$(BUILD)/modern/check-nfe-state,$(BUILD)/modern/nfe-native.bin,nfe.bin)

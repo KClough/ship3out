@@ -2,6 +2,7 @@
 #ifndef SHIP_MODERN_RESIDENT_GAME_H
 #define SHIP_MODERN_RESIDENT_GAME_H
 #include <libgte.h>
+#include "roster_entry.h"
 #include "racer.h"
 #include "ship.h"
 #include "recording.h"
@@ -17,7 +18,8 @@ typedef struct {
     Racer *racers;
     Recording *local[15], *remote[15];
     uint16_t count;
-    const uint8_t *setup, *classes, *ships;
+    const RosterEntry *setup;
+    const uint8_t *classes, *ships;
     const uint16_t (*views)[3];
     uint32_t seed_a, seed_b;
     int32_t viewed, phase;

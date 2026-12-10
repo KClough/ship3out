@@ -201,7 +201,7 @@ int32_t ship_section_markers_build(const ShipSectionMarkers *state, Section *sec
             memcpy(current->tint_bytes+4,current->tint_bytes,3);
         }
         if (current->flags&10) {
-            if ((state->game_mode!=1 && state->game_mode!=8 && state->bonus_options[0x28]) ||
+            if ((state->game_mode!=1 && state->game_mode!=8 && state->bonus_options->weapons_enabled) ||
                 (state->game_mode==8 && state->challenge_kind!=2)) {
                 const uint8_t rgb[3] = {255,35,117};
                 memcpy(current->tint_bytes,rgb,3); memcpy(current->tint_bytes+4,rgb,3);
@@ -223,7 +223,7 @@ int32_t ship_section_markers_build(const ShipSectionMarkers *state, Section *sec
         if (!side) for (unsigned i = 0; i < 3; ++i) {
             if (routes[i][0]!=section->route) continue;
             face[0].flags |= 0x80; face[1].flags |= 0x80;
-            if ((state->setup[0x87] || state->game_mode==8) && state->game_mode!=7) {
+            if ((state->setup->checkpoints_enabled || state->game_mode==8) && state->game_mode!=7) {
                 const uint8_t rgb[3] = {16,96,192};
                 memcpy(face[-1].tint_bytes,rgb,3); memcpy(face[0].tint_bytes+4,rgb,3);
                 memcpy(face[2].tint_bytes,rgb,3); memcpy(face[1].tint_bytes+4,rgb,3);

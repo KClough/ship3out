@@ -261,7 +261,6 @@ typedef struct {
     EventScript scripts[20];
     ObjectHeader source_objects[20];
     TransformObject transforms[20];
-    uint8_t configuration[8];
 } GeometryInput;
 static GeometryInput *input, *input_before;
 static Gte *geometry_gte;
@@ -463,7 +462,6 @@ static void engine_snapshot(void)
     assert(memcmp(input->scripts,input_before->scripts,sizeof input->scripts) == 0);
     assert(memcmp(input->source_objects,input_before->source_objects,sizeof input->source_objects) == 0);
     assert(memcmp(input->transforms,input_before->transforms,sizeof input->transforms) == 0);
-    assert(memcmp(input->configuration,input_before->configuration,sizeof input->configuration) == 0);
     geometry_snapshot();
 }
 static void engine_action(unsigned action, unsigned ship, bool muted, ShipSoundPhase phase)
@@ -482,10 +480,11 @@ static void engine_cases(ShipSoundPhase phase)
     const int16_t counts[] = {INT16_MIN,-1,0,1,6,7,8,9,10,20};
     for (unsigned c = 0; c < sizeof counts/sizeof *counts; ++c) {
         for (unsigned mode = 0; mode < 3; ++mode) {
-            engine_prepare(); input->configuration[5] = mode == 1 ? 8 : mode == 2 ? 255 : 0;
+            engine_prepare();
+            const uint8_t track_id = mode == 1 ? 8 : mode == 2 ? 255 : 0;
             engine_begin(counts[c]); emit(17);
             ship_sound_sources_register(spatial,&input->geometry,counts[c] > 0 ? input->records : NULL,
-                                         counts[c],counts[c] > 0 ? input->configuration : NULL);
+                                         counts[c],track_id);
             engine_snapshot();
         }
     }
@@ -739,7 +738,7 @@ static void event_run(int32_t timer, bool error)
     for (unsigned i = 0; i < 2; ++i) event_matrix_capture(&script->matrix[i]);
     event_matrix_capture(&script->base);
     for (unsigned i = 0; i < 8; ++i) emit(0); /* retired retail +0x68..+0x6f: event_prepare's zero fill */
-    emit((uint32_t)script->unknown_70);
+    emit(0); /* Retired retail +0x70: event_prepare's zero fill. */
     for (unsigned i = 0; i < 6; ++i) {
         assert(script->stream[i] == event->streams[i]);
         emit((uint16_t)script->active[i]); emit((uint16_t)script->pos[i]);
@@ -2700,7 +2699,7 @@ static void missile_cases(bool targeted)
         for (unsigned b = 0; b < sizeof game->missile_debris; ++b) ((uint8_t *)game->missile_debris)[b] = (uint8_t)game_random();
         DebrisRing debris = {.mask = masks[game_random() % 4], .records = game->missile_debris};
         debris.index = n % 19 == 0 ? (int32_t)game_random() : (int32_t)(game_random() % 128);
-        debris.unknown_08 = (int32_t)game_random();
+        (void)game_random(); /* Retired retail +0x08's draw keeps the sequence. */
 
         int32_t fractions[15], levels[15], wrecks[15], timers5[15], timers11[15], last[15];
         uint32_t scores[15]; uint8_t tallies[0x24], league[0xac];
@@ -4701,7 +4700,7 @@ static void wall_debris_draw(WallWorld *w, unsigned n, const int32_t masks[4])
     for (unsigned b = 0; b < sizeof game->missile_debris; ++b) ((uint8_t *)game->missile_debris)[b] = (uint8_t)game_random();
     w->debris = (DebrisRing){.mask = masks[game_random() % 4], .records = game->missile_debris};
     w->debris.index = n % 19 == 0 ? (int32_t)game_random() : (int32_t)(game_random() % 128);
-    w->debris.unknown_08 = (int32_t)game_random();
+    (void)game_random(); /* Retired retail +0x08's draw keeps the sequence. */
     w->random = game_random();
 }
 static void wall_racers_draw(WallWorld *w, unsigned n, bool wide)
@@ -6332,8 +6331,8 @@ static int32_t droid_coordinate(void)
 {
     return game_random() % 5 == 0 ? (int32_t)game_random() : (int32_t)(game_random() % 60000) - 30000;
 }
-/* Retail droid +0x4d, retired in M: the reference fixture still draws it, so
- * keep the draw (same random stream) and emit the byte retail never touches. */
+/* Keep the retired retail values in the capture without changing the RNG stream. */
+static uint16_t droid_retired_halfwords[3];
 static uint8_t droid_retired_4d;
 static void droid_prepare(ShipDroid *droid)
 {
@@ -6346,7 +6345,7 @@ static void droid_prepare(ShipDroid *droid)
     }
     memset(droid, 0, sizeof *droid);
     droid->section = &game->ring[game_random() % 8];
-    droid->unknown_04 = (uint16_t)game_random();
+    droid_retired_halfwords[0] = (uint16_t)game_random();
     droid->pos = (VECTOR){droid_coordinate(), droid_coordinate(), droid_coordinate(), (int32_t)game_random()};
     for (unsigned a = 0; a < 3; ++a) {
         droid->vel[a] = game_random() % 4 ? (int32_t)(game_random() % 200000) - 100000 : (int32_t)game_random();
@@ -6354,7 +6353,7 @@ static void droid_prepare(ShipDroid *droid)
     }
     droid->yaw = (int16_t)game_random(); droid->pitch = (int16_t)game_random();
     droid->roll = (int16_t)game_random(); droid->turn = (int16_t)game_random();
-    droid->unknown_40 = (uint16_t)game_random(); droid->unknown_42 = (uint16_t)game_random();
+    droid_retired_halfwords[1] = (uint16_t)game_random(); droid_retired_halfwords[2] = (uint16_t)game_random();
     droid->timer = (int16_t)(game_random() % 4 ? (int32_t)(game_random() % 600) - 50 : (int32_t)game_random());
     droid->handler = droid_handler;
     droid_retired_4d = (uint8_t)game_random();
@@ -6363,11 +6362,11 @@ static void droid_prepare(ShipDroid *droid)
 static void droid_emit(const ShipDroid *d)
 {
     assert(d->handler == droid_handler && d->section >= game->ring && d->section < game->ring + 8);
-    emit((uint32_t)(d->section - game->ring)); emit(d->unknown_04);
+    emit((uint32_t)(d->section - game->ring)); emit(droid_retired_halfwords[0]);
     emit((uint32_t)d->pos.vx); emit((uint32_t)d->pos.vy); emit((uint32_t)d->pos.vz); emit((uint32_t)d->pos.pad);
     for (unsigned a = 0; a < 3; ++a) { emit((uint32_t)d->vel[a]); emit((uint32_t)d->push[a]); }
     emit((uint16_t)d->yaw); emit((uint16_t)d->pitch); emit((uint16_t)d->roll); emit((uint16_t)d->turn);
-    emit(d->unknown_40); emit(d->unknown_42); emit((uint16_t)d->timer);
+    emit(droid_retired_halfwords[1]); emit(droid_retired_halfwords[2]); emit((uint16_t)d->timer);
     emit(d->state); emit(droid_retired_4d); emit((uint16_t)d->height);
 }
 static void droid_steer_cases(void)

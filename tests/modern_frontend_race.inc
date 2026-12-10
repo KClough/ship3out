@@ -31,7 +31,7 @@ static void frontend_race_setup_cases(FILE *out)
   if(configure)ship_race_configure(&owner,entry);else ship_race_entrants(&owner,scenario%8,(scenario+1)%8,entry);
   status=owner.link_status;
   word(out,scenario);word(out,configure);word(out,seed);word(out,status);
-  assert(fwrite(entry,sizeof *entry,1,out)==1);
+  roster_fixture_write(out,entry,0x5a,false,false);
   assert(fwrite(classes,15,1,out)==1&&fwrite(entrants,15,1,out)==1);
   assert(fwrite(&challenge,sizeof challenge,1,out)==1);
   for(unsigned i=0;i<15;++i){word(out,ships[i].flags_ec);word(out,ships[i].cls);}
@@ -80,7 +80,7 @@ static void frontend_race_menu_cases(FILE *out)
   s32 options=0,statistics=0,course=(s32)((scenario/8)%3),course_yes=0,page=7,phase=6,recording=scenario&1;
   u32 claimed=(scenario>>4)&1;u8 exit_pending=0,music=17,effects=19,track=21,analog=0;
   s16 link=(scenario&32)?-1:0;
-  memset(setup,0x5a,256);RosterEntry *entry=(RosterEntry *)setup;
+  RosterEntry *entry=setup;memset(entry,0x5a,sizeof *entry);
   entry->music_volume=83;entry->sfx_volume=97;entry->music_selection=11;
   ShipMenuInput input={.racers=racers,.selected=&racers[0],.countdown=&countdown,.count=3,.primary=0,
    .frontend=0,.repeat=(u8)(scenario&1),.analog=&analog};
@@ -102,7 +102,8 @@ static void frontend_race_menu_cases(FILE *out)
   s32 result[]={level,selection,confirmation,fade,options,statistics,course,course_yes,page,phase,recording};
   assert(fwrite(result,sizeof result,1,out)==1);word(out,claimed);
   word(out,exit_pending);word(out,music);word(out,effects);word(out,track);word(out,analog);
-  assert(fwrite(&countdown,sizeof countdown,1,out)==1&&fwrite(entry,sizeof *entry,1,out)==1);
+  assert(fwrite(&countdown,sizeof countdown,1,out)==1);
+  roster_fixture_write(out,entry,0x5a,false,false);
   for(unsigned i=0;i<15;++i)word(out,racers[i].pressed_pad_buttons);
   assert(fwrite(&spatial,sizeof spatial,1,out)==1);
   word(out,loading_sound.voice_cursor);

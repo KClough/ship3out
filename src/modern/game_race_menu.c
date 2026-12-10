@@ -365,7 +365,7 @@ void ship_game_race_results(ShipGame *game)
                 .best_mark = state->best_mark,
                 .cursor = cursor, .shade = game->text_shade, .clock = race->timing.clock,
             };
-            ship_race_result(&result, (const uint8_t *)&game->entry, race_ships,
+            ship_race_result(&result, &game->entry, race_ships,
                 race_racers, race_active_racer, race_primary_racer_index, (uint8_t)race->limits[(int8_t)game->entry.speed_class]);
         }
         if (ship_menu_input(&input, 5)) {
@@ -387,7 +387,7 @@ void ship_game_race_results(ShipGame *game)
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
         if (race_active_racer->held_pad_kind)
-            ship_records_screen(&menu, extended, game->text_shade, (const uint8_t *)&game->entry,
+            ship_records_screen(&menu, extended, game->text_shade, &game->entry,
                 mode, frontend_code_state.medal_index, speed_names, &player_profile, &game->frontend.notes);
         if (ship_menu_input(&input, 5)) {
             ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
@@ -436,7 +436,7 @@ void ship_game_race_results(ShipGame *game)
             .entry = &frontend_code_state, .profile = &player_profile, .cheats = &race_cheat_flags,
             .repeat = &state->name_repeat, .renderer = &game->renderer,
             .sound = &game->sound, .spatial = &game->spatial,
-            .setup = (const uint8_t *)&game->entry, .mode = mode, .last_character = 37,
+            .setup = &game->entry, .mode = mode, .last_character = 37,
             .alphabet = (const uint8_t *)challenge_alphabet_e,
             .commit_alphabet = (const uint8_t *)challenge_alphabet,
             .alphabet_size = 38, .commit_size = 38,
@@ -467,7 +467,7 @@ void ship_game_race_results(ShipGame *game)
                     game->league + (championship ? 0 : 15), race_ships, game->frontend.player_names);
                 if (championship)
                     ship_standings_championship(&menu, state->standings, race_racers,
-                        race_ships, (const uint8_t *)&game->entry, game->league, race->round,
+                        race_ships, &game->entry, game->league, race->round,
                         tracks, &player_profile, state->page, state->page + 4);
                 else ship_standings_round(&menu, state->standings, race_racers, state->page, state->page + 4);
             }

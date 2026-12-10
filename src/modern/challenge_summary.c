@@ -34,7 +34,7 @@ static void placing(const ShipMenuText *menu, char *text, uint8_t place, int32_t
     draw(menu, text, 140, y);
 }
 int32_t ship_challenge_summary(const ShipMenuText *menu, ShipExtendedTextRenderer *extended, int32_t mode,
-                               const ChallengeResult *result, const uint8_t *setup, uint16_t texture_base,
+                               const ChallengeResult *result, const RosterEntry *setup, uint16_t texture_base,
                                const char speed_classes[8][8], const char tracks[4][8][64],
                                const char teams[8][64])
 {
@@ -42,7 +42,7 @@ int32_t ship_challenge_summary(const ShipMenuText *menu, ShipExtendedTextRendere
     char text[256];
     if (mode == 2)
         return 30;
-    const int32_t class_id = (int8_t)setup[0x8a], selected = result->track, kind = result->kind;
+    const int32_t class_id = setup->track_group, selected = result->track, kind = result->kind;
     if (result->speed_class > 7 || class_id < 0 || class_id > 2 || (class_id == 1 && (uint32_t)selected - 1u > 7u) ||
         kind > 3)
         abort();

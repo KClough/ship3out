@@ -12,10 +12,9 @@ void ship_racers_reset(ShipRacerRuntime *runtime)
     ship_hud_points_init(runtime->hud);
     for(u16 i=0;i<runtime->count;++i){Racer *r=&runtime->racers[i];
         ship_racer_feedback_reset(&r->feedback);r->local_view_slot=0;r->control_type=1;r->f39c=runtime->callbacks.camera;
-        r->unknown_f4=256;r->unknown_374=320;r->unknown_376=256;r->unknown_378=512;r->unknown_37a=256;
         r->camera_left=runtime->parameters.b6c;r->camera_right=runtime->parameters.ba0;
-        r->unknown_e0=0;r->destroyed=0;r->place=0;r->pickup_blink_timer=0;r->rival_arrow_frame=-1;r->rival_arrow_target_frame=-1;
-        r->rival_arrow_step_ticks=0;r->checkpoint_time_remaining=0;r->unknown_104=0;r->route_icon_running=0;r->route_icon_closing=0;
+        r->destroyed=0;r->place=0;r->pickup_blink_timer=0;r->rival_arrow_frame=-1;r->rival_arrow_target_frame=-1;
+        r->rival_arrow_step_ticks=0;r->checkpoint_time_remaining=0;r->route_icon_running=0;r->route_icon_closing=0;
         r->route_icon_substep=0;r->route_icon_phase=0;for(unsigned j=0;j<5;++j)r->lap_best_marks[j]=0;
     }
     runtime->extra=&runtime->racers[10];runtime->selected=runtime->active=&runtime->racers[runtime->primary];
@@ -36,8 +35,8 @@ void ship_racers_reset(ShipRacerRuntime *runtime)
             r->camera->object->rotation=(MATRIX *)r->camera_transform;
             if(runtime->race_mode!=99){r->camera=ship_camera_start(r->camera,runtime->ships[i].section);r->camera->rot[0]=runtime->ships[i].angle[0];}
         }
-        r->held_pad_buttons=0;r->previous_pad_buttons=0;r->pressed_pad_buttons=0;r->unknown_dc=0;
-        r->camera_sink=0;r->replay_camera_timer=0;r->unknown_104=0;
+        r->held_pad_buttons=0;r->previous_pad_buttons=0;r->pressed_pad_buttons=0;
+        r->camera_sink=0;r->replay_camera_timer=0;
     }
     s32 number=1;
     for(s32 i=runtime->entrant_count-1;i>=0;--i){u8 slot=runtime->entrant_slots[i];

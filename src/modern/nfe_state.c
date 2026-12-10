@@ -221,33 +221,45 @@ int32_t ship_frontend_card_load_wait(const uint32_t events[4])
     }
 }
 
-void ship_frontend_card_import(uint8_t settings[0x87], uint8_t card[0x118],
+void ship_frontend_card_import(RosterEntry *settings, uint8_t card[0x118],
                                 const uint8_t *player, const uint8_t *flags, const char *label)
 {
-    ship_asset_put16(card, ship_asset_u16(settings + 0x2c));
-    ship_asset_put16(card + 2, ship_asset_u16(settings + 0x2e));
-    card[4] = settings[0x27]; card[5] = settings[0x28];
-    card[6] = settings[0x29]; card[7] = settings[0x2a];
-    strcpy((char *)card + 0xa0, (const char *)settings + 0x30);
-    for (unsigned i = 0; i < 4; ++i)
-        ship_asset_put16(card + 8 + i * 2, ship_asset_u16(settings + 0x1e + i * 2));
-    card[0x10] = card[0x11] = settings[0x10];
-    card[0x12] = settings[0x12]; card[0x13] = settings[5];
-    card[0x15] = settings[8]; card[0x16] = *player;
-    ship_asset_put16(card + 0x1a, 0);
-    for (unsigned i = 0; i < 2; ++i) {
-        card[0xc2 + i] = settings[0x18 + i];
-        card[0xc0 + i] = settings[0x16 + i];
-        card[0xc4 + i] = settings[0x1a + i];
+    ship_asset_put16(card, settings->display_offset_x);
+    ship_asset_put16(card + 2, settings->display_offset_y);
+    card[4] = settings->card_entry_04; card[5] = settings->weapons_enabled;
+    card[6] = settings->card_entry_06; card[7] = settings->camera_preset;
+    /* Retail copies the contiguous name bytes, even past the first name slot. */
+    const char *const names[] = {settings->local_p1_name, settings->local_p2_name,
+                                 settings->remote_p1_name, settings->remote_p2_name};
+    unsigned length = 0;
+    for (unsigned i = 0; i < 4 && length < 31; ++i) {
+        for (unsigned j = 0; j < sizeof settings->local_p1_name && length < 31; ++j) {
+            if (!names[i][j]) goto name_done;
+            card[0xa0 + length++] = (uint8_t)names[i][j];
+        }
     }
+name_done:
+    card[0xa0 + length] = 0;
+    ship_asset_put16(card + 0x08, settings->music_volume);
+    ship_asset_put16(card + 0x0a, settings->sfx_volume);
+    ship_asset_put16(card + 0x0c, settings->card_word_0c);
+    ship_asset_put16(card + 0x0e, settings->card_word_0e);
+    card[0x10] = card[0x11] = settings->music_selection;
+    card[0x12] = settings->mono_audio; card[0x13] = settings->track_id;
+    card[0x15] = settings->speed_class; card[0x16] = *player;
+    ship_asset_put16(card + 0x1a, 0);
+    card[0xc0] = settings->p1_twist_center_offset;
+    card[0xc1] = (uint8_t)settings->p2_twist_center_offset;
+    card[0xc2] = settings->p1_twist_endpoint; card[0xc3] = settings->p2_twist_endpoint;
+    card[0xc4] = settings->p1_twist_dead_zone; card[0xc5] = settings->p2_twist_dead_zone;
     card[0xc6] = card[0xc7] = card[0xc8] = 0;
     ship_asset_put16(card + 0xca, 0);
     strcpy((char *)card + 0xcc, label);
     ship_asset_put16(card + 0xf6, 10);
     for (unsigned offset = 0xf8; offset <= 0x10c; offset += 2)
         ship_asset_put16(card + offset, 0);
-    settings[0x85] = settings[0x86];
-    card[0x111] = settings[0x86]; card[0x115] = *flags;
+    settings->entrant_count = settings->configured_grid_size;
+    card[0x111] = settings->configured_grid_size; card[0x115] = *flags;
 }
 
 int32_t ship_frontend_unlock_refresh(PlayerProfile *profile, uint8_t flags[16],

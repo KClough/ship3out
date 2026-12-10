@@ -49,7 +49,9 @@
 
 /* owner, id, name, member, offset, type, arity, transform, subsystem, meaning,
  * components, units, description, evidence. */
-#define SEM_POOL_FIELDS(F) \
+#define SEM_POOL_FIELDS(F) SEM_POOL_FIELDS_WITH_ROSTER(F, SEM_ROSTER_GUEST)
+#define SEM_ROSTER_GUEST(F, owner, id, name, guest, native, ...) F(owner, id, name, guest, __VA_ARGS__)
+#define SEM_POOL_FIELDS_WITH_ROSTER(F, R) \
     F(SCENE_SLOT, SCENE_SLOT_USED, "weapon.scene[].reserved", reserved, 0x04, U16, 1, NONE, WEAPONS, ESTABLISHED, "value", "", "scene slot reservation state", "weapons_reset.c and missile_update.c reset and release 92 scene entries") \
     F(SCENE_SLOT, SCENE_SLOT_TAIL, "weapon.scene[].unknown_06", unknown_06, 0x06, S16, 1, NONE, WEAPONS, PROVISIONAL, "value", "", "weapon.scene[].unknown_06", "weapons_reset.c and missile_update.c reset and release 92 scene entries") \
     F(DEBRIS, DEBRIS_POSITION, "effect.debris[].position", position, 0x00, S32, 3, NONE, ANIMATION, PROVISIONAL, "x,y,z", "", "position", "effect_debris_init.c allocates 128 records; effect_debris_update.c updates them") \
@@ -252,15 +254,28 @@
     F(DRAWENV_B, DRAWENV_B_PAGE, "hud.drawenv_b[].page", tpage, 0x14, U16, 1, NONE, HUD, PROVISIONAL, "components", "", "hud.drawenv_b[].page", "hud_flash.c and effect_screen_shade.c read racer DRAWENV clip; psyq/libgpu.h defines the 28-byte prefix") \
     F(DRAWENV_B, DRAWENV_B_FLAGS, "hud.drawenv_b[].flags", dtd, 0x16, U8, 3, NONE, HUD, PROVISIONAL, "components", "", "hud.drawenv_b[].flags", "hud_flash.c and effect_screen_shade.c read racer DRAWENV clip; psyq/libgpu.h defines the 28-byte prefix") \
     F(DRAWENV_B, DRAWENV_B_COLOR, "hud.drawenv_b[].color", r0, 0x19, U8, 3, NONE, HUD, PROVISIONAL, "components", "", "hud.drawenv_b[].color", "hud_flash.c and effect_screen_shade.c read racer DRAWENV clip; psyq/libgpu.h defines the 28-byte prefix") \
-    F(RACE_SETUP, RACE_SETUP_PREFIX, "lifecycle.setup.prefix", roster_prefix, 0x00, U8, 6, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.prefix", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_BOOT_ROLL, "lifecycle.setup.boot_roll", roster_prefix[6], 0x06, U8, 1, NONE, LIFECYCLE, PROVISIONAL, "roll", "0..14", "boot-time rand() % 15 that no retail or NFE code reads", "80117790 stores it at 801178e0 (sb 6(roster)) from srand(GetRCnt(RCntCNT1)) at boot; startup_assets.c ship_roster_defaults; no reader (see policy reason)") \
-    F(RACE_SETUP, RACE_SETUP_PREFIX_TAIL, "lifecycle.setup.prefix_tail", roster_prefix[7], 0x07, U8, 23, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.prefix_tail", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_HALFWORD, "lifecycle.setup.halfword", music_volume, 0x1e, S16, 1, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.halfword", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_CONFIG0, "lifecycle.setup.config0", roster_suffix, 0x20, U8, 32, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.config0", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_CONFIG1, "lifecycle.setup.config1", roster_suffix[32], 0x40, U8, 32, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.config1", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_CONFIG2, "lifecycle.setup.config2", roster_suffix[64], 0x60, U8, 32, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.config2", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_CONFIG3, "lifecycle.setup.config3", roster_suffix[96], 0x80, U8, 1, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.config3", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_CLASSES, "lifecycle.setup.classes", player_class, 0x81, U8, 4, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.classes", "race_setup.h; races consume track, speed, names, roster and class choices through this owner") \
-    F(RACE_SETUP, RACE_SETUP_RACER_COUNT, "lifecycle.setup.racer_count", racer_count, 0x85, U8, 1, NONE, LIFECYCLE, PROVISIONAL, "components", "", "lifecycle.setup.racer_count", "race_setup.h; races consume track, speed, names, roster and class choices through this owner")
+    SEM_ROSTER_FIELDS(F, R)
+
+/* RaceSetup is the guest's packed view. Native RosterEntry has no storage
+ * for the retired spans, so each row also names its native member. */
+#define SEM_ROSTER_FIELDS(F, R) \
+    R(F, RACE_SETUP, RACE_SETUP_STARTUP_TAG, "lifecycle.setup.startup_tag", unknown_00, startup_tag, 0x00, S32, 1, NONE, LIFECYCLE, ESTABLISHED, "tag", "", "roster initialization tag", "ship_roster_defaults initializes settings when the tag is absent") \
+    R(F, RACE_SETUP, RACE_SETUP_TRACK, "lifecycle.setup.track", unknown_00[5], track_id, 0x05, U8, 1, NONE, LIFECYCLE, ESTABLISHED, "track", "", "configured track ID", "ship_race_configure selects the course") \
+    R(F, RACE_SETUP, RACE_SETUP_BOOT_ROLL, "lifecycle.setup.boot_roll", unknown_00[6], boot_random_roll, 0x06, U8, 1, NONE, LIFECYCLE, PROVISIONAL, "roll", "0..14", "boot-time rand() % 15 that no retail or NFE code reads", "80117790 stores it at 801178e0 (sb 6(roster)) from srand(GetRCnt(RCntCNT1)) at boot; startup_assets.c ship_roster_defaults; no reader (see policy reason)") \
+    R(F, RACE_SETUP, RACE_SETUP_SPEED, "lifecycle.setup.speed", unknown_00[8], speed_class, 0x08, U8, 1, NONE, LIFECYCLE, ESTABLISHED, "class", "", "configured speed class", "race_entry.c selects the class at race entry") \
+    R(F, RACE_SETUP, RACE_SETUP_PHASE, "lifecycle.setup.saved_phase", unknown_00[12], saved_race_phase, 0x0c, U8, 1, NONE, LIFECYCLE, ESTABLISHED, "phase", "", "saved race phase", "RosterEntry.saved_race_phase") \
+    R(F, RACE_SETUP, RACE_SETUP_AUDIO, "lifecycle.setup.audio", unknown_00[16], music_selection, 0x10, U8, 3, NONE, LIFECYCLE, ESTABLISHED, "music,saved_music,mono", "", "music choices and mono audio setting", "frontend_card_sync applies these settings") \
+    R(F, RACE_SETUP, RACE_SETUP_MENU_STATE, "lifecycle.setup.menu_state", unknown_00[20], race_menu_state, 0x14, S16, 1, NONE, LIFECYCLE, ESTABLISHED, "state", "", "race menu state", "RosterEntry.race_menu_state") \
+    R(F, RACE_SETUP, RACE_SETUP_TWIST, "lifecycle.setup.twist", unknown_00[22], p1_twist_center_offset, 0x16, U8, 6, NONE, LIFECYCLE, ESTABLISHED, "p1_center,p2_center,p1_end,p2_end,p1_dead_zone,p2_dead_zone", "raw bytes", "twist controller calibration", "ship_roster_defaults and controller calibration setup") \
+    R(F, RACE_SETUP, RACE_SETUP_MUSIC_VOLUME, "lifecycle.setup.music_volume", unknown_1e, music_volume, 0x1e, S16, 1, NONE, LIFECYCLE, ESTABLISHED, "volume", "percent", "music volume", "frontend_card_sync applies music volume") \
+    R(F, RACE_SETUP, RACE_SETUP_SFX_VOLUME, "lifecycle.setup.sfx_volume", unknown_20[0], sfx_volume, 0x20, S16, 1, NONE, LIFECYCLE, ESTABLISHED, "volume", "percent", "sound-effects volume", "frontend_card_sync applies effects volume") \
+    R(F, RACE_SETUP, RACE_SETUP_CARD_WORDS, "lifecycle.setup.card_words", unknown_20[2], card_word_0c, 0x22, S16, 2, NONE, LIFECYCLE, PROVISIONAL, "card_0c,card_0e", "", "retained memory-card words", "800cce40 copies these words to and from the card settings image") \
+    R(F, RACE_SETUP, RACE_SETUP_CARD_OPTIONS, "lifecycle.setup.card_options", unknown_20[7], card_entry_04, 0x27, U8, 4, NONE, LIFECYCLE, PROVISIONAL, "card_04,weapons,card_06,camera", "", "weapons and camera settings, with two retained card bytes", "800d4708 copies these options into the card entry") \
+    R(F, RACE_SETUP, RACE_SETUP_DISPLAY_OFFSET, "lifecycle.setup.display_offset", unknown_20[12], display_offset_x, 0x2c, S16, 2, NONE, LIFECYCLE, ESTABLISHED, "x,y", "pixels", "display position adjustment", "RosterEntry.display_offset_x and display_offset_y") \
+    R(F, RACE_SETUP, RACE_SETUP_LOCAL_NAMES, "lifecycle.setup.local_names", unknown_20[16], local_p1_name, 0x30, U8, 18, NONE, LIFECYCLE, ESTABLISHED, "bytes", "", "two nine-byte local player names", "ship_roster_defaults initializes the local names") \
+    R(F, RACE_SETUP, RACE_SETUP_REMOTE_NAMES, "lifecycle.setup.remote_names", unknown_20[34], remote_p1_name, 0x42, U8, 18, NONE, LIFECYCLE, ESTABLISHED, "bytes", "", "two nine-byte remote player names", "RosterEntry remote player names") \
+    R(F, RACE_SETUP, RACE_SETUP_DISPLAY_MODE, "lifecycle.setup.display_mode", unknown_20[95], split_vertical, 0x7f, U8, 2, NONE, LIFECYCLE, ESTABLISHED, "split_vertical,widescreen", "", "screen split and aspect settings", "frontend_card_sync applies the display options") \
+    R(F, RACE_SETUP, RACE_SETUP_CLASSES, "lifecycle.setup.classes", player_class, ship_class_pool, 0x81, U8, 4, NONE, LIFECYCLE, PROVISIONAL, "components", "", "selected ship classes", "ship_race_entrants uses the configured ship classes") \
+    R(F, RACE_SETUP, RACE_SETUP_RACER_COUNT, "lifecycle.setup.racer_count", racer_count, entrant_count, 0x85, U8, 1, NONE, LIFECYCLE, PROVISIONAL, "count", "", "configured entrant count", "ship_race_entrants uses the configured entrant count")
 
 #endif

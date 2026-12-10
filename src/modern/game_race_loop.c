@@ -82,7 +82,7 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
     };
     ship_race_restart(&restart);
     ship_animations_restore(&race->animations, &game->spatial, &game->sound_geometry, race->events.sources,
-                            race->events.source_count, (const uint8_t *)&game->entry);
+                            race->events.source_count, game->entry.track_id);
     ship_droid_animation_reset(&game->droid);
     /* 80112ac4 is empty. */
     if (race->playback_mode == 1) {
@@ -422,7 +422,7 @@ void ship_game_race_view_hud(ShipGame *game, int32_t index)
         .extended = extended,
         .reverse_camera = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse,
         .wrecks = race->wrecks, .energies = race->energy, .fractions = race->energy_fraction,
-        .timers5 = race->timers5, .timers11 = race->timers11, .setup = (const uint8_t *)&game->entry,
+        .timers5 = race->timers5, .timers11 = race->timers11, .setup = &game->entry,
         .link_target = race_primary_racer_index, .pause = race->fade_value, .view = race->playback_mode,
     };
     ship_hud_draw(&widgets, &frame, race_ships, race_racers, racer, game->frontend_result);

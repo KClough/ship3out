@@ -571,6 +571,7 @@ check-modern-checks: check-modern-game
 .PHONY: check-modern-game
 
 $(BUILD)/modern/check-game-sanitize $(BUILD)/modern/check-game: tests/modern_race_awards.inc tests/weapon_records.h
+$(BUILD)/modern/check-game-sanitize $(BUILD)/modern/check-game: tests/roster_capture.h $(SEMANTIC_HEADERS)
 check-modern-race-awards: $(BUILD)/modern/check-game-sanitize $(BUILD)/modern/check-game
 	$(BUILD)/modern/check-game $(BUILD)/modern/race-awards-native.bin awards
 	tools/check_capture.sh $(BUILD)/modern/race-awards-native.bin race-awards.bin
