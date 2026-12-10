@@ -52,7 +52,7 @@ vec3 rgb555(uint word) {
 #ifdef TRACK_SHADOWS
 layout(location = 3) in vec3 shadow_position;
 layout(location = 4) flat in uint shadow_receivers;
-struct Shadow { vec4 u, v; uvec4 material; };
+struct Shadow { vec4 u, v, caster_plane; uvec4 material; };
 struct Glow { vec4 center, across, along; uvec4 receivers, previous_receivers; };
 layout(set = 3, binding = 1, std140) uniform RoadLighting {
     Shadow ship[15];
@@ -64,7 +64,7 @@ vec3 road_shadows(vec3 color) {
     vec4 point = vec4(shadow_position, 1.0);
     for (uint mask = shadow_receivers & 65535u; mask != 0u; mask &= mask - 1u) {
         Shadow shadow = road.ship[findLSB(mask)];
-        if (shadow.material.z == 0u) continue;
+        if (shadow.material.z == 0u || dot(shadow.caster_plane, point) > 0.0) continue;
         vec2 uv = vec2(dot(shadow.u, point), dot(shadow.v, point));
         if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) continue;
         uvec2 bounds = shadow.material.xy;
@@ -374,7 +374,8 @@ void main() {
     }
     if (semi != (pass.blend != 0u)) discard;
 #ifdef TRACK_SHADOWS
-    color = road_shadows(clamp(color, 0.0, 1.0));
+    color = clamp(color, 0.0, 1.0);
+    if (gl_FrontFacing) color = road_shadows(color);
     if (shadow_receivers >> 16 != 0u && !semi) color = road_glows(color);
 #endif
     float alpha = pass.blend == 1u ? 0.5 : pass.blend == 4u ? 0.25 : 1.0;

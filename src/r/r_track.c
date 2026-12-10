@@ -18,7 +18,7 @@ typedef struct { uint32_t first, revision, surface; } TrackMesh;
  * authored circuit-batch materials are static for a circuit. */
 typedef struct { uint32_t bank, rgb, shadows, motion; } TrackSurface;
 typedef struct { uint32_t vertex, index; } TrackVisible;
-_Static_assert(SCENE_SHIP_COUNT <= 16 && sizeof(TrackSurface) == 16 && sizeof(RShadowProjection) == 48,
+_Static_assert(SCENE_SHIP_COUNT <= 16 && sizeof(TrackSurface) == 16 && sizeof(RShadowProjection) == 64,
                "GPU track and shadow storage layout");
 
 struct RTrack {
@@ -431,6 +431,17 @@ void r_track_shadows(RShadowProjection out[SCENE_SHIP_COUNT], const SceneView *p
                 row[3] -= row[a] * center[a];
             }
         }
+        /* The UV rows describe an infinite prism. Start the projection at
+         * the ship's tilted quad, so it hits the road and the lower border
+         * but cannot project backwards onto the roof of a tunnel. */
+        float *plane = out[ship].caster_plane;
+        for (unsigned a = 0; a < 3; a++) {
+            const unsigned b = (a + 1) % 3, c = (a + 2) % 3;
+            plane[a] = axis[0][b] * axis[1][c] - axis[0][c] * axis[1][b];
+        }
+        if (plane[0] * normal[0] + plane[1] * normal[1] + plane[2] * normal[2] < 0)
+            for (unsigned a = 0; a < 3; a++) plane[a] = -plane[a];
+        plane[3] = -(plane[0] * center[0] + plane[1] * center[1] + plane[2] * center[2]);
         out[ship].material[0] = shadow->uv[0];
         out[ship].material[1] = shadow->uv[1];
         out[ship].material[2] = (shadow->tpage & 511u) | (shadow->clut & 32767u) << 9 |

@@ -21,6 +21,7 @@ typedef struct {
 
 typedef struct {
     float uv[2][4];             /* camera-relative world XYZ to unit-square texture coordinates */
+    float caster_plane[4];      /* positive on the side away from the road */
     uint32_t material[4];       /* UV bounds, PSX material, RGB modulation */
 } RShadowProjection;
 
