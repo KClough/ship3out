@@ -28,7 +28,7 @@ typedef struct {
 typedef struct {
     char tag;
     uint32_t frame;
-    double fps, fields, budget_ms;
+    double fps, physics_hz, fields, budget_ms; /* negative rate: machine does not report it */
     bool turbo, vsync;
     const char *detail, *gpu_status;
     const OsdRow *rows;
@@ -43,6 +43,7 @@ void osd_present(Osd *osd, uint64_t now);
 uint64_t osd_split(Osd *osd, unsigned metric, uint64_t mark);
 /* Oldest first, with no unused entries before the ring fills. */
 uint64_t osd_interval(const Osd *osd, unsigned index);
+void osd_rate_text(char *text, size_t size, double fps, double physics_hz);
 void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *osd, const OsdInfo *info);
 
 #endif

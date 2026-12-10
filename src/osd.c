@@ -95,13 +95,20 @@ static void graph(SDL_Renderer *renderer, const Osd *osd, float x, float y, floa
     }
 }
 
+void osd_rate_text(char *text, size_t size, double fps, double physics_hz)
+{
+    if (fps < 0) snprintf(text, size, "FPS n/a");
+    else if (physics_hz < 0) snprintf(text, size, "%.1f FPS", fps);
+    else snprintf(text, size, "%.1f FPS  %.1f physics steps/s", fps, physics_hz);
+}
+
 void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *osd, const OsdInfo *info)
 {
     if (mode == OSD_CURRENT || cell.w < 32 || cell.h < 32) return;
     const unsigned rows = mode == OSD_FULL ? SDL_min(info->row_count, OSD_ROWS) : 0;
     const unsigned columns = mode == OSD_FULL && cell.h < 600 && rows > 18 ? 2 : 1;
     const unsigned body_rows = (rows + columns - 1) / columns;
-    const float width = mode == OSD_FPS ? 112 : columns == 2 ? 512 : 304;
+    const float width = mode == OSD_FPS ? (info->physics_hz < 0 ? 104 : 280) : columns == 2 ? 512 : 304;
     const float column_width = width / columns;
     const float body_y = columns == 2 ? 119 : 147;
     const unsigned wrap = (unsigned)(width - 20) / 8;
@@ -125,19 +132,15 @@ void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *o
     SDL_SetRenderDrawColor(renderer, 12, 16, 20, 208);
     SDL_RenderFillRect(renderer, &(SDL_FRect){x, y, width, height});
     char text[96];
-    if (mode == OSD_FPS) {
-        snprintf(text, sizeof text, "%5.1f FPS", info->fps);
-        ink(renderer, OSD_NEUTRAL, 255);
-        SDL_RenderDebugText(renderer, x + 10, y + 10, text);
-    } else {
+    osd_rate_text(text, sizeof text, info->fps, info->physics_hz);
+    ink(renderer, OSD_NEUTRAL, 255);
+    SDL_RenderDebugText(renderer, x + (mode == OSD_FPS ? 10 : 34), y + 10, text);
+    if (mode != OSD_FPS) {
         ink(renderer, OSD_GPU, 255);
         snprintf(text, sizeof text, "%c", info->tag);
         SDL_RenderDebugText(renderer, x + 10, y + 10, text);
-        ink(renderer, OSD_NEUTRAL, 255);
-        snprintf(text, sizeof text, "%6.1f FPS  %6.2f ms", info->fps, osd->frame_ms);
-        SDL_RenderDebugText(renderer, x + 34, y + 10, text);
         SDL_SetRenderDrawColor(renderer, 155, 167, 178, 220);
-        snprintf(text, sizeof text, "Frametime          peak %6.2f", osd->peak_ms);
+        snprintf(text, sizeof text, "Present %5.2f ms  peak %6.2f ms", osd->frame_ms, osd->peak_ms);
         SDL_RenderDebugText(renderer, x + 10, y + 29, text);
         graph(renderer, osd, x + 10, y + 45, width - 20, columns == 2 ? 28 : 56, info->budget_ms);
         if (mode == OSD_FULL) {
@@ -147,10 +150,10 @@ void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *o
                 SDL_RenderDebugText(renderer, x + width - 74, y + 10, "Rows: ms");
             }
             ink(renderer, OSD_NEUTRAL, 230);
-            snprintf(text, sizeof text, "%s  %s  M %5.1f Hz", info->turbo ? "TURBO" : "PACED",
-                     info->vsync ? "VSYNC" : "UNSYNC", info->fields);
+            snprintf(text, sizeof text, "%s  %s  %.1f presents/s", info->turbo ? "TURBO" : "PACED",
+                     info->vsync ? "VSYNC" : "UNSYNC", osd->fps);
             SDL_RenderDebugText(renderer, x + 10, row_y, text);
-            snprintf(text, sizeof text, "Frame %u", info->frame);
+            snprintf(text, sizeof text, "Frame %u  %.1f PAL fields/s", info->frame, info->fields);
             SDL_RenderDebugText(renderer, x + 10, row_y + 13, text);
             for (unsigned i = 0; i < rows; ++i) {
                 const OsdRow *row = &info->rows[i];

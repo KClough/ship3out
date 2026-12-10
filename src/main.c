@@ -282,7 +282,7 @@ static double rate_hz(const RateRing *r, uint64_t now)
 
 /* --- a debug tool, not part of the emulator -------------------------------
  * `SHIP3OUT_PHASES=1 ./build/ship3out ...` splits each turn of the main loop
- * into input, the wait for the machines, hashing their pictures, the state
+ * into input, the wait for the machines, race synchronization, the state
  * comparison and present, and writes the mean milliseconds per frame of each
  * to stderr as the program stops.  It answers one question, which nothing
  * else does: how much of a frame this process spends itself and how much it
@@ -295,9 +295,9 @@ static double rate_hz(const RateRing *r, uint64_t now)
  * this block, the phase_begin and phase_split calls in the loop, and the
  * phase_report call just below the loop.
  */
-enum { PHASE_DBG_INPUT, PHASE_DBG_WAIT, PHASE_DBG_HASH, PHASE_DBG_COMPARE, PHASE_DBG_PRESENT, PHASE_DBG_COUNT };
+enum { PHASE_DBG_INPUT, PHASE_DBG_WAIT, PHASE_DBG_SYNC, PHASE_DBG_COMPARE, PHASE_DBG_PRESENT, PHASE_DBG_COUNT };
 static const char *const phase_names[PHASE_DBG_COUNT] =
-    { "input", "wait", "hash", "compare", "present" };
+    { "input", "wait", "sync", "compare", "present" };
 static uint64_t phase_ns[PHASE_DBG_COUNT], phase_mark;
 static unsigned long phase_frames;
 static bool phase_on;
@@ -382,8 +382,9 @@ typedef struct {
 #endif
     SDL_Texture *texture;
     int         tex_w, tex_h;
-    uint64_t    hash;          /* of the picture in rgb */
-    RateRing    frames, pictures;
+    uint64_t    hash;          /* computed only for explicit picture verification */
+    bool        hash_valid;
+    RateRing    frames, physics, classic_pictures;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
     LinkSpuWrite *spu_writes;  /* the frame's SPU writes, last.spu_writes long */
@@ -835,11 +836,19 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
     return false;
 }
 
-static uint64_t picture_hash(const Machine *m)
+static bool verification_hash(Machine *m)
 {
-    if (m->last.picture == LINK_PICTURE_HASH)
-        return (uint64_t)m->last.hash_hi << 32 | m->last.hash_lo;
-    return link_picture_hash(m->rgb, (size_t)m->last.width * m->last.height * 3);
+    if (m->hash_valid) return true;
+    if (m->last.picture == LINK_PICTURE_HASH) {
+        m->hash = (uint64_t)m->last.hash_hi << 32 | m->last.hash_lo;
+    } else if (m->last.picture == LINK_PICTURE_RGB) {
+        m->hash = link_picture_hash(m->rgb, (size_t)m->last.width * m->last.height * 3);
+    } else {
+        LinkAsk ask = {.scene_picture = LINK_PICTURE_CHECKPOINT};
+        if (!io_full(m, &ask, sizeof ask, true) || !io_full(m, &m->hash, sizeof m->hash, false)) return false;
+    }
+    m->hash_valid = true;
+    return true;
 }
 
 /* ---- sound --------------------------------------------------------------
@@ -1080,12 +1089,22 @@ static bool receive_scene(Machine *m, const LinkFrame *f, uint32_t last_width, u
 static bool receive(Machine *m, Route route, const Demo *playback, bool display_sync)
 {
     const uint32_t last_width = m->last.width, last_height = m->last.height;
+    const uint32_t previous_frame = m->last.frame;
+    const uint32_t previous_display = m->last.display_serial;
     if (!io_full(m, &m->last, sizeof m->last, false)) {
         log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
         return false;
     }
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
+    m->hash_valid = false;
+    const bool flipped = m->last.display_serial != previous_display && m->last.display_serial != UINT32_MAX;
+    if (flipped || m->last.frame != previous_frame || m->last.physics_steps) {
+        const uint64_t now = SDL_GetTicksNS();
+        if (flipped) rate_push(&m->classic_pictures, now);
+        if (m->last.frame != previous_frame) rate_push(&m->frames, now);
+        for (uint32_t step = 0; step < m->last.physics_steps; ++step) rate_push(&m->physics, now);
+    }
     const size_t bytes = m->last.picture == LINK_PICTURE_RGB ? (size_t)m->last.width * m->last.height * 3 : 0;
     if (!receive_rgb(m, bytes)) return false;
     const uint32_t frames[SRC_COUNT] = { m->last.spu_frames, m->last.cd_frames, m->last.xa_frames };
@@ -1428,15 +1447,16 @@ static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row,
     SDL_SetRenderScale(renderer, 1.0f, 1.0f);
 }
 
-/* Top left: pictures per second (window presentations for R), with machine
- * fields per second in parentheses. Top right: machine and its frame, counted
- * from the line once reached. Bottom: pause/hold and desync diagnostics. */
-static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, const RateRing *pictures,
+/* Top left: Classic display flips or R presents, and measured native physics steps per second.
+ * Top right: machine and its frame, counted from the line once reached.
+ * Bottom: pause/hold and desync diagnostics. */
+static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, double fps,
                     char tag, const char *const *lines, int n)
 {
     uint64_t now = SDL_GetTicksNS();
     char text[64];
-    snprintf(text, sizeof text, "%.2f(%.2f)", rate_hz(pictures, now), rate_hz(&m->frames, now));
+    if (tag != 'R') fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now);
+    osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1);
     text_box(renderer, cell, AT_TOP_LEFT, 0, text);
     if (m->part == DEMO_RACE)
         snprintf(text, sizeof text, "%c·%u/%u", tag, m->last.frame - m->line_frame, m->last.frame);
@@ -1673,9 +1693,10 @@ static void dev_restore_machine(Machine *m, const Machine *saved)
     m->texture = now.texture;
     m->tex_w = now.tex_w;
     m->tex_h = now.tex_h;
-    m->hash = now.hash;
+    m->hash_valid = false;
     m->frames = now.frames;
-    m->pictures = now.pictures;
+    m->physics = now.physics;
+    m->classic_pictures = now.classic_pictures;
     m->semantic = now.semantic;
     memcpy(m->pcm, now.pcm, sizeof m->pcm);
     m->spu_writes = now.spu_writes;
@@ -3070,7 +3091,6 @@ int main(int argc, char **argv)
 #endif
     RFpsMode r_fps = R_FPS_COUNT;
     bool r_paced = false, r_sync_requested = R_VSYNC_REQUIRED, r_vsync = R_VSYNC_REQUIRED, r_menu_pacing = false;
-    RateRing r_presents = {0};
     unsigned r_catchup_fields = 0;
     unsigned long frames = 0;
     unsigned long race_samples = 0, player_substeps = 0;
@@ -3377,7 +3397,7 @@ int main(int argc, char **argv)
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
                 r_drawn_frame = 0;
-                m->pictures.n = m->frames.n = 0;
+                m->frames.n = 0;
                 if (save_presentation) config_save(&cfg);
                 save_presentation = false;
             }
@@ -3532,7 +3552,6 @@ int main(int argc, char **argv)
         if (paced != r_paced || r_fps != cfg.r_fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
-            r_presents.n = 0;
             r_fps = cfg.r_fps;
         }
         if (paced != r_paced) {
@@ -3572,7 +3591,6 @@ int main(int argc, char **argv)
         const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
         const bool was_menu = live_solo_r && r_menu_picture(&ref->last);
         bool menu_picture = was_menu, menu_changed = false;
-        bool new_picture = false; /* Original's picture changed this turn */
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
         phase_begin(); /* SHIP3OUT_PHASES: the pad is the first phase of the turn */
@@ -3838,10 +3856,9 @@ int main(int argc, char **argv)
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
         const bool scene_publish = r_diagnostic || (use_r && !blind_idle);
         /* The recording browser doesn't verify CLI picture checks. */
-        const bool need_hash = record_path || race_rec || (playing && demo_checks && (!race_demo || ref->entered));
-        const uint32_t scene_picture = blind_idle && scene_capture && !need_hash ? LINK_PICTURE_NONE :
+        const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
             !solo_native || !use_r || (switchable && !requested_r) ? LINK_PICTURE_RGB :
-            need_hash ? LINK_PICTURE_HASH : LINK_PICTURE_NONE;
+            LINK_PICTURE_NONE;
         /* Decoupled: the others take a field only on the turn after M's
          * crossed one, so its detached race samples run between their fields. */
         if (live_decoupled && machines[sim_machine].asked && machines[sim_machine].last.race_tick)
@@ -4219,19 +4236,9 @@ int main(int argc, char **argv)
             osd_add(&osd, PERF_MACHINE, now - perf_mark - decode_ns);
             perf_mark = now;
         }
-        uint64_t arrived = SDL_GetTicksNS();
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             if (!m->asked) continue;
-            if (m->last.picture != LINK_PICTURE_NONE) {
-                const uint64_t hash = picture_hash(m);
-                if (hash != m->hash || m->pictures.n == 0) {
-                    rate_push(&m->pictures, arrived);
-                    new_picture |= !use_r && i == r_machine;
-                }
-                m->hash = hash;
-            }
-            rate_push(&m->frames, arrived);
             if (m->part != DEMO_RACE) continue;
             if (m->race_k == 0) {
                 m->start_clock = m->last.race_clock;
@@ -4293,7 +4300,7 @@ int main(int argc, char **argv)
          * shows its last. */
         uint32_t ref_k = ref->race_k - !ref->asked;
 
-        phase_split(PHASE_DBG_HASH);
+        phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
             const Machine *m = &machines[i];
             if (!m->asked || !picture_on_view(&cfg.view, focus, i)
@@ -4306,7 +4313,7 @@ int main(int argc, char **argv)
         bool ref_racing = ref->asked && ref->part == DEMO_RACE && ref->sent_phase == PHASE_RACE;
         if (lockstep && !decoupled) {
             for (int c = 1; c < count; c++) {
-                const Machine *cand = &machines[c];
+                Machine *cand = &machines[c];
                 uint32_t cand_k = cand->race_k - !cand->asked;
                 if (ref_k != cand_k) continue;
                 const bool menu = ref->last.halt || cand->last.halt;
@@ -4330,6 +4337,11 @@ int main(int argc, char **argv)
                 if (loading) continue;
                 bool same = ref->last.width == cand->last.width && ref->last.height == cand->last.height;
                 const char *how = same ? "a different picture" : "a different size";
+                if (same && (!verification_hash(ref) || !verification_hash(cand))) {
+                    log_printf(stderr, LOG_DIFFERENCE, "cannot verify Classic pictures at race frame %u\n", ref_k);
+                    failed = true;
+                    break;
+                }
                 same = same && ref->hash == cand->hash;
                 compared[c]++;
                 if (semantic[c]) semantic_picture(semantic[c], (uint32_t)ref->seam, ref_k, same, stdout);
@@ -4353,14 +4365,17 @@ int main(int argc, char **argv)
                                cand->name, ref->name, ref_k, desyncs[c], ref_k - desync_from[c]);
                 }
             }
+            if (failed) break;
         }
         if (record_legacy && ref->asked) {
             demo_record_dev(recording, legacy_dev); /* dev: */
             demo_record(recording, ref->sent_phase, ref->sent_screen, legacy_pad, legacy_controllers);
             /* Checks name the frame by race frame, which a field-early first
              * update puts one past the machine's own frame count. */
-            if (ref_racing && ref->last.frame % CHECK_EVERY == 0)
+            if (ref_racing && ref->last.frame % CHECK_EVERY == 0) {
+                if (!verification_hash(ref)) { failed = true; break; }
                 demo_record_check(recording, ref->line_frame + 1 + ref->race_k, ref->hash);
+            }
         } else if (manual_native && ref->asked) {
             demo_record_input_menu(recording, action_menu || menu_hints ? &input_menu : NULL);
             const uint32_t word = menu_tap
@@ -4368,9 +4383,10 @@ int main(int argc, char **argv)
                 : ref->sent_race_actions
                     ? demo_record_race_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text)
                 : demo_record_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text);
-            if (ref->last.picture != LINK_PICTURE_NONE &&
-                (ref->last.finishes != finishes || (ref_racing && word % CHECK_EVERY == 0)))
+            if (ref->last.finishes != finishes || (ref_racing && word % CHECK_EVERY == 0)) {
+                if (!verification_hash(ref)) { failed = true; break; }
                 demo_record_check(recording, word, ref->hash);
+            }
         }
         /* Record each race from the field after its line
          * (or restart) to its finish. Quitting, restarting or a dev load
@@ -4440,7 +4456,7 @@ int main(int argc, char **argv)
                 continue;
             }
             checks_seen[i]++;
-            if (m->last.picture == LINK_PICTURE_NONE) {
+            if (!verification_hash(m)) {
                 log_printf(stderr, LOG_DIFFERENCE, "[%c] missing classic picture hash at frame %u\n",
                            tag_of(m), m->last.frame);
                 checks_bad[i]++;
@@ -4562,7 +4578,6 @@ int main(int argc, char **argv)
         const bool sync = R_VSYNC_REQUIRED || (race_sync && !menu_picture);
         if (sync != r_sync_requested || menu_picture != r_menu_pacing) {
             next_present_ns = 0;
-            r_presents.n = 0;
             r_menu_pacing = menu_picture;
             if (sync != r_sync_requested) {
                 r_sync_requested = sync;
@@ -4585,7 +4600,7 @@ int main(int argc, char **argv)
             const uint64_t now = SDL_GetTicksNS();
             const bool capture = shot_frame_n && r_machine >= 0 && advance && !race_sample &&
                 machines[r_machine].asked && in_frames(shot_frames, shot_frame_n, machines[r_machine].last.frame);
-            if (menu_changed || new_picture) {
+            if (menu_changed) {
                 next_present_ns = now + present_period;
             } else if (present_period && now < next_present_ns) {
                 if (!force_present && !capture && !(advance && !race_sample && frames + 1 == frames_wanted))
@@ -4777,12 +4792,12 @@ int main(int argc, char **argv)
                     else
                         snprintf(note, sizeof note, "R - %s", machines[i].last.video ? "VIDEO" : "BLANK");
                     const char *lines[] = { note, state };
-                    if (r_drawn) overlay(renderer, cells[c], &machines[i], &r_presents, 'R', lines, 2);
+                    if (r_drawn) overlay(renderer, cells[c], &machines[i], osd.fps, 'R', lines, 2);
                     continue;
                 }
                 cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
                 const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
-                overlay(renderer, panes[c], &machines[i], &machines[i].pictures, tag_of(&machines[i]), lines, 3);
+                overlay(renderer, panes[c], &machines[i], osd.fps, tag_of(&machines[i]), lines, 3);
             }
         }
         if (osd_mode > OSD_CURRENT && running) {
@@ -4851,8 +4866,9 @@ int main(int argc, char **argv)
                 const OsdInfo info = {
                     .tag = remastered ? 'R' : tag_of(m),
                     .frame = m->last.frame,
-                    .fps = osd.fps,
-                    .fields = rate_hz(&m->frames, now),
+                    .fps = remastered ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
+                    .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,
+                    .fields = osd_mode == OSD_FULL ? rate_hz(&m->frames, now) : 0,
                     .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
                     .rows = rows, .row_count = row_count, .detail = detail, .gpu_status = gpu_status,
                 };
@@ -4866,8 +4882,6 @@ int main(int argc, char **argv)
         const bool presented = SDL_RenderPresent(renderer);
         if (!presented) menu_touch.picture.view = 0;
         if (menu_touch.picture.view != previous_menu_view) menu_touch.pressed = 0;
-        if (presented && r_drawn) rate_push(&r_presents, SDL_GetTicksNS());
-        else if (r_presents.n && !r_drawn) r_presents.n = 0;
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
         if (presented) {
             const uint64_t now = SDL_GetTicksNS();

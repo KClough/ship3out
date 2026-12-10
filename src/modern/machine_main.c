@@ -1320,6 +1320,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         game.race_menu.blind = (ask.race_demo & LINK_RACE_BLIND) != 0;
         game.race_menu.resume = ask.resume;
         game.race_menu.updates = 0;
+        game.physics_steps = 0;
         game.race_menu.resumed = (LinkRaceResume){0};
         game_stack_resume();
         const ShipPsyzClock *clock = ship_psyz_clock();
@@ -1354,6 +1355,8 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
             .spu_writes = spu_write_count, .spu_uploads = spu_uploads,
             .spu_state_bytes = semantic_enabled && ask.spu_state ? (uint32_t)spu_state_size() : 0,
             .race_tick = race_sample, .next_event_ticks = until,
+            .physics_steps = game.physics_steps,
+            .display_serial = ship_psyz_display_puts(),
             .starts = race_starts, .restarts = race_restarts, .halt = race_countdown_state.halt,
             /* Classic can still be showing the menu after halt clears. R's
              * scene reply replaces this with its own (possibly earlier) flip. */

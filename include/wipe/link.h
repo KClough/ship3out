@@ -519,6 +519,8 @@ typedef struct {
     uint32_t halt;            /* countdown 801d1b3e: nonzero while a race menu (pause, quit, ...) holds the race */
     uint32_t pause_picture;   /* the displayed Classic picture or published R scene came from the pause menu */
     uint32_t race_tick;       /* 0: PAL field; 1: checkpoint; >1: player substep */
+    uint32_t physics_steps;   /* M: completed race physics steps in this reply, not presentation samples */
+    uint32_t display_serial;  /* Classic PutDispEnv generation; UINT32_MAX if E cannot observe it */
     uint32_t next_event_ticks; /* virtual CPU clocks until the next R/SDK event, or 0 for PAL pacing */
     uint32_t finishes;        /* completed native races, not quits or restarts */
     uint16_t motors[2];       /* small motor low byte (on/off), large motor high byte (level) */
@@ -552,7 +554,7 @@ _Static_assert(sizeof(LinkAsk) == (27 + LINK_START_WORDS) * 4 + sizeof(LinkSetti
                sizeof(LinkOriginal) + sizeof(LinkAdapters) + sizeof(LinkInputMenu) + sizeof(LinkRaceResume) +
                sizeof(LinkMusicPicker),
                "LinkAsk must not pad");
-_Static_assert(sizeof(LinkFrame) == (49 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
+_Static_assert(sizeof(LinkFrame) == (51 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
                sizeof(LinkInputCommand) + sizeof(LinkCpuProfile) + sizeof(LinkRaceResume) + 160, "LinkFrame must not pad");
 _Static_assert(sizeof(LinkOriginal) == 76, "LinkOriginal must not pad");
 _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS * LINK_PAD_LABEL +

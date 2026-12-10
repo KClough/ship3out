@@ -768,6 +768,7 @@ void ship_game_race_frame_ships(ShipGame *game)
     }
     race_replay_controls(game);
     ship_update(race_ships, &physics.update);
+    ++game->physics_steps;
     for (; suppressed; suppressed &= suppressed - 1)
         race_racers[__builtin_ctz((unsigned)suppressed)].flags_0c |= RACE_HYPERTHRUST_FLAG;
     for (unsigned i = 0; i < 15; ++i)
@@ -996,6 +997,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
          * to consume the request's run-on before the pause menu. */
         if (race_countdown_state.halt == 1) race_countdown_state.run_on = 0;
     }
+    game->physics_steps += advanced;
     return advanced;
 }
 

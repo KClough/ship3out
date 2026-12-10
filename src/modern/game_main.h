@@ -52,6 +52,7 @@ typedef struct {
     ShipControlMap controls;
     bool immediate_race_input;
     ShipMotionStep motion_step;
+    uint32_t physics_steps; /* completed race physics steps since the last host request */
     unsigned presentation_steps; /* can lead the camera even for a PAL-only recording */
     uint16_t motion_players; /* ships that actually took the first substep */
     uint16_t motion_held;    /* of those, players the countdown held at the update's start */

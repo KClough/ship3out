@@ -62,12 +62,14 @@ static LinkPhase bridge_phase = PHASE_ELSEWHERE;
  * the loading screen's when the loading word 80178350 was set as it queued. */
 #define QUEUE_PC   0x800eedc8u
 #define FLIP_PC    0x800ee060u
+#define PUT_DISP_ENV_PC 0x8015d74cu /* also used by movies, outside the frame queue */
 #define QUEUE_HEAD 0x8017f11cu
 #define QUEUE_TAIL 0x8017f120u
 #define LOADING    0x80178350u
 /* ship_sound_update: once per presented picture in a race. */
 #define SOUND_UPDATE_PC 0x8012115cu
 static uint32_t sound_updates, updates; /* this frame's, and its race update samples (80123250) */
+static uint32_t display_serial;
 static uint8_t queued_loading[8], shown_loading;
 
 static void *core;
@@ -673,6 +675,7 @@ static void at_pc(uint32_t pc, void *context)
     (void)context;
     at_start(pc);
     if (pc == SOUND_UPDATE_PC) sound_updates++;
+    if (pc == PUT_DISP_ENV_PC) display_serial++;
     if (pc == SEM_PC_UPDATE) updates++;
     if (pc == CONTROLLER_POLL_PC && bridge_phase == PHASE_RACE)
         bridge_controller_record();
@@ -873,7 +876,7 @@ int main(int argc, char **argv)
          * the controller poll so the input bridge is active too. */
         static const uint32_t pcs[] = {
             SEM_PC_SESSION_ENTER, SEM_PC_START_SETUP, SEM_PC_START, SEM_PC_UPDATE, SEM_PC_SESSION_EXIT,
-            CONTROLLER_POLL_PC, QUEUE_PC, FLIP_PC, SOUND_UPDATE_PC,
+            CONTROLLER_POLL_PC, QUEUE_PC, FLIP_PC, SOUND_UPDATE_PC, PUT_DISP_ENV_PC,
         };
         core_set_pc_probe(at_pc, NULL, pcs, sizeof pcs / sizeof *pcs);
     } else if (core_set_pc_probe) {
@@ -885,7 +888,7 @@ int main(int argc, char **argv)
          * while they are installed. */
         static const uint32_t pcs[] = { SEM_PC_SESSION_ENTER, SEM_PC_START_SETUP, SEM_PC_START,
                                         CONTROLLER_POLL_PC, QUEUE_PC, FLIP_PC, SOUND_UPDATE_PC,
-                                        SEM_PC_UPDATE };
+                                        SEM_PC_UPDATE, PUT_DISP_ENV_PC };
         core_set_pc_probe(at_pc, NULL, pcs, sizeof pcs / sizeof *pcs);
     }
 
@@ -961,6 +964,7 @@ int main(int argc, char **argv)
         LinkFrame frame = {
             .ok = 1,
             .frame = ++served_frames,
+            .display_serial = core_set_pc_probe ? display_serial : UINT32_MAX,
             .phase = phase,
             .screen = peek(FE_SCREEN),
             .race_clock = peek(RACE_CLOCK),
