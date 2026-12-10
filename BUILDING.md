@@ -86,7 +86,7 @@ You will need:
 
 Variables are overridable on the command line, for example
 `make CC=clang GLSLC=/path/to/glslc`. Other useful ones: `VULKAN_SDK`,
-`ANDROID_SDK`, `ANDROID_NDK`, `ANDROID_BUILD` (default `build/android`),
+`ANDROID_SDK`, `ANDROID_NDK`, `ANDROID_BUILD` (default `build/android`), `ANDROID_KEYSTORE`,
 `WIN_BUILD`, `SWITCH_BUILD`, `R_SHADER_CROSS`, `WEB_BIND`, `WEB_TLS`,
 `WEB_SERVE_ARGS`.
 

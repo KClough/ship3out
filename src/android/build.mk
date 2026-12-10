@@ -18,7 +18,7 @@ ANDROID_FLAC_LIB := $(ANDROID_FLAC_BUILD)/src/libFLAC/libFLAC.a
 ANDROID_DISC_ENCODER := $(if $(filter 1,$(MUSIC_CODECS)),$(ANDROID_FLAC_LIB))
 ANDROID_JAVA := $(SDL_RELEASE_SRC)/android-project/app/src/main/java
 ANDROID_STAGE := $(ANDROID_BUILD)/apk
-ANDROID_KEYSTORE ?= $(ANDROID_BUILD)/debug.keystore
+ANDROID_KEYSTORE ?= $(HOME)/.android/ship3out.keystore
 ANDROID_RES := $(wildcard src/android/res/*/*)
 
 .PHONY: android android-native
