@@ -49,6 +49,7 @@
 #endif
 #ifdef __ANDROID__
 #include "android/back.h"
+#include "android/perf_hint.h"
 #include <jni.h>
 #endif
 #include <SDL3/SDL.h>
@@ -96,6 +97,7 @@ extern char **environ;
 
 #ifdef __ANDROID__
 static SDL_AtomicInt android_back;
+static SDL_AtomicInt android_display_event;
 
 JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_systemBack(JNIEnv *env, jclass activity)
 {
@@ -107,6 +109,37 @@ JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_systemBack(JNIEnv *en
 bool ship_android_take_back(void)
 {
     return SDL_SetAtomicInt(&android_back, 0) != 0;
+}
+
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_displayFrame(JNIEnv *env, jclass activity, jlong age_ns)
+{
+    (void)env;
+    (void)activity;
+    const Uint32 type = SDL_GetAtomicInt(&android_display_event);
+    if (!type) return;
+    const uint64_t now = SDL_GetTicksNS();
+    /* Convert Choreographer's frame time to the simulation timer's epoch. */
+    const uint64_t frame_ns = age_ns > 0 && (uint64_t)age_ns < now ? now - (uint64_t)age_ns : now;
+    SDL_Event ev = {.common = {.type = type, .timestamp = frame_ns}};
+    SDL_PushEvent(&ev);
+}
+
+static bool android_set_frame_rate(float rate)
+{
+    JNIEnv *env = SDL_GetAndroidJNIEnv();
+    if (!env) return false;
+    if ((*env)->PushLocalFrame(env, 2) < 0) {
+        (*env)->ExceptionClear(env);
+        return false;
+    }
+    jobject activity = SDL_GetAndroidActivity();
+    jclass cls = activity ? (*env)->GetObjectClass(env, activity) : NULL;
+    jmethodID method = cls ? (*env)->GetMethodID(env, cls, "setGameFrameRate", "(F)V") : NULL;
+    if (method) (*env)->CallVoidMethod(env, activity, method, rate);
+    const bool failed = (*env)->ExceptionCheck(env);
+    if (failed) (*env)->ExceptionClear(env);
+    (*env)->PopLocalFrame(env, NULL);
+    return method && !failed;
 }
 #endif
 
@@ -665,8 +698,14 @@ static int machine_thread(void *data)
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
 #endif
     if (t->quiet) log_quiet();
+#ifdef __ANDROID__
+    ship_hint_join();
+#endif
     const MachineLink link = { t->pipe, thread_transfer };
     t->status = machine_m_main(6, t->argv, &link);
+#ifdef __ANDROID__
+    ship_hint_leave();
+#endif
     link_pipe_close(t->pipe); /* the window then reads what is left and stops */
     SDL_SetAtomicInt(&t->finished, 1);
 #ifdef __EMSCRIPTEN__
@@ -3197,7 +3236,18 @@ int main(int argc, char **argv)
     /* OPAQUE DIAGNOSTIC BEGIN */
     perf.opaque = perf.file && r_profile_opaque_mode() != R_OPAQUE_OFF;
     /* OPAQUE DIAGNOSTIC END */
+#ifdef __ANDROID__
+    const Uint32 android_frame_event = SDL_RegisterEvents(1);
+    SDL_SetAtomicInt(&android_display_event, android_frame_event);
+    uint64_t android_frame_ns = 0;
+    float android_rate = 0;
+    bool android_rate_set = false;
+#endif
 
+#ifdef __ANDROID__
+    ship_hint_join();
+    uint64_t hint_start = SDL_GetTicksNS(), hint_wait = 0;
+#endif
     while (running) {
 #ifndef __EMSCRIPTEN__
         ship_poll_activation(window);
@@ -3210,6 +3260,12 @@ int main(int argc, char **argv)
         uint16_t watch_pressed = 0;
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+#ifdef __ANDROID__
+            if (ev.type == android_frame_event) {
+                android_frame_ns = ev.common.timestamp;
+                continue;
+            }
+#endif
 #ifndef __EMSCRIPTEN__
             if (music_setup_event(&music_setup, &ev)) continue;
 #endif
@@ -4622,6 +4678,27 @@ int main(int argc, char **argv)
             }
         }
         uint64_t present_period = 0;
+        bool display_paced = false;
+        uint64_t blend_ns = turn_ns;
+#ifdef __ANDROID__
+        float target_rate = 0;
+        if (paced && use_r && !menu_picture) {
+            if (r_fps == R_FPS_DISPLAY) {
+                if (android_frame_event) target_rate = -1;
+            } else {
+                const uint64_t cap = r_present_period(r_fps, field_period, refresh, r_vsync);
+                if (cap) target_rate = (float)((double)SDL_NS_PER_SECOND / cap);
+            }
+        }
+        if (target_rate != android_rate) {
+            android_rate = target_rate;
+            android_rate_set = android_set_frame_rate(target_rate);
+            android_frame_ns = 0;
+            next_present_ns = 0;
+        }
+        display_paced = android_rate_set && target_rate < 0;
+        if (display_paced && android_frame_ns) blend_ns = android_frame_ns;
+#endif
 #ifdef __EMSCRIPTEN__
         const unsigned web_frame = ship_web_presentation_frame();
         /* Don't block simulation on refresh; only coalesce canvas submissions. */
@@ -4631,16 +4708,25 @@ int main(int argc, char **argv)
         }
 #endif
         if (paced) {
-            present_period = menu_picture || !use_r ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
-            if (!present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
+            if (!display_paced)
+                present_period = menu_picture || !use_r ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
+            if (!display_paced && !present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
                 present_period = refresh;
             const uint64_t now = SDL_GetTicksNS();
             const bool capture = shot_frame_n && r_machine >= 0 && advance && !race_sample &&
                 machines[r_machine].asked && in_frames(shot_frames, shot_frame_n, machines[r_machine].last.frame);
+            const bool final_frame = advance && !race_sample && frames + 1 == frames_wanted;
+#ifdef __ANDROID__
+            if (display_paced) {
+                /* Use the newest pulse, not one submission for every missed refresh. */
+                if (!android_frame_ns && !force_present && !capture && !final_frame) goto next_turn;
+                android_frame_ns = 0;
+            }
+#endif
             if (menu_changed) {
                 next_present_ns = now + present_period;
             } else if (present_period && now < next_present_ns) {
-                if (!force_present && !capture && !(advance && !race_sample && frames + 1 == frames_wanted))
+                if (!force_present && !capture && !final_frame)
                     goto next_turn;
             } else if (present_period) {
                 /* Keep a steady deadline, but do not burst missed presentations. */
@@ -4711,7 +4797,7 @@ int main(int argc, char **argv)
             r_scene.road_paced = paced_blend;
             if (paced_blend) {
                 /* Non-player state still interpolates between PAL checkpoints. */
-                const uint64_t elapsed = turn_ns > r_scene.sample_ns ? turn_ns - r_scene.sample_ns : 0;
+                const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
                 if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
                 if (race_steps == 1)
                     r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
@@ -4916,7 +5002,13 @@ int main(int argc, char **argv)
         if (!playing) touch_pad_draw(&touch_pad, renderer);
 #endif
         if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
+#ifdef __ANDROID__
+        const uint64_t present_start = SDL_GetTicksNS();
+#endif
         const bool presented = SDL_RenderPresent(renderer);
+#ifdef __ANDROID__
+        hint_wait += SDL_GetTicksNS() - present_start;
+#endif
         if (!presented) menu_touch.picture.view = 0;
         if (menu_touch.picture.view != previous_menu_view) menu_touch.pressed = 0;
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
@@ -4940,7 +5032,31 @@ int main(int argc, char **argv)
         if (advance && !race_sample && ++frames == frames_wanted) running = false;
         if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
 
+#ifdef __ANDROID__
+        /* Work since the last pacing wait, catch-up turns included, less
+         * the swap chain's wait. Turbo has no deadline; a short target
+         * keeps it boosted. */
+        uint64_t hint_target = fast ? field_period / 8 : field_period;
+        const uint64_t paced_period = display_paced ? refresh : present_period;
+        if (paced && paced_period && paced_period < hint_target) hint_target = paced_period;
+        const uint64_t hint_work = SDL_GetTicksNS() - hint_start;
+        ship_hint_report(hint_target, hint_work > hint_wait ? hint_work - hint_wait : 1);
+#endif
         if (paced) {
+#ifdef __ANDROID__
+            if (display_paced && running) {
+                /* Wake for either the display or the next independent simulation deadline. */
+                const uint64_t now = SDL_GetTicksNS();
+                const uint64_t until = paused ? now + field_period : next_frame_ns;
+                if (now < until) {
+                    const uint64_t delay = SDL_min(until - now, field_period);
+                    if (delay >= SDL_NS_PER_MS)
+                        SDL_WaitEventTimeout(NULL, (int)(delay / SDL_NS_PER_MS));
+                    else
+                        SDL_DelayPrecise(delay);
+                }
+            } else
+#endif
             if (present_period) {
                 const uint64_t until = paused ? next_present_ns : SDL_min(next_present_ns, next_frame_ns);
                 const uint64_t now = SDL_GetTicksNS();
@@ -4966,8 +5082,16 @@ int main(int argc, char **argv)
             next_frame_ns += field_period;
         }
         phase_split(PHASE_DBG_PRESENT);
+#ifdef __ANDROID__
+        hint_start = SDL_GetTicksNS();
+        hint_wait = 0;
+#endif
         if (profiling) osd_split(&osd, PERF_PACE, perf_mark);
     }
+#ifdef __ANDROID__
+    SDL_SetAtomicInt(&android_display_event, 0);
+    if (android_rate_set) android_set_frame_rate(0);
+#endif
     if (perf.file && !perf_capture_close(&perf)) {
         log_printf(stderr, LOG_DIFFERENCE, "cannot write performance capture %s\n", perf_path);
         failed = true;

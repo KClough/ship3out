@@ -33,6 +33,10 @@ ifneq ($(findstring linux-android,$(CC)),)
 $(BUILD)/libmain.so: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(ANDROID_DISC_ENCODER) $(ANDROID_SDL_LIB) src/android/build.mk
 	$(CC) $(CFLAGS) $(LDFLAGS) -shared -Wl,-soname,libmain.so -Wl,--no-undefined -o $@ \
 	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(ANDROID_SDL_LIB) -llog -lm
+
+$(BUILD)/android/perf_hint.o: | $(BUILD)/android
+$(BUILD)/android:
+	mkdir -p $@
 endif
 
 $(ANDROID_SDL_LIB): $(SDL_RELEASE_SRC)/CMakeLists.txt src/android/build.mk

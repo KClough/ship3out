@@ -1,13 +1,18 @@
 package org.ship3out.game;
 
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Build;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.view.Choreographer;
+import android.view.Display;
 import android.view.InputDevice;
 import android.view.KeyEvent;
+import android.view.Surface;
 import java.nio.charset.StandardCharsets;
 import java.io.BufferedInputStream;
 import java.io.IOException;
@@ -15,6 +20,7 @@ import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.Locale;
 import org.libsdl.app.SDLActivity;
+import org.libsdl.app.SDLSurface;
 
 public final class ShipActivity extends SDLActivity {
     private static final int PICK_IMAGE = 31001, PICK_FOLDER = 31002, PICK_MUSIC = 31003;
@@ -22,9 +28,74 @@ public final class ShipActivity extends SDLActivity {
     private int pickerEvent;
     private Uri cue;
     private String cueName;
+    private GameSurface gameSurface;
 
     private static native void imagePicked(int event, String path, String error);
     private static native void systemBack();
+    private static native void displayFrame(long ageNs);
+
+    @Override
+    protected SDLSurface createSDLSurface(Context context) {
+        gameSurface = new GameSurface(context);
+        return gameSurface;
+    }
+
+    public void setGameFrameRate(float rate) {
+        runOnUiThread(() -> {
+            gameSurface.targetRate = rate;
+            if (gameSurface.active) gameSurface.applyFrameRate();
+        });
+    }
+
+    private static final class GameSurface extends SDLSurface implements Choreographer.FrameCallback {
+        private final Choreographer choreographer = Choreographer.getInstance();
+        private float targetRate; // Negative: follow the display. Zero: no vote.
+        private boolean active;
+
+        GameSurface(Context context) {
+            super(context);
+        }
+
+        private void applyFrameRate() {
+            Surface surface = getHolder().getSurface();
+            Display display = getDisplay();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && surface.isValid() && display != null) {
+                Display.Mode current = display.getMode();
+                float maxRate = current.getRefreshRate();
+                for (Display.Mode mode : display.getSupportedModes()) {
+                    if (mode.getPhysicalWidth() == current.getPhysicalWidth() &&
+                        mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+                        maxRate = Math.max(maxRate, mode.getRefreshRate());
+                    }
+                }
+                // Keep the current resolution; let Android decide when it can switch rates.
+                surface.setFrameRate(targetRate < 0 ? maxRate : Math.min(targetRate, maxRate),
+                                     Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+            }
+            choreographer.removeFrameCallback(this);
+            if (targetRate < 0) choreographer.postFrameCallback(this);
+        }
+
+        @Override
+        protected void handleResume() {
+            super.handleResume();
+            active = true;
+            applyFrameRate();
+        }
+
+        @Override
+        protected void handlePause() {
+            active = false;
+            choreographer.removeFrameCallback(this);
+            super.handlePause();
+        }
+
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            displayFrame(System.nanoTime() - frameTimeNanos);
+            choreographer.postFrameCallback(this);
+        }
+    }
 
     public float horizontalPixelsPerInch() {
         return getResources().getDisplayMetrics().xdpi;

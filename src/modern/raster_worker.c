@@ -1,6 +1,9 @@
 /* All workers finish before M advances beyond the submitted row range. */
 #define _GNU_SOURCE
 #include "raster_worker.h"
+#ifdef __ANDROID__
+#include "../android/perf_hint.h"
+#endif
 #include "wipe/gpu.h"
 #include <errno.h>
 #include <limits.h>
@@ -43,6 +46,9 @@ static void *work(void *arg)
      * window runs; M has core 1. Helpers take core 2, then share core 0. */
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, (w->index + 1) % 3, 1u << ((w->index + 1) % 3));
 #endif
+#ifdef __ANDROID__
+    ship_hint_join();
+#endif
     unsigned seen = 0;
     pthread_mutex_lock(&lock);
     for (;;) {
@@ -57,6 +63,9 @@ static void *work(void *arg)
         if (!--remaining) pthread_cond_signal(&finished);
     }
     pthread_mutex_unlock(&lock);
+#ifdef __ANDROID__
+    ship_hint_leave();
+#endif
     return NULL;
 }
 

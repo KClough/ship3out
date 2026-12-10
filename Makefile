@@ -57,6 +57,9 @@ WINDOW_SRCS += src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
 endif
+ifneq ($(findstring linux-android,$(CC)),)
+WINDOW_SRCS += src/android/perf_hint.c
+endif
 WINDOW_OBJS  := $(WINDOW_SRCS:src/%.c=$(BUILD)/%.o)
 include src/disc_import.mk
 
