@@ -34,7 +34,7 @@ static inline unsigned r_next_box(unsigned box, unsigned limit)
 {
     for (unsigned next = 1; next <= 8 && next <= limit / 2; next *= 2)
         if (next > box) return next;
-    return limit >= 2 ? 1 : 0;
+    return 0;
 }
 
 static inline unsigned r_step_resolution(unsigned raster, unsigned box, unsigned limit, int direction)
@@ -45,6 +45,12 @@ static inline unsigned r_step_resolution(unsigned raster, unsigned box, unsigned
     if (direction > 0)
         return !factor ? 2 * box : factor < limit / box ? (factor + 1) * box : 0;
     return !factor ? limit / box * box : factor > 2 ? (factor - 1) * box : 0;
+}
+
+static inline unsigned r_hotkey_resolution(unsigned raster, unsigned box, unsigned limit, int direction)
+{
+    const unsigned next = r_step_resolution(raster, box, limit, direction);
+    return (direction > 0 && next < raster) || (direction < 0 && next > raster) ? raster : next;
 }
 
 #define NATIVE_CARD_GAME_FILE "BESCES-02845Game"

@@ -56,8 +56,8 @@ These are defaults that can be remapped:
 
 - **P**: pause (toggle). **N**: advance one frame while paused; hold to repeat.
 - **Space**: turbo, as fast as the host allows (toggle). **Tab**: fast-forward while held.
-- **F4**: cycle remastered box rendering through 1×, 2×, 4× and 8×, skipping unsupported sizes.
-- **F5 / F6**: decrease / increase remastered rendering resolution, using the same steps as the video menu.
+- **F4**: cycle remastered box rendering through Off, 1×, 2×, 4× and 8×, skipping unsupported sizes.
+- **F5 / F6**: decrease / increase remastered rendering resolution without wrapping past Auto or the maximum.
 - **F7**: switch between original and remastered.
 - **F8**: switch replay camera.
 - **F9**: toggle race HUD.

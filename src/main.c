@@ -3514,7 +3514,7 @@ int main(int argc, char **argv)
                     cfg.r_resolution = r_box_raster(cfg.r_resolution, cfg.r_box, limit);
             }
             if (resolution_step)
-                cfg.r_resolution = r_step_resolution(cfg.r_resolution, cfg.r_box, limit, resolution_step);
+                cfg.r_resolution = r_hotkey_resolution(cfg.r_resolution, cfg.r_box, limit, resolution_step);
             if (!config_path && !play_path && !record_path) config_save(&cfg);
         }
         const bool scene_capture = use_r || switchable || r_traced;

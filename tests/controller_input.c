@@ -536,10 +536,15 @@ static void test_config(const char *directory)
                 }
         assert(matches == 1);
     }
-    const unsigned boxes[] = {0, 1, 2, 4, 8, 1};
+    const unsigned boxes[] = {0, 1, 2, 4, 8, 0, 1};
     for (unsigned i = 1; i < sizeof boxes / sizeof *boxes; i++)
         assert(r_next_box(boxes[i - 1], 16) == boxes[i]);
-    assert(r_next_box(2, 6) == 1);
+    assert(r_next_box(2, 6) == 0);
+    assert(r_hotkey_resolution(0, 0, 16, -1) == 0);
+    assert(r_hotkey_resolution(R_SCALE_MAX, 0, 16, 1) == R_SCALE_MAX);
+    assert(r_hotkey_resolution(0, 4, 16, -1) == 0);
+    assert(r_hotkey_resolution(16, 4, 16, 1) == 16);
+    assert(r_hotkey_resolution(16, 4, 16, -1) == 12);
     assert(r_step_resolution(8, 2, 16, -1) == 6);
     assert(r_step_resolution(8, 2, 16, 1) == 10);
     assert(r_step_resolution(1, 0, 16, -1) == 0);
