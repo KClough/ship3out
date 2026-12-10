@@ -1405,11 +1405,13 @@ static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
     return (SDL_FRect){ cell.x + (cell.w - fw) / 2, cell.y + (cell.h - fh) / 2, fw, fh };
 }
 
-static unsigned r_view_box_limit(SDL_Renderer *renderer, AspectMode aspect, int width, int height, int texture_limit)
+static unsigned r_view_box_limit(SDL_Renderer *renderer, AspectMode aspect, int width, int height, int texture_limit,
+                                 SDL_FRect *viewport)
 {
     int w, h;
     if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return 1;
     const SDL_FRect at = fit((SDL_FRect){0, 0, w, h}, aspect);
+    if (viewport) *viewport = at;
     const int grid = r_grid_width(width, (4 * at.h) / (3 * at.w), texture_limit);
     return SDL_min(R_SCALE_MAX, 2 * r_raster_limit(grid, height, texture_limit));
 }
@@ -3507,14 +3509,22 @@ int main(int argc, char **argv)
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
-            const unsigned limit = r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit);
+            SDL_FRect viewport = {0};
+            const unsigned limit = r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
             if (hotkey[LINK_HOTKEY_BOX]) {
                 cfg.r_box = r_next_box(cfg.r_box, limit);
                 if (cfg.r_box && cfg.r_resolution)
                     cfg.r_resolution = r_box_raster(cfg.r_resolution, cfg.r_box, limit);
             }
-            if (resolution_step)
-                cfg.r_resolution = r_hotkey_resolution(cfg.r_resolution, cfg.r_box, limit, resolution_step);
+            if (resolution_step && viewport.h > 0) {
+                const float horizontal = 4 * viewport.h / (3 * viewport.w);
+                const int grid = r_grid_width(cfg.r_box ? race_source_w : 512, horizontal, r_texture_limit);
+                const int height = cfg.r_box ? race_source_h : 384;
+                const unsigned max = cfg.r_box ? limit : (unsigned)r_raster_limit(grid, height, r_texture_limit);
+                const unsigned automatic = SDL_max(((int)viewport.w + grid - 1) / grid,
+                                                   ((int)viewport.h + height - 1) / height);
+                cfg.r_resolution = r_hotkey_resolution(cfg.r_resolution, cfg.r_box, max, automatic, resolution_step);
+            }
             if (!config_path && !play_path && !record_path) config_save(&cfg);
         }
         const bool scene_capture = use_r || switchable || r_traced;
@@ -3716,7 +3726,7 @@ int main(int argc, char **argv)
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
             const unsigned box_limit = use_r
-                ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit) : 0;
+                ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
             if (live_solo && !capture_native) settings.flags |= LINK_SETTINGS_NO_AUTO_RECORD;
@@ -4964,7 +4974,7 @@ int main(int argc, char **argv)
                     {"Frame pacing", osd.ms[PERF_PACE], OSD_WAIT, false},
                 };
                 unsigned row_count = 17;
-                char detail[80] = "", gpu_status[192] = "";
+                char detail[192] = "", gpu_status[192] = "";
                 if (remastered && r_gpu) {
                     const RProfile *p = r_gpu_profile(r_gpu);
                     static const char *const cpu_labels[R_CPU_STAGES] = {
@@ -4992,7 +5002,11 @@ int main(int argc, char **argv)
                     else snprintf(gpu_status, sizeof gpu_status, "GPU age %llu; skipped %llu%s",
                                   (unsigned long long)p->gpu_age, (unsigned long long)p->gpu_dropped,
                                   p->cache_reused ? "; cached" : "");
-                    snprintf(detail, sizeof detail, "%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
+                    char resolution[16] = "Auto", box[16] = "Off";
+                    if (cfg.r_resolution) snprintf(resolution, sizeof resolution, "%ux", cfg.r_resolution);
+                    if (cfg.r_box) snprintf(box, sizeof box, "%ux", cfg.r_box);
+                    snprintf(detail, sizeof detail, "Resolution %s  Box %s\n%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
+                             resolution, box,
                              p->raster_w, p->raster_h, p->output_w, p->output_h,
                              p->tiles, p->render_passes, p->depth_copies);
                 } else {

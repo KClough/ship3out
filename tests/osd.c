@@ -63,7 +63,7 @@ int main(void)
     const OsdRow rows[] = {{"CPU host", 3.25, OSD_CPU, true}, {"Input / events", 0.1, OSD_CPU, false}};
     const OsdInfo info = {.tag = 'R', .fields = 50, .budget_ms = 16.667,
                          .rows = rows, .row_count = SDL_arraysize(rows), .vsync = true,
-                         .detail = "1018x512 -> 509x256\nTiles 1  Passes 5  Depth 1"};
+                         .detail = "Resolution Auto  Box 1x\n1018x512 -> 509x256\nTiles 1  Passes 5  Depth 1"};
     for (OsdMode draw = OSD_CURRENT; draw < OSD_MODES; ++draw) {
         osd_draw(renderer, (SDL_FRect){0, 0, 960, 720}, draw, &osd, &info);
         float x, y;
