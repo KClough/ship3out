@@ -1314,6 +1314,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         ship_cpu_enter(ship_cpu_profile.game_phase);
         capture_race = (ask.race_demo & LINK_RACE_CAPTURE) != 0;
         game.race_menu.save_status = ask.race_demo & (LINK_RACE_SAVE_READY | LINK_RACE_SAVED | LINK_RACE_SAVE_ERROR);
+        if (!game.race_menu.save_status) game.race_menu.save_offered = false;
         game.race_menu.director = (ask.race_demo & LINK_RACE_DIRECTOR) != 0;
         game.race_menu.hide_hud = (ask.race_demo & LINK_RACE_HIDE_HUD) != 0;
         game.race_menu.blind = (ask.race_demo & LINK_RACE_BLIND) != 0;

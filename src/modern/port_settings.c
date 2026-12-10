@@ -868,6 +868,17 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         case TURBO: values->flags ^= LINK_SETTINGS_TURBO; break;
         case AUTO_RECORD:
             if (values->flags & LINK_SETTINGS_NO_AUTO_RECORD) return action;
+            if ((values->input_devices & (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES)) ==
+                (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES)) {
+                unsigned mode = values->input_devices & LINK_INPUT_RECORDING_OFF ? 2 :
+                                !!(values->flags & LINK_SETTINGS_AUTO_RECORD);
+                mode = (mode + 3 + (direction ? direction : 1)) % 3;
+                values->input_devices = (values->input_devices & ~LINK_INPUT_RECORDING_OFF) |
+                    (mode == 2 ? LINK_INPUT_RECORDING_OFF : 0);
+                values->flags = (values->flags & ~LINK_SETTINGS_AUTO_RECORD) |
+                    (mode == 1 ? LINK_SETTINGS_AUTO_RECORD : 0);
+                break;
+            }
             values->flags ^= LINK_SETTINGS_AUTO_RECORD;
             break;
         case SKIP_MOVIES: values->flags ^= LINK_SETTINGS_SKIP_MOVIES; break;
@@ -1034,6 +1045,10 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
     case TURBO: return v->flags & LINK_SETTINGS_TURBO ? "ON" : "OFF";
     case AUTO_RECORD:
         if (v->flags & LINK_SETTINGS_NO_AUTO_RECORD) return "UNAVAILABLE";
+        if ((v->input_devices & (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES)) ==
+            (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES))
+            return v->input_devices & LINK_INPUT_RECORDING_OFF ? "OFF" :
+                   v->flags & LINK_SETTINGS_AUTO_RECORD ? "AUTOSAVED" : "ENABLED";
         return v->flags & LINK_SETTINGS_AUTO_RECORD ? "ON" : "OFF";
     case SKIP_MOVIES: return v->flags & LINK_SETTINGS_SKIP_MOVIES ? "ON" : "OFF";
     case ANALOG_AIRBRAKES: return link_settings_brakes(v, brake_port) & LINK_BRAKE_ANALOG ? "ON" : "OFF";
@@ -1283,7 +1298,8 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
         [INPUT_LAG] = "INPUT LAG", [TURBO] = "TURBO",
         [OVERLAY] = values->input_devices & LINK_INPUT_CLASSIC_OPTION ? "OSD" : "FRAME OVERLAY",
         [TOUCH_OVERLAY] = "TOUCH CONTROLS", [TOUCH_STEERING] = "TOUCH STEERING",
-        [AUTO_RECORD] = "AUTO RECORD",
+        [AUTO_RECORD] = (values->input_devices & (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES)) ==
+            (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES) ? "RECORDING" : "AUTO RECORD",
         [SKIP_MOVIES] = "SKIP INTRO",
         [ANALOG_AIRBRAKES] = "ANALOG AIRBRAKES",
         [ADAPTIVE_AIRBRAKES] = values->input_devices & (LINK_INPUT_PLAYER_BRAKES | LINK_INPUT_MAPPINGS) ?

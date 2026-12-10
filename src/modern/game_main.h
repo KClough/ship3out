@@ -128,7 +128,7 @@ typedef struct {
      * `updates` counts the pause updates within this ask, `resumed` is its exit. */
     struct {
         bool blind, watching, director, hide_hud;
-        bool save_requested;
+        bool save_requested, save_offered;
         uint32_t save_status;
         uint32_t updates;
         LinkRaceResume resume, resumed;

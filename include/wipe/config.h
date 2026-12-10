@@ -123,7 +123,7 @@ typedef struct {
     bool       turbo;
     TouchOverlay touch_overlay;
     bool       touch_digital;
-    bool       auto_record;
+    enum { RECORD_ENABLED, RECORD_AUTOSAVED, RECORD_OFF } recording;
     unsigned   pads;           /* controllers plugged in, 1 or 2 (split-screen) */
     InputMapping map[LINK_MAP_PAGES][LINK_MAP_ROWS][LINK_MAP_SLOTS]; /* slots oldest to newest */
     MapDevice  map_devices[CONFIG_MAP_DEVICES]; /* MAP_DEVICE_FIRST + index */

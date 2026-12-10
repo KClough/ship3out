@@ -11,6 +11,7 @@
 #include "sound_reverb.h"
 #include "frontend_state.h"
 #include "cpu_profile.h"
+#include "pal.h"
 
 extern const char challenge_alphabet_e[40], challenge_alphabet[40];
 
@@ -51,7 +52,8 @@ void ship_game_race_pause(ShipGame *game)
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
     char song[sizeof(ShipMusicTags) + 4] = "";
-    if (game->music_track >= 2) ship_game_music_song(game, game->music_track, song, sizeof song, true);
+    if ((game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
+        ship_game_music_song(game, game->music_track, song, sizeof song, true);
     ShipTextRenderer text = game->fonts.renderer.base;
     text.next = (POLY_FT4 *)game->renderer.packets;
     text.head = game->renderer.ot;
@@ -209,7 +211,10 @@ void ship_game_race_music_banner(ShipGame *game, bool running)
     const uint64_t ms = 1000000, slide = SLIDE_MS * ms, end = (2 * SLIDE_MS + HOLD_MS) * ms;
     ShipGameRace *race = &game->race;
     if (race->music_banner != 1) return;
-    const uint64_t now = ship_cpu_now();
+    /* Named native recordings check Classic pixels. Their fly-by must not
+     * depend on how fast the host records or plays the fields. */
+    const uint64_t now = game->port_settings.values.input_devices & LINK_INPUT_SIM_LOCKED
+        ? ship_psyz_clock()->fields * FIELD_MS * ms : ship_cpu_now();
     if (running && race->music_banner_at) race->music_banner_ns += now - race->music_banner_at;
     race->music_banner_at = now;
     const uint64_t shown = race->music_banner_ns;
@@ -299,6 +304,14 @@ void ship_game_race_results(ShipGame *game)
      * (no host settings) keep retail's editor, as E runs it. */
     const bool native_name = (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0;
     int16_t *screen = &game->entry.race_menu_state;
+    /* The host learns the finish from the previous reply; the results may
+     * already be open by the time the recording becomes available. */
+    if (race->playback_mode == 1 && !game->race_menu.save_offered &&
+        (game->race_menu.save_status & (LINK_RACE_SAVE_READY | LINK_RACE_SAVE_ERROR))) {
+        game->race_menu.save_offered = true;
+        state->selection = 0;
+        *screen = 12;
+    }
     const int16_t dispatch = *screen;
     const bool ready = race_split_screen ? race_primary_racer->held_pad_kind && race_secondary_racer->held_pad_kind : race_active_racer->held_pad_kind;
     int32_t next;
@@ -318,12 +331,13 @@ void ship_game_race_results(ShipGame *game)
         if (race->fade_value != -1) break;
         race->dim_step = 8;
         const bool saved = game->race_menu.save_status == LINK_RACE_SAVED;
-        const int rows = saved ? 2 : 3;
+        const bool replay = race->playback_mode == 2;
+        const int rows = 1 + replay + !saved;
         if (ship_menu_input(&input, 0)) state->selection = (state->selection + rows - 1) % rows;
         if (ship_menu_input(&input, 1)) state->selection = (state->selection + 1) % rows;
         if (state->selection >= rows) state->selection = rows - 1;
         for (int i = 0; i < rows; ++i) {
-            const char *label = !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
+            const char *label = replay && !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
             ship_text_string(menu.text, (const uint8_t *)label, menu.columns[0], menu.rows[2 + i],
                              state->selection == i ? 18 : 15, menu.link_mode, menu.font_override);
         }
@@ -332,7 +346,7 @@ void ship_game_race_results(ShipGame *game)
                              menu.rows[0], 15, menu.link_mode, menu.font_override);
         if (ship_menu_input(&input, 4)) *screen = 13;
         else if (ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {
-            if (!state->selection) {
+            if (replay && !state->selection) {
                 for (int i = 0; i < race_racer_count; ++i)
                     if (ship_racer_type_zero_mode_one(race_racers, i)) race_racers[i].recording.stopped = 0;
                 race->fade_value = 0;

@@ -1167,7 +1167,8 @@ static void usage(void)
             "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update, either presentation (default 1)\n"
             "  --r-palx4                    shortcut for --r-sim-steps %u\n"
             "  --input-lag original|reduced Input timing in live solo play (default reduced)\n"
-            "  --auto-record on|off         save each completed native race under the user recordings directory\n"
+            "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
+            "  --no-checkpoints             skip picture verification with --play\n"
 #ifdef SHIP_PROCESSES
             "  --disc FILE           E's content: .cue/.chd (config `disc`)\n"
             "  --bios DIR|FILE       E's BIOS directory or BIOS file (config `bios`)\n"
@@ -2151,7 +2152,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
                  (cfg->fullscreen ? LINK_SETTINGS_FULLSCREEN : 0) |
                  (cfg->music ? LINK_SETTINGS_MUSIC : 0) |
                  (cfg->skip_movies ? LINK_SETTINGS_SKIP_MOVIES : 0) |
-                 (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->auto_record ? LINK_SETTINGS_AUTO_RECORD : 0) |
+                 (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->recording == RECORD_AUTOSAVED ? LINK_SETTINGS_AUTO_RECORD : 0) |
                  (cfg->r_vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
                  (live ? LINK_SETTINGS_SIM_RATE | (cfg->r_sim_steps << LINK_SETTINGS_SIM_SHIFT) |
                          LINK_SETTINGS_INPUT_LAG |
@@ -2161,7 +2162,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
         .draw_distance = box_limit ? cfg->r_draw_distance : 0,
         .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
         .r_fps = cfg->r_fps, .r_box_limit = box_limit,
-        .input_devices = inputs,
+        .input_devices = inputs | LINK_INPUT_RECORDING_MODES | (cfg->recording == RECORD_OFF ? LINK_INPUT_RECORDING_OFF : 0),
     };
     link_set_osd_mode(&settings, osd_mode);
     return settings;
@@ -2491,6 +2492,7 @@ int main(int argc, char **argv)
     bool verbose = false, m_process = false, list_adapters = false;
     bool force_legacy = false;
     const char *clock_option = NULL;
+    bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
     bool os_file_picker = false;
@@ -2502,6 +2504,7 @@ int main(int argc, char **argv)
             if (i + 1 < argc && (!strcmp(argv[i + 1], "on") || !strcmp(argv[i + 1], "off")))
                 cfg.turbo = !strcmp(argv[++i], "on");
         } else if (!strcmp(arg, "--verbose")) verbose = true;
+        else if (!strcmp(arg, "--no-checkpoints")) no_checkpoints = true;
         else if (!strcmp(arg, "--list-gpu-adapters")) list_adapters = true;
         else if (!strcmp(arg, "--m-process")) m_process = true;
 #ifndef __EMSCRIPTEN__
@@ -2570,6 +2573,10 @@ int main(int argc, char **argv)
             usage();
             return 2;
         }
+    }
+    if (no_checkpoints && !play_path) {
+        log_printf(stderr, LOG_DIFFERENCE, "--no-checkpoints requires --play\n");
+        return 2;
     }
 #ifndef __EMSCRIPTEN__
     if (play_image && import_image) {
@@ -2726,7 +2733,7 @@ int main(int argc, char **argv)
                        cfg.input_lag_original ? "Original" : "Reduced");
     }
     if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
-    const uint32_t demo_checks = played ? demo_check_count(played) : 0;
+    const uint32_t demo_checks = played && !no_checkpoints ? demo_check_count(played) : 0;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
     uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
@@ -3923,7 +3930,7 @@ int main(int argc, char **argv)
                                 .original = original,
                                 .race_demo = watch_command ? watch_command : race_demo && playing
                                     ? m->entered ? LINK_RACE_BLIND : m->last.ok ? 0 : LINK_RACE_ENTER
-                                    : capture_races && !playing ? LINK_RACE_CAPTURE | save_status : 0,
+                                    : capture_races && !playing && cfg.recording != RECORD_OFF ? LINK_RACE_CAPTURE | save_status : 0,
                                 .resume = playing && m->cursor.resume ? *m->cursor.resume : (LinkRaceResume){0},
                                 .adapters = adapter_prompt };
                 if (watch_director) ask.race_demo |= LINK_RACE_DIRECTOR;
@@ -4031,7 +4038,8 @@ int main(int argc, char **argv)
                         cfg.trigger_feedback[p] = brakes >> LINK_BRAKE_FEEDBACK_SHIFT;
                     }
                     cfg.osd_mode = osd_mode = link_osd_mode(edit);
-                    cfg.auto_record = (edit->flags & LINK_SETTINGS_AUTO_RECORD) != 0;
+                    cfg.recording = edit->input_devices & LINK_INPUT_RECORDING_OFF ? RECORD_OFF :
+                        edit->flags & LINK_SETTINGS_AUTO_RECORD ? RECORD_AUTOSAVED : RECORD_ENABLED;
                     if (edit->flags & LINK_SETTINGS_PRESENTATION) {
                         const bool remastered = !(edit->flags & LINK_SETTINGS_PRESENTATION_ORIGINAL);
                         if (remastered != cfg.view.cells[0].r) {
@@ -4364,11 +4372,11 @@ int main(int argc, char **argv)
                 (ref->last.finishes != finishes || (ref_racing && word % CHECK_EVERY == 0)))
                 demo_record_check(recording, word, ref->hash);
         }
-        /* Auto-record: a demo for each race, from the field after its line
+        /* Record each race from the field after its line
          * (or restart) to its finish. Quitting, restarting or a dev load
          * drops it unpublished. */
         if (capture_races && ref->asked && !watched) {
-            if (ref->last.phase == PHASE_MENU || ref->last.race_setup || dev.loads != race_loads) {
+            if (cfg.recording == RECORD_OFF || ref->last.phase == PHASE_MENU || ref->last.race_setup || dev.loads != race_loads) {
                 demo_close(completed_race);
                 completed_race = NULL;
                 save_status = 0;
@@ -4378,24 +4386,20 @@ int main(int argc, char **argv)
             if (race_rec) {
                 if (ref->last.resumed.update) demo_record_resume(race_rec, &ref->last.resumed);
                 /* A paused request advances the game clock but menu navigation isn't driving. */
-                const uint32_t word = race_paused
-                    ? demo_record_field(race_rec, 0, ref->controllers, ref->sent_dev, &settings, NULL)
-                    : ref->sent_race_actions
-                        ? demo_record_race_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL)
-                        : demo_record_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL);
+                if (race_paused)
+                    demo_record_field(race_rec, 0, ref->controllers, ref->sent_dev, &settings, NULL);
+                else if (ref->sent_race_actions)
+                    demo_record_race_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL);
+                else demo_record_field(race_rec, ref->sent, ref->controllers, ref->sent_dev, &settings, NULL);
                 race_paused = ref->last.halt == 1;
                 const bool completed = ref->last.finishes != finishes;
-                /* Playback leaves the pause menu alone, so its pictures are not checked. */
-                if (ref->last.picture != LINK_PICTURE_NONE && ref->last.phase == PHASE_RACE &&
-                    !demo_frame_hidden(race_rec, true, &ref->last) && (completed || word % CHECK_EVERY == 0))
-                    demo_record_check(race_rec, word, ref->hash);
                 if (completed) {
                     completed_race = race_rec;
                     save_status = LINK_RACE_SAVE_READY;
                     race_rec = NULL;
                 }
             }
-            if (completed_race && ((cfg.auto_record && save_status == LINK_RACE_SAVE_READY) ||
+            if (completed_race && ((cfg.recording == RECORD_AUTOSAVED && save_status == LINK_RACE_SAVE_READY) ||
                                    (ref->last.native_flags & LINK_NATIVE_SAVE_RECORDING))) {
                 char path[1100];
                 if (SDL_CreateDirectory(recordings) && demo_publish(completed_race, recordings, path, sizeof path)) {
@@ -4408,14 +4412,14 @@ int main(int argc, char **argv)
                     save_status = LINK_RACE_SAVE_ERROR;
                 }
             }
-            if (ref->last.race_setup && (settings.flags & LINK_SETTINGS_ENABLED)) {
+            if (cfg.recording != RECORD_OFF && ref->last.race_setup && (settings.flags & LINK_SETTINGS_ENABLED)) {
                 race_rec = demo_create(NULL);
                 if (race_rec && demo_record_race(race_rec, &settings, &ref->race_setup, ref->race_ghost)) {
                     demo_record_pads(race_rec, pad_count);
                     race_loads = dev.loads;
                     race_paused = false;
                 } else {
-                    log_printf(stderr, LOG_WARNING, "auto-record: cannot start a race demo\n");
+                    log_printf(stderr, LOG_WARNING, "recording: cannot start a race demo\n");
                     demo_close(race_rec);
                     race_rec = NULL;
                 }
@@ -4424,7 +4428,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             uint64_t want;
-            if (!playing || watched || !m->asked) continue;
+            if (!playing || !demo_checks || watched || !m->asked) continue;
             if (exact_playback) {
                 if (!demo_check(played, &m->cursor, m->cursor.words, &want)) continue;
             } else {
@@ -4968,6 +4972,8 @@ int main(int argc, char **argv)
             if (reached != demo_checks || !demo_over(played, &machines[i].cursor))
                 log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: incomplete playback -- %u of %u checkpoints reached, %u mismatching\n",
                        tag_of(&machines[i]), reached, demo_checks, checks_bad[i]);
+            else if (no_checkpoints)
+                printf("[%c] demo: completed input playback (picture verification disabled)\n", tag_of(&machines[i]));
             else if (!demo_checks)
                 printf("[%c] demo: completed input playback (no picture checkpoints recorded)\n", tag_of(&machines[i]));
             else if (!checks_seen[i])

@@ -385,7 +385,7 @@ void config_defaults(Config *cfg)
     cfg->touch_overlay = TOUCH_OVERLAY_AUTO;
     cfg->touch_digital = false;
     cfg->turbo = false;
-    cfg->auto_record = false;
+    cfg->recording = RECORD_ENABLED;
     cfg->pads = 1;
     memset(cfg->map_devices, 0, sizeof cfg->map_devices);
     memset(cfg->map_set, 0, sizeof cfg->map_set);
@@ -812,7 +812,19 @@ bool config_set(Config *cfg, const char *key, const char *value)
         return true;
     }
     if (!strcmp(key, "turbo")) return parse_bool(value, &cfg->turbo);
-    if (!strcmp(key, "auto-record")) return parse_bool(value, &cfg->auto_record);
+    if (!strcmp(key, "auto-record")) {
+        bool on;
+        if (!parse_bool(value, &on)) return false;
+        cfg->recording = on ? RECORD_AUTOSAVED : RECORD_ENABLED;
+        return true;
+    }
+    if (!strcmp(key, "recording")) {
+        if (!strcmp(value, "enabled")) cfg->recording = RECORD_ENABLED;
+        else if (!strcmp(value, "autosaved")) cfg->recording = RECORD_AUTOSAVED;
+        else if (!strcmp(value, "off")) cfg->recording = RECORD_OFF;
+        else return false;
+        return true;
+    }
     if (!strcmp(key, "pads")) {
         if (strcmp(value, "1") && strcmp(value, "2")) return false;
         cfg->pads = (unsigned)(value[0] - '0');
@@ -988,6 +1000,7 @@ static bool saved_key(const char *line, const SavedSetting *settings, size_t cou
     const char *end = key + len;
     if (!len || end[strspn(end, " \t\v\f\r")] != '=') return false;
     if (len == 6 && (!strncmp(key, "colour", len) || !strncmp(key, "dither", len))) return true;
+    if (len == sizeof "auto-record" - 1 && !strncmp(key, "auto-record", len)) return true;
     /* Written only when set, so an unset adapter removes an older selection. */
     if (len == 11 && !strncmp(key, "gpu-adapter", len)) return true;
     /* Global brake settings are read for migration only; classic-background is retired. */
@@ -1141,7 +1154,8 @@ bool config_save(const Config *cfg)
         {"r-resolution", resolution}, {"r-box", box}, {"r-fps", r_fps_names[cfg->r_fps]},
         {"r-vsync", off_on[cfg->r_vsync]}, {"r-sim-steps", steps},
         {"input-lag", cfg->input_lag_original ? "original" : "reduced"},
-        {"auto-record", off_on[cfg->auto_record]}, {"language", language},
+        {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
+                      cfg->recording == RECORD_AUTOSAVED ? "autosaved" : "off"}, {"language", language},
         {"port-1-analog-airbrakes", off_on[cfg->analog_airbrakes[0]]},
         {"port-2-analog-airbrakes", off_on[cfg->analog_airbrakes[1]]},
         {"port-1-trigger-feedback", feedback[cfg->trigger_feedback[0]]},

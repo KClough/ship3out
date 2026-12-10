@@ -158,6 +158,8 @@ static inline OsdMode osd_cycle(OsdMode mode, int direction)
 #define LINK_INPUT_VIDEO_V3 (1u << 1)
 /* Switch player modes in the menus without changing the connected ports. */
 #define LINK_INPUT_PLAYER_MENU (1u << 2)
+#define LINK_INPUT_RECORDING_MODES (1u << 3) /* only in mapping layouts */
+#define LINK_INPUT_RECORDING_OFF (1u << 4)
 
 static inline bool link_video_v3(uint32_t inputs)
 {

@@ -843,7 +843,9 @@ static bool valid_settings(const LinkSettings *s)
                                          LINK_INPUT_OSD_MASK | LINK_INPUT_CLASSIC_OPTION |
                                          LINK_INPUT_RETIRED_CLASSIC_BACKGROUND | LINK_INPUT_MAPPINGS |
                                          ((inputs & LINK_INPUT_MAPPINGS) ?
-                                          LINK_INPUT_COMPACT_MENU | LINK_INPUT_VIDEO_V3 | LINK_INPUT_PLAYER_MENU : 0))) == player_layout &&
+                                          LINK_INPUT_COMPACT_MENU | LINK_INPUT_VIDEO_V3 | LINK_INPUT_PLAYER_MENU |
+                                          LINK_INPUT_RECORDING_MODES | ((inputs & LINK_INPUT_RECORDING_MODES)
+                                              ? LINK_INPUT_RECORDING_OFF : 0) : 0))) == player_layout &&
         (!(inputs & LINK_INPUT_RETIRED_CLASSIC_BACKGROUND) || (inputs & LINK_INPUT_CLASSIC_OPTION)) &&
         link_osd_mode(s) < OSD_MODES &&
         ((inputs & LINK_INPUT_TOUCH) ? link_touch_overlay(inputs) < TOUCH_OVERLAY_COUNT

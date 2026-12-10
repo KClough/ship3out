@@ -161,7 +161,8 @@ bool ship_game_race_frame_input(ShipGame *game)
         ship_racer_feedback_configure(&race_racers[race_secondary_racer_index].feedback,
                                       race_feedback_enabled(game, race_secondary_racer_index, entry->p2_rumble_enabled));
     if (race_countdown_running()) race->frame_clock++;
-    if (!race->music_banner && race_racers[race_primary_racer_index].f39c ==
+    if ((game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && !race->music_banner &&
+        race_racers[race_primary_racer_index].f39c ==
         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown) {
         race->music_banner = 1;
         race->music_banner_ns = race->music_banner_at = 0;
