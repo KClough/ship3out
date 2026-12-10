@@ -24,7 +24,8 @@ the AppImage uses the host's glibc and graphics drivers.
 
 `src/icon/ship3out.svg` is the source. After changing it, run
 `python3 tools/make_icons.py` (needs `rsvg-convert` and Pillow) to regenerate
-the committed `.ico`, `.icns`, hicolor PNGs, embedded window icon and favicon.
+the committed `.ico`, `.icns`, hicolor PNGs, Android launcher icon, embedded
+window icon and favicon.
 
 **Shadercross**
 

@@ -19,6 +19,7 @@ ANDROID_DISC_ENCODER := $(if $(filter 1,$(MUSIC_CODECS)),$(ANDROID_FLAC_LIB))
 ANDROID_JAVA := $(SDL_RELEASE_SRC)/android-project/app/src/main/java
 ANDROID_STAGE := $(ANDROID_BUILD)/apk
 ANDROID_KEYSTORE ?= $(ANDROID_BUILD)/debug.keystore
+ANDROID_RES := $(wildcard src/android/res/*/*)
 
 .PHONY: android android-native
 android: $(ANDROID_BUILD)/ship3out.apk
@@ -63,12 +64,14 @@ $(ANDROID_KEYSTORE):
 	keytool -genkeypair -keystore $@ -storetype PKCS12 -alias androiddebugkey -storepass android \
 	    -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
 
-$(ANDROID_BUILD)/ship3out.apk: android-native $(ANDROID_STAGE)/classes.dex $(ANDROID_KEYSTORE) src/android/AndroidManifest.xml
+$(ANDROID_BUILD)/ship3out.apk: android-native $(ANDROID_STAGE)/classes.dex $(ANDROID_KEYSTORE) src/android/AndroidManifest.xml $(ANDROID_RES)
 	mkdir -p $(ANDROID_STAGE)/lib/arm64-v8a
 	$(ANDROID_LLVM)/llvm-strip --strip-unneeded $(ANDROID_SDL_LIB) -o $(ANDROID_STAGE)/lib/arm64-v8a/libSDL3.so
 	$(ANDROID_LLVM)/llvm-strip --strip-unneeded $(ANDROID_BUILD)/libmain.so -o $(ANDROID_STAGE)/lib/arm64-v8a/libmain.so
+	$(ANDROID_TOOLS)/aapt2 compile --dir src/android/res -o $(ANDROID_STAGE)/res.zip
 	$(ANDROID_TOOLS)/aapt2 link -I $(ANDROID_JAR) --manifest src/android/AndroidManifest.xml \
-	    --min-sdk-version $(ANDROID_MIN_SDK) --target-sdk-version $(ANDROID_TARGET_SDK) -o $(ANDROID_STAGE)/unsigned.apk
+	    --min-sdk-version $(ANDROID_MIN_SDK) --target-sdk-version $(ANDROID_TARGET_SDK) -o $(ANDROID_STAGE)/unsigned.apk \
+	    $(ANDROID_STAGE)/res.zip
 	cd $(ANDROID_STAGE) && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libSDL3.so lib/arm64-v8a/libmain.so
 	$(ANDROID_TOOLS)/zipalign -f -P 16 4 $(ANDROID_STAGE)/unsigned.apk $(ANDROID_STAGE)/aligned.apk
 	$(ANDROID_TOOLS)/apksigner sign --ks $(ANDROID_KEYSTORE) --ks-pass pass:android \
