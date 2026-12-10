@@ -29,6 +29,24 @@ static inline unsigned r_box_raster(unsigned raster, unsigned box, unsigned limi
     return box * factor;
 }
 
+/* Hotkey presets only; the settings menu also allows intermediate box sizes. */
+static inline unsigned r_next_box(unsigned box, unsigned limit)
+{
+    for (unsigned next = 1; next <= 8 && next <= limit / 2; next *= 2)
+        if (next > box) return next;
+    return limit >= 2 ? 1 : 0;
+}
+
+static inline unsigned r_step_resolution(unsigned raster, unsigned box, unsigned limit, int direction)
+{
+    if (!box || !limit) return (raster + R_SCALE_MAX + 1 + direction) % (R_SCALE_MAX + 1);
+    if (box > limit / 2) return raster;
+    const unsigned factor = raster ? r_box_raster(raster, box, limit) / box : 0;
+    if (direction > 0)
+        return !factor ? 2 * box : factor < limit / box ? (factor + 1) * box : 0;
+    return !factor ? limit / box * box : factor > 2 ? (factor - 1) * box : 0;
+}
+
 #define NATIVE_CARD_GAME_FILE "BESCES-02845Game"
 #define NATIVE_CARD_GAME_BYTES 16384u
 

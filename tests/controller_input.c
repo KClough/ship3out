@@ -523,6 +523,27 @@ static void test_config(const char *directory)
 {
     Config cfg;
     config_defaults(&cfg);
+    const unsigned video_actions[] = {LINK_HOTKEY_BOX, LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP};
+    for (unsigned k = 0; k < 3; k++) {
+        unsigned matches = 0;
+        for (unsigned p = 0; p < LINK_MAP_PAGES; p++)
+            for (unsigned r = 0; r < LINK_MAP_ROWS; r++)
+                for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
+                    const InputMapping m = cfg.map[p][r][s];
+                    if (m.device != MAP_KEYBOARD || m.code != SDL_SCANCODE_F4 + k) continue;
+                    assert(p == LINK_MAP_HOTKEYS && r == video_actions[k]);
+                    matches++;
+                }
+        assert(matches == 1);
+    }
+    const unsigned boxes[] = {0, 1, 2, 4, 8, 1};
+    for (unsigned i = 1; i < sizeof boxes / sizeof *boxes; i++)
+        assert(r_next_box(boxes[i - 1], 16) == boxes[i]);
+    assert(r_next_box(2, 6) == 1);
+    assert(r_step_resolution(8, 2, 16, -1) == 6);
+    assert(r_step_resolution(8, 2, 16, 1) == 10);
+    assert(r_step_resolution(1, 0, 16, -1) == 0);
+    assert(r_step_resolution(0, 0, 16, 1) == 1);
     assert(setenv("XDG_CONFIG_HOME", directory, 1) == 0);
     char folder[256];
     snprintf(folder, sizeof folder, "%s/ship3out", directory);

@@ -1405,6 +1405,15 @@ static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
     return (SDL_FRect){ cell.x + (cell.w - fw) / 2, cell.y + (cell.h - fh) / 2, fw, fh };
 }
 
+static unsigned r_view_box_limit(SDL_Renderer *renderer, AspectMode aspect, int width, int height, int texture_limit)
+{
+    int w, h;
+    if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return 1;
+    const SDL_FRect at = fit((SDL_FRect){0, 0, w, h}, aspect);
+    const int grid = r_grid_width(width, (4 * at.h) / (3 * at.w), texture_limit);
+    return SDL_min(R_SCALE_MAX, 2 * r_raster_limit(grid, height, texture_limit));
+}
+
 /* GooseStation's FMV Zoom 16:9: center-crop 24-bit scanout in picture
  * pixels, before the window applies the aspect ratio. */
 static bool movie_crop(const LinkFrame *frame, AspectMode aspect, SDL_FRect *source)
@@ -3496,6 +3505,18 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
+        const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
+        if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
+            const unsigned limit = r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit);
+            if (hotkey[LINK_HOTKEY_BOX]) {
+                cfg.r_box = r_next_box(cfg.r_box, limit);
+                if (cfg.r_box && cfg.r_resolution)
+                    cfg.r_resolution = r_box_raster(cfg.r_resolution, cfg.r_box, limit);
+            }
+            if (resolution_step)
+                cfg.r_resolution = r_step_resolution(cfg.r_resolution, cfg.r_box, limit, resolution_step);
+            if (!config_path && !play_path && !record_path) config_save(&cfg);
+        }
         const bool scene_capture = use_r || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
         if (dev.on) /* dev: */
@@ -3694,17 +3715,8 @@ int main(int argc, char **argv)
         const bool reduce_lag = (live_solo || live_decoupled) && !cfg.input_lag_original;
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
-            unsigned box_limit = 0;
-            if (use_r) {
-                int w, h;
-                if (SDL_GetRenderOutputSize(renderer, &w, &h) && w > 0 && h > 0) {
-                    const SDL_FRect at = fit((SDL_FRect){ 0, 0, w, h }, cfg.aspect);
-                    const int grid = r_grid_width(race_source_w, (4 * at.h) / (3 * at.w), r_texture_limit);
-                    box_limit = SDL_min(R_SCALE_MAX, 2 * r_raster_limit(grid, race_source_h, r_texture_limit));
-                } else {
-                    box_limit = 1; /* no drawable viewport to size a resolve against */
-                }
-            }
+            const unsigned box_limit = use_r
+                ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
             if (live_solo && !capture_native) settings.flags |= LINK_SETTINGS_NO_AUTO_RECORD;

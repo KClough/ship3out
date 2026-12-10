@@ -104,7 +104,7 @@ static const uint8_t map_player_order[LINK_MAP_PLAYER_ACTIONS] = {
 static const char *const map_hotkey_labels[LINK_HOTKEYS] = {
     "PAUSE EMULATION", "FRAME ADVANCE", "TURBO", "FAST FORWARD",
     "SWITCH RENDERER", "CYCLE OSD", "FULLSCREEN", "SCREENSHOT",
-    "REPLAY CAMERA", "TOGGLE HUD",
+    "REPLAY CAMERA", "TOGGLE HUD", "CYCLE BOX RENDERING", "DECREASE RESOLUTION", "INCREASE RESOLUTION",
 };
 static const char *const map_menu_labels[LINK_MENU_ACTIONS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "CONFIRM", "BACK", "START", "CANCEL",
@@ -798,19 +798,8 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         case MUSIC: values->flags ^= LINK_SETTINGS_MUSIC; break;
         case DITHER: values->dither = (values->dither + COLOUR_TRUE + 1 + direction) % (COLOUR_TRUE + 1); break;
         case RESOLUTION: {
-            const unsigned box = values->r_box, limit = values->r_box_limit;
-            unsigned raster = values->r_resolution;
-            if (box && limit) {
-                if (box > limit / 2) return action;
-                const unsigned factor = raster ? r_box_raster(raster, box, limit) / box : 0;
-                if (direction > 0)
-                    raster = !factor ? 2 * box : factor < limit / box ? (factor + 1) * box : 0;
-                else
-                    raster = !factor ? limit / box * box : factor > 2 ? (factor - 1) * box : 0;
-            } else {
-                raster = (raster + R_SCALE_MAX + 1 + direction) % (R_SCALE_MAX + 1);
-            }
-            values->r_resolution = raster;
+            if (values->r_box_limit && values->r_box > values->r_box_limit / 2) return action;
+            values->r_resolution = r_step_resolution(values->r_resolution, values->r_box, values->r_box_limit, direction);
             break;
         }
         case BOX: {

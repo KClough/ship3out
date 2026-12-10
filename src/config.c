@@ -30,7 +30,7 @@ static const char *const action_names[LINK_MAP_PLAYER_ACTIONS] = {
 };
 static const char *const hotkey_names[LINK_HOTKEYS] = {
     "pause", "frame-advance", "turbo", "fast-forward", "switch-renderer", "osd", "fullscreen", "screenshot",
-    "replay-camera", "toggle-hud",
+    "replay-camera", "toggle-hud", "cycle-box", "resolution-down", "resolution-up",
 };
 static const char *const menu_names[LINK_MENU_ACTIONS] = {
     "up", "down", "left", "right", "confirm", "back", "start", "cancel", "delete", "previous", "next",
@@ -61,6 +61,7 @@ static const InputMapping hotkey_defaults[LINK_HOTKEYS][LINK_MAP_SLOTS] = {
     [LINK_HOTKEY_FAST_FORWARD] = {KEY(TAB)}, [LINK_HOTKEY_SWITCH_RENDERER] = {KEY(F7)},
     [LINK_HOTKEY_OSD] = {KEY(F1)}, [LINK_HOTKEY_FULLSCREEN] = {KEY(F11)}, [LINK_HOTKEY_SCREENSHOT] = {KEY(F12)},
     [LINK_HOTKEY_REPLAY_CAMERA] = {KEY(F8)}, [LINK_HOTKEY_TOGGLE_HUD] = {KEY(F9)},
+    [LINK_HOTKEY_BOX] = {KEY(F4)}, [LINK_HOTKEY_RESOLUTION_DOWN] = {KEY(F5)}, [LINK_HOTKEY_RESOLUTION_UP] = {KEY(F6)},
 };
 static const InputMapping menu_defaults[LINK_MENU_ACTIONS][LINK_MAP_SLOTS] = {
     [LINK_MENU_UP] = {KEY(UP), PAD(DPAD_UP), PAD_AXIS(LEFTY, PAD_BIND_NEGATIVE)},
