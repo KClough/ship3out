@@ -1395,6 +1395,41 @@ static bool render_picture(SDL_Renderer *renderer, SDL_Texture *picture, const S
     return drawn;
 }
 
+/* SDL's renderers have no 24-bit texture: SDL stores RGB24 in the renderer's
+ * first format and converts with a generic blit on every upload. Where that
+ * is BGRA32, write those same bytes directly. */
+static SDL_PixelFormat picture_format(SDL_Renderer *renderer)
+{
+    const SDL_PixelFormat *formats = SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
+                                                            SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, NULL);
+    if (!formats || formats[0] != SDL_PIXELFORMAT_BGRA32) return SDL_PIXELFORMAT_RGB24;
+    for (const SDL_PixelFormat *f = formats; *f != SDL_PIXELFORMAT_UNKNOWN; ++f)
+        if (*f == SDL_PIXELFORMAT_RGB24) return SDL_PIXELFORMAT_RGB24;
+    return SDL_PIXELFORMAT_BGRA32;
+}
+
+static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int h)
+{
+    if (texture->format != SDL_PIXELFORMAT_BGRA32) {
+        SDL_UpdateTexture(texture, NULL, rgb, w * 3);
+        return;
+    }
+    void *pixels;
+    int pitch;
+    if (!SDL_LockTexture(texture, NULL, &pixels, &pitch)) return;
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *src = rgb + (size_t)y * (size_t)w * 3;
+        uint8_t *dst = (uint8_t *)pixels + (size_t)y * (size_t)pitch;
+        for (int x = 0; x < w; ++x, src += 3, dst += 4) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+    }
+    SDL_UnlockTexture(texture);
+}
+
 /* Returns where the picture went. */
 static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
                       MenuTouchPicture *touch)
@@ -1404,13 +1439,15 @@ static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, Aspect
     if (!w || !h || !m->rgb) return cell;
     if (w != m->tex_w || h != m->tex_h) {
         if (m->texture) SDL_DestroyTexture(m->texture);
-        m->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB24, SDL_TEXTUREACCESS_STREAMING, w, h);
+        m->texture = SDL_CreateTexture(renderer, picture_format(renderer), SDL_TEXTUREACCESS_STREAMING, w, h);
         if (!m->texture) return cell;
         SDL_SetTextureScaleMode(m->texture, SDL_SCALEMODE_NEAREST);
+        /* RGB24's default: the picture replaces what is under it. */
+        SDL_SetTextureBlendMode(m->texture, SDL_BLENDMODE_NONE);
         m->tex_w = w;
         m->tex_h = h;
     }
-    SDL_UpdateTexture(m->texture, NULL, m->rgb, w * 3);
+    upload_picture(m->texture, m->rgb, w, h);
     SDL_FRect source;
     render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
                    cell, cell, &m->last, false);

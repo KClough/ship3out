@@ -76,14 +76,23 @@ static inline int vram_at(int x, int y)
     return (y & (VRAM_H - 1)) * VRAM_W + (x & (VRAM_W - 1));
 }
 
+/* The per-pixel helpers must inline so each specialised pixel loop folds
+ * its constant flags. */
+#define ALWAYS_INLINE inline __attribute__((always_inline))
+
+/* VRAM write state. Pixel loops snapshot it: a byte store to vram_hi may
+ * alias any global, which would otherwise reload it for every pixel. */
+typedef struct { ColourMode mode; bool set, check; } Store;
+
+static inline Store store_now(void) { return (Store){ colour_mode, mask_set, mask_check }; }
+
 /* One pixel to both buffers under one mask test.  `r`,`g`,`b` are the
  * untruncated colour, used only in COLOUR_TRUE. */
-static inline void vram_store(int x, int y, uint16_t colour, int r, int g, int b)
+static ALWAYS_INLINE void store_at(Store st, int i, uint16_t colour, int r, int g, int b)
 {
-    int i = vram_at(x, y);
-    if (mask_check && (vram[i] & 0x8000u)) return;
-    vram[i] = mask_set ? (colour | 0x8000u) : colour;
-    if (colour_mode == COLOUR_TRUE) {
+    if (st.check && (vram[i] & 0x8000u)) return;
+    vram[i] = st.set ? (colour | 0x8000u) : colour;
+    if (st.mode == COLOUR_TRUE) {
         vram_hi[i * 3 + 0] = (uint8_t)r;
         vram_hi[i * 3 + 1] = (uint8_t)g;
         vram_hi[i * 3 + 2] = (uint8_t)b;
@@ -96,10 +105,10 @@ static inline int expand5(int v) { return (v * 527 + 23) >> 6; }
 static inline int widen5(int v)  { return v << 3; }
 
 /* An already-packed pixel (copied texel, CPU transfer). */
-static inline void vram_put(int x, int y, uint16_t colour)
+static ALWAYS_INLINE void put_at(Store st, int i, uint16_t colour)
 {
-    vram_store(x, y, colour, expand5(colour & 31), expand5((colour >> 5) & 31),
-               expand5((colour >> 10) & 31));
+    store_at(st, i, colour, expand5(colour & 31), expand5((colour >> 5) & 31),
+             expand5((colour >> 10) & 31));
 }
 
 /* ---- colour ------------------------------------------------------------ */
@@ -122,9 +131,9 @@ static const int DITHER[4][4] = {
     {  3, -1,  2, -2 },
 };
 
-static inline uint16_t pack_at(int x, int y, int r, int g, int b, bool dither)
+static ALWAYS_INLINE uint16_t pack_at(ColourMode mode, int x, int y, int r, int g, int b, bool dither)
 {
-    if (colour_mode == COLOUR_DITHER && dither) {
+    if (mode == COLOUR_DITHER && dither) {
         int d = DITHER[y & 3][x & 3];
         r += d; g += d; b += d;
     }
@@ -137,19 +146,9 @@ static inline Rgb unpack(uint16_t c)
                   widen5((c >> 10) & 31) };
 }
 
-/* What is already at a pixel, for blending against. */
-static inline Rgb backdrop(int x, int y)
+/* The four semi-transparency modes over backdrop `k`, left unclamped. */
+static ALWAYS_INLINE Rgb blend(Rgb k, int r, int g, int b, int mode)
 {
-    int i = vram_at(x, y);
-    if (colour_mode == COLOUR_TRUE)
-        return (Rgb){ vram_hi[i * 3], vram_hi[i * 3 + 1], vram_hi[i * 3 + 2] };
-    return unpack(vram[i]);
-}
-
-/* The four semi-transparency modes, left unclamped. */
-static Rgb blend(int x, int y, int r, int g, int b, int mode)
-{
-    Rgb k = backdrop(x, y);
     switch (mode) {
     case 0: return (Rgb){ (k.r + r) / 2, (k.g + g) / 2, (k.b + b) / 2 };
     case 1: return (Rgb){ k.r + r, k.g + g, k.b + b };
@@ -158,45 +157,13 @@ static Rgb blend(int x, int y, int r, int g, int b, int mode)
     }
 }
 
-static inline void vram_put_rgb(int x, int y, Rgb c, bool dither)
+static ALWAYS_INLINE void put_rgb(Store st, int i, int x, int y, Rgb c, bool dither)
 {
-    vram_store(x, y, pack_at(x, y, c.r, c.g, c.b, dither),
-               clamp8(c.r), clamp8(c.g), clamp8(c.b));
+    store_at(st, i, pack_at(st.mode, x, y, c.r, c.g, c.b, dither),
+             clamp8(c.r), clamp8(c.g), clamp8(c.b));
 }
 
 /* ---- texture ----------------------------------------------------------- */
-
-/* Fetch one texel through the current texture page and CLUT.  Returns false
- * for colour zero, which the hardware treats as transparent. */
-static bool texel(const TexturePage *p, int u, int v, int clut_x, int clut_y, uint16_t *out)
-{
-    u = (u & ~tw_mask_u) | (tw_off_u & tw_mask_u);
-    v = (v & ~tw_mask_v) | (tw_off_v & tw_mask_v);
-    u &= 0xFF;
-    v &= 0xFF;
-
-    uint16_t raw;
-    switch (p->depth) {
-    case 0: {                                                   /* 4 bit */
-        uint16_t word = vram_get(p->x + (u >> 2), p->y + v);
-        unsigned index = (word >> ((u & 3) * 4)) & 0xF;
-        raw = vram_get(clut_x + (int)index, clut_y);
-        break;
-    }
-    case 1: {                                                   /* 8 bit */
-        uint16_t word = vram_get(p->x + (u >> 1), p->y + v);
-        unsigned index = (word >> ((u & 1) * 8)) & 0xFF;
-        raw = vram_get(clut_x + (int)index, clut_y);
-        break;
-    }
-    default:                                                    /* 15 bit */
-        raw = vram_get(p->x + u, p->y + v);
-        break;
-    }
-    if (raw == 0) return false;
-    *out = raw;
-    return true;
-}
 
 uint32_t gpu_glyph_row(unsigned page, unsigned clut, int u, int v, unsigned width)
 {
@@ -220,121 +187,156 @@ typedef struct {
 } Vertex;
 
 typedef struct {
-    bool textured, gouraud, semi, raw, modulate_5bit;
+    bool textured, gouraud, semi, raw;
     bool dither;
     int  clut_x, clut_y;
     TexturePage page;
 } Style;
 
+/* A draw's state for its pixel loop, read into registers once. The texture
+ * window is folded into masks: u = (u & u_keep) | u_set, within the page. */
+typedef struct {
+    Style s;
+    Store st;
+    int u_keep, u_set, v_keep, v_set;
+} Pen;
+
+static inline Pen pen_of(const Style *s)
+{
+    return (Pen){ *s, store_now(), ~tw_mask_u & 0xFF, tw_off_u & tw_mask_u & 0xFF,
+                  ~tw_mask_v & 0xFF, tw_off_v & tw_mask_v & 0xFF };
+}
+
+/* Fetch one texel through the texture page and CLUT.  Returns false for
+ * colour zero, which the hardware treats as transparent. */
+static ALWAYS_INLINE bool texel(const Pen *p, int u, int v, uint16_t *out)
+{
+    u = (u & p->u_keep) | p->u_set;
+    v = (v & p->v_keep) | p->v_set;
+
+    const TexturePage *page = &p->s.page;
+    uint16_t raw;
+    switch (page->depth) {
+    case 0: {                                                   /* 4 bit */
+        uint16_t word = vram_get(page->x + (u >> 2), page->y + v);
+        unsigned index = (word >> ((u & 3) * 4)) & 0xF;
+        raw = vram_get(p->s.clut_x + (int)index, p->s.clut_y);
+        break;
+    }
+    case 1: {                                                   /* 8 bit */
+        uint16_t word = vram_get(page->x + (u >> 1), page->y + v);
+        unsigned index = (word >> ((u & 1) * 8)) & 0xFF;
+        raw = vram_get(p->s.clut_x + (int)index, p->s.clut_y);
+        break;
+    }
+    default:                                                    /* 15 bit */
+        raw = vram_get(page->x + u, page->y + v);
+        break;
+    }
+    if (raw == 0) return false;
+    *out = raw;
+    return true;
+}
+
 /* Fixed-point attribute shifts for triangle interpolation. */
 #define ATTRIB_SHIFT 12
 #define ATTRIB_POST_SHIFT 12
 
-static inline Rgb dither_at(int x, int y, int r, int g, int b, bool dither)
+static ALWAYS_INLINE Rgb dither_at(ColourMode mode, int x, int y, int r, int g, int b, bool dither)
 {
-    if (colour_mode == COLOUR_DITHER && dither) {
+    if (mode == COLOUR_DITHER && dither) {
         int d = DITHER[y & 3][x & 3];
         r += d; g += d; b += d;
     }
     return (Rgb){ clamp8(r), clamp8(g), clamp8(b) };
 }
 
-static void shade(int x, int y, const Style *s, Rgb c, int u, int v)
+/* One pixel. Callers pass the primitive's flags as constants where they can,
+ * leaving no flag tests in their loops; `raw` and `u`,`v` matter only when
+ * textured. */
+static ALWAYS_INLINE void plot(const Pen *p, int x, int y, Rgb c, int u, int v,
+                               bool textured, bool semi, bool raw)
 {
+    const Style *s = &p->s;
+    const int i = vram_at(x, y);
     uint16_t fg_bits;
-    bool transparent = false;
-    Rgb fg8 = { 0 };
+    Rgb fg8;
 
-    if (s->textured) {
+    if (textured) {
         uint16_t t;
-        if (!texel(&s->page, u, v, s->clut_x, s->clut_y, &t)) return;
+        if (!texel(p, u, v, &t)) return;
         Rgb tc = unpack(t);
-        if (s->raw) {
-            if (!(s->semi && (t & 0x8000u))) { vram_put(x, y, t); return; }
+        if (raw) {
+            if (!(semi && (t & 0x8000u))) { put_at(p->st, i, t); return; }
             /* Raw texels are never dithered. */
             fg_bits = pack(tc.r, tc.g, tc.b);
             fg8 = tc;
-            transparent = true;
         } else {
-            int r, g, b;
-            if (s->modulate_5bit) {
-                r = ((tc.r >> 3) * (c.r >> 3)) >> 1;
-                g = ((tc.g >> 3) * (c.g >> 3)) >> 1;
-                b = ((tc.b >> 3) * (c.b >> 3)) >> 1;
-            } else {
-                r = ((tc.r >> 3) * c.r) >> 4;
-                g = ((tc.g >> 3) * c.g) >> 4;
-                b = ((tc.b >> 3) * c.b) >> 4;
-            }
-
-            if (s->semi && (t & 0x8000u)) {
-                Rgb fg = dither_at(x, y, r, g, b, s->dither);
-                fg_bits = pack(fg.r, fg.g, fg.b);
-                fg8 = fg;
-                transparent = true;
-            } else {
-                vram_put_rgb(x, y, (Rgb){ r, g, b }, s->dither);
+            int r = ((tc.r >> 3) * c.r) >> 4;
+            int g = ((tc.g >> 3) * c.g) >> 4;
+            int b = ((tc.b >> 3) * c.b) >> 4;
+            if (!(semi && (t & 0x8000u))) {
+                put_rgb(p->st, i, x, y, (Rgb){ r, g, b }, s->dither);
                 return;
             }
+            fg8 = dither_at(p->st.mode, x, y, r, g, b, s->dither);
+            fg_bits = pack(fg8.r, fg8.g, fg8.b);
         }
-    } else if (s->semi) {
-        Rgb fg = dither_at(x, y, c.r, c.g, c.b, s->dither);
-        fg_bits = pack(fg.r, fg.g, fg.b);
-        fg8 = fg;
-        transparent = true;
+    } else if (semi) {
+        fg8 = dither_at(p->st.mode, x, y, c.r, c.g, c.b, s->dither);
+        fg_bits = pack(fg8.r, fg8.g, fg8.b);
     } else {
-        vram_put_rgb(x, y, c, s->dither);
+        put_rgb(p->st, i, x, y, c, s->dither);
         return;
     }
 
-    if (transparent) {
-        /* COLOUR_TRUE blends at 8 bits against the shadow; every other mode
-         * blends in 5 bits exactly as the hardware does. */
-        if (colour_mode == COLOUR_TRUE) {
-            Rgb out = blend(x, y, fg8.r, fg8.g, fg8.b, s->page.blend);
-            vram_store(x, y, pack(out.r, out.g, out.b), clamp8(out.r),
-                       clamp8(out.g), clamp8(out.b));
-            return;
-        }
-        uint16_t bg_bits = vram_get(x, y);
-        uint16_t out_color;
-        uint32_t sum, carry, diff, borrow;
-        uint32_t fg_m, bg_m;
-
-        switch (s->page.blend) {
-            case 0:
-                fg_m = fg_bits | 0x8000u;
-                bg_m = bg_bits | 0x8000u;
-                out_color = ((fg_m + bg_m) - ((fg_m ^ bg_m) & 0x0421u)) >> 1;
-                break;
-            case 1:
-                fg_m = fg_bits | 0x8000u;
-                bg_m = bg_bits & ~0x8000u;
-                sum = fg_m + bg_m;
-                carry = (sum - ((fg_m ^ bg_m) & 0x8421u)) & 0x8420u;
-                out_color = (sum - carry) | (carry - (carry >> 5));
-                break;
-            case 2:
-                fg_m = fg_bits & ~0x8000u;
-                bg_m = bg_bits | 0x8000u;
-                diff = bg_m - fg_m + 0x108420u;
-                borrow = (diff - ((bg_m ^ fg_m) & 0x108420u)) & 0x108420u;
-                out_color = (diff - borrow) & (borrow - (borrow >> 5));
-                break;
-            default: /* case 3 */
-                bg_m = bg_bits & ~0x8000u;
-                fg_m = (((fg_bits | 0x8000u) >> 2) & 0x1CE7u) | 0x8000u;
-                sum = fg_m + bg_m;
-                carry = (sum - ((fg_m ^ bg_m) & 0x8421u)) & 0x8420u;
-                out_color = (sum - carry) | (carry - (carry >> 5));
-                break;
-        }
-
-        if (s->textured) out_color |= 0x8000u;
-        else             out_color &= ~0x8000u;
-
-        vram_put(x, y, out_color);
+    /* COLOUR_TRUE blends at 8 bits against the shadow; every other mode
+     * blends in 5 bits exactly as the hardware does. */
+    if (p->st.mode == COLOUR_TRUE) {
+        Rgb k = { vram_hi[i * 3], vram_hi[i * 3 + 1], vram_hi[i * 3 + 2] };
+        Rgb out = blend(k, fg8.r, fg8.g, fg8.b, s->page.blend);
+        store_at(p->st, i, pack(out.r, out.g, out.b), clamp8(out.r),
+                 clamp8(out.g), clamp8(out.b));
+        return;
     }
+    uint16_t bg_bits = vram[i];
+    uint16_t out_color;
+    uint32_t sum, carry, diff, borrow;
+    uint32_t fg_m, bg_m;
+
+    switch (s->page.blend) {
+        case 0:
+            fg_m = fg_bits | 0x8000u;
+            bg_m = bg_bits | 0x8000u;
+            out_color = ((fg_m + bg_m) - ((fg_m ^ bg_m) & 0x0421u)) >> 1;
+            break;
+        case 1:
+            fg_m = fg_bits | 0x8000u;
+            bg_m = bg_bits & ~0x8000u;
+            sum = fg_m + bg_m;
+            carry = (sum - ((fg_m ^ bg_m) & 0x8421u)) & 0x8420u;
+            out_color = (sum - carry) | (carry - (carry >> 5));
+            break;
+        case 2:
+            fg_m = fg_bits & ~0x8000u;
+            bg_m = bg_bits | 0x8000u;
+            diff = bg_m - fg_m + 0x108420u;
+            borrow = (diff - ((bg_m ^ fg_m) & 0x108420u)) & 0x108420u;
+            out_color = (diff - borrow) & (borrow - (borrow >> 5));
+            break;
+        default: /* case 3 */
+            bg_m = bg_bits & ~0x8000u;
+            fg_m = (((fg_bits | 0x8000u) >> 2) & 0x1CE7u) | 0x8000u;
+            sum = fg_m + bg_m;
+            carry = (sum - ((fg_m ^ bg_m) & 0x8421u)) & 0x8420u;
+            out_color = (sum - carry) | (carry - (carry >> 5));
+            break;
+    }
+
+    if (textured) out_color |= 0x8000u;
+    else          out_color &= ~0x8000u;
+
+    put_at(p->st, i, out_color);
 }
 
 /* texel() wraps both page and CLUT reads around the end of a VRAM row.
@@ -386,12 +388,17 @@ typedef struct {
     long long dudx, dvdx, dudy, dvdy, drdx, dgdx, dbdx, drdy, dgdy, dbdy;
 } Triangle;
 
-static void triangle_rows(const void *data, int first, int end)
+/* The row loop as one instance per combination of flags, all constants. */
+static ALWAYS_INLINE void triangle_rows_as(const Triangle *t, int first, int end,
+                                           bool textured, bool gouraud, bool semi, bool raw)
 {
-    const Triangle *t = data;
+    const Pen pen = pen_of(t->style);
     const Vertex *o = t->origin;
     const int shift = ATTRIB_SHIFT + ATTRIB_POST_SHIFT;
     const long long half = 1LL << (shift - 1);
+    const long long dudx = t->dudx, dvdx = t->dvdx, drdx = t->drdx, dgdx = t->dgdx, dbdx = t->dbdx;
+    const Rgb flat = t->flat;
+    const int left_bound = t->left, right_bound = t->right;
     for (int i = 0; i < 2; ++i) {
         int y = first > t->v[i]->y ? first : t->v[i]->y;
         int limit = end < t->v[i+1]->y ? end : t->v[i+1]->y;
@@ -401,29 +408,40 @@ static void triangle_rows(const void *data, int first, int end)
         SpanEdge left = t->short_right ? long_edge : short_edge;
         SpanEdge right = t->short_right ? short_edge : long_edge;
         for (; y < limit; ++y, span_next(&left), span_next(&right)) {
-            int x = left.x > t->left ? left.x : t->left;
-            int stop = right.x < t->right ? right.x : t->right;
+            int x = left.x > left_bound ? left.x : left_bound;
+            int stop = right.x < right_bound ? right.x : right_bound;
             int dx = x - o->x, dy = y - o->y;
             long long u = 0, v = 0, r = 0, g = 0, b = 0;
-            if (t->style->textured) {
-                u = ((long long)o->u << shift) + half + t->dudx * dx + t->dudy * dy;
-                v = ((long long)o->v << shift) + half + t->dvdx * dx + t->dvdy * dy;
+            if (textured) {
+                u = ((long long)o->u << shift) + half + dudx * dx + t->dudy * dy;
+                v = ((long long)o->v << shift) + half + dvdx * dx + t->dvdy * dy;
             }
-            if (t->style->gouraud) {
-                r = ((long long)o->c.r << shift) + half + t->drdx * dx + t->drdy * dy;
-                g = ((long long)o->c.g << shift) + half + t->dgdx * dx + t->dgdy * dy;
-                b = ((long long)o->c.b << shift) + half + t->dbdx * dx + t->dbdy * dy;
+            if (gouraud) {
+                r = ((long long)o->c.r << shift) + half + drdx * dx + t->drdy * dy;
+                g = ((long long)o->c.g << shift) + half + dgdx * dx + t->dgdy * dy;
+                b = ((long long)o->c.b << shift) + half + dbdx * dx + t->dbdy * dy;
             }
             for (; x < stop; ++x) {
-                Rgb col = t->flat;
-                if (t->style->gouraud) {
+                Rgb col = flat;
+                if (gouraud) {
                     col = (Rgb){r >> shift, g >> shift, b >> shift};
-                    r += t->drdx; g += t->dgdx; b += t->dbdx;
+                    r += drdx; g += dgdx; b += dbdx;
                 }
-                shade(x, y, t->style, col, u >> shift, v >> shift);
-                u += t->dudx; v += t->dvdx;
+                plot(&pen, x, y, col, (int)(u >> shift), (int)(v >> shift), textured, semi, raw);
+                if (textured) { u += dudx; v += dvdx; }
             }
         }
+    }
+}
+
+static void triangle_rows(const void *data, int first, int end)
+{
+    const Triangle *t = data;
+    const Style *s = t->style;
+    switch (s->textured << 3 | s->gouraud << 2 | s->semi << 1 | (s->textured && s->raw)) {
+#define ROWS(k) case k: triangle_rows_as(t, first, end, (k) & 8, (k) & 4, (k) & 2, (k) & 1); break;
+    ROWS(0) ROWS(2) ROWS(4) ROWS(6) ROWS(8) ROWS(9) ROWS(10) ROWS(11) ROWS(12) ROWS(13) ROWS(14) ROWS(15)
+#undef ROWS
     }
 }
 
@@ -433,12 +451,25 @@ typedef struct {
     const Style *style;
 } Rectangle;
 
+static ALWAYS_INLINE void rect_rows_as(const Rectangle *r, int y, int end, bool textured, bool semi, bool raw)
+{
+    const Pen pen = pen_of(r->style);
+    const int left = r->left, right = r->right, u = r->u, v = r->v;
+    const Rgb colour = r->colour;
+    for (; y < end; ++y)
+        for (int x = left; x < right; ++x)
+            plot(&pen, x, y, colour, u + x, v + y, textured, semi, raw);
+}
+
 static void rect_rows(const void *data, int y, int end)
 {
     const Rectangle *r = data;
-    for (; y < end; ++y)
-        for (int x = r->left; x < r->right; ++x)
-            shade(x, y, r->style, r->colour, r->u + x, r->v + y);
+    const Style *s = r->style;
+    switch (s->textured << 2 | s->semi << 1 | (s->textured && s->raw)) {
+#define ROWS(k) case k: rect_rows_as(r, y, end, (k) & 4, (k) & 2, (k) & 1); break;
+    ROWS(0) ROWS(2) ROWS(4) ROWS(5) ROWS(6) ROWS(7)
+#undef ROWS
+    }
 }
 
 /* Deferred only inside one synchronous SDK word list. Environment changes
@@ -746,7 +777,8 @@ static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
         (y1 > y0 ? y1 - y0 : y0 - y1) > 511) return;
 
     /* Lines are dithered whenever the draw mode allows, shaded or not. */
-    Style s = {.semi = semi, .dither = tex_dither, .page = page};
+    const Style s = {.semi = semi, .dither = tex_dither, .page = page};
+    const Pen pen = pen_of(&s);
 
     int i_dx = x1 > x0 ? x1 - x0 : x0 - x1;
     int i_dy = y1 > y0 ? y1 - y0 : y0 - y1;
@@ -782,7 +814,7 @@ static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
         if (x >= area_x0 && x <= area_x1 && y >= area_y0 && y <= area_y1) {
             Rgb c = { (curr >> RGB_SHIFT) & 0xFF, (curg >> RGB_SHIFT) & 0xFF,
                       (curb >> RGB_SHIFT) & 0xFF };
-            shade(x, y, &s, c, 0, 0);
+            plot(&pen, x, y, c, 0, 0, false, semi, false);
         }
         curx += dxdk; cury += dydk;
         curr += drdk; curg += dgdk; curb += dbdk;
@@ -869,15 +901,16 @@ static void copy_vram(void)
     int sx = (int)(fifo[1] & 0x3FF), sy = (int)((fifo[1] >> 16) & 0x1FF);
     int dx = (int)(fifo[2] & 0x3FF), dy = (int)((fifo[2] >> 16) & 0x1FF);
     int w = (int)(((fifo[3] - 1) & 0x3FF) + 1), h = (int)((((fifo[3] >> 16) - 1) & 0x1FF) + 1);
+    const Store st = store_now();
     for (int row = 0; row < h; row++)
         for (int col = 0; col < w; col++) {
             int      si = vram_at(sx + col, sy + row);
+            int      di = vram_at(dx + col, dy + row);
             uint16_t v  = vram[si];
-            if (colour_mode == COLOUR_TRUE)
-                vram_store(dx + col, dy + row, v, vram_hi[si * 3],
-                           vram_hi[si * 3 + 1], vram_hi[si * 3 + 2]);
+            if (st.mode == COLOUR_TRUE)
+                store_at(st, di, v, vram_hi[si * 3], vram_hi[si * 3 + 1], vram_hi[si * 3 + 2]);
             else
-                vram_put(dx + col, dy + row, v);
+                put_at(st, di, v);
         }
     if (gpu_texture_hook) gpu_texture_hook(vram, dx, dy, w, h);
 }
