@@ -59,6 +59,9 @@ typedef struct {
 
 typedef struct { int16_t index[4]; } ShipClipOrder;
 
+/* A skipped sky needs only its projection inputs until Classic is requested. */
+typedef struct { Gte gte; int cell; bool pending; } ShipSkyProjection;
+
 typedef struct {
     Gte *gte;
     ShipOrderingTag *ot;
@@ -75,6 +78,7 @@ typedef struct {
     int32_t width, height;
     int32_t screen, horizontal, vertical, near;
     ShipClipOrder quad_order, tri_order;
+    ShipSkyProjection *defer_sky;
 } ShipRenderer;
 
 typedef struct {

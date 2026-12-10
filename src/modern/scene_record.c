@@ -21,6 +21,7 @@ typedef struct {
     uint32_t serial, views, generation;
     int16_t display[4];
     bool skipped_draw;
+    ShipClassicPicture classic;
     bool ui;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
 } SceneBuffer;
@@ -46,7 +47,6 @@ static bool failed;
 static char failure[96];
 static uint32_t dropped;
 static uint64_t record_ns;
-static bool time_records = true;
 static uint32_t generation = 1, geometry_revision = 1, sent_generation, projection_checks;
 static bool check_projection;
 static Gte projection_gte;
@@ -55,6 +55,8 @@ static uint16_t track_pulses[SCENE_MESH_BATCH / 2];
 static bool sent_banks[SCENE_TRACK_BANKS];
 static SceneBuffer publication;
 static SceneBuffer published_models;
+/* One-based byte offsets survive arena growth. Chains retain hash collisions. */
+static uint32_t model_buckets[1024];
 static uint32_t model_count;
 static size_t model_start, instance_at;
 static uint32_t model_xy[SCENE_MODEL_VERTICES];
@@ -69,18 +71,19 @@ static uint16_t mirror[SCENE_VRAM_W * SCENE_VRAM_H];
 static struct { uint16_t lo, hi; } dirty[SCENE_VRAM_H];
 static bool textures_dirty;
 
-static uint64_t now_ns(void)
+uint64_t ship_scene_time(void)
 {
-    if (!time_records && !ship_cpu_profile.enabled) return 0;
+    if (!ship_cpu_profile.enabled) return 0;
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec;
 }
 
-static void record_time(uint64_t start)
+void ship_scene_timed(uint64_t start)
 {
-    const uint64_t now = now_ns(), elapsed = now - start;
-    if (time_records) record_ns += elapsed;
+    if (!start) return;
+    const uint64_t now = ship_scene_time(), elapsed = now - start;
+    record_ns += elapsed;
     ship_cpu_record(now, elapsed);
 }
 
@@ -118,18 +121,23 @@ static uint32_t publish_model(const SceneModel *snapshot)
     const size_t bytes = snapshot->head.bytes - sizeof *snapshot;
     uint32_t hash = 2166136261u;
     for (size_t i = 0; i < bytes; i++) hash = (hash ^ data[i]) * 16777619u;
-    for (size_t at = 0; at < published_models.used;) {
-        const uint32_t *key = (const void *)(published_models.bytes + at);
-        const SceneModel *model = (const void *)(key + 1);
-        if (*key == hash && model->vertices == snapshot->vertices && !memcmp(model + 1, data, bytes))
+    uint32_t *bucket = &model_buckets[hash % (sizeof model_buckets / sizeof *model_buckets)];
+    for (uint32_t link = *bucket; link;) {
+        const uint32_t *key = (const void *)(published_models.bytes + link - 1);
+        const SceneModel *model = (const void *)(key + 2);
+        if (*key == hash && model->head.bytes == snapshot->head.bytes &&
+            model->vertices == snapshot->vertices && !memcmp(model + 1, data, bytes))
             return model->id;
-        at += sizeof *key + model->head.bytes;
+        link = key[1];
     }
     void *wire = scene_append(&publication, snapshot->head.bytes);
-    uint32_t *key = scene_append(&published_models, sizeof *key + snapshot->head.bytes);
+    const uint32_t link = (uint32_t)published_models.used + 1;
+    uint32_t *key = scene_append(&published_models, 2 * sizeof *key + snapshot->head.bytes);
     if (!key || !wire) return 0;
     *key = hash;
-    SceneModel *model = (void *)(key + 1);
+    key[1] = *bucket;
+    *bucket = link;
+    SceneModel *model = (void *)(key + 2);
     memcpy(model, snapshot, snapshot->head.bytes);
     model->id = model_count++;
     memcpy(wire, model, model->head.bytes);
@@ -138,7 +146,7 @@ static uint32_t publish_model(const SceneModel *snapshot)
 
 void ship_scene_texture(const uint16_t *vram, int x, int y, int w, int h)
 {
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     for (int dx = 0; dx < w;) {
         int left = (x + dx) & (SCENE_VRAM_W - 1);
         int count = SCENE_VRAM_W - left;
@@ -153,7 +161,7 @@ void ship_scene_texture(const uint16_t *vram, int x, int y, int w, int h)
         dx += count;
     }
     textures_dirty = true;
-    record_time(start);
+    ship_scene_timed(start);
 }
 
 static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
@@ -229,7 +237,6 @@ void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw)
         snprintf(failure, sizeof failure, "scene mesh id %u out of range", id);
         return;
     }
-    const uint64_t start = now_ns();
     /* Filter resident geometry at take: a queued scene can be dropped. */
     SceneMesh *mesh = scene_append(&open_scene, sizeof *mesh + sizeof draw);
     if (mesh) {
@@ -241,7 +248,6 @@ void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw)
         if (id < SCENE_MESH_BATCH) draw.pad_pulse = track_pulses[id / 2];
         memcpy(mesh + 1, &draw, sizeof draw);
     }
-    record_time(start);
 }
 
 static void load_rotation(Gte *g, unsigned base, const int16_t rotation[9])
@@ -352,9 +358,9 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
                        const uint32_t *classic_xy, const char *site)
 {
     if (!camera_set) return;
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     if (!record_effect_camera(view)) {
-        record_time(start);
+        ship_scene_timed(start);
         return;
     }
     const size_t bytes = effect->space & (SCENE_EFFECT_WALL | SCENE_EFFECT_PARTICLE) ? sizeof *effect
@@ -374,7 +380,7 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
         }
         if (effects_stepped && effect_target == &open_scene) out->space |= SCENE_EFFECT_STEPPED;
     }
-    record_time(start);
+    ship_scene_timed(start);
     ship_scene_effect_verify(view, effect, classic_xy, site);
 }
 
@@ -386,7 +392,7 @@ bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed
         snprintf(failure, sizeof failure, "model owner %u: %u vertices", instance->owner, vertices);
         return false;
     }
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     trail_model = (instance->owner & 0xffff0000u) == SCENE_OWNER_TRAIL;
     int16_t (*xyz)[3];
     if (trail_model) {
@@ -403,7 +409,7 @@ bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed
         instance_at = model_start + sizeof(SceneModel) + padded;
         SceneModel *mesh = scene_append(&open_scene, sizeof *mesh + padded + sizeof *instance);
         if (!mesh) {
-            record_time(start);
+            ship_scene_timed(start);
             return false;
         }
         *mesh = (SceneModel){ .head = { SCENE_MODEL, 0, sizeof *mesh + padded }, .vertices = vertices };
@@ -417,7 +423,7 @@ bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed
         xyz[i][1] = p[i & 1 ? 2 : 1];
         xyz[i][2] = p[i & 1 ? 0 : 2];
     }
-    record_time(start);
+    ship_scene_timed(start);
     if (check_projection && !trail_model && instance->mode != SCENE_MODEL_ORIENTED) {
         Gte g = projection_gte;
         if (instance->mode == SCENE_MODEL_RESOLVED) {
@@ -466,7 +472,6 @@ void ship_scene_model_face(const SceneModelFace *face, const uint32_t *classic_x
         return;
     }
     if (!classic_xy) {
-        const uint64_t start = now_ns();
         SceneModelFace *out = scene_append(&open_scene, sizeof *face);
         if (out) {
             *out = *face;
@@ -477,7 +482,6 @@ void ship_scene_model_face(const SceneModelFace *face, const uint32_t *classic_x
                 (face->flags & (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI)) == SCENE_DRAW_SEMI)
                 out->tpage = 1u << 5;
         }
-        record_time(start);
     }
     if (classic_xy && check_projection) {
         const SceneModel *mesh = (const void *)(open_scene.bytes + model_start);
@@ -574,9 +578,9 @@ void ship_scene_overlay_layout(uint8_t layout)
 void ship_scene_overlay(const SceneOverlay *draw, const SceneEffectCamera *anchor_view)
 {
     if (!camera_set && !overlay_field && !ui_set) return;
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     if (anchor_view && !record_effect_camera(anchor_view)) {
-        record_time(start);
+        ship_scene_timed(start);
         return;
     }
     SceneOverlay *out = scene_append(&open_scene, sizeof *out);
@@ -586,7 +590,7 @@ void ship_scene_overlay(const SceneOverlay *draw, const SceneEffectCamera *ancho
         if (overlay_field) out->space |= SCENE_OVERLAY_FIELD;
         out->layout = overlay_layout;
     }
-    record_time(start);
+    ship_scene_timed(start);
 }
 
 void ship_scene_hud_timing(uint8_t flags)
@@ -597,14 +601,14 @@ void ship_scene_hud_timing(uint8_t flags)
 void ship_scene_hud_digits(const SceneHudDigits *digits)
 {
     if (!camera_set) return;
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     SceneHudDigits *out = scene_append(&open_scene, sizeof *out);
     if (out) {
         *out = *digits;
         out->head = (SceneHeader){ SCENE_HUD_DIGITS, 0, sizeof *out };
         out->layout = overlay_layout;
     }
-    record_time(start);
+    ship_scene_timed(start);
 }
 
 void ship_scene_overlay_check(const SceneEffectCamera *view, const int16_t anchor[3],
@@ -642,6 +646,7 @@ void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const ch
 static void scene_clear(SceneBuffer *scene)
 {
     scene->used = 0;
+    scene->classic.count = scene->classic.skies = 0;
     scene->views = 0;
     scene->serial = 0;
     scene->skipped_draw = false;
@@ -704,7 +709,7 @@ void ship_scene_ui(void)
 bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool skip_world, bool skip_ui)
 {
     if (!camera_set && !ui_set) return false;
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     const bool ui = !camera_set;
     const ShipSceneCamera *c = ui ? &(ShipSceneCamera){0} : &camera;
     open_scene.ui = ui;
@@ -726,10 +731,71 @@ bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool sk
         };
         memcpy(view->rotation, c->rotation, sizeof view->rotation);
     }
-    record_time(start);
+    ship_scene_timed(start);
     const bool skip = view && !open_partial && (ui ? skip_ui : skip_world);
     open_scene.skipped_draw |= skip;
     return skip;
+}
+
+uint32_t ship_scene_retain_view(const OT_TYPE *tag, const ShipSkyProjection *sky, const GridPrimitiveSet *grid)
+{
+    SceneBuffer *scene = &open_scene;
+    ShipClassicPicture *picture = &scene->classic;
+    const SceneBuffer *prior = waiting_count ? &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING] : NULL;
+    uint32_t source = 0;
+    for (;;) {
+        if (sky->pending && tag == (const OT_TYPE *)&grid->grid[0][0]) {
+            if (picture->skies == 2) abort();
+            picture->sky[picture->skies++] = (ShipClassicSky){picture->count, *sky, grid};
+            if (isendprim(grid->strip_last)) break;
+            tag = nextPrim(grid->strip_last);
+            continue;
+        }
+        const size_t n = getlen(tag);
+        if (n) {
+            /* Trackside TV polygons use the previous display as a direct-color
+             * texture. Its pixels are an input even when nobody asked for RGB. */
+            const uint32_t *packet = (const uint32_t *)(tag + 1);
+            const unsigned op = packet[0] >> 24;
+            if (!source && prior && prior->skipped_draw && (op & 0xe4) == 0x24) {
+                const unsigned index = 4 + ((op & 0x10) != 0);
+                if (index < n) {
+                    const unsigned page = packet[index] >> 16;
+                    const int x = (page & 15) * 64, y = (page & 16) * 16;
+                    if (((page >> 7) & 3) >= 2 && y == prior->display[1] &&
+                        x < prior->display[0] + prior->display[2] && x + 256 > prior->display[0])
+                        source = prior->serial;
+                }
+            }
+            const size_t used = picture->count;
+            if (used + n > picture->capacity) {
+                size_t cap = picture->capacity ? picture->capacity * 2 : 4096;
+                uint32_t *words = realloc(picture->words, cap * sizeof *words);
+                if (!words) abort();
+                picture->words = words;
+                picture->capacity = cap;
+            }
+            memcpy(picture->words + used, tag + 1, n * sizeof(uint32_t));
+            picture->count += n;
+        }
+        if (isendprim(tag)) break;
+        tag = nextPrim(tag);
+    }
+    return source;
+}
+
+const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped)
+{
+    for (unsigned i = 0; i < waiting_count; i++) {
+        const SceneBuffer *scene = &waiting[(waiting_first + i) % SCENE_WAITING];
+        if (scene->serial == serial) {
+            origin[0] = scene->display[0];
+            origin[1] = scene->display[1];
+            *skipped = scene->skipped_draw;
+            return &scene->classic;
+        }
+    }
+    return NULL;
 }
 
 uint32_t ship_scene_close(const DISPENV *display)
@@ -840,7 +906,6 @@ const char *ship_scene_defer(uint32_t shown)
 {
     retire_scenes(shown);
     record_ns = 0;
-    time_records = false;
     projection_checks = 0;
     return failed ? failure : NULL;
 }
@@ -859,7 +924,6 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     *records = NULL;
     *bytes = 0;
     *skipped_draw = false;
-    time_records = true;
     if (failed) {
         snprintf(detail, detail_size, "%s", failure);
         return false;
@@ -881,7 +945,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             break;
         }
     }
-    const uint64_t start = now_ns();
+    const uint64_t start = ship_scene_time();
     publication.used = 0;
     *field = (SceneField){
         .head = { .type = SCENE_FIELD, .bytes = sizeof *field },
@@ -918,6 +982,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 memset(sent_meshes, 0, sizeof sent_meshes);
                 memset(sent_banks, 0, sizeof sent_banks);
                 published_models.used = 0;
+                memset(model_buckets, 0, sizeof model_buckets);
                 model_count = 0;
                 sent_generation = scene->generation;
             }
@@ -962,7 +1027,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             sent_serial = scene->serial;
         }
     }
-    record_time(start);
+    ship_scene_timed(start);
     if (failed) {
         snprintf(detail, detail_size, "%s", failure);
         return false;

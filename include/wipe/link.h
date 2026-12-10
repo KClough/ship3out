@@ -362,13 +362,14 @@ enum { LINK_TEXT_KEYS = 8 };
 
 enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE,
        /* Ask only, never steps: raw Classic RGB or a scene-only LinkFrame. */
-       LINK_PICTURE_FROZEN_RGB, LINK_PICTURE_FROZEN_SCENE };
+       LINK_PICTURE_FROZEN_RGB, LINK_PICTURE_FROZEN_SCENE, LINK_PICTURE_CHECKPOINT };
 enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
     LINK_SCENE_EARLY_PAUSE = 1u << 1,
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* Native CPU phase timings in LinkFrame.cpu_profile. */
+    LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact Classic checkpoints. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 

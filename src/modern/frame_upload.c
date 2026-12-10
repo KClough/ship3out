@@ -7,7 +7,6 @@ void ship_frame_upload(ShipFrame *frame,RECT *rectangle,void *pixels)
     if(tail!=frame->tail){
         ShipFrameCommand *command=&frame->commands[tail];
         command->kind=-2;command->rectangle=rectangle;command->pixels=pixels;
-        command->sequence=++frame->sequence;
         int32_t started=frame->busy;frame->head=(tail+1)&7;
         if(!started){frame->busy=1;LoadImage(rectangle,pixels);}
     }

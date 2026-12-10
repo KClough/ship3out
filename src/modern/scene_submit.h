@@ -13,6 +13,7 @@ MATRIX *ship_scene_resolve_transform(Gte *gte, TransformObject *transform);
 void ship_scene_scale_transform(Gte *gte, TransformObject *transform,
                                 s32 aspect, s32 depth);
 #include "transform_ops.h"
+#include "scene_record.h"
 
 /* Retail 8012dea4. Insert the complete grid and selected 25-strip window after
  * head, preserving its previous successor and header length. Repeated calls
@@ -23,6 +24,8 @@ void ship_scene_scale_transform(Gte *gte, TransformObject *transform,
 void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *record,
                        TransformObject *camera, const s16 rotation[3],
                        s32 aspect, s32 depth);
+void ship_sky_materialize(ShipSkyProjection *sky, GridPrimitiveSet *record);
+void ship_sky_redraw(const ShipClassicSky *saved);
 
 /* Actual game clear color state written at scene submission, not GPU registers. */
 extern u8 frame_clear_red, frame_clear_green, frame_clear_blue;

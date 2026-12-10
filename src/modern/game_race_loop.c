@@ -780,9 +780,12 @@ void ship_game_race_view_flush(ShipGame *game)
         ShipOrderingTag *ordering = game->renderer.ot;
         /* Retail inserts at byte offset 0x10c4 of the 32-bit OT. */
         game->renderer.ot = ordering + 0x431;
+        if (ship_scene_on && game->frame.skip_scene_draw && !ship_scene_check_projection())
+            game->renderer.defer_sky = &game->frame.buffers[game->frame.index].sky;
         ship_scene_submit(&game->renderer, &scene_grid_primitives[game->frame.index],
             (TransformObject *)(void *)camera->object->rotation, camera->rot,
             game->game_renderer.aspect, game->game_renderer.distance);
+        game->renderer.defer_sky = NULL;
         game->renderer.ot = ordering;
         /* Bind the shared native scene routine's actual clear-color result
          * to the executable's typed frame owner. */

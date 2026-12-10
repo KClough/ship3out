@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/modern/UPSTREAM_NOTICE. */
 #include "scene_submit.h"
+#include "wipe/gpu.h"
 #include "scene_record.h"
 #include <string.h>
 
@@ -88,51 +89,20 @@ static void record_sky(const ShipRenderer *renderer, const GridPrimitiveSet *rec
     }
 }
 
-void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
-                       TransformObject *camera, const s16 rotation[3],
-                       s32 aspect, s32 depth)
+static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
 {
-    TransformObject saved;
-    Gte *gte = renderer->gte;
-    ShipOrderingTag *entry = renderer->ot;
-    uintptr_t link;
-    s32 cell;
     register s32 row;
     register s32 next;
     s32 col;
     s32 k;
-    s32 i;
-    s32 off;
     POLY_G4 *g4;
     POLY_FT4 *node;
     SVECTOR *row0;
     SVECTOR *row1;
     u32 *colour0;
     u32 *colour1;
-
-    frame_clear_red = scene_clear_red;
-    frame_clear_green = scene_clear_green;
-    frame_clear_blue = scene_clear_blue;
-    saved = *camera;
-    ship_transform_rotation(camera, rotation[2], rotation[1],
-                 rotation[0] & 0x3f);
-    ship_scene_scale_transform(gte, camera, aspect, depth);
-    const MATRIX *view = (const MATRIX *)camera;
-    for (unsigned word = 0; word < 5; ++word)
-        gte_write_ctrl(gte, word, ship_matrix_rotation_word(view, word));
-    for (unsigned axis = 0; axis < 3; ++axis)
-        gte_write_ctrl(gte, 5 + axis, view->t[axis]);
-    setaddr(rec->strip_last, rec->strip_first);
-    link = entry->tag;
-    entry->tag = (uintptr_t)&rec->grid[0][0];
-    cell = (rotation[0] + scene_grid_azimuth_offset) >> 6;
-    i = cell & 0x3f;
-    off = (i + 24) % 64;
-    setaddr(&rec->grid[24][6], &rec->strip[i]);
-    node = &rec->strip[i];
-    rec->strip_last = &rec->strip[off];
-    rec->strip_first = (POLY_FT4 *)nextPrim(rec->strip_last);
     for (row = 0; row < 25; row = next) {
+        node = &rec->strip[(cell + row) & 63];
         s32 *d0, *d1, *d2, *d3;
         g4 = &rec->grid[row][0];
         k = (row + cell) & 0x3f;
@@ -180,9 +150,77 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
         scene_vertex(gte, row1);
         gte_execute(gte, 0x4a180001);
         { u32 xy = gte_read_data(gte, 14); memcpy(d3, &xy, 4); }
-        node = (POLY_FT4 *)nextPrim(node);
     }
+}
+
+void ship_sky_materialize(ShipSkyProjection *sky, GridPrimitiveSet *rec)
+{
+    project_sky(&sky->gte, rec, sky->cell);
+    sky->pending = false;
+}
+
+void ship_sky_redraw(const ShipClassicSky *saved)
+{
+    /* Never patch the live view that reclaimed this buffer. Strip materials
+     * belong to the circuit and are unaffected by frame buffer reuse. */
+    GridPrimitiveSet scratch;
+    memcpy(scratch.strip, saved->grid->strip, sizeof scratch.strip);
+    Gte gte = saved->sky.gte;
+    project_sky(&gte, &scratch, saved->sky.cell);
+    for (int row = 0; row < 25; row++)
+        for (int col = 0; col < 7; col++)
+            gpu_gp0_list((const uint32_t *)((const OT_TYPE *)&scratch.grid[row][col] + 1), 8);
+    for (int row = 0; row < 25; row++)
+        gpu_gp0_list((const uint32_t *)((const OT_TYPE *)&scratch.strip[(saved->sky.cell + row) & 63] + 1), 9);
+}
+
+void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
+                       TransformObject *camera, const s16 rotation[3],
+                       s32 aspect, s32 depth)
+{
+    TransformObject saved;
+    Gte *gte = renderer->gte;
+    ShipOrderingTag *entry = renderer->ot;
+    uintptr_t link;
+    s32 cell;
+    s32 i;
+    s32 off;
+
+    frame_clear_red = scene_clear_red;
+    frame_clear_green = scene_clear_green;
+    frame_clear_blue = scene_clear_blue;
+    saved = *camera;
+    ship_transform_rotation(camera, rotation[2], rotation[1],
+                 rotation[0] & 0x3f);
+    ship_scene_scale_transform(gte, camera, aspect, depth);
+    const MATRIX *view = (const MATRIX *)camera;
+    for (unsigned word = 0; word < 5; ++word)
+        gte_write_ctrl(gte, word, ship_matrix_rotation_word(view, word));
+    for (unsigned axis = 0; axis < 3; ++axis)
+        gte_write_ctrl(gte, 5 + axis, view->t[axis]);
+    setaddr(rec->strip_last, rec->strip_first);
+    link = entry->tag;
+    entry->tag = (uintptr_t)&rec->grid[0][0];
+    cell = (rotation[0] + scene_grid_azimuth_offset) >> 6;
+    i = cell & 0x3f;
+    off = (i + 24) % 64;
+    setaddr(&rec->grid[24][6], &rec->strip[i]);
+    rec->strip_last = &rec->strip[off];
+    rec->strip_first = (POLY_FT4 *)nextPrim(rec->strip_last);
+    if (renderer->defer_sky) {
+        *renderer->defer_sky = (ShipSkyProjection){ .gte = *gte, .cell = cell, .pending = true };
+        /* RTPS replaces MAC/IR/FLAG. The last four vertices also replace
+         * every depth and XY FIFO slot the next game draw could observe. */
+        for (unsigned i = 0; i < 4; i++) {
+            scene_vertex(gte, &scene_sky_vertices[24 + i / 2][8 + i % 2]);
+            gte_execute(gte, 0x4a180001);
+        }
+    } else project_sky(gte, rec, cell);
     setaddr(rec->strip_last, link);
-    if (ship_scene_on) record_sky(renderer, rec, view, cell);
+    if (ship_scene_on) {
+        const uint64_t start = ship_scene_time();
+        record_sky(renderer, rec, view, cell);
+        ship_scene_timed(start);
+    }
     *camera = saved;
 }

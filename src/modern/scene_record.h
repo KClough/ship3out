@@ -10,6 +10,8 @@
 #define SHIP_MODERN_SCENE_RECORD_H
 
 #include <libgpu.h>
+#include "renderer.h"
+#include "game/grid_primitive_set.h"
 #include "track.h"
 #include "wipe/gte.h"
 #include "wipe/scene.h"
@@ -50,6 +52,13 @@ void ship_scene_texture(const uint16_t *vram, int x, int y, int w, int h);
 void ship_scene_circuit(void); /* a new race mesh owner, after loading */
 void ship_scene_geometry_changed(void); /* track wave edits the circuit's points */
 void ship_scene_track_pulse(unsigned face, uint16_t pulse);
+/* With profiling on, charge the time since `start` to scene recording;
+ * otherwise ship_scene_time returns 0 and ship_scene_timed does nothing.  A
+ * face takes about as long to record as a clock read, so callers time whole
+ * loops, not single faces: ship_scene_draw is timed by its callers, and model
+ * faces go to the drawing that observes them. */
+uint64_t ship_scene_time(void);
+void ship_scene_timed(uint64_t start);
 /* Mesh updates are sent on change; per-use attributes stay with the scene. */
 void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw);
 void ship_scene_track_bank(uint32_t id, const uint8_t *tiles);
@@ -94,6 +103,21 @@ void ship_scene_camera(const ShipSceneCamera *camera);              /* ship_game
 void ship_scene_ui(void);
 /* True only if a complete scene will replace this view's classic drawing. */
 bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool skip_world, bool skip_ui);
+/* The switcher and verifier may need a picture after the game reclaimed its OT.
+ * Keep commands, not pixels. A sky keeps its projection and insertion point. */
+typedef struct {
+    size_t at;
+    ShipSkyProjection sky;
+    const GridPrimitiveSet *grid;
+} ShipClassicSky;
+typedef struct {
+    uint32_t *words;
+    size_t count, capacity;
+    unsigned skies;
+    ShipClassicSky sky[2];
+} ShipClassicPicture;
+uint32_t ship_scene_retain_view(const OT_TYPE *head, const ShipSkyProjection *sky, const GridPrimitiveSet *grid);
+const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped);
 /* ship_frame_barrier: `display` queued, so the open scene closes; returns
  * its serial, or 0 for a scene not recorded whole. */
 uint32_t ship_scene_close(const DISPENV *display);

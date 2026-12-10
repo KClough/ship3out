@@ -428,10 +428,10 @@ check-modern-checks: check-modern-scene-resources
 
 
 $(BUILD)/modern/check-scene-submit: tests/modern_scene_submit.c src/modern/scene_submit.h $(BUILD)/modern/graphics.a $(BUILD)/modern/psyz.a Makefile
-	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< $(BUILD)/modern/graphics.a $(BUILD)/modern/psyz.a
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0_list -o $@ $< $(BUILD)/modern/graphics.a $(BUILD)/modern/psyz.a
 
 $(BUILD)/modern/check-scene-submit-sanitize: tests/modern_scene_submit.c src/modern/scene_submit.h $(MODERN_GRAPHICS_SRCS) $(MODERN_GRAPHICS_SUPPORT) $(BUILD)/modern/psyz.a Makefile
-	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(MODERN_GRAPHICS_SRCS) $(MODERN_GRAPHICS_SUPPORT) $(BUILD)/modern/psyz.a
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0_list -o $@ $< $(MODERN_GRAPHICS_SRCS) $(MODERN_GRAPHICS_SUPPORT) $(BUILD)/modern/psyz.a
 
 check-modern-scene-submit: $(BUILD)/modern/check-scene-submit-sanitize $(BUILD)/modern/check-scene-submit
 	$(BUILD)/modern/check-scene-submit $(BUILD)/modern/scene-submit-native.bin

@@ -27,11 +27,11 @@ static TILE native_previous;
 static u16 native_texture[3];
 static u8 native_colors[1536];
 static Gte native_gte;
-void __real_gpu_gp0(uint32_t);
-void __wrap_gpu_gp0(uint32_t word)
+void __real_gpu_gp0_list(const uint32_t *, int);
+void __wrap_gpu_gp0_list(const uint32_t *list, int count)
 {
-    if (capture) { assert(fwrite(&word, 4, 1, capture) == 1); ++words; }
-    __real_gpu_gp0(word);
+    if (capture) { assert(fwrite(list, 4, count, capture) == (size_t)count); words += count; }
+    __real_gpu_gp0_list(list, count);
 }
 static void initialize(void)
 {
@@ -148,12 +148,17 @@ int main(int argc, char **argv)
                     previous->r0 = 25; previous->g0 = 50; previous->b0 = 75;
                     previous->x0 = 4; previous->y0 = 8; previous->w = 16; previous->h = 32;
                     head->tag = (uintptr_t)previous; head->len = 0; termPrim(previous);
-                    ShipRenderer renderer = {.gte = gte, .ot = head};
+                    ShipSkyProjection sky = {0};
+                    ShipRenderer renderer = {.gte = gte, .ot = head, .defer_sky = step & 1 ? &sky : NULL};
                     ship_scene_submit(&renderer, record, transforms, rotation, 192 + factor * 64, 333);
                     assert(memcmp(&saved, transforms, sizeof saved) == 0);
                     assert(LIVE(frame_clear_red) == LIVE(scene_clear_red));
                     assert(LIVE(frame_clear_green) == LIVE(scene_clear_green) && LIVE(frame_clear_blue) == LIVE(scene_clear_blue));
                     write_state(out);
+                    if (renderer.defer_sky) {
+                        assert(sky.pending);
+                        ship_sky_materialize(&sky, record);
+                    }
                     unsigned start = ((rotation[0] + LIVE(scene_grid_azimuth_offset)) >> 6) & 63;
                     assert(head->tag == (uintptr_t)&record->grid[0][0] && head->len == 0);
                     assert(record->strip_last == &record->strip[(start + 24) & 63]);

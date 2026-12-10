@@ -9,7 +9,7 @@ void ship_frame_barrier(ShipFrame *frame,DISPENV *environment)
     const bool queued=tail!=frame->tail;
     if(queued){
         ShipFrameCommand *command=&frame->commands[tail];
-        command->kind=-1;command->display=environment;command->sequence=++frame->sequence;
+        command->kind=-1;command->display=environment;
         frame->queued_loading[tail]=frame->loading && *frame->loading;
         frame->queued_pause[tail]=frame->pause_menu;
         frame->queued_scene[tail]=ship_scene_on?ship_scene_close(environment):0;

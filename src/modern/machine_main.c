@@ -1123,17 +1123,30 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
     uint32_t music_revision = 0;
     const uint8_t *rgb = NULL;
     size_t rgb_bytes = 0;
+    bool skipped_display = false;
     while (transfer(&ask, sizeof ask, false)) {
+        if (ask.scene_picture == LINK_PICTURE_CHECKPOINT) {
+            /* Check the Classic display, not the possibly newer R scene. */
+            if (skipped_display) {
+                int origin[2];
+                if (!ship_frame_redraw(game.frame.shown_scene, origin)) break;
+                skipped_display = false;
+            }
+            const uint8_t *pixels = gpu_scanout();
+            if (!pixels) break;
+            uint64_t hash = link_picture_hash(pixels, rgb_bytes);
+            if (!transfer(&hash, sizeof hash, true)) break;
+            continue;
+        }
         if (ask.scene_picture == LINK_PICTURE_FROZEN_RGB) {
             /* The game stack is still suspended at the last reported field.
              * Show the picture R shows; draw it if its draws were skipped. */
-            int x, y;
+            int origin[2];
             if (!rgb) {
                 const ShipFrame *queue = &game.frame;
                 const uint32_t shown = ship_psyz_display_puts() == queue->shown_puts ? queue->shown_scene : 0;
-                if (ship_scene_on && (ship_frame_redraw(&game.frame, stream.serial, &x, &y) ||
-                                      ship_frame_redraw(&game.frame, shown, &x, &y)))
-                    rgb = gpu_scanout_at(x, y);
+                if (ship_scene_on && (ship_frame_redraw(stream.serial, origin) || ship_frame_redraw(shown, origin)))
+                    rgb = gpu_scanout_at(origin[0], origin[1]);
                 else rgb = gpu_scanout();
             }
             if (!rgb || !transfer((void *)rgb, rgb_bytes, true)) break;
@@ -1230,6 +1243,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
         game.frame.skip_scene_ui = skip_scene_draw;
+        game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
         race_steps_requested = ask.race_steps;
         if (race_steps_requested > LINK_RACE_MAX_STEPS) abort();
         immediate_race_input = (ask.scene_flags & LINK_SCENE_EARLY_RACE) != 0;
@@ -1445,6 +1459,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
             frame.semantic_bytes = (uint32_t)semantic_native_take(&semantic);
         SceneReply reply = {0};
         if (ship_scene_on) scene_reply(&stream, &reply, &frame, scene_flags, frame.race_tick != 0);
+        skipped_display = reply.skipped_draw;
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
         frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :

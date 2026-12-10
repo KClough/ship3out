@@ -10,8 +10,6 @@ enum { SHIP_FRAME_PACKET_BYTES=(81920/8)*sizeof(DR_TPAGE) };
 
 typedef struct {
     int16_t kind;
-    bool skipped; /* a draw whose ordering table was built but not walked */
-    uint32_t sequence; /* native: the queue's running count, this command's */
     ShipOrderingTag *draw;
     DISPENV *display;
     RECT *rectangle;
@@ -24,6 +22,7 @@ typedef struct {
     POLY_FT4 *quads;
     POLY_FT3 *triangles;
     uint8_t claimed;
+    ShipSkyProjection sky;
 } ShipFrameBuffer;
 
 typedef struct {
@@ -31,13 +30,12 @@ typedef struct {
     DR_STP masks[3];
     ShipFrameCommand commands[8];
     int32_t count,index,head,tail,busy,enabled,fields,period,upload_pending;
-    uint32_t sequence;
     uint32_t nesting;
     uint8_t color[3];
     void (*previous_draw)(void);
     ShipRenderer *renderer;
     int32_t primitive_count,primitive_base;
-    bool skip_scene_draw, skip_scene_ui;
+    bool skip_scene_draw, skip_scene_ui, retain_picture;
     bool fast_menu, menu_flipped, pause_menu;
     bool fixed_race; /* live solo play owns the race deadline */
     bool defer_race_flip; /* Detached 1X Original: show on VBlank, but don't wait */
@@ -80,10 +78,6 @@ void ship_frame_restore_draw(const ShipFrame *frame);
 /* 800eeea0: VSync(0) until a displayed frame set enabled (retail
  * 0x80173328), then clears it; both reads/writes are in critical sections. */
 void ship_frame_wait(ShipFrame *frame);
-/* Native: while the game is suspended, draw the picture queued with R scene
- * `scene`, shown or still waiting for its flip, from its retained ordering
- * tables if they were skipped, and give its display origin. False when there
- * is no such picture or a later claim, draw or upload may have changed what
- * its tables would draw. */
-bool ship_frame_redraw(ShipFrame *frame,uint32_t scene,int *x,int *y);
+/* Materialize a retained scene without advancing game time. */
+bool ship_frame_redraw(uint32_t scene, int origin[2]);
 #endif

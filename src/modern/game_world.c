@@ -89,7 +89,11 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
             const POLY_FT4 *packet=renderer->quads;
             const bool visible=ship_renderer_track(renderer,(const ShipTrackPoint *)c->points,(const ShipTrackFace *)c->faces,
                 section->face,section->face_count,selector,(const u8 *)game->banks);
-            if (ship_scene_check_projection()) scene_strip(game,c,section,selector,visible,packet);
+            if (ship_scene_check_projection()) {
+                const uint64_t timer = ship_scene_time();
+                scene_strip(game,c,section,selector,visible,packet);
+                ship_scene_timed(timer);
+            }
         }
     }
     for(s16 i=0;i<count;++i){
@@ -125,18 +129,22 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
                 const uint32_t bit = UINT32_C(1) << (j % 32);
                 if (recorded[j / 32] & bit) continue;
                 recorded[j / 32] |= bit;
+                const uint64_t timer = ship_scene_time();
                 scene_strip(game, c, &c->sections[j], 0, false, NULL);
                 ship_circuit_record_batch(&game->circuit->batches[j], j);
+                ship_scene_timed(timer);
             }
         }
     }
     if (ship_scene_on && !original_distance) {
+        const uint64_t timer = ship_scene_time();
         for (int32_t i = 0; i < c->section_count; i++) {
             const Section *section = &c->sections[i];
             if (!ship_scene_in_range(section->pos[0], section->pos[1], section->pos[2])) continue;
             scene_strip(game, c, section, 0, false, NULL);
             ship_circuit_record_batch(&game->circuit->batches[i], (unsigned)i);
         }
+        ship_scene_timed(timer);
         for (size_t i = 0; i < game->circuit->object_count; i++) {
             const TrackObject *object = game->circuit->objects[i];
             if (ship_track_object_stamp(object) == game->frame ||

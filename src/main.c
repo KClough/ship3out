@@ -3908,6 +3908,7 @@ int main(int argc, char **argv)
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
                                                (scene_capture && !scene_publish ? LINK_SCENE_DEFER : 0) |
+                                               (switchable || record_path || demo_checks ? LINK_SCENE_RETAIN_PICTURE : 0) |
                                                (profiling ? LINK_SCENE_PROFILE : 0),
                                 .race_steps = steps,
                                 .music_seed = music_seed,
