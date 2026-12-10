@@ -153,4 +153,3 @@ after changes to logging.
 - `--disc FILE`: a CHD, or a CUE with its BIN files. `--assets` and `--disc`
   are mutually exclusive. `--disc` runs `build/ship3out <dir> --import <disc>`,
   so run `make` first.
-
