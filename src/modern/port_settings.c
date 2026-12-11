@@ -1381,7 +1381,8 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     const char *name = section == SHIP_SETTINGS_NAME_1 || section == SHIP_SETTINGS_NAME_2
         ? ship_settings_name_value(game, player) : NULL;
     const size_t name_length = name ? strlen(name) : 0;
-    const int value_column = legacy ? 256 : section == SHIP_SETTINGS_AUDIO ? 208 : 280;
+    const int value_column = legacy ? 256 : section == SHIP_SETTINGS_AUDIO ? 208 :
+                             section == SHIP_SETTINGS_MISC ? 328 : 280;
     if (name) {
         if (pause && modern)
             ship_text_fit_pause_label(pause->text, name, value_column, y - dy, 490, SHIP_PAUSE_TEXT_NORMAL);
