@@ -29,6 +29,7 @@
 #include "r/r_gpu.h"
 #include "r/r_profile.h"
 #include "r/r_scene.h"
+#include "mr_present.h"
 #include "r/r_shader.h"
 #include "r/r_trace.h"
 
@@ -1220,7 +1221,7 @@ static void usage(void)
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
-            "  --r-fps display|pal|60|120|144|240|uncapped  R presentation cap (default display)\n"
+            "  --r-fps display|pal|60|80|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
             "  --r-vsync on|off             R display synchronization (default on)\n"
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
@@ -1323,6 +1324,7 @@ static uint64_t r_present_period(RFpsMode mode, uint64_t field_period, uint64_t 
     switch (mode) {
     case R_FPS_PAL: return 2 * field_period;
     case R_FPS_60: return SDL_NS_PER_SECOND / 60;
+    case R_FPS_80: return SDL_NS_PER_SECOND / 80;
     case R_FPS_120: return SDL_NS_PER_SECOND / 120;
     case R_FPS_144: return SDL_NS_PER_SECOND / 144;
     case R_FPS_240: return SDL_NS_PER_SECOND / 240;
@@ -2851,6 +2853,8 @@ int main(int argc, char **argv)
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     RScene r_scene = { 0 };
+    MrPresent *mr = NULL;
+    uint32_t mr_frame = UINT32_MAX;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
@@ -3172,7 +3176,7 @@ int main(int argc, char **argv)
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
     }
-    const int scene_machine = r_traced ? REF : r_machine; /* dev: the trace reads M's scenes without R */
+    const int scene_machine = solo_native ? REF : r_machine;
     SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
     unsigned r_clamped_request = 0;
     int race_source_w = 512, race_source_h = 256;
@@ -3548,6 +3552,8 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
+        const bool use_mr = solo_native && !use_r && !requested_r && timing->fps != R_FPS_PAL;
+        const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
             SDL_FRect viewport = {0};
@@ -3568,7 +3574,7 @@ int main(int argc, char **argv)
             }
             if (!config_path && !play_path && !record_path) config_save(&cfg);
         }
-        const bool scene_capture = use_r || switchable || r_traced;
+        const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
         if (dev.on) /* dev: */
             dev_turn(&dev, machines, count, recording, semantic, &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame,
@@ -3717,8 +3723,8 @@ int main(int argc, char **argv)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
         /* A detached race runs on M's own deadlines in either presentation. */
-        const bool paced = (use_r || race_steps) && !fast;
-        const bool race_sync = use_r && !fast && cfg.r_vsync;
+        const bool paced = (independent || race_steps) && !fast;
+        const bool race_sync = independent && !fast && cfg.r_vsync;
         if (paced != r_paced || r_fps != timing->fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
@@ -3759,7 +3765,7 @@ int main(int argc, char **argv)
         Machine *ref = &machines[REF];
         const Machine *sim = &machines[sim_machine >= 0 ? sim_machine : REF];
         const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
-        const bool was_menu = live_solo_r && r_menu_picture(&ref->last);
+        const bool was_menu = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
         bool menu_picture = was_menu, menu_changed = false;
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
@@ -4021,10 +4027,10 @@ int main(int argc, char **argv)
          * rasterize Classic for them. Resume requests get the normal picture. */
         const bool blind_idle = solo_native && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
-        const bool scene_publish = r_diagnostic || (use_r && !blind_idle);
+        const bool scene_publish = r_diagnostic || (independent && !blind_idle);
         /* The recording browser doesn't verify CLI picture checks. */
         const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
-            !solo_native || !use_r || (switchable && !requested_r) ? LINK_PICTURE_RGB :
+            !solo_native || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;
         /* Decoupled: the others take a field only on the turn after M's
          * crossed one, so its detached race samples run between their fields. */
@@ -4094,7 +4100,8 @@ int main(int argc, char **argv)
                                     : m->sent_dev | dev.ask[i], /* dev: */
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
-                                .scene_distance = scene_capture && i == scene_machine ? cfg.r_draw_distance : 0,
+                                .scene_distance = scene_capture && i == scene_machine ?
+                                    (use_mr ? SCENE_DRAW_NATIVE : cfg.r_draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4254,6 +4261,8 @@ int main(int argc, char **argv)
                         cfg.r_draw_distance = edit->draw_distance;
                         cfg.r_resolution = edit->r_resolution;
                         cfg.r_box = edit->r_box;
+                    }
+                    if (solo_native && i == sim_machine) {
                         timing->fps = (RFpsMode)edit->r_fps;
                         cfg.r_vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
                     }
@@ -4722,7 +4731,7 @@ int main(int argc, char **argv)
             if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
             continue;
         }
-        menu_picture = live_solo_r && r_menu_picture(&ref->last);
+        menu_picture = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
         menu_changed = menu_picture && (!was_menu || previous_scene != r_scene.field.serial ||
                                         previous_offset[0] != ref->last.screen_offset[0] ||
                                         previous_offset[1] != ref->last.screen_offset[1]);
@@ -4767,7 +4776,7 @@ int main(int argc, char **argv)
         uint64_t blend_ns = turn_ns;
 #ifdef __ANDROID__
         float target_rate = 0;
-        if (paced && use_r && !menu_picture) {
+        if (paced && independent && !menu_picture) {
             if (r_fps == R_FPS_DISPLAY) {
                 if (android_frame_event) target_rate = -1;
             } else {
@@ -4794,7 +4803,7 @@ int main(int argc, char **argv)
 #endif
         if (paced) {
             if (!display_paced)
-                present_period = menu_picture || !use_r ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
+                present_period = menu_picture || !independent ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
             if (!display_paced && !present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
                 present_period = refresh;
             const uint64_t now = SDL_GetTicksNS();
@@ -4837,6 +4846,28 @@ int main(int argc, char **argv)
         const uint32_t previous_menu_view = menu_touch.picture.view;
         menu_touch.picture.view = 0;
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
+        double blend = 1;
+        if (independent) {
+            r_scene.hud_clock_ms = 0;
+            const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
+            r_scene.road_paced = paced_blend;
+            if (paced_blend) {
+                /* Non-player state still interpolates between PAL checkpoints. */
+                const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
+                if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
+                if (race_steps == 1)
+                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
+            }
+            /* PAL 2X-8X: state captured once per PAL update (cameras without
+             * live motion, resolved models, scenery) follows the published
+             * substep, from the previous PAL scene to this one, also when
+             * stepping or unpaced. Paced, the clock picks within the substep. */
+            if (r_scene.motion.steps > 1 && r_scene.previous) {
+                const double low = (double)r_scene.motion.phase / r_scene.motion.steps;
+                const double high = (r_scene.motion.phase + 1.0) / r_scene.motion.steps;
+                blend = paced_blend ? SDL_clamp(blend, low, high) : low;
+            }
+        }
         for (int c = 0; c < cell_count && running; c++) {
             if (!shown[c]) continue;
             SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
@@ -4844,6 +4875,20 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
+                if (use_mr && r_scene.field.serial && r_scene.view_count && r_scene.views[0].native.head.type) {
+                    const size_t bytes = (size_t)m->last.width * m->last.height * 3;
+                    if (m->rgb_cap < bytes) {
+                        uint8_t *rgb = realloc(m->rgb, bytes);
+                        if (rgb) { m->rgb = rgb; m->rgb_cap = bytes; }
+                    }
+                    if (m->rgb_cap < bytes || !mr_present_picture(&mr,&r_scene,blend,cfg.classic_color,
+                                                                  m->rgb,m->last.width,m->last.height)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
+                                   r_scene.held,m->last.frame,m->last.width,m->last.height);
+                        failed = true; running = false; break;
+                    }
+                    mr_frame = m->last.frame;
+                } else mr_frame = UINT32_MAX;
                 cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
                                 solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL);
                 continue;
@@ -4875,26 +4920,6 @@ int main(int argc, char **argv)
             if (profiling) {
                 osd_add(&osd, PERF_COMPOSE, r_start - perf_mark);
                 perf_mark = r_start;
-            }
-            double blend = 1;
-            r_scene.hud_clock_ms = 0;
-            const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
-            r_scene.road_paced = paced_blend;
-            if (paced_blend) {
-                /* Non-player state still interpolates between PAL checkpoints. */
-                const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
-                if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
-                if (race_steps == 1)
-                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
-            }
-            /* PAL 2X-8X: state captured once per PAL update (cameras without
-             * live motion, resolved models, scenery) follows the published
-             * substep, from the previous PAL scene to this one, also when
-             * stepping or unpaced. Paced, the clock picks within the substep. */
-            if (r_scene.motion.steps > 1 && r_scene.previous) {
-                const double low = (double)r_scene.motion.phase / r_scene.motion.steps;
-                const double high = (r_scene.motion.phase + 1.0) / r_scene.motion.steps;
-                blend = paced_blend ? SDL_clamp(blend, low, high) : low;
             }
             int w = SDL_min((int)cells[c].w, r_texture_limit);
             int h = SDL_min((int)cells[c].h, r_texture_limit), factor = 1;
@@ -5077,7 +5102,7 @@ int main(int argc, char **argv)
                 const OsdInfo info = {
                     .tag = remastered ? 'R' : tag_of(m),
                     .frame = m->last.frame,
-                    .fps = remastered ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
+                    .fps = remastered || use_mr ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
                     .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,
                     .fields = osd_mode == OSD_FULL ? rate_hz(&m->frames, now) : 0,
                     .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
@@ -5191,7 +5216,7 @@ int main(int argc, char **argv)
         if (cell->r) {
             if (r_gpu && !r_gpu_shot(r_gpu, shot))
                 log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
-        } else if (!(machines[cell->machine].last.picture == LINK_PICTURE_RGB &&
+        } else if (!((machines[cell->machine].last.picture == LINK_PICTURE_RGB || mr_frame == machines[cell->machine].last.frame) &&
                      ship_shot_png(shot, machines[cell->machine].last.width, machines[cell->machine].last.height,
                                    3, machines[cell->machine].rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
@@ -5304,6 +5329,7 @@ int main(int argc, char **argv)
     }
     r_gpu_destroy(r_gpu);
     r_scene_free(&r_scene);
+    mr_present_free(mr);
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
     r_trace_close(); /* dev: */

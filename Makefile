@@ -61,6 +61,7 @@ ifneq ($(findstring linux-android,$(CC)),)
 WINDOW_SRCS += src/android/perf_hint.c
 endif
 WINDOW_OBJS  := $(WINDOW_SRCS:src/%.c=$(BUILD)/%.o)
+WINDOW_OBJS += $(addprefix $(BUILD)/mr_,present.o models.o circuit.o sky.o raster.o)
 include src/disc_import.mk
 
 # Desktop relaunches can carry authorization to focus a Wayland window.
@@ -836,6 +837,21 @@ check-cpu-profile: $(BUILD)/check-cpu-profile
 $(BUILD)/check-cpu-profile: tests/cpu_profile.c src/modern/cpu_profile.h include/wipe/link.h Makefile | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $<
 check-modern-checks: check-controller-input check-touch-pad check-demo-actions check-osd check-cpu-profile
+
+.PHONY: check-mr-camera
+check-mr-camera: $(BUILD)/modern/check-mr-camera
+	$<
+check-modern-checks: check-mr-camera
+
+$(BUILD)/mr_raster.o: src/gpu.c src/mr_raster.h include/wipe/gpu.h Makefile | $(BUILD)
+	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -DSHIP_MR_RASTER -fwrapv -fno-strict-aliasing -c -o $@ $<
+
+$(BUILD)/mr_%.o: src/modern/mr_%.c Makefile | $(BUILD)
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(SDL_CFLAGS) $(CFLAGS) -MMD -MP -c -o $@ $<
+
+-include $(BUILD)/mr_circuit.d $(BUILD)/mr_models.d $(BUILD)/mr_sky.d
+$(BUILD)/modern/check-mr-camera: tests/mr_camera.c src/modern/mr_camera.h src/modern/mr_track.h src/modern/mr_ot.h src/modern/camera_projection.h src/r/scene_camera.h $(BUILD)/mr_sky.o $(BUILD)/mr_models.o $(BUILD)/mr_circuit.o $(BUILD)/mr_raster.o $(RENDERER_TABLES) $(BUILD)/modern/renderer.a $(BUILD)/r/r_scene.o $(BUILD)/modern/psyz.a Makefile
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
 
 .PHONY: check-r-scene
 check-r-scene: $(BUILD)/check-r-scene

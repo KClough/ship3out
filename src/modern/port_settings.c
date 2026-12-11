@@ -282,8 +282,9 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if (row == RACE_ASPECT && (values->flags & LINK_SETTINGS_R_PROJECTION)) return false;
     if (row >= GAME_FIRST && row < CONTROL_FIRST)
         return ship_settings_game_available(game, (ShipGameOption)(row - GAME_FIRST), paused);
-    if (row >= RESOLUTION && row <= VSYNC && !values->draw_distance) return false;
-    if ((row == FPS || row == VSYNC) && !values->r_box_limit) return false;
+    if (row == FPS || row == VSYNC) {
+        if (!(values->flags & LINK_SETTINGS_SIM_RATE) && !values->r_box_limit) return false;
+    } else if (row >= RESOLUTION && row <= VSYNC && !values->draw_distance) return false;
     if (row == INPUT_LAG && !(values->flags & LINK_SETTINGS_INPUT_LAG)) return false;
     if (row == SIM_RATE && !(values->flags & LINK_SETTINGS_SIM_RATE)) return false;
     if (paused && (row == RECORDS || row == LOAD_SAVE || row == RACE_ASPECT || row == SPLIT_LAYOUT)) return false;
@@ -977,7 +978,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
     static const char *const aspects[] = {"4:3", "16:9", "STRETCH"};
     static const char *const old_colors[] = {"DITHER OFF", "DITHER ON", "TRUE RGB"};
     static const char *const colors[] = {"16BIT", "16BIT DITHERED", "32BIT"};
-    static const char *const fps[] = {"DISPLAY", "PAL", "60", "120", "144", "240", "UNCAPPED"};
+    static const char *const fps[] = {"DISPLAY", "PAL", "60", "120", "144", "240", "UNCAPPED", "80"};
     const LinkSettings *v = &game->port_settings.values;
     const RosterEntry *entry = &game->entry;
     const bool modern = (v->flags & LINK_SETTINGS_VIDEO_V2) != 0;

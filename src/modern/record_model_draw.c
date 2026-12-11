@@ -19,7 +19,7 @@ void ship_record_model_draw(CallbackRecord *record, const ShipWeapons *weapons)
     ship_effect_rotation((MATRIX *)transform, (ViewObject *)transform, record->angle_x,
                          record->angle_y, record->angle_z);
     const uint32_t owner = ship_weapon_scene_owner(weapons, record);
-    if (ship_scene_on && owner) {
+    if (ship_scene_on && !ship_scene_native && owner) {
         SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
             .translation = { record->x, record->y, record->z } };
         const MATRIX *pose = (const MATRIX *)transform;
@@ -38,5 +38,5 @@ void ship_record_model_draw(CallbackRecord *record, const ShipWeapons *weapons)
         /* The floor it rides above may not hide it. */
         if (weapons->missile) ship_scene_floor_contacts(owner, record->section, weapons->missile->circuit);
     }
-    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, 0);
+    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, ship_scene_native ? owner : 0);
 }

@@ -23,6 +23,10 @@ static void record_sky(const ShipRenderer *renderer, const GridPrimitiveSet *rec
     for (unsigned k = 0; k < 9; k++) sky.rotation[k] = view->m[k / 3][k % 3];
     for (unsigned k = 0; k < 3; k++) sky.translation[k] = view->t[k];
     ship_scene_sky(&sky);
+    if (ship_scene_native) {
+        ship_scene_native_sky(rec,scene_sky_vertices,scene_sky_colors);
+        return;
+    }
 
     const bool check = ship_scene_check_projection();
     Gte gte;

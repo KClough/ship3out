@@ -13,6 +13,7 @@ enum { R_VIEWS_MAX = 4, R_SHIP_WALLS = 12, R_KEYED_CONTACTS = 256 };
 typedef struct {
     SceneView view;
     SceneSky sky;
+    SceneNativeFrustum native;
     SceneWallPlane ship_walls[SCENE_SHIP_COUNT][R_SHIP_WALLS]; /* see SCENE_SHIP_WALL */
     uint8_t ship_wall_count[SCENE_SHIP_COUNT];
     SceneWallPlane wreck_floors[SCENE_SHIP_COUNT];
@@ -22,6 +23,8 @@ typedef struct {
     SceneShadow shadows[SCENE_SHIP_COUNT];
     size_t first, sky_first, end;
     size_t instances_first, instances_end;
+    size_t native_first, native_end;
+    size_t runs_first, runs_end;
     size_t effects_first, effects_end;
     size_t overlays_first, overlays_end;
     float gauge_fill[SCENE_GAUGES];
@@ -29,7 +32,7 @@ typedef struct {
     bool has_sky;
 } RView;
 
-typedef struct { size_t first; unsigned count; } RModel;
+typedef struct { size_t first; unsigned count; bool packed; } RModel;
 typedef struct { SceneEffect draw; uint32_t camera; } REffect;
 typedef struct { uint32_t key, index; } REffectPose;
 typedef struct {
@@ -37,6 +40,8 @@ typedef struct {
     uint32_t camera;
 } ROverlay;
 typedef struct { uint32_t seen, serial; int32_t delta_y[4]; } RTrackMotion;
+typedef struct { uintptr_t next, words; } RNativeTag;
+typedef struct { uint32_t first, last, model_at; uint16_t bucket, stage; } RNativeRun;
 typedef struct {
     uint32_t glows, glints[SCENE_ROAD_GLINTS];
     SceneRoadGlow glow[SCENE_SHIP_COUNT];
@@ -64,6 +69,7 @@ typedef struct {
     RTrackMotion *track_motion; /* only strip faces use mutable circuit points */
     uint64_t resource_epoch, track_bank_version;
     SceneTextureTile (*track_banks)[SCENE_TRACK_TILES];
+    SceneTextureTile (*track_coarse)[SCENE_TRACK_COARSE_TILES]; /* native capture only */
     bool bank_present[SCENE_TRACK_BANKS];
     SceneDraw *draws;
     size_t draw_count, draw_cap;
@@ -75,6 +81,14 @@ typedef struct {
     uint8_t *instances;
     size_t instance_bytes, instance_cap, model_faces;
     size_t model_instances, model_semis;
+    uint8_t *native_instances;
+    size_t native_bytes, native_cap;
+    SceneNativeSkyBank *sky_bank;
+    uint32_t sky_generation;
+    uint8_t *native_packets;
+    size_t packet_bytes, packet_cap;
+    RNativeRun *native_runs;
+    size_t run_count, run_cap;
     bool screen_faces;
     SceneEffectCamera *effect_cameras;
     size_t effect_camera_count, effect_camera_cap;

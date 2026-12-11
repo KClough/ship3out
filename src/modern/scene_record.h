@@ -21,6 +21,11 @@
 #include <stdint.h>
 
 extern bool ship_scene_on;
+extern bool ship_scene_native; /* capture the geometry Classic actually submits */
+void ship_scene_native_frustum(const ShipRenderer *renderer);
+void ship_scene_native_runs(const ShipOrderingTag *ot, unsigned stage);
+void ship_scene_native_mark(const ShipOrderingTag *ot);
+void ship_scene_native_mark_sky(const ShipOrderingTag *bucket);
 
 /* What ship_game_render_world draws a view's world with. */
 typedef struct {
@@ -70,6 +75,8 @@ bool ship_scene_in_range(int32_t x, int32_t y, int32_t z);
 bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed, unsigned vertices);
 void ship_scene_model_face(const SceneModelFace *face, const uint32_t *classic_xy);
 void ship_scene_model_end(void);
+void ship_scene_native_model(const SceneInstance *pose, const ShipModel *model, const ShipModelSettings *settings,
+                             const MATRIX *world);
 void ship_scene_ship_contact(uint16_t type, unsigned ship, const TrackFace *face, const TrackPoint *points);
 /* SCENE_CONTACT for an instance owner or effect motion key: one plane, or
  * every floor face (flags & 1) of its section and the neighbouring ones. */
@@ -87,6 +94,7 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
 void ship_scene_effect_verify(const SceneEffectCamera *view, const SceneEffect *effect,
                               const uint32_t *classic_xy, const char *site);
 void ship_scene_sky(const SceneSky *sky);
+void ship_scene_native_sky(const GridPrimitiveSet *grid, const SVECTOR vertices[26][10], const uint32_t colors[64][8]);
 /* The menu runs before the world and has its own whole-field draw region. */
 void ship_scene_overlay_field(bool whole_field);
 void ship_scene_overlay_layout(uint8_t layout);

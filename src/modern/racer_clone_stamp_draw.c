@@ -42,6 +42,7 @@ void ship_racer_clone_stamp_draw(CallbackRecord *record, const ShipWeapons *weap
             }
         }
         ship_weapon_scene_shell(record, ship, node, SCENE_SHIP_EFFECT_REFLECTOR, later.total ? &later : NULL);
-        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, 0);
+        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0,
+            ship_scene_native ? SCENE_OWNER_SHIP_EFFECT + record->ship_index*2 + SCENE_SHIP_EFFECT_REFLECTOR : 0);
     }
 }

@@ -21,7 +21,7 @@
 
 static const char *const r_fps_names[R_FPS_COUNT] = {
     [R_FPS_DISPLAY] = "display", [R_FPS_PAL] = "pal", [R_FPS_60] = "60", [R_FPS_120] = "120",
-    [R_FPS_144] = "144", [R_FPS_240] = "240", [R_FPS_UNCAPPED] = "uncapped",
+    [R_FPS_144] = "144", [R_FPS_240] = "240", [R_FPS_UNCAPPED] = "uncapped", [R_FPS_80] = "80",
 };
 
 static const char *const action_names[LINK_MAP_PLAYER_ACTIONS] = {

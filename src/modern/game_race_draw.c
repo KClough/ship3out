@@ -215,7 +215,8 @@ static void race_ship_distant(ShipGame *game, unsigned index)
         ship_colour(ship, race->wrecks[index], race->models.phases[index], race->timing.ticks, rgb);
         memcpy(&tint, rgb, 4);
     }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint, 0);
+    ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint,
+                          ship_scene_native ? SCENE_OWNER_SHIP + index * 4 : 0);
 }
 
 static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera, bool record)
@@ -240,7 +241,7 @@ static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera
     else memcpy(color, race->cockpit_color, 3);
     if (ship->cls == 5) {
         const uint32_t tint = color[0] | (uint32_t)color[1] << 8 | (uint32_t)color[2] << 16;
-        const bool live = record && (game->motion_players & (1u << index));
+        const bool live = record && !ship_scene_native && (game->motion_players & (1u << index));
         if (live) {
             SceneInstance instance = { .owner = SCENE_OWNER_SHIP + index * 4 + 3, .mode = SCENE_MODEL_ORIENTED,
                 .translation = { view->x, view->y, view->z } };
@@ -295,8 +296,8 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
             race->models.phases[index] = (int16_t)((uint16_t)race->models.phases[index] + 1u);
         const bool presentation = !(ship->flags_ec & 0x10000) || index == view;
         const bool record = ship_scene_on && presentation &&
-            (!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
-            ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz);
+            (ship_scene_native || ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
+            ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
         const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
         const bool world_pose = game->motion_step.count > 1 || wreck_on_track;
         bool classic_full = false;
@@ -308,13 +309,13 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
                         race_ship_cockpit(game, (unsigned)index, racer->camera,
                                           ship_scene_on && index == racer->ship_index);
                 } else {
-                    race_ship_full(game, (unsigned)index, record && !world_pose);
+                    race_ship_full(game, (unsigned)index, record && (ship_scene_native || !world_pose));
                     classic_full = true;
                 }
             } else race_ship_distant(game, (unsigned)index);
         }
         const bool hide_own = race->playback_mode != 2 && index == view && (ship->flags & 0x10004) == 4;
-        if (record && !(ship->flags & 0x10000) && (classic_full ? world_pose : !hide_own)) {
+        if (record && !ship_scene_native && !(ship->flags & 0x10000) && (classic_full ? world_pose : !hide_own)) {
             scene_ship_full(game, (unsigned)index);
             if (wreck_on_track)
                 ship_scene_ship_contact(SCENE_SHIP_FLOOR, (unsigned)index, race_ship_face(race, ship),
