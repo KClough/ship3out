@@ -819,9 +819,13 @@ static bool index_files(Image *img, Entries *files, DiscImport *job)
 
     set_item(job, "Reading the ISO directories");
     if (!walk(img, data, files, job)) return false;
-    for (unsigned i = 0; i < files->count; ++i)
-        if (!strcmp(files->at[i].path, "SCES_028.45")) return true;
-    return fail(job, "Expected the European WipEout 3 disc (SCES_028.45)");
+    for (unsigned i = 0; i < files->count; ++i) {
+        const Entry *file = &files->at[i];
+        if (!strcmp(file->path, "SCES_028.45") && file->size && file->lba >= data->lba &&
+            (uint64_t)file->lba + ((uint64_t)file->size + USER - 1) / USER <= (uint64_t)data->lba + data->count)
+            return true;
+    }
+    return fail(job, "Expected SCES_028.45 on CD data track 1 (European WipEout 3 disc)");
 }
 
 static bool is_stream(const Track *data, const char *path)

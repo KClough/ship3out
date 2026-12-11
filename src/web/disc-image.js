@@ -297,7 +297,9 @@ export async function extractImage(image, write, getFlac, progress) {
             at += len;
         }
     }
-    requireDisc(files.some(f => f.path === 'SCES_028.45'), 'Expected the European WipEout 3 disc (SCES_028.45)');
+    requireDisc(files.some(f => f.path === 'SCES_028.45' && f.size && f.lba >= data.lba &&
+        f.lba + Math.ceil(f.size / USER) <= data.lba + data.count),
+        'Expected SCES_028.45 on CD data track 1 (European WipEout 3 disc)');
     const extension = getFlac ? 'flac' : 'wav';
     for (const track of audio) {
         const pair = (track.number - 2) * 2;
