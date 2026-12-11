@@ -46,6 +46,14 @@
 #include <switch/services/applet.h>
 #endif
 
+/* SDL drains independently of M's PAL replies and the window's present waits.
+ * On Switch allow two fields plus one 10 ms device request before submission. */
+#ifdef __SWITCH__
+#define SHIP_AUDIO_QUEUE_MS 50
+#elif defined(__ANDROID__)
+#define SHIP_AUDIO_QUEUE_MS 24
+#endif
+
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
 #define SHIP_TOUCH_PAD
 #include "touch_pad.h"
@@ -85,6 +93,8 @@
 #ifdef __SWITCH__
 #include <switch/types.h>
 #include <switch/kernel/svc.h>
+/* Timed form of SDL_WaitForGPUSwapchain in the Switch SDL backend. */
+extern int ship_switch_wait_present(SDL_GPUDevice *device, SDL_Window *window, Sint64 timeout_ns);
 #endif
 
 #ifdef __APPLE__
@@ -407,7 +417,7 @@ typedef struct {
     DemoCursor  cursor;
     SDL_AudioStream *stream[SRC_COUNT];
     uint32_t    xa_rate, xa_serial;
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
     struct {
         bool spu_primed;
         unsigned pending_underruns, underruns, clipped;
@@ -900,10 +910,8 @@ static bool verification_hash(Machine *m)
 static SDL_AudioDeviceID device;
 static bool music = true;
 
-enum { AUDIO_LEAD_US = 24000 };
-
-#ifdef __ANDROID__
-enum { AUDIO_LIMIT_US = 60000 };
+#ifdef SHIP_AUDIO_QUEUE_MS
+enum { AUDIO_LEAD_US = SHIP_AUDIO_QUEUE_MS * 1000, AUDIO_LIMIT_US = AUDIO_LEAD_US + 36000 };
 
 static void SDLCALL sound_request(void *userdata, SDL_AudioStream *stream, int missing, int total)
 {
@@ -916,7 +924,7 @@ static void SDLCALL sound_request(void *userdata, SDL_AudioStream *stream, int m
     }
 }
 
-static void submit_android_sound(Machine *m, int src, int rate, const int16_t *pcm, int frames)
+static void submit_buffered_sound(Machine *m, int src, int rate, const int16_t *pcm, int frames)
 {
     SDL_AudioStream *stream = m->stream[src];
     /* Serialize priming with the SDL reader: it must not drain the prefix before
@@ -928,8 +936,8 @@ static void submit_android_sound(Machine *m, int src, int rate, const int16_t *p
                                           (int)SDL_AUDIO_FRAMESIZE(output)) * 1000000 / output.freq);
     const bool primed = src == SRC_SPU ? m->audio.spu_primed : queued_us > 0;
     if (src == SRC_SPU) {
-        /* A PAL reply can cover 20 ms. Keep one field plus some scheduling
-         * slack, and correct only the slow difference between the two clocks. */
+        /* Keep the scheduling reserve; correct only the slow difference
+         * between the machine and playback clocks. */
         if (!primed) m->audio.filtered_us = AUDIO_LEAD_US;
         else m->audio.filtered_us += (queued_us - m->audio.filtered_us) * (2.0f * frames / rate);
         m->audio.correction = SDL_clamp((m->audio.filtered_us - AUDIO_LEAD_US) / 4000000.0f, -0.01f, 0.01f);
@@ -983,6 +991,7 @@ static void submit_android_sound(Machine *m, int src, int rate, const int16_t *p
     }
 }
 #else
+enum { AUDIO_LEAD_US = 24000 };
 #define AHEAD_FRAMES (LINK_RATE / 10)
 #endif
 
@@ -1003,11 +1012,11 @@ static void clear_stream(Machine *m, int src)
 {
     SDL_AudioStream *stream = m->stream[src];
     if (!stream) return;
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
     if (src == SRC_SPU) SDL_LockAudioStream(stream);
 #endif
     SDL_ClearAudioStream(stream);
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
     if (src == SRC_SPU) {
         m->audio.spu_primed = false;
         SDL_UnlockAudioStream(stream);
@@ -1027,7 +1036,7 @@ static void play(Machine *m, int src, const int16_t *pcm, uint32_t frames, Route
     if (!*stream) {
         *stream = bind_stream(rate);
         if (!*stream) return;
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
         if (src == SRC_SPU) SDL_SetAudioStreamGetCallback(*stream, sound_request, m);
         if (src == SRC_XA)
             log_printf(stderr, LOG_NEUTRAL, "audio [%s] XA source: %d Hz\n", m->name, rate);
@@ -1038,11 +1047,11 @@ static void play(Machine *m, int src, const int16_t *pcm, uint32_t frames, Route
         SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, rate };
         if (!SDL_SetAudioStreamFormat(*stream, &spec, NULL)) return;
         m->xa_rate = (uint32_t)rate;
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
         log_printf(stderr, LOG_NEUTRAL, "audio [%s] XA source: %d Hz\n", m->name, rate);
 #endif
     }
-#ifndef __ANDROID__
+#ifndef SHIP_AUDIO_QUEUE_MS
     if (SDL_GetAudioStreamQueued(*stream) / 4 > AHEAD_FRAMES) return;
 #endif
     SDL_SetAudioStreamGain(*stream, src == SRC_SPU || music ? 1.0f : 0.0f);
@@ -1056,9 +1065,9 @@ static void play(Machine *m, int src, const int16_t *pcm, uint32_t frames, Route
         }
         pcm = routed;
     }
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
     (void)display_sync;
-    submit_android_sound(m, src, rate, pcm, (int)frames);
+    submit_buffered_sound(m, src, rate, pcm, (int)frames);
 #else
     if (display_sync) {
         /* Presentation can block the producer for a refresh. Prime a dry
@@ -3018,16 +3027,21 @@ int main(int argc, char **argv)
         return 1;
     }
     r_profile_init();
+#ifdef __SWITCH__
+    /* Each of the two audren wave buffers spans two complete 5 ms quanta:
+     * missing one wakeup need not interrupt the voice. */
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "480");
+#else
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "256");
+#endif
     SDL_AudioSpec spec = { SDL_AUDIO_S16LE, 2, LINK_RATE };
-#ifdef __ANDROID__
-    /* Match the usual Android output clock, without changing the PSX sources.
-     * SDL resamples once instead of asking AAudio to convert 44.1 kHz again. */
+#ifdef SHIP_AUDIO_QUEUE_MS
+    /* Use the native output clock; SDL resamples the PSX sources once. */
     spec.freq = 48000;
 #endif
     device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
     if (device) {
-#ifdef __ANDROID__
+#ifdef SHIP_AUDIO_QUEUE_MS
         SDL_AudioSpec output;
         int samples;
         if (SDL_GetAudioDeviceFormat(device, &output, &samples))
@@ -3271,6 +3285,22 @@ int main(int argc, char **argv)
     while (running) {
 #ifndef __EMSCRIPTEN__
         ship_poll_activation(window);
+#endif
+#ifdef __SWITCH__
+        int present_ready = 1;
+        if (r_paced) {
+            /* Wait before sampling input, not after encoding a picture with old input.
+             * If M is due first, run it and feed audio without queueing another draw. */
+            const uint64_t now = SDL_GetTicksNS();
+            const uint64_t timeout = paused ? field_period : next_frame_ns > now ? next_frame_ns - now : 0;
+            present_ready = ship_switch_wait_present(SDL_GetGPURendererDevice(renderer), window, (Sint64)timeout);
+            if (present_ready < 0) {
+                log_printf(stderr, LOG_DIFFERENCE, "Switch presentation: %s\n", SDL_GetError());
+                failed = true;
+                break;
+            }
+            if (perf.file || osd_mode == OSD_FULL) osd_add(&osd, PERF_PRESENT, SDL_GetTicksNS() - now);
+        }
 #endif
         uint64_t perf_mark = SDL_GetTicksNS(), decode_ns = 0;
 #ifdef SHIP_TOUCH_PAD
@@ -4772,6 +4802,9 @@ int main(int argc, char **argv)
             const bool capture = shot_frame_n && r_machine >= 0 && advance && !race_sample &&
                 machines[r_machine].asked && in_frames(shot_frames, shot_frame_n, machines[r_machine].last.frame);
             const bool final_frame = advance && !race_sample && frames + 1 == frames_wanted;
+#ifdef __SWITCH__
+            if (!present_ready && !force_present && !capture && !final_frame) goto next_turn;
+#endif
 #ifdef __ANDROID__
             if (display_paced) {
                 /* Use the newest pulse, not one submission for every missed refresh. */

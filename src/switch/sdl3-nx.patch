@@ -78,7 +78,7 @@ index 83c0d7c..627b8e0 100644
  
  static Uint8 *SWITCHAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 diff --git a/src/gpu/deko3d/SDL_gpu_deko3d.c b/src/gpu/deko3d/SDL_gpu_deko3d.c
-index 0e69ffb..955c0dc 100644
+index 0e69ffb..e052aa0 100644
 --- a/src/gpu/deko3d/SDL_gpu_deko3d.c
 +++ b/src/gpu/deko3d/SDL_gpu_deko3d.c
 @@ -132,6 +132,7 @@ typedef enum DKO_Work
@@ -89,16 +89,18 @@ index 0e69ffb..955c0dc 100644
      DKO_WORK_BLIT,
      DKO_WORK_COPY
  } DKO_Work;
-@@ -217,6 +218,8 @@ typedef struct DKO_WindowData
+@@ -217,6 +218,10 @@ typedef struct DKO_WindowData
      DKO_Texture images[DKO_MAX_SWAPCHAIN_IMAGES];
      Uint32 numImages;
      Uint32 width, height;
 +    SDL_GPUPresentMode presentMode;
-+    Uint32 numAcquired; // images held by command buffers not yet submitted; submitLock held
++    bool imageAcquired; // NWindow permits only one unsubmitted image
++    DKO_Fence *frameFences[MAX_FRAMES_IN_FLIGHT];
++    Uint32 nextFrame; // oldest submission under the current limit; submitLock held
  } DKO_WindowData;
  
  typedef struct DKO_CommandBuffer
-@@ -248,8 +251,12 @@ typedef struct DKO_CommandBuffer
+@@ -248,8 +253,12 @@ typedef struct DKO_CommandBuffer
      Uint32 indexCount; // indices the bound index buffer holds past its offset
      DKO_Work lastWork; // the kind of the last pass, for the barrier before the next
      Uint8 stencilReference;
@@ -113,7 +115,56 @@ index 0e69ffb..955c0dc 100644
      DKO_Texture *resolveSources[MAX_COLOR_TARGET_BINDINGS];
      DKO_Texture *resolveTargets[MAX_COLOR_TARGET_BINDINGS];
      Uint32 resolveLevels[MAX_COLOR_TARGET_BINDINGS];
-@@ -1177,6 +1184,10 @@ static SDL_GPUComputePipeline *DEKO3D_CreateComputePipeline(SDL_GPURenderer *dri
+@@ -352,7 +361,7 @@ static bool DKO_Reserve(void **array, Uint32 *capacity, Uint32 count, size_t ele
+ 
+ // ---------------------------------------------------------------- ranges (first fit, merged on free)
+ 
+-static bool DKO_RangeTake(DKO_Range **free, Uint32 *count, Uint32 size, Uint32 alignment, Uint32 *out)
++static bool DKO_RangeTake(DKO_Range **free, Uint32 *count, Uint32 *capacity, Uint32 size, Uint32 alignment, Uint32 *out)
+ {
+     for (Uint32 i = 0; i < *count; i++) {
+         DKO_Range *range = &(*free)[i];
+@@ -363,6 +372,13 @@ static bool DKO_RangeTake(DKO_Range **free, Uint32 *count, Uint32 size, Uint32 a
+         }
+         Uint32 end = start + size;
+         Uint32 rangeEnd = range->offset + range->size;
++        if (padding && end < rangeEnd) {
++            // Keeping both the prefix and the tail grows the free list.
++            if (!DKO_Reserve((void **)free, capacity, *count, sizeof(DKO_Range))) {
++                return false;
++            }
++            range = &(*free)[i];
++        }
+         *out = start;
+         if (padding == 0) {
+             range->offset = end;
+@@ -456,14 +472,14 @@ static bool DKO_Allocate(DKO_Renderer *renderer, DKO_HeapKind kind, Uint32 size,
+         chosen = DKO_NewBlock(renderer, heap, size, true);
+     } else {
+         for (DKO_Block *block = heap->blocks; block; block = block->next) {
+-            if (!block->dedicated && DKO_RangeTake(&block->free, &block->freeCount, size, alignment, &offset)) {
++            if (!block->dedicated && DKO_RangeTake(&block->free, &block->freeCount, &block->freeCapacity, size, alignment, &offset)) {
+                 chosen = block;
+                 break;
+             }
+         }
+         if (!chosen) {
+             chosen = DKO_NewBlock(renderer, heap, DKO_HEAP_BLOCK_SIZE, false);
+-            if (chosen && !DKO_RangeTake(&chosen->free, &chosen->freeCount, size, alignment, &offset)) {
++            if (chosen && !DKO_RangeTake(&chosen->free, &chosen->freeCount, &chosen->freeCapacity, size, alignment, &offset)) {
+                 chosen = NULL;
+             }
+         }
+@@ -1114,7 +1130,7 @@ static bool DKO_LoadShader(DKO_Renderer *renderer, const Uint8 *code, size_t siz
+     }
+     Uint32 offset;
+     SDL_LockMutex(renderer->stateLock);
+-    bool placed = DKO_RangeTake(&renderer->codeFree, &renderer->codeFreeCount, header.codeSize, DK_SHADER_CODE_ALIGNMENT, &offset);
++    bool placed = DKO_RangeTake(&renderer->codeFree, &renderer->codeFreeCount, &renderer->codeFreeCapacity, header.codeSize, DK_SHADER_CODE_ALIGNMENT, &offset);
+     SDL_UnlockMutex(renderer->stateLock);
+     if (!placed) {
+         return SDL_SetError("deko3d: shader code memory is full (%u MiB)", DKO_CODE_SIZE >> 20);
+@@ -1177,6 +1193,10 @@ static SDL_GPUComputePipeline *DEKO3D_CreateComputePipeline(SDL_GPURenderer *dri
          SDL_SetError("deko3d: shaders are DKSH (SDL_GPU_SHADERFORMAT_PRIVATE)");
          return NULL;
      }
@@ -124,7 +175,7 @@ index 0e69ffb..955c0dc 100644
      DKO_ComputePipeline *pipeline = SDL_calloc(1, sizeof(DKO_ComputePipeline));
      if (!pipeline) {
          return NULL;
-@@ -1585,7 +1596,10 @@ static void DKO_PassBarrier(DKO_CommandBuffer *cb, DKO_Work work)
+@@ -1585,7 +1605,10 @@ static void DKO_PassBarrier(DKO_CommandBuffer *cb, DKO_Work work)
      }
      // A command buffer's first work: an earlier one's copies may still run.
      bool copyEngine = work == DKO_WORK_COPY || last == DKO_WORK_COPY || last == DKO_WORK_NONE;
@@ -136,7 +187,7 @@ index 0e69ffb..955c0dc 100644
                      DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors |
                          (work == DKO_WORK_COPY ? DkInvalidateFlags_L2Cache : 0));
  }
-@@ -1907,33 +1921,16 @@ static void DEKO3D_BeginComputePass(SDL_GPUCommandBuffer *commandBuffer, const S
+@@ -1907,33 +1930,16 @@ static void DEKO3D_BeginComputePass(SDL_GPUCommandBuffer *commandBuffer, const S
                                      Uint32 numStorageBufferBindings)
  {
      DKO_CommandBuffer *cb = (DKO_CommandBuffer *)commandBuffer;
@@ -177,7 +228,7 @@ index 0e69ffb..955c0dc 100644
  }
  
  static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUComputePipeline *handle)
-@@ -1943,6 +1940,14 @@ static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_
+@@ -1943,6 +1949,14 @@ static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_
      cb->compute = pipeline;
      DkShader const *shaders[1] = { &pipeline->shader.shader };
      dkCmdBufBindShaders(cb->cmd, DkStageFlag_Compute, shaders, 1);
@@ -192,27 +243,34 @@ index 0e69ffb..955c0dc 100644
  }
  
  static void DEKO3D_BindComputeSamplers(SDL_GPUCommandBuffer *commandBuffer, Uint32 firstSlot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 numBindings)
-@@ -2168,25 +2173,35 @@ static bool DEKO3D_SupportsPresentMode(SDL_GPURenderer *driverData, SDL_Window *
+@@ -2168,25 +2182,45 @@ static bool DEKO3D_SupportsPresentMode(SDL_GPURenderer *driverData, SDL_Window *
      return mode == SDL_GPU_PRESENTMODE_VSYNC || mode == SDL_GPU_PRESENTMODE_IMMEDIATE;
  }
  
 -static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
-+// The queue must be idle, with no images held by recording command buffers.
-+// Keep data and its image objects in place: deko3d retains pointers to them.
-+static void DKO_DestroySwapchain(DKO_Renderer *renderer, DKO_WindowData *data)
++static void DKO_ClearFrameFences(DKO_WindowData *data)
  {
 -    DKO_Renderer *renderer = (DKO_Renderer *)driverData;
 -    if (renderer->window) {
 -        return SDL_SetError("deko3d: the Switch has one window, already claimed");
-+    if (data->swapchain) {
-+        dkSwapchainDestroy(data->swapchain); // releases NWindow buffers before freeing their memory
-+        data->swapchain = NULL;
++    for (Uint32 i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
++        DKO_ReleaseFenceReference(data->frameFences[i]);
++        data->frameFences[i] = NULL;
      }
 -    DKO_WindowData *data = SDL_calloc(1, sizeof(DKO_WindowData));
 -    if (!data) {
 -        return false;
-+    for (Uint32 i = 0; i < data->numImages; i++) {
-+        DKO_FreeNow(renderer, &data->images[i].alloc);
++    data->nextFrame = 0;
++}
++
++// The queue must be idle, with no images held by recording command buffers.
++// Keep data and its image objects in place: deko3d retains pointers to them.
++static void DKO_DestroySwapchain(DKO_Renderer *renderer, DKO_WindowData *data)
++{
++    DKO_ClearFrameFences(data);
++    if (data->swapchain) {
++        dkSwapchainDestroy(data->swapchain); // releases NWindow buffers before freeing their memory
++        data->swapchain = NULL;
      }
 -    int w = 1280, h = 720;
 -    SDL_GetWindowSizeInPixels(window, &w, &h);
@@ -220,6 +278,9 @@ index 0e69ffb..955c0dc 100644
 -    data->width = (Uint32)w;
 -    data->height = (Uint32)h;
 -    data->numImages = 3; // what Horizon gives anyway; the GPU never waits for an image while one is shown
++    for (Uint32 i = 0; i < data->numImages; i++) {
++        DKO_FreeNow(renderer, &data->images[i].alloc);
++    }
 +    data->numImages = 0;
 +    data->width = 0;
 +    data->height = 0;
@@ -242,7 +303,7 @@ index 0e69ffb..955c0dc 100644
          DKO_Texture *texture = &data->images[i];
          texture->swapchain = true;
          texture->format = DkImageFormat_RGBA8_Unorm;
-@@ -2209,9 +2224,10 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
+@@ -2209,9 +2243,10 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
          maker.dimensions[1] = data->height;
          dkImageLayoutInitialize(&texture->layout, &maker);
          if (!DKO_Allocate(renderer, DKO_HEAP_GPU, (Uint32)dkImageLayoutGetSize(&texture->layout), dkImageLayoutGetAlignment(&texture->layout), &texture->alloc)) {
@@ -255,7 +316,7 @@ index 0e69ffb..955c0dc 100644
          dkImageInitialize(&texture->image, &texture->layout, texture->alloc.block->memblock, texture->alloc.offset);
          images[i] = &texture->image;
      }
-@@ -2219,8 +2235,39 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
+@@ -2219,8 +2254,39 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
      dkSwapchainMakerDefaults(&maker, renderer->device, nwindowGetDefault(), images, data->numImages);
      data->swapchain = dkSwapchainCreate(&maker);
      if (!data->swapchain) {
@@ -296,7 +357,7 @@ index 0e69ffb..955c0dc 100644
      }
      renderer->window = data;
      return true;
-@@ -2234,13 +2281,12 @@ static void DEKO3D_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window
+@@ -2234,13 +2300,12 @@ static void DEKO3D_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window
      if (!data) {
          return;
      }
@@ -313,7 +374,7 @@ index 0e69ffb..955c0dc 100644
  }
  
  static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Window *window, SDL_GPUSwapchainComposition composition, SDL_GPUPresentMode mode)
-@@ -2250,9 +2296,17 @@ static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Windo
+@@ -2250,15 +2315,32 @@ static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Windo
      if (composition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) {
          return SDL_SetError("deko3d: only SDR composition");
      }
@@ -332,7 +393,51 @@ index 0e69ffb..955c0dc 100644
      return true;
  }
  
-@@ -2274,23 +2328,56 @@ static bool DEKO3D_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer,
+ static bool DEKO3D_SetAllowedFramesInFlight(SDL_GPURenderer *driverData, Uint32 allowedFramesInFlight)
+ {
+-    ((DKO_Renderer *)driverData)->allowedFramesInFlight = allowedFramesInFlight;
++    DKO_Renderer *renderer = (DKO_Renderer *)driverData;
++    SDL_LockMutex(renderer->submitLock);
++    if (allowedFramesInFlight != renderer->allowedFramesInFlight) {
++        dkQueueWaitIdle(renderer->queue);
++        if (renderer->window) {
++            DKO_ClearFrameFences(renderer->window);
++        }
++        renderer->allowedFramesInFlight = allowedFramesInFlight;
++    }
++    SDL_UnlockMutex(renderer->submitLock);
+     return true;
+ }
+ 
+@@ -2269,42 +2351,119 @@ static SDL_GPUTextureFormat DEKO3D_GetSwapchainTextureFormat(SDL_GPURenderer *dr
+     return SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+ }
+ 
+-static bool DEKO3D_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, SDL_Window *window, SDL_GPUTexture **swapchainTexture, Uint32 *width, Uint32 *height)
++// Only submitted work goes in the ring; never wait for a recording command buffer.
++// Return 1 for a free slot, 0 for a timeout and -1 for a device error.
++static int DKO_WaitFrameSlot(DKO_WindowData *data, Sint64 timeoutNS)
++{
++    DKO_Fence **slot = &data->frameFences[data->nextFrame];
++    if (!*slot) {
++        return 1;
++    }
++    DkResult result = dkFenceWait(&(*slot)->fence, timeoutNS);
++    if (result == DkResult_Timeout) {
++        return 0;
++    }
++    if (result != DkResult_Success) {
++        SDL_SetError("deko3d: frame fence wait failed: %d", (int)result);
++        return -1;
++    }
++    DKO_ReleaseFenceReference(*slot);
++    *slot = NULL;
++    return 1;
++}
++
++static bool DKO_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, SDL_Window *window, SDL_GPUTexture **swapchainTexture, Uint32 *width, Uint32 *height,
++                                        bool block)
+ {
      DKO_CommandBuffer *cb = (DKO_CommandBuffer *)commandBuffer;
      DKO_Renderer *renderer = cb->renderer;
      DKO_WindowData *data = renderer->window;
@@ -362,16 +467,17 @@ index 0e69ffb..955c0dc 100644
 -    cb->presentSlot = slot;
 -    *swapchainTexture = (SDL_GPUTexture *)&data->images[slot];
 +    if (!cb->presentWindow) {
++        if (data->imageAcquired) {
++            // The caller must submit the command buffer that owns the current NWindow slot first.
++            SDL_UnlockMutex(renderer->submitLock);
++            return true;
++        }
++        int ready = DKO_WaitFrameSlot(data, block ? -1 : 0);
++        if (ready <= 0) {
++            SDL_UnlockMutex(renderer->submitLock);
++            return ready == 0;
++        }
 +        if (!data->swapchain || data->width != (Uint32)w || data->height != (Uint32)h) {
-+            if (data->numAcquired) {
-+                // Those images can still be referenced by unsubmitted commands.
-+                // Skip this acquisition until their owners submit, rather than
-+                // invalidating them or deadlocking while waiting on this thread.
-+                SDL_UnlockMutex(renderer->submitLock);
-+                return true;
-+            }
-+            // Submission fences precede presentation's decompression work.
-+            // Wait for the whole queue, not just the last command buffer fence.
 +            dkQueueWaitIdle(renderer->queue);
 +            DKO_DestroySwapchain(renderer, data);
 +            if (!DKO_CreateSwapchain(renderer, data, (Uint32)w, (Uint32)h)) {
@@ -381,7 +487,7 @@ index 0e69ffb..955c0dc 100644
 +        }
 +        cb->presentSlot = dkQueueAcquireImage(renderer->queue, data->swapchain); // the queue waits for it
 +        cb->presentWindow = data;
-+        data->numAcquired++;
++        data->imageAcquired = true;
 +    }
 +    // Repeated acquisition on a command buffer must retain its original image,
 +    // even if a resize was requested since it was first acquired.
@@ -396,15 +502,64 @@ index 0e69ffb..955c0dc 100644
      return true;
  }
  
-@@ -2321,6 +2408,8 @@ static bool DKO_Submit(DKO_CommandBuffer *cb)
-     dkQueueSignalFence(renderer->queue, &cb->fence->fence, false);
++static bool DEKO3D_AcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, SDL_Window *window, SDL_GPUTexture **swapchainTexture, Uint32 *width, Uint32 *height)
++{
++    return DKO_AcquireSwapchainTexture(commandBuffer, window, swapchainTexture, width, height, false);
++}
++
++// The host can wait before polling HID, but only until its next simulation/audio deadline.
++int ship_switch_wait_present(SDL_GPUDevice *device, SDL_Window *window, Sint64 timeoutNS)
++{
++    DKO_Renderer *renderer = (DKO_Renderer *)device->driverData;
++    SDL_LockMutex(renderer->submitLock);
++    int ready = -1;
++    if (!renderer->window || renderer->window->window != window) {
++        SDL_SetError("deko3d: window not claimed");
++    } else if (renderer->window->imageAcquired) {
++        SDL_SetError("deko3d: submit the acquired image before waiting for another");
++    } else {
++        ready = DKO_WaitFrameSlot(renderer->window, timeoutNS);
++    }
++    SDL_UnlockMutex(renderer->submitLock);
++    return ready;
++}
++
+ static bool DEKO3D_WaitForSwapchain(SDL_GPURenderer *driverData, SDL_Window *window)
+ {
+-    (void)driverData;
+-    (void)window;
+-    return true;
++    DKO_Renderer *renderer = (DKO_Renderer *)driverData;
++    return ship_switch_wait_present(renderer->sdlDevice, window, -1) > 0;
+ }
+ 
+ static bool DEKO3D_WaitAndAcquireSwapchainTexture(SDL_GPUCommandBuffer *commandBuffer, SDL_Window *window, SDL_GPUTexture **swapchainTexture, Uint32 *width,
+                                                   Uint32 *height)
+ {
+-    return DEKO3D_AcquireSwapchainTexture(commandBuffer, window, swapchainTexture, width, height);
++    return DKO_AcquireSwapchainTexture(commandBuffer, window, swapchainTexture, width, height, true);
+ }
+ 
+ // ---------------------------------------------------------------- submission and fences
+@@ -2318,10 +2477,17 @@ static bool DKO_Submit(DKO_CommandBuffer *cb)
+     DkCmdList list = dkCmdBufFinishList(cb->cmd);
+     SDL_LockMutex(renderer->submitLock);
+     dkQueueSubmitCommands(renderer->queue, list);
+-    dkQueueSignalFence(renderer->queue, &cb->fence->fence, false);
      if (cb->presentWindow) {
          dkQueuePresentImage(renderer->queue, cb->presentWindow->swapchain, cb->presentSlot);
-+        cb->presentWindow->numAcquired--;
++        DKO_WindowData *data = cb->presentWindow;
++        // The slot was retired at acquisition (or the limit changed and cleared the ring).
++        SDL_AddAtomicInt(&cb->fence->references, 1);
++        data->frameFences[data->nextFrame] = cb->fence;
++        data->nextFrame = (data->nextFrame + 1) % renderer->allowedFramesInFlight;
++        data->imageAcquired = false;
 +        cb->presentWindow = NULL;
      }
++    dkQueueSignalFence(renderer->queue, &cb->fence->fence, false);
      dkQueueFlush(renderer->queue);
      SDL_UnlockMutex(renderer->submitLock);
+     dkCmdBufClear(cb->cmd);
 diff --git a/src/render/gpu/SDL_shaders_gpu.c b/src/render/gpu/SDL_shaders_gpu.c
 index e4ade83..919b7ac 100644
 --- a/src/render/gpu/SDL_shaders_gpu.c
@@ -426,3 +581,25 @@ index e4ade83..919b7ac 100644
  #else
  #define IF_PRIVATE(...)
  #define HAVE_PRIVATE_SHADERS 0
+diff --git a/src/thread/pthread/SDL_systhread.c b/src/thread/pthread/SDL_systhread.c
+--- a/src/thread/pthread/SDL_systhread.c
++++ b/src/thread/pthread/SDL_systhread.c
+@@ -196,7 +196,8 @@ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
+     return true;
+ #elif SDL_PLATFORM_SWITCH
+     Result res;
+-    if (priority == SDL_THREAD_PRIORITY_HIGH) {
++    // Playback threads request TIME_CRITICAL; don't demote them to normal.
++    if (priority == SDL_THREAD_PRIORITY_HIGH || priority == SDL_THREAD_PRIORITY_TIME_CRITICAL) {
+         res = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
+     } else {
+         // 0x3B = preemptive threading
+@@ -207,7 +208,7 @@ bool SDL_SYS_SetThreadPriority(SDL_ThreadPriority priority)
+         return SDL_SetError("SDL_SYS_SetThreadPriority: svcSetThreadPriority failed (%x)", res);
+     }
+ 
+-    return 0;
++    return true;
+ #else
+     struct sched_param sched;
+     int policy;
