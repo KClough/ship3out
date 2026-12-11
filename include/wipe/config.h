@@ -135,8 +135,7 @@ typedef struct {
     char       core[1024];       /* the GooseStation libretro core */
     ConfigCoreOption core_options[CONFIG_CORE_OPTIONS_MAX];
     unsigned   core_option_count;
-    ColourMode dither;
-    bool       color_auto;      /* 32-bit R output; classic uses retail dithering */
+    ColourMode classic_color, r_color;
     int        scale;          /* 1..SCALE_MAX times 512x384 at window creation or on change */
     AspectMode aspect;
     ViewList   view;           /* --view e,m: what runs, first is the oracle */

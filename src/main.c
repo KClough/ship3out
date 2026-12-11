@@ -853,7 +853,7 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
     if (n < 0 || (size_t)n >= sizeof path) return false;
     exe = path;
     char dither[8];
-    snprintf(dither, sizeof dither, "%d", (int)cfg->dither);
+    snprintf(dither, sizeof dither, "%d", (int)cfg->classic_color);
     char *argv[] = {
         (char *)exe, (char *)cfg->assets, dither, (char *)m->name, (char *)comparison,
         m->kind == MACHINE_M ? (cfg->music ? "on" : "off") : NULL, NULL
@@ -1239,6 +1239,7 @@ static void usage(void)
             "                        the harness's save/load need it\n"
 #endif
             "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
+            "  --m-color MODE, --r-color MODE   set Classic or Remastered color independently\n"
             "  --scale 1..%d         window size in multiples of 512x384\n"
             "  --aspect 4:3|16:9|auto\n"
             "  --fullscreen on|off\n"
@@ -2270,7 +2271,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
                          LINK_SETTINGS_INPUT_LAG |
                          (cfg->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = cfg->aspect,
-        .dither = fast_menu && cfg->color_auto ? COLOUR_TRUE : cfg->dither,
+        .dither = cfg->view.cells[0].r ? cfg->r_color : cfg->classic_color,
         .draw_distance = box_limit ? cfg->r_draw_distance : 0,
         .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
         .r_fps = timing->fps, .r_box_limit = box_limit,
@@ -2605,6 +2606,7 @@ int main(int argc, char **argv)
     bool force_legacy = false;
     const char *clock_option = NULL;
     const RaceTiming saved_r = cfg.timing[TIMING_R];
+    ColourMode named_classic_color = cfg.classic_color, named_r_color = cfg.r_color;
     bool fps_option = false;
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
@@ -2684,11 +2686,22 @@ int main(int argc, char **argv)
                 usage();
                 return 2;
             }
+            else if (!strcmp(arg, "--m-color")) named_classic_color = cfg.classic_color;
+            else if (!strcmp(arg, "--r-color")) named_r_color = cfg.r_color;
         } else {
             usage();
             return 2;
         }
     }
+    /* An unqualified --color affects the requested views only, regardless of
+     * argument order. Keep explicit profile overrides even if not displayed. */
+    bool shows_classic = false, shows_r = false;
+    for (unsigned i = 0; i < cfg.view.cell_count; i++) {
+        if (cfg.view.cells[i].r) shows_r = true;
+        else shows_classic = true;
+    }
+    if (!shows_classic) cfg.classic_color = named_classic_color;
+    if (!shows_r) cfg.r_color = named_r_color;
     RaceTiming *timing = &cfg.timing[timing_profile(&cfg.view)];
     /* Apply the legacy --r-* timing overrides to the requested view, even
      * when --view came after them. Don't alter the other saved profile. */
@@ -3235,7 +3248,7 @@ int main(int argc, char **argv)
         snprintf(manifest, sizeof manifest,
                  "machine %s, assets %s, input %s, music %s, dither %d, disc %s, exe %s, core %s",
                  exe, cfg.assets, play_path ? play_path : "live", cfg.music ? "on" : "off",
-                 (int)cfg.dither, cfg.disc, cfg.exe, cfg.core);
+                 (int)cfg.classic_color, cfg.disc, cfg.exe, cfg.core);
         if (!(semantic[c] = semantic_new(SEM_PROFILE_E_M, kinds, names, manifest))) return 1;
         semantic_any = true;
     }
@@ -4200,8 +4213,8 @@ int main(int argc, char **argv)
                     cfg.scale = (int)edit->scale;
                     cfg.aspect = (AspectMode)edit->aspect;
                     if (edit->dither != settings.dither) {
-                        cfg.dither = (ColourMode)edit->dither;
-                        cfg.color_auto = false;
+                        if (cfg.view.cells[0].r) cfg.r_color = (ColourMode)edit->dither;
+                        else cfg.classic_color = (ColourMode)edit->dither;
                     }
                     cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
                     cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
@@ -4920,8 +4933,7 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            const ColourMode color = cfg.color_auto ? COLOUR_TRUE : cfg.dither;
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, color,
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, cfg.r_color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;

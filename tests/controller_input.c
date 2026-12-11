@@ -573,10 +573,15 @@ static void test_config(const char *directory)
     char folder[256];
     snprintf(folder, sizeof folder, "%s/ship3out", directory);
     assert(mkdir(folder, 0700) == 0);
+    assert(cfg.classic_color == COLOUR_DITHER && cfg.r_color == COLOUR_TRUE);
     FILE *profile = fopen(config_default_path(), "w");
-    assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\n",
+    assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
+    assert(cfg.classic_color == COLOUR_TRUNCATE && cfg.r_color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "r-color", "auto") && cfg.r_color == COLOUR_TRUE && cfg.classic_color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "m-color", "32bit") && cfg.classic_color == COLOUR_TRUE);
+    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.classic_color == COLOUR_TRUE);
     assert(cfg.analog_airbrakes[0] && cfg.analog_airbrakes[1]);
     assert(cfg.trigger_feedback[0] == 2 && cfg.trigger_feedback[1] == 2);
     assert(config_set(&cfg, "port-2-analog-airbrakes", "off"));
@@ -669,6 +674,7 @@ static void test_config(const char *directory)
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
+    assert(loaded.classic_color == COLOUR_TRUE && loaded.r_color == COLOUR_DITHER);
     assert(config_set(&loaded, "view", "m"));
     RaceTiming t = loaded.timing[timing_profile(&loaded.view)];
     assert(t.fps == R_FPS_UNCAPPED && t.steps == 8);
@@ -696,6 +702,7 @@ static void test_config(const char *directory)
     assert(profile);
     char line[256];
     while (fgets(line, sizeof line, profile)) {
+        assert(strncmp(line, "color =", sizeof "color =" - 1));
         assert(strncmp(line, "analog-airbrakes", sizeof "analog-airbrakes" - 1));
         assert(strncmp(line, "classic-background", sizeof "classic-background" - 1));
         assert(strncmp(line, "adaptive-airbrakes", sizeof "adaptive-airbrakes" - 1));
