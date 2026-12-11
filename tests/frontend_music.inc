@@ -80,6 +80,12 @@ static void frontend_music_check(void)
         char label[32];
         ship_game_music_label(&game, game.entry.music_selection, SHIP_MUSIC_TITLE, label, sizeof label);
         assert(!strcmp(label, "RANDOM IN FOLDER"));
+        LinkOriginal saved;
+        ship_settings_original_read(&game, &saved);
+        ship_game_music_select(&game, 1);
+        game.music_folder = 0;
+        ship_settings_original_apply(&game, &saved);
+        assert(ship_game_music_selected(&game) == 0 && game.music_folder == 2);
         ship_game_music_update(&game);
         assert(cdda_playing() && ship_music_track(&game.playlist, game.music_track)->folder_first == 2);
         pad.pressed_pad_buttons = 8; /* Start: restore global shuffle. */

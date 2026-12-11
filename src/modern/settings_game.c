@@ -184,6 +184,9 @@ void ship_settings_name_set(ShipGame *game, unsigned player, const char name[9])
                           player ? frontend_code_state.p2_name_indices : frontend_code_state.p1_name_indices);
 }
 
+/* Tag the folder's first playlist index in the persisted music selection. */
+#define MUSIC_FOLDER_SHUFFLE (UINT32_C(1) << 31)
+
 void ship_settings_original_read(const ShipGame *game, LinkOriginal *out)
 {
     const RosterEntry *entry = &game->entry;
@@ -193,7 +196,8 @@ void ship_settings_original_read(const ShipGame *game, LinkOriginal *out)
     v[LINK_ORIGINAL_SFX_VOLUME] = (uint8_t)entry->sfx_volume;
     v[LINK_ORIGINAL_MONO] = entry->mono_audio != 0;
     const unsigned track = ship_game_music_selected(game);
-    link_original_set_music_track(out, track ? track : 1);
+    link_original_set_music_track(out, track ? track : game->music_folder >= 2 ?
+                                  MUSIC_FOLDER_SHUFFLE | game->music_folder : 1);
     v[LINK_ORIGINAL_VIEW] = entry->camera_preset;
     v[LINK_ORIGINAL_OPPONENTS] = entry->configured_grid_size;
     v[LINK_ORIGINAL_WEAPONS] = entry->weapons_enabled != 0;
@@ -225,7 +229,15 @@ void ship_settings_original_apply(ShipGame *game, const LinkOriginal *in)
         case LINK_ORIGINAL_MONO: entry->mono_audio = value != 0; break;
         case LINK_ORIGINAL_MUSIC_TRACK: {
             const uint32_t track = link_original_music_track(in);
-            if (track >= 1 && track <= game->playlist.count + 1) {
+            if (track & MUSIC_FOLDER_SHUFFLE) {
+                const unsigned folder = track & ~MUSIC_FOLDER_SHUFFLE;
+                const ShipMusicTrack *anchor = ship_music_track(&game->playlist, folder);
+                if (anchor && anchor->folder_first == folder) {
+                    game->music_folder = folder;
+                    ship_game_music_select(game, 0);
+                    entry->saved_music_selection = 1; /* retail card has no folder shuffle */
+                }
+            } else if (track >= 1 && track <= game->playlist.count + 1) {
                 ship_game_music_select(game, track);
                 entry->saved_music_selection = entry->music_selection;
             }
