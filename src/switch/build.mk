@@ -36,8 +36,8 @@ $(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(SWITC
 $(BUILD)/ship3out.nacp: src/switch/build.mk
 	$(DEVKITPRO)/tools/bin/nacptool --create "$(SWITCH_TITLE)" "$(SWITCH_AUTHOR)" "$(SWITCH_VERSION)" $@
 
-$(BUILD)/ship3out.nro: $(BUILD)/ship3out.elf $(BUILD)/ship3out.nacp
-	$(DEVKITPRO)/tools/bin/elf2nro $< $@ --nacp=$(BUILD)/ship3out.nacp --icon=$(DEVKITPRO)/libnx/default_icon.jpg
+$(BUILD)/ship3out.nro: $(BUILD)/ship3out.elf $(BUILD)/ship3out.nacp src/icon/ship3out.jpg
+	$(DEVKITPRO)/tools/bin/elf2nro $< $@ --nacp=$(BUILD)/ship3out.nacp --icon=src/icon/ship3out.jpg
 endif
 
 # sdl3-nx at a pinned revision. SDL's GPU renderer draws with DKSH builds of

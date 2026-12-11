@@ -1,6 +1,6 @@
 """Render the app icons from src/icon/ship3out.svg.
 
-Writes the Windows .ico, the macOS .icns, the freedesktop hicolor PNGs, the
+Writes the Switch JPEG, the Windows .ico, the macOS .icns, the freedesktop hicolor PNGs, the
 Android adaptive launcher icon, the PNG embedded for SDL_SetWindowIcon and the
 web page's inline favicon. Sizes of 48 px and below and the Android icon drop
 the corner detail, which only blurs at that scale or falls outside the mask.
@@ -82,6 +82,9 @@ def main() -> None:
     images = [render(size) for size in sizes]
     images[0].save(ICON / 'ship3out.ico', sizes=[(s, s) for s in sizes],
                    append_images=images[1:])
+    switch = Image.new('RGB', images[0].size, '#272a29')
+    switch.paste(images[0], mask=images[0].getchannel('A'))
+    switch.save(ICON / 'ship3out.jpg', quality=95, subsampling=0)
 
     mac_images = [render(size, padded=True) for size in (1024, 512, 256, 128, 64, 32, 16)]
     mac_images[0].save(ICON / 'ship3out.icns', append_images=mac_images[1:])
