@@ -117,21 +117,6 @@ M runs in-process unless `--m-process` is given or E is in the view. E always
 runs as a separate process. Windows, Android, and Switch builds define no
 process support, so M runs as a thread and E is absent.
 
-## Checks
-
-- `make check-modern`: runs every `check-modern-*` target. A check that needs
-  retail files warns and exits 0 when they are missing. Checks run through
-  `RUN_ASSET_CHECK` set `SHIP_TEST_CAPTURE=1`. When their files are missing,
-  they exit 77, and `check-modern` lists them under "skipped for missing
-  retail assets".
-- `make check-modern-graphics`: builds the graphics check and a sanitized
-  twin, runs both, and compares the output with `cmp`.
-- `make check-modern-race-resources`: runs the race-resource check and its
-  sanitized twin on the retail track files, then compares the output with `cmp`.
-  Give the binary a second argument, an image prefix, to write one PPM per
-  cycle as `<prefix>-<cycle>.ppm`.
-- `make check-log`: builds `build/check-log` and runs `tests/log.py` on it.
-
 Run `make check-modern` after changes to the modern code. Run `make check-log`
 after changes to logging.
 
