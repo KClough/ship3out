@@ -51,6 +51,7 @@ static inline unsigned r_hotkey_resolution(unsigned raster, unsigned box, unsign
 {
     if (box > limit / 2) return raster;
     const unsigned step = box ? box : 1, min = box ? 2 * box : 1, max = limit / step * step;
+    if (direction < 0 && raster <= min) return 0;
     if (!raster) raster = (automatic + step - 1) / step * step;
     raster = raster < min ? min : raster > max ? max : raster / step * step;
     return direction < 0 ? (raster > min ? raster - step : min) : (raster < max ? raster + step : max);
