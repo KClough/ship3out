@@ -659,12 +659,22 @@ static void test_config(const char *directory)
     assert(!config_update_page(&cfg, 30800) && config_update_page(&cfg, 30801) == UPDATE_DUE);
     assert(config_set(&cfg, "music-track", "65538"));
     assert(!config_set(&cfg, "music-track", "4294967296"));
+    assert(cfg.timing[TIMING_M].fps == R_FPS_PAL && cfg.timing[TIMING_M].steps == 0);
+    assert(cfg.timing[TIMING_R].fps == R_FPS_DISPLAY && cfg.timing[TIMING_R].steps == 1);
+    assert(config_set(&cfg, "m-fps", "uncapped") && config_set(&cfg, "m-sim-steps", "8"));
+    assert(config_set(&cfg, "r-fps", "120") && config_set(&cfg, "r-sim-steps", "2"));
     assert(config_save(&cfg));
     cfg.gpu_adapter = -1;
     assert(config_save(&cfg));
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
+    assert(config_set(&loaded, "view", "m"));
+    RaceTiming t = loaded.timing[timing_profile(&loaded.view)];
+    assert(t.fps == R_FPS_UNCAPPED && t.steps == 8);
+    assert(config_set(&loaded, "presentation", "remastered"));
+    t = loaded.timing[timing_profile(&loaded.view)];
+    assert(t.fps == R_FPS_120 && t.steps == 2);
     assert(loaded.startup_updates == 1 && loaded.last_update_check == 20000);
     assert(!memcmp(cfg.map, loaded.map, sizeof cfg.map));
     for (unsigned i = 0; i < CONFIG_MAP_DEVICES; i++) {

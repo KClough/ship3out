@@ -1225,7 +1225,7 @@ static void usage(void)
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
             "  --r-sim-clock                shortcut for Detached 1X\n"
-            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update, either presentation (default 1)\n"
+            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update (default: R 1, M 0)\n"
             "  --r-palx4                    shortcut for --r-sim-steps %u\n"
             "  --input-lag original|reduced Input timing in live solo play (default reduced)\n"
             "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
@@ -2251,6 +2251,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
             (cfg->trigger_feedback[p] << LINK_BRAKE_FEEDBACK_SHIFT);
         inputs |= brakes << link_brake_shift(p);
     }
+    const RaceTiming *timing = &cfg->timing[timing_profile(&cfg->view)];
     LinkSettings settings = {
         .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
                  LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_NATIVE_MENU |
@@ -2265,14 +2266,14 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
                  (cfg->skip_movies ? LINK_SETTINGS_SKIP_MOVIES : 0) |
                  (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->recording == RECORD_AUTOSAVED ? LINK_SETTINGS_AUTO_RECORD : 0) |
                  (cfg->r_vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
-                 (live ? LINK_SETTINGS_SIM_RATE | (cfg->r_sim_steps << LINK_SETTINGS_SIM_SHIFT) |
+                 (live ? LINK_SETTINGS_SIM_RATE | (timing->steps << LINK_SETTINGS_SIM_SHIFT) |
                          LINK_SETTINGS_INPUT_LAG |
                          (cfg->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = cfg->aspect,
         .dither = fast_menu && cfg->color_auto ? COLOUR_TRUE : cfg->dither,
         .draw_distance = box_limit ? cfg->r_draw_distance : 0,
         .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
-        .r_fps = cfg->r_fps, .r_box_limit = box_limit,
+        .r_fps = timing->fps, .r_box_limit = box_limit,
         .input_devices = inputs | LINK_INPUT_RECORDING_MODES | (cfg->recording == RECORD_OFF ? LINK_INPUT_RECORDING_OFF : 0),
     };
     link_set_osd_mode(&settings, osd_mode);
@@ -2603,6 +2604,8 @@ int main(int argc, char **argv)
     bool verbose = false, m_process = false, list_adapters = false;
     bool force_legacy = false;
     const char *clock_option = NULL;
+    const RaceTiming saved_r = cfg.timing[TIMING_R];
+    bool fps_option = false;
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
@@ -2623,7 +2626,7 @@ int main(int argc, char **argv)
 #endif
         else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
             clock_option = arg;
-            cfg.r_sim_steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
+            cfg.timing[TIMING_R].steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
         }
         else if (arg[0] != '-') {
             if (!config_set(&cfg, "assets", arg)) {
@@ -2632,6 +2635,7 @@ int main(int argc, char **argv)
             }
         } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
             const char *value = argv[++i];
+            if (!strcmp(arg, "--r-fps")) fps_option = true;
             if (!strcmp(arg, "--config")) continue;
 #ifndef __EMSCRIPTEN__
             else if (!strcmp(arg, "--import")) import_image = value;
@@ -2685,6 +2689,15 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    RaceTiming *timing = &cfg.timing[timing_profile(&cfg.view)];
+    /* Apply the legacy --r-* timing overrides to the requested view, even
+     * when --view came after them. Don't alter the other saved profile. */
+    if (timing == &cfg.timing[TIMING_M]) {
+        if (fps_option) timing->fps = cfg.timing[TIMING_R].fps;
+        if (clock_option) timing->steps = cfg.timing[TIMING_R].steps;
+        cfg.timing[TIMING_R] = saved_r;
+    }
+    const unsigned recording_steps = timing->steps;
     if (no_checkpoints && !play_path) {
         log_printf(stderr, LOG_DIFFERENCE, "--no-checkpoints requires --play\n");
         return 2;
@@ -2796,11 +2809,11 @@ int main(int argc, char **argv)
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_native && !record_legacy ? 2 : cfg.pads;
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
-    if (force_legacy && cfg.r_sim_steps) {
+    if (force_legacy && timing->steps) {
         log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
-        cfg.r_sim_steps = 0;
+        timing->steps = 0;
     }
-    if (record_legacy && cfg.r_sim_steps && clock_option) {
+    if (record_legacy && timing->steps && clock_option) {
         log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m or --view r)\n",
                    clock_option);
         demo_close(played);
@@ -2830,17 +2843,17 @@ int main(int argc, char **argv)
     bool scene_pending = false;
     const bool r_traced = solo_native && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (clock_option && cfg.r_sim_steps && !solo_native && !(decoupled && sim_machine >= 0)) {
+    if (clock_option && timing->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
         log_printf(stderr, LOG_DIFFERENCE,
                    "%s needs a solo native view (--view m or --view r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
                    clock_option);
         return 2;
     }
-    if (solo_native && cfg.r_sim_steps) {
+    if (solo_native && timing->steps) {
         if ((play_path && !exact_playback) || record_legacy)
             log_printf(stderr, LOG_NEUTRAL, "[M] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
         else if (verbose)
-            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", cfg.r_sim_steps,
+            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", timing->steps,
                        cfg.input_lag_original ? "Original" : "Reduced");
     }
     if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
@@ -3511,6 +3524,7 @@ int main(int argc, char **argv)
                     m->last.picture = LINK_PICTURE_RGB;
                 }
                 cfg.view.cells[0].r = requested_r;
+                timing = &cfg.timing[timing_profile(&cfg.view)];
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
@@ -3686,16 +3700,16 @@ int main(int argc, char **argv)
         /* A native recording's settings hold the rate each request went with;
          * its last word paces the window, and each request takes its own. */
         const bool replay_rate = playing && (exact_playback || watched);
-        const unsigned race_steps = live_solo || live_decoupled ? cfg.r_sim_steps
+        const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : timing->steps)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
         /* A detached race runs on M's own deadlines in either presentation. */
         const bool paced = (use_r || race_steps) && !fast;
         const bool race_sync = use_r && !fast && cfg.r_vsync;
-        if (paced != r_paced || r_fps != cfg.r_fps) {
+        if (paced != r_paced || r_fps != timing->fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
-            r_fps = cfg.r_fps;
+            r_fps = timing->fps;
         }
         if (paced != r_paced) {
             r_paced = paced;
@@ -3748,6 +3762,8 @@ int main(int argc, char **argv)
                 ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
+            if (manual_native) settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) |
+                (recording_steps << LINK_SETTINGS_SIM_SHIFT);
 #ifdef SHIP_RELEASE
             if (update_supported && settings_available)
                 settings.flags |= LINK_SETTINGS_UPDATE_OPTION | (cfg.startup_updates > 0 ? LINK_SETTINGS_STARTUP_UPDATES : 0);
@@ -4213,11 +4229,11 @@ int main(int argc, char **argv)
                             save_presentation = !config_path;
                         }
                     }
-                    if (live_solo && i == r_machine) {
+                    if (live_solo && i == sim_machine) {
                         cfg.input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
                         const unsigned steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
-                        if (!manual_native && steps != cfg.r_sim_steps) {
-                            cfg.r_sim_steps = steps;
+                        if (!manual_native && steps != timing->steps) {
+                            timing->steps = steps;
                             event_ns = 0;
                         }
                     }
@@ -4225,7 +4241,7 @@ int main(int argc, char **argv)
                         cfg.r_draw_distance = edit->draw_distance;
                         cfg.r_resolution = edit->r_resolution;
                         cfg.r_box = edit->r_box;
-                        cfg.r_fps = (RFpsMode)edit->r_fps;
+                        timing->fps = (RFpsMode)edit->r_fps;
                         cfg.r_vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);

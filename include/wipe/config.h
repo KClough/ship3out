@@ -112,6 +112,13 @@ typedef struct {
     unsigned    cell_count;
 } ViewList;
 
+typedef struct { RFpsMode fps; unsigned steps; } RaceTiming;
+enum { TIMING_M, TIMING_R };
+static inline unsigned timing_profile(const ViewList *view)
+{
+    return view->cell_count == 1 && view->machines[0] == MACHINE_M && !view->cells[0].r ? TIMING_M : TIMING_R;
+}
+
 /* A libretro core option.  The key is the core's own name (goosestation_*);
  * ship3out does not interpret the value, it passes both through to E. */
 #define CONFIG_CORE_OPTIONS_MAX 32
@@ -136,9 +143,8 @@ typedef struct {
     unsigned   r_draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
     unsigned   r_resolution;   /* 0 auto, or render scale relative to 512x384 */
     unsigned   r_box;          /* 0 off, or box-filtered output scale */
-    RFpsMode   r_fps;
+    RaceTiming timing[2];
     bool       r_vsync;
-    unsigned   r_sim_steps;    /* 0 stock PAL; otherwise detached player steps per PAL update */
     bool       input_lag_original; /* live solo R uses retail pad and flip timing */
     bool       fullscreen;
     bool       music;
