@@ -737,7 +737,7 @@ $(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/
 $(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) $(UPDATE_HTTP_FLAGS) -c -o $@ $<
 ifeq ($(findstring linux-android,$(CC))$(filter Darwin,$(shell uname -s)),)
-$(BUILD)/deps/chdr.o: CPPFLAGS += -DMINIZ_ARCHIVE_APIS -DMINIZ_STDIO
+$(BUILD)/deps/chdr.o: CPPFLAGS += -DMINIZ_STDIO
 $(BUILD)/check-release-update: tests/release_update.c src/update/release.c src/update/install.h $(BUILD)/release-http.o $(BUILD)/release-public.h $(BUILD)/deps/chdr.o
 	$(CC) $(WARN) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -Wl,--wrap=curl_easy_perform -o $@ $< $(filter %.o,$^) $(UPDATE_LIBS) $(SDL_LIBS)
 .PHONY: check-release-update

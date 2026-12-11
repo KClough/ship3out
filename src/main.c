@@ -1205,7 +1205,7 @@ static void usage(void)
             "usage: ship3out [ASSETS] [options]\n"
             "  ASSETS                the extracted game folder\n"
 #ifndef __EMSCRIPTEN__
-            "  --import DISC         extract a CUE (one or many BINs) or CHD into ASSETS, then exit\n"
+            "  --import DISC         extract a CUE/BIN, CHD or ZIP containing either into ASSETS, then exit\n"
             "  --play-image FILE     play M/R directly from a CUE or CHD for this session\n"
             "  --os-file-picker      use the system folder picker for Add Music\n"
 #endif
@@ -2977,7 +2977,7 @@ int main(int argc, char **argv)
         if (ok) {
             log_printf(stderr, LOG_NEUTRAL, "imported %s into %s\n", import_image, cfg.assets);
             DiscSource source = {.mode = DISC_SOURCE_EXTRACTED};
-            if (SDL_strlcpy(source.image, import_image, sizeof source.image) >= sizeof source.image ||
+            if ((!job.zip && SDL_strlcpy(source.image, import_image, sizeof source.image) >= sizeof source.image) ||
                 !disc_source_save(cfg.assets, &source))
                 log_printf(stderr, LOG_WARNING, "could not remember the imported disc source\n");
         } else log_printf(stderr, LOG_DIFFERENCE, "import failed: %s\n", job.lock ? job.error : SDL_GetError());

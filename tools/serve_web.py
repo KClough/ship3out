@@ -81,12 +81,12 @@ def main() -> None:
     parser.add_argument('--web', type=Path, default=ROOT / 'build/web')
     data = parser.add_mutually_exclusive_group()
     data.add_argument('--assets', type=Path, help='serve an extracted asset directory')
-    data.add_argument('--disc', type=Path, help='extract and serve a CHD or a CUE with its BINs')
+    data.add_argument('--disc', type=Path, help='extract and serve a CHD, CUE with its BINs, or disc ZIP')
     args = parser.parse_args()
     if not (args.web / 'index.html').is_file() or not (args.web / 'runtime').is_dir():
         parser.error(f'no browser build in {args.web}; run make wasm')
-    if args.disc and (not args.disc.is_file() or args.disc.suffix.lower() not in {'.cue', '.chd'}):
-        parser.error('--disc must be a readable CHD or CUE file')
+    if args.disc and (not args.disc.is_file() or args.disc.suffix.lower() not in {'.cue', '.chd', '.zip'}):
+        parser.error('--disc must be a readable CHD, CUE or disc ZIP')
     if args.assets and not resolve_assets(args.assets):
         parser.error('--assets must contain manifest.txt')
     elif not args.assets and not args.disc:

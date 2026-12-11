@@ -23,14 +23,14 @@ import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
 public class ShipActivity extends SDLActivity {
-    private static final int PICK_IMAGE = 31001, PICK_FOLDER = 31002, PICK_MUSIC = 31003;
+    private static final int PICK_IMAGE = 31001, PICK_FOLDER = 31002, PICK_MUSIC = 31003, PICK_MUSIC_ZIP = 31004;
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private int pickerEvent;
     private Uri cue;
     private String cueName;
     private GameSurface gameSurface;
 
-    private static native void imagePicked(int event, String path, String error);
+    private static native void imagePicked(int event, String path, String error, boolean zip);
     private static native void systemBack();
     private static native void displayFrame(long ageNs);
 
@@ -135,7 +135,12 @@ public class ShipActivity extends SDLActivity {
     public void pickMusicFolder(int event) {
         runOnUiThread(() -> {
             pickerEvent = event;
-            launchPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_MUSIC);
+            new AlertDialog.Builder(this).setTitle("Add music")
+                .setItems(new String[]{"Music ZIP (copy)", "Music folder"}, (dialog, choice) -> {
+                    if (choice == 0) launchPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK_MUSIC_ZIP);
+                    else launchPicker(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), PICK_MUSIC);
+                }).setOnCancelListener(dialog -> finishPicker(null, null)).show();
         });
     }
 
@@ -150,11 +155,11 @@ public class ShipActivity extends SDLActivity {
     private void finishPicker(Uri path, String error) {
         cue = null;
         cueName = null;
-        imagePicked(pickerEvent, path == null ? null : path.toString(), error);
+        imagePicked(pickerEvent, path == null ? null : path.toString(), error, false);
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
-        if (request != PICK_IMAGE && request != PICK_FOLDER && request != PICK_MUSIC) {
+        if (request != PICK_IMAGE && request != PICK_FOLDER && request != PICK_MUSIC && request != PICK_MUSIC_ZIP) {
             super.onActivityResult(request, result, data);
             return;
         }
@@ -186,7 +191,12 @@ public class ShipActivity extends SDLActivity {
                     name = rows.getString(0);
             }
             String extension = name.toLowerCase(Locale.ROOT);
-            if (extension.endsWith(".chd")) {
+            if (extension.endsWith(".zip")) {
+                // Import finishes on this grant; never retain access to an archive.
+                imagePicked(pickerEvent, uri.toString(), null, true);
+            } else if (request == PICK_MUSIC_ZIP) {
+                finishPicker(null, "Choose a ZIP archive containing music files.");
+            } else if (extension.endsWith(".chd")) {
                 getContentResolver().takePersistableUriPermission(uri, READ);
                 finishPicker(uri, null);
             } else if (extension.endsWith(".cue")) {
@@ -201,7 +211,7 @@ public class ShipActivity extends SDLActivity {
                     .setOnCancelListener(dialog -> finishPicker(null, null))
                     .show();
             } else {
-                finishPicker(null, "Choose a .cue or .chd file.");
+                finishPicker(null, "Choose a CUE, CHD, or ZIP containing a disc image.");
             }
         } catch (IOException | RuntimeException ex) {
             finishPicker(null, "Android could not access the selected disc or folder.");

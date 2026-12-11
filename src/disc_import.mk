@@ -14,7 +14,7 @@ $(CHDR_SRC)/unity.c:
 	touch $@
 
 ifeq ($(findstring emcc,$(CC)),)
-DISC_IMAGE_OBJS := $(BUILD)/disc_import.o $(BUILD)/deps/chdr.o
+DISC_IMAGE_OBJS := $(BUILD)/disc_import.o $(BUILD)/disc_zip.o $(BUILD)/deps/chdr.o
 ifeq ($(MUSIC_CODECS),1)
 FLAC_CFLAGS ?= $(shell pkg-config --cflags flac)
 FLAC_LIBS ?= $(shell pkg-config --libs flac)
@@ -29,9 +29,11 @@ $(BUILD)/deps/chdr.o: $(CHDR_SRC)/unity.c src/disc_import.mk
 	mkdir -p $(@D)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -w $(CHDR_CPPFLAGS) -I$(CHDR_SRC)/deps/lzma-25.01/include -I$(CHDR_SRC)/deps/miniz-3.1.1 \
 	    -I$(CHDR_SRC)/deps/zstd-1.5.7 -DWANT_RAW_DATA_SECTOR=1 -DWANT_SUBCODE=1 -DVERIFY_BLOCK_CRC=1 \
-	    -DDRFLAC_API=static -c -o $@ $<
+	    -DMINIZ_ARCHIVE_APIS -DDRFLAC_API=static -c -o $@ $<
 $(BUILD)/disc_import.o: $(CHDR_SRC)/unity.c $(MUSIC_CONFIG)
 $(BUILD)/disc_import.o: CPPFLAGS += $(CHDR_CPPFLAGS) $(MUSIC_CPPFLAGS)
+$(BUILD)/disc_import.o $(BUILD)/disc_zip.o: CPPFLAGS += -I$(CHDR_SRC)/deps/miniz-3.1.1
+$(BUILD)/disc_zip.o: $(CHDR_SRC)/unity.c
 $(BUILD)/disc_import.o $(BUILD)/disc_setup.o $(BUILD)/disc_source.o $(BUILD)/music_setup.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/music_setup.o: src/music_setup.h src/disc_setup.h src/modern/music_source.h
 endif

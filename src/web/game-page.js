@@ -23,7 +23,7 @@ const copyMusic = document.querySelector('#music-copy');
 const linkMusic = document.querySelector('#music-link');
 const musicChoiceHint = document.querySelector('#music-choice-hint');
 const reconnectMusic = document.querySelector('#music-reconnect');
-musicFiles.accept = musicAccept;
+musicFiles.accept = `${musicAccept},.zip`;
 document.querySelector('#music-formats').textContent = musicFormats;
 const saveWarning = document.querySelector('#save-warning');
 const cardTransfer = document.querySelector('#card-transfer');
@@ -291,6 +291,10 @@ function openMusicDialog() {
 }
 
 chooseMusic.addEventListener('click', openMusicDialog);
+document.querySelector('#browse-music-zip').addEventListener('click', () => {
+    musicDialog.close();
+    musicFiles.click();
+});
 browseMusic.addEventListener('click', async () => {
     try {
         const handle = await window.showDirectoryPicker({id: 'ship3out-music', mode: 'read'});
@@ -336,6 +340,22 @@ musicFiles.addEventListener('change', () => {
     const files = Array.from(musicFiles.files);
     musicFiles.value = '';
     void addMusic(async () => {
+        const zips = files.filter(file => /\.zip$/i.test(file.name));
+        if (zips.length) {
+            if (files.length !== 1) throw new Error('Choose one music ZIP at a time.');
+            const worker = new Worker(new URL('disc-worker.js', import.meta.url));
+            const {promise, resolve, reject} = Promise.withResolvers();
+            try {
+                worker.onmessage = ({data}) => {
+                    if (data.progress) musicStatus.textContent = data.progress;
+                    else if (data.error) reject(new Error(data.error));
+                    else resolve(data.done > 0);
+                };
+                worker.onerror = event => reject(new Error(event.message));
+                worker.postMessage({musicZip: zips[0]});
+                return await promise;
+            } finally { worker.terminate(); }
+        }
         const {added, existing} = await storeMusicFiles(files);
         return added > 0 || existing > 0;
     }, 'Copying');

@@ -8,6 +8,7 @@
 /* Writes the same extracted asset layout and manifest format as
  * src/web/disc-image.js. */
 #include "disc_import.h"
+#include "disc_zip.h"
 #if SHIP_MUSIC_CODECS
 #include "flac_encode.h"
 #define MUSIC_EXTENSION ".flac"
@@ -230,7 +231,7 @@ static bool cue_load(Image *img, const char *path, DiscImport *job)
     uint32_t base = 0, end = 0;
     bool ok = true;
     char *line = text;
-    if (!SDL_memcmp(line, "\xef\xbb\xbf", 3)) line += 3;
+    if (size >= 3 && !SDL_memcmp(line, "\xef\xbb\xbf", 3)) line += 3;
     while (ok && line) {
         char *next = strpbrk(line, "\r\n");
         if (next) *next++ = '\0';
@@ -246,6 +247,10 @@ static bool cue_load(Image *img, const char *path, DiscImport *job)
             const char *name = arg;
             for (const char *c = arg; *c; ++c)
                 if (*c == '/' || *c == '\\') name = c + 1;
+            if (job->zip && (!disc_zip_safe_path(name) || !SDL_strrchr(name, '.') || SDL_strcasecmp(SDL_strrchr(name, '.'), ".bin"))) {
+                ok = fail(job, "Expected a BIN beside the CUE in the ZIP: %s", name);
+                break;
+            }
             if (SDL_strcasecmp(arg2, "BINARY")) {
                 ok = fail(job, "Unsupported CUE file type: %s", arg2);
                 break;
@@ -950,8 +955,73 @@ bool disc_move_payload(const char *from, const char *to)
     return true;
 }
 
-static bool import_staged(Image *img, const char *assets, DiscImport *job)
+bool disc_zip_filename(const char *path)
 {
+    const char *ext = SDL_strrchr(path, '.');
+    return ext && !SDL_strcasecmp(ext, ".zip");
+}
+
+static size_t zip_read(void *data, mz_uint64 offset, void *out, size_t size)
+{
+    return SDL_SeekIO(data, (Sint64)offset, SDL_IO_SEEK_SET) < 0 ? 0 : SDL_ReadIO(data, out, size);
+}
+
+typedef struct { DiscImport *job; SDL_IOStream *io; mz_uint64 size; } ZipOutput;
+
+static size_t zip_write(void *data, mz_uint64 offset, const void *bytes, size_t size)
+{
+    ZipOutput *out = data;
+    if (!running(out->job) || offset > out->size || size > out->size - offset) return 0;
+    size_t wrote = SDL_WriteIO(out->io, bytes, size);
+    if (wrote != size) fail(out->job, "Cannot write unpacked file: %s", SDL_GetError());
+    return wrote;
+}
+
+bool disc_unpack_zip(DiscImport *job, const char *path, const char *stage, char descriptor[1024],
+                     bool (*music)(const char *), size_t *count)
+{
+    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
+    if (!io) return fail(job, "Cannot open ZIP: %s", SDL_GetError());
+    DiscZip zip = {.music = music, .reader = {.m_pRead = zip_read, .m_pIO_opaque = io}};
+    Sint64 size = SDL_GetIOSize(io);
+    bool ok = size >= 0 && mz_zip_reader_init(&zip.reader, (mz_uint64)size, 0);
+    if (!ok) fail(job, "Cannot read ZIP (invalid or truncated archive): %s", mz_zip_get_error_string(zip.reader.m_last_error));
+    else {
+        const char *error = disc_zip_scan(&zip);
+        if (error) ok = fail(job, "%s", error);
+    }
+    *count = 0;
+    for (mz_uint i = 0; ok && i < mz_zip_reader_get_num_files(&zip.reader); ++i) {
+        mz_zip_archive_file_stat entry;
+        const char *name = disc_zip_member(&zip, i, &entry);
+        if (!name) continue;
+        char target[1024];
+        if (!*name || SDL_snprintf(target, sizeof target, "%s/%s", stage, name) >= (int)sizeof target)
+            ok = fail(job, "Unsafe path or oversized file in ZIP");
+        else if (!entry.m_is_supported)
+            ok = fail(job, "Cannot unpack %s: encrypted or unsupported ZIP compression", name);
+        else if (SDL_GetPathInfo(target, NULL) || mz_zip_reader_locate_file(&zip.reader, entry.m_filename, NULL, 0) != (int)i)
+            ok = fail(job, "Duplicate filename in ZIP: %s", name);
+        if (!ok) break;
+        set_item(job, "Unpacking %s", name);
+        ZipOutput out = {job, create(stage, name, job), entry.m_uncomp_size};
+        ok = out.io && finish(out.io, mz_zip_reader_extract_to_callback(&zip.reader, i, zip_write, &out, 0), job);
+        if (!ok) fail(job, "Could not unpack %s: %s", name, mz_zip_get_error_string(zip.reader.m_last_error));
+        else if (!music && i == zip.index) SDL_strlcpy(descriptor, target, 1024);
+        if (ok) ++*count;
+    }
+    mz_zip_reader_end(&zip.reader);
+    SDL_CloseIO(io);
+    return ok;
+}
+
+static Image *open_image(DiscImport *job, const char *path);
+static void close_image(void *source);
+
+bool disc_import(DiscImport *job, const char *path, const char *assets)
+{
+    job->error[0] = '\0';
+    job->zip = job->zip || disc_zip_filename(path);
     char stage[1024], backup[1024];
     if (SDL_snprintf(stage, sizeof stage, "%s/.disc-import", assets) >= (int)sizeof stage ||
         SDL_snprintf(backup, sizeof backup, "%s/.disc-backup", assets) >= (int)sizeof backup)
@@ -962,7 +1032,15 @@ static bool import_staged(Image *img, const char *assets, DiscImport *job)
         !SDL_CreateDirectory(stage))
         return fail(job, "%s: %s", stage, SDL_GetError());
 
-    bool ok = extract(img, stage, job);
+    char scratch[sizeof stage + sizeof "/zip"], descriptor[1024];
+    SDL_snprintf(scratch, sizeof scratch, "%s/zip", stage);
+    size_t count;
+    bool ok = !job->zip || disc_unpack_zip(job, path, scratch, descriptor, NULL, &count);
+    Image *img = ok ? open_image(job, job->zip ? descriptor : path) : NULL;
+    ok = img && extract(img, stage, job);
+    if (img) close_image(img);
+    if (job->zip && SDL_GetPathInfo(scratch, NULL) && !disc_discard_tree(scratch))
+        ok = fail(job, "Cannot remove temporary ZIP files: %s", SDL_GetError());
     if (ok && SDL_GetAtomicInt(&job->cancel)) ok = fail(job, "Import cancelled");
     if (ok && !SDL_CreateDirectory(backup))
         ok = fail(job, "%s: %s", backup, SDL_GetError());
@@ -1020,14 +1098,6 @@ static Image *open_image(DiscImport *job, const char *path)
     return NULL;
 }
 
-bool disc_import(DiscImport *job, const char *path, const char *assets)
-{
-    Image *img = open_image(job, path);
-    if (!img) return false;
-    const bool ok = import_staged(img, assets, job);
-    close_image(img);
-    return ok;
-}
 
 static bool image_read_extent(void *source, uint32_t lba, size_t bytes, bool stream, void *out)
 {

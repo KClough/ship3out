@@ -181,7 +181,8 @@ static SDL_EnumerationResult collect(void *data, const char *dir, const char *na
     if (length < 0 || (size_t)length >= sizeof path) return SDL_ENUM_CONTINUE;
     if (name[0] == '.' || !SDL_GetPathInfo(path, &info)) return SDL_ENUM_CONTINUE;
     const char *ext = SDL_strrchr(name, '.');
-    const bool disc = info.type == SDL_PATHTYPE_FILE && ext && (!SDL_strcasecmp(ext, ".cue") || !SDL_strcasecmp(ext, ".chd"));
+    const bool disc = info.type == SDL_PATHTYPE_FILE && ext && (!SDL_strcasecmp(ext, ".cue") || !SDL_strcasecmp(ext, ".chd") ||
+                                                               (!s->require_image && disc_zip_filename(name)));
     if (info.type != SDL_PATHTYPE_DIRECTORY && !disc) return SDL_ENUM_CONTINUE;
     return add_item(s, name, info.type == SDL_PATHTYPE_DIRECTORY) ? SDL_ENUM_CONTINUE : SDL_ENUM_FAILURE;
 }
@@ -237,13 +238,13 @@ static void browser_home(Setup *s)
 
 #ifdef __ANDROID__
 JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_imagePicked(
-    JNIEnv *env, jclass activity, jint type, jstring path, jstring error)
+    JNIEnv *env, jclass activity, jint type, jstring path, jstring error, jboolean zip)
 {
     (void)activity;
     SDL_Event event;
     SDL_zero(event);
     event.type = (Uint32)type;
-    event.user.code = path ? 0 : error ? 2 : 1;
+    event.user.code = path ? (zip ? 3 : 0) : error ? 2 : 1;
     jstring value = path ? path : error;
     if (value) {
         const char *text = (*env)->GetStringUTFChars(env, value, NULL);
@@ -276,14 +277,16 @@ static void SDLCALL dialog_done(void *data, const char *const *files, int filter
     if (!SDL_PushEvent(&event)) SDL_free(event.user.data1);
 }
 
-void disc_picker_open(SDL_Window *window, uint32_t event, bool folders)
+void disc_picker_open(SDL_Window *window, uint32_t event, DiscPickerKind kind)
 {
     void *data = (void *)(uintptr_t)event;
-    if (folders) {
+    if (kind == PICK_MUSIC_FOLDER) {
         SDL_ShowOpenFolderDialog(dialog_done, data, window, NULL, false);
     } else {
-        static const SDL_DialogFileFilter filters[] = {{"Disc images (CUE, CHD)", "cue;chd"}};
-        SDL_ShowOpenFileDialog(dialog_done, data, window, filters, SDL_arraysize(filters), NULL, false);
+        static const SDL_DialogFileFilter disc = {"Disc images and ZIP archives", "cue;chd;zip"};
+        static const SDL_DialogFileFilter direct = {"Disc images", "cue;chd"};
+        static const SDL_DialogFileFilter zip = {"Music ZIP archive", "zip"};
+        SDL_ShowOpenFileDialog(dialog_done, data, window, kind == PICK_MUSIC_ZIP ? &zip : kind == PICK_DIRECT ? &direct : &disc, 1, NULL, false);
     }
 }
 #endif
@@ -313,7 +316,7 @@ static void choose(Setup *s)
     s->native_dialog = false;
     browse(s);
 #else
-    disc_picker_open(s->window, s->dialog_event, false);
+    disc_picker_open(s->window, s->dialog_event, s->require_image ? PICK_DIRECT : PICK_DISC);
 #endif
 }
 
@@ -332,7 +335,9 @@ static int SDLCALL import_thread(void *data)
     return ok;
 }
 
-static void pick_mode(Setup *s, const char *image)
+static void start_import(Setup *s);
+
+static void pick_mode(Setup *s, const char *image, bool archive)
 {
     if (!image || SDL_strlcpy(s->image, image, sizeof s->image) >= sizeof s->image) {
         SDL_strlcpy(s->message, image ? "The disc image path is too long." : "Could not read the selected path.",
@@ -343,6 +348,14 @@ static void pick_mode(Setup *s, const char *image)
     }
     s->direct = s->require_image;
     s->message[0] = '\0';
+    s->job.zip = archive || disc_zip_filename(image);
+    if (s->job.zip) {
+        if (s->require_image) {
+            SDL_strlcpy(s->message, "ZIP files must be extracted. Choose a loose CUE or CHD for direct play.", sizeof s->message);
+            s->screen = FAILED;
+        } else start_import(s);
+        return;
+    }
     s->screen = MODE;
 }
 
@@ -396,7 +409,7 @@ static void open_item(Setup *s)
         const int length = SDL_snprintf(path, sizeof path, "%s%s", s->dir, item->name);
         if (length < 0 || (size_t)length >= sizeof path)
             SDL_strlcpy(s->message, "The disc image path is too long.", sizeof s->message);
-        else pick_mode(s, path);
+        else pick_mode(s, path, false);
     }
 }
 
@@ -514,7 +527,7 @@ static void handle(Setup *s, const SDL_Event *event)
 {
     if (s->dialog_event && event->type == s->dialog_event) {
         char *data = event->user.data1;
-        if (event->user.code == 0) pick_mode(s, data);
+        if (event->user.code == 0 || event->user.code == 3) pick_mode(s, data, event->user.code == 3);
         else if (event->user.code == 1) s->screen = PROMPT;
         else {
             log_printf(stderr, LOG_WARNING, "file dialog: %s; browsing in the window\n", data ? data : "unavailable");
@@ -633,14 +646,14 @@ static void draw(Setup *s)
         text(s, 2, 4, s->require_image ? "Select the disc image to play." : "Choose the game source for", 230);
         text(s, 4, 5, s->assets, 160);
 #ifdef __ANDROID__
-        text(s, 2, 7, "Choose a CUE or CHD disc image.", 230);
+        text(s, 2, 7, s->require_image ? "Choose a CUE or CHD disc image." : "Choose a CUE, CHD or disc ZIP.", 230);
         text(s, 2, 8, "For a CUE, allow access to the folder with its BIN files.", 230);
 #else
         text(s, 2, 7, "Choose your disc image:", 230);
         text(s, 4, 8, "a .cue sheet with its .bin file, one or one per track", 230);
-        text(s, 4, 9, "or a .chd image", 230);
+        text(s, 4, 9, s->require_image ? "or a .chd image" : "a .chd image, or a .zip containing either", 230);
 #endif
-        if (!s->require_image) text(s, 2, 11, "Extract the disc now or play directly from the image.", 140);
+        if (!s->require_image) text(s, 2, 11, "ZIPs are extracted. Loose images can also be played directly.", 140);
         text(s, 2, FOOTER, s->screen == DIALOG ? "Choose the image in the file dialog."
                                            : "[" KEY_CONFIRM "] Choose disc image   [" KEY_BACK "] Quit", 200);
         break;
@@ -816,7 +829,7 @@ bool disc_setup(const char *assets, char *image, size_t image_size, bool *direct
     bool done = s->done;
     if (done) {
         *direct = s->direct;
-        if (SDL_strlcpy(image, s->image, image_size) >= image_size) {
+        if (SDL_strlcpy(image, s->job.zip ? "" : s->image, image_size) >= image_size) {
             log_printf(stderr, LOG_DIFFERENCE, "game source: selected image path is too long\n");
             image[0] = '\0';
             done = false;

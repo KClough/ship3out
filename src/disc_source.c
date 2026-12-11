@@ -148,13 +148,14 @@ int disc_session_start(DiscSession *session, Config *cfg, bool native, bool emul
             char error[512];
             bool direct = (saved->mode == DISC_SOURCE_IMAGE || cleanup) && *saved->image &&
                           disc_verify_image(saved->image, error);
-            const bool picked = !direct;
+            bool picked = !direct;
             if (direct) SDL_strlcpy(session->image, saved->image, sizeof session->image);
             else if (!disc_setup(session->root, session->image, sizeof session->image, &direct, cleanup)) {
+                picked = false;
                 if (!extracted) return 0;
                 if (cleanup) save_mode(session, DISC_SOURCE_EXTRACTED, saved->image);
             }
-            if (*session->image && !direct) {
+            if (picked && !direct) {
                 if (!resolve_extracted(session, cfg)) {
                     log_printf(stderr, LOG_DIFFERENCE, "no completed disc import in %s\n", session->root);
                     return -1;

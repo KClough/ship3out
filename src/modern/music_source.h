@@ -15,6 +15,9 @@ bool ship_music_copy_preferred(const char *assets);
 /* Returns LINK_MUSIC_ADDED, LINK_MUSIC_EMPTY or LINK_MUSIC_ERROR. Adding a linked
  * folder again rescans it and shows its hidden tracks and subfolders. */
 int ship_music_source_add(const char *assets, const char *folder, bool copy);
+/* Fill a private staging directory, then publish it using the usual copy/replace rules. */
+typedef int (*ShipMusicUnpack)(const char *archive, const char *stage);
+int ship_music_source_unpack(const char *assets, const char *archive, ShipMusicUnpack unpack);
 
 /* A track Remove Music offers. `source` is the linked folder, or NULL for a copy in
  * <assets>/music. `path` is named as in playlists, "Base/Sub/Track.flac"; a copy's is

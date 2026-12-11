@@ -477,7 +477,7 @@ static bool remember_copy(const char *assets, const char *map, const char *selec
     return ok;
 }
 
-int ship_music_source_add(const char *assets, const char *folder, bool copy)
+static int add_source(const char *assets, const char *folder, bool copy, ShipMusicUnpack unpack)
 {
     char *selected = normalized_folder(folder);
     char *stage = NULL, *target = NULL, *music = NULL, *index = NULL;
@@ -506,7 +506,13 @@ int ship_music_source_add(const char *assets, const char *folder, bool copy)
         path_type(stage) != SDL_PATHTYPE_NONE || !SDL_CreateDirectory(stage)) goto done;
     staged = true;
     import.stage = stage;
-    if (!visit_folder(selected, SDL_strrchr(stage, '/') + 1, import_file, &import)) goto done;
+    if (unpack) {
+        int status = unpack(selected, stage);
+        if (status != LINK_MUSIC_ADDED) { result = status; goto done; }
+        import.count = 1;
+        import.base = SDL_strdup("Music ZIP");
+        if (!import.base) goto done;
+    } else if (!visit_folder(selected, SDL_strrchr(stage, '/') + 1, import_file, &import)) goto done;
     name = copied_name(map, selected);
     if (!name && !import.count) {
         result = LINK_MUSIC_EMPTY;
@@ -554,6 +560,16 @@ done:
     SDL_free(music);
     SDL_free(selected);
     return result;
+}
+
+int ship_music_source_add(const char *assets, const char *folder, bool copy)
+{
+    return add_source(assets, folder, copy, NULL);
+}
+
+int ship_music_source_unpack(const char *assets, const char *archive, ShipMusicUnpack unpack)
+{
+    return add_source(assets, archive, true, unpack);
 }
 
 typedef struct {

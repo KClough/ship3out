@@ -100,6 +100,9 @@ ifneq ($(strip $(DISC_IMAGE_OBJS)),)
 .PHONY: check-disc-image
 check-disc-image: $(BUILD)/ship3out $(BUILD)/modern/check-game-boot
 	tools/check_disc_image.sh "$(IMAGE)" "$(BUILD)"
+.PHONY: check-disc-zip
+check-disc-zip: $(BUILD)/ship3out
+	python3 tests/disc_zip.py $<
 endif
 check-game-boot: $(BUILD)/modern/check-game-boot
 	set -e; for stage in $(GAME_BOOT_STAGES) cards music movies updates detached-actions; do \

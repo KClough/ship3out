@@ -56,8 +56,8 @@ canvas:fullscreen { max-height: 100dvh; }
 <details id="disc-import">
 <summary>Import disc</summary>
 <div id="disc-drop">
-<p class="hint">For a CHD, select or drop the single file. For a CUE, select or drop the .cue file and every .bin file it lists. The .cue file alone is not enough. Your disc stays in this browser.</p>
-<label>Disc files <input id="disc-files" type="file" accept=".chd,.cue,.bin" multiple disabled></label>
+<p class="hint">Select or drop one CHD, a CUE and every BIN it lists, or a ZIP containing either. Your disc stays in this browser.</p>
+<label>Disc files <input id="disc-files" type="file" accept=".chd,.cue,.bin,.zip" multiple disabled></label>
 <output id="disc-status" role="status"></output>
 <ul id="disc-missing"></ul>
 </div>
@@ -66,7 +66,7 @@ canvas:fullscreen { max-height: 100dvh; }
 <summary>Add music</summary>
 <p class="hint">Add <span id="music-formats">WAV</span> tracks. Copy or link folders without flattening them. Replacing the disc does not remove your music.</p>
 <div class="toolbar">
-<label>Music files <input id="music-files" type="file" multiple disabled></label>
+<label>Music files or ZIP <input id="music-files" type="file" multiple disabled></label>
 <button id="choose-music" type="button" disabled>Choose music folder</button>
 </div>
 <output id="music-status" role="status"></output>
@@ -76,6 +76,7 @@ canvas:fullscreen { max-height: 100dvh; }
 <p id="music-choice-hint">Choose a folder that contains music.</p>
 <label id="browse-music-files" hidden>Choose folder <input id="music-folder" type="file" webkitdirectory></label>
 <div class="toolbar">
+<button id="browse-music-zip" type="button">Choose music files or ZIP</button>
 <button id="browse-music" type="button">Choose folder</button>
 <button id="music-copy" type="button" hidden>Copy</button>
 <button id="music-link" type="button" hidden>Play from location</button>

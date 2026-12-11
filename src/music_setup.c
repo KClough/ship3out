@@ -1,5 +1,7 @@
 #include "music_setup.h"
 #include "disc_setup.h"
+#include "disc_import.h"
+#include "modern/music_decode.h"
 #include "modern/music_source.h"
 #include "wipe/log.h"
 #ifdef __ANDROID__
@@ -16,10 +18,22 @@ void music_setup_init(MusicSetup *setup, const char *assets, bool os_file_picker
     if (setup->event) setup->status = LINK_MUSIC_READY;
 }
 
+static int unpack_music(const char *archive, const char *stage)
+{
+    DiscImport job = {0};
+    size_t count;
+    if (!disc_unpack_zip(&job, archive, stage, NULL, ship_music_decode_supported, &count)) {
+        log_printf(stderr, LOG_WARNING, "%s: %s\n", archive, job.error);
+        return LINK_MUSIC_BAD_ZIP;
+    }
+    return count ? LINK_MUSIC_ADDED : LINK_MUSIC_ZIP_EMPTY;
+}
+
 static int SDLCALL add_music(void *data)
 {
     MusicSetup *setup = data;
-    SDL_SetAtomicInt(&setup->result, ship_music_source_add(setup->assets, setup->folder, setup->copy));
+    SDL_SetAtomicInt(&setup->result, setup->zip ? ship_music_source_unpack(setup->assets, setup->folder, unpack_music)
+                                                : ship_music_source_add(setup->assets, setup->folder, setup->copy));
     return 0;
 }
 
@@ -141,6 +155,7 @@ static void locate(MusicSetup *setup, const char *source, const char *path, size
 static void publish(MusicSetup *setup)
 {
     static const char *const modes[] = {"COPY", "PLAY FROM LOCATION", "BACK"};
+    static const char *const sources[] = {"MUSIC FOLDER", "MUSIC ZIP (COPY)", "BACK"};
     static const char *const removals[][2] = {{"DELETE COPIED FILES", "BACK"}, {"REMOVE FROM PLAYLIST", "BACK"}};
     LinkMusicPicker *picker = &setup->picker;
     const ShipMusicEntry *items = setup->added.items;
@@ -162,7 +177,8 @@ static void publish(MusicSetup *setup)
         }
         picker->removing = source ? LINK_MUSIC_REMOVE_LINK : LINK_MUSIC_REMOVE_COPY;
     }
-    const char *const *choices = picker->removing ? removals[picker->removing == LINK_MUSIC_REMOVE_LINK] : modes;
+    const char *const *choices = picker->removing ? removals[picker->removing == LINK_MUSIC_REMOVE_LINK] :
+                                 picker->choosing == 2 ? sources : modes;
     for (unsigned i = 0; i < ROWS; ++i) {
         const size_t row = setup->top + i;
         char *out = picker->label[i];
@@ -178,7 +194,7 @@ static void publish(MusicSetup *setup)
             if (!entry->track) SDL_strlcat(out, "/", LINK_MUSIC_PICK_LABEL);
         } else {
             label(out, setup->entries[row - setup->actions], SIZE_MAX);
-            SDL_strlcat(out, "/", LINK_MUSIC_PICK_LABEL);
+            if (!disc_zip_filename(setup->entries[row - setup->actions])) SDL_strlcat(out, "/", LINK_MUSIC_PICK_LABEL);
         }
     }
 }
@@ -203,7 +219,8 @@ static int SDLCALL list_folders(void *data)
         SDL_PathInfo info;
         if (*name == '.' || SDL_strchr(name, '/')) continue;
         const int n = SDL_snprintf(path, sizeof path, "%s%s", setup->directory, name);
-        if (n >= 0 && (size_t)n < sizeof path - 1 && SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_DIRECTORY)
+        if (n >= 0 && (size_t)n < sizeof path - 1 && SDL_GetPathInfo(path, &info) &&
+            (info.type == SDL_PATHTYPE_DIRECTORY || (info.type == SDL_PATHTYPE_FILE && disc_zip_filename(name))))
             setup->entries[setup->folders++] = name;
     }
     if (setup->folders > 1) SDL_qsort(setup->entries, setup->folders, sizeof *setup->entries, by_name);
@@ -442,7 +459,9 @@ static void choose(MusicSetup *setup, SDL_Window *window)
 #else
 #ifndef __SWITCH__
     if (setup->os_file_picker) {
-        disc_picker_open(window, setup->event, true);
+        setup->picker = (LinkMusicPicker){.choosing = 2, .revision = setup->picker.revision + 1, .folder = "CHOOSE MUSIC SOURCE"};
+        setup->top = 0;
+        publish(setup);
         return;
     }
 #endif
@@ -530,7 +549,16 @@ static void pick(MusicSetup *setup, unsigned visible)
         const char *name = setup->entries[row - setup->actions];
         const size_t length = strlen(setup->directory);
         if (length + strlen(name) + 1 < sizeof setup->directory) {
-            SDL_snprintf(setup->directory + length, sizeof setup->directory - length, "%s/", name);
+            SDL_snprintf(setup->directory + length, sizeof setup->directory - length, "%s", name);
+            SDL_PathInfo info;
+            if (disc_zip_filename(name) && SDL_GetPathInfo(setup->directory, &info) && info.type == SDL_PATHTYPE_FILE) {
+                setup->zip = true;
+                setup->folder = SDL_strdup(setup->directory);
+                if (setup->folder) start_import(setup, true);
+                else { close_picker(setup); setup->status = LINK_MUSIC_ERROR; }
+                return;
+            }
+            SDL_strlcat(setup->directory, "/", sizeof setup->directory);
             start_listing(setup, NULL);
         }
     }
@@ -541,6 +569,7 @@ void music_setup_command(MusicSetup *setup, SDL_Window *window, LinkInputCommand
     const bool idle = setup->status && setup->status != LINK_MUSIC_BUSY && setup->status != LINK_MUSIC_REMOVING;
     if (command.op == LINK_MUSIC_ADD) {
         if (idle) {
+            setup->zip = false;
             setup->directory[0] = '\0';
             choose(setup, window);
         }
@@ -557,6 +586,14 @@ void music_setup_command(MusicSetup *setup, SDL_Window *window, LinkInputCommand
             setup->picker.count = 0;
         return;
     }
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
+    if (setup->picker.choosing == 2 && command.op == LINK_MUSIC_PICK && command.value < 2) {
+        setup->zip = command.value == 1;
+        setup->picker.count = setup->picker.choosing = 0;
+        disc_picker_open(window, setup->event, setup->zip ? PICK_MUSIC_ZIP : PICK_MUSIC_FOLDER);
+        return;
+    }
+#endif
     if (command.op == LINK_MUSIC_MOVE) move(setup, command.value);
     else if (command.op == LINK_MUSIC_PICK) pick(setup, command.value);
     else if (command.op == LINK_MUSIC_BACK) back(setup);
@@ -566,6 +603,12 @@ bool music_setup_event(MusicSetup *setup, const SDL_Event *event)
 {
     if (!setup->event || event->type != setup->event) return false;
     char *folder = event->user.data1;
+    if (folder && (event->user.code == 3 || (!event->user.code && setup->zip))) {
+        setup->zip = true;
+        setup->folder = folder;
+        start_import(setup, true);
+        return true;
+    }
     if (!event->user.code && folder) {
         choose_mode(setup, folder);
         return true;
@@ -576,6 +619,7 @@ bool music_setup_event(MusicSetup *setup, const SDL_Event *event)
         setup->status = LINK_MUSIC_ERROR;
 #else
         log_printf(stderr, LOG_WARNING, "folder dialog: %s; browsing in the game menu\n", folder ? folder : "unavailable");
+        setup->zip = false;
         browse(setup);
 #endif
     }

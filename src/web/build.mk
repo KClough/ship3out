@@ -18,7 +18,7 @@ WEB_FLAC := $(WEB_DEPS)/libflacjs
 WEB_SDL := $(WEB_DEPS)/sdl
 WEB_SDL_BUILD := $(WEB_DEPS)/sdl-build
 WEB_SDL_REV := ba84b5c2b62ae97f948e183016bfcaa7e4d213d7
-WEB_DISC_FILES := disc-import.js disc-image.js
+WEB_DISC_FILES := disc-import.js disc-image.js zip.js
 WEB_WINDOW_FILES := game-page.js assets.js saves.js
 WEB_DISC_ASSETS := $(addprefix $(WASM_BUILD)/,$(WEB_DISC_FILES) disc-track-names.js disc-worker.js \
     ship3out-disc-chd.js ship3out-disc-chd.wasm libchdr.LICENSE)
@@ -98,11 +98,11 @@ $(WASM_BUILD)/disc-track-names.js: src/disc_track_names.inc
 
 $(WEB_CHDR_BUILD)/libchdr-static.a: $(CHDR_SRC)/unity.c src/web/build.mk
 	rm -rf $(WEB_CHDR_BUILD)
-	$(EMCMAKE) cmake -S $(WEB_CHDR) -B $(WEB_CHDR_BUILD) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+	$(EMCMAKE) cmake -S $(WEB_CHDR) -B $(WEB_CHDR_BUILD) -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DMINIZ_ARCHIVE_APIS=ON -DMINIZ_STDIO=ON
 	+cmake --build $(WEB_CHDR_BUILD) --target chdr-static
 
-$(WASM_BUILD)/ship3out-disc-chd.js $(WASM_BUILD)/ship3out-disc-chd.wasm &: src/web/chd.c $(WEB_CHDR_BUILD)/libchdr-static.a
-	$(EMCC) -O3 -Wall -Wextra -I$(WEB_CHDR)/include $^ $(WEB_CHDR_BUILD)/deps/*/*.a \
+$(WASM_BUILD)/ship3out-disc-chd.js $(WASM_BUILD)/ship3out-disc-chd.wasm &: src/web/chd.c src/disc_zip.c src/disc_zip.h $(WEB_CHDR_BUILD)/libchdr-static.a
+	$(EMCC) -O3 -Wall -Wextra -I$(WEB_CHDR)/include -I$(WEB_CHDR)/deps/miniz-3.1.1 $(filter-out %.h,$^) $(WEB_CHDR_BUILD)/deps/*/*.a \
 	    --no-entry -lworkerfs.js -sENVIRONMENT=worker -sMODULARIZE=1 -sEXPORT_NAME=createShipCHD \
 	    -sALLOW_MEMORY_GROWTH=1 -sEXPORTED_RUNTIME_METHODS=FS,WORKERFS,HEAPU8,UTF8ToString \
 	    -sEXPORTED_FUNCTIONS=_malloc,_free -o $(WASM_BUILD)/ship3out-disc-chd.js

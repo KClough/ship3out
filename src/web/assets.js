@@ -7,7 +7,7 @@ export const musicAccept = musicCodecs
     ? '.wav,.wave,.flac,.mp3,.aac,.m4a,.mp4,.alac,.ogg,.oga,.opus,.aif,.aiff,.aifc,.wma,.webm,.mka' : '.wav,.wave';
 const musicExtensions = new Set(musicAccept.split(','));
 
-function isMusicFile(path) {
+export function isMusicFile(path) {
     const dot = path.lastIndexOf('.');
     return dot >= 0 && musicExtensions.has(path.slice(dot).toLowerCase());
 }

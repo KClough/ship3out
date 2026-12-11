@@ -14,11 +14,17 @@ typedef struct {
     SDL_AtomicInt done, total; /* sectors */
     SDL_AtomicInt cancel;      /* set by another thread to stop early */
     SDL_Mutex *lock;           /* guards item */
+    bool zip;                  /* import only; also identifies extensionless Android documents */
     char item[256];            /* what is being written now */
     char error[512];           /* why disc_import returned false */
 } DiscImport;
 
 bool disc_import(DiscImport *job, const char *image, const char *assets);
+bool disc_zip_filename(const char *path);
+/* Unpack into a caller-owned empty staging directory. For disc imports return
+ * its descriptor path; for music imports select tracks using the supplied filter. */
+bool disc_unpack_zip(DiscImport *job, const char *path, const char *stage, char descriptor[1024],
+                     bool (*music)(const char *), size_t *count);
 
 /* Move only the disc payload, leaving preferences and custom music alone. */
 bool disc_move_payload(const char *from, const char *to);

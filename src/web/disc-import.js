@@ -1,3 +1,5 @@
+import {cleanZipImports} from './zip.js';
+
 export function bindDiscImport(input, setBusy) {
     const drop = document.querySelector('#disc-drop');
     const status = document.querySelector('#disc-status');
@@ -5,6 +7,12 @@ export function bindDiscImport(input, setBusy) {
     let worker;
     if (!navigator.storage?.getDirectory)
         status.textContent = 'Local disc import needs browser file storage. Hosted game files can still be used.';
+    else if (navigator.locks) {
+        navigator.storage.getDirectory().then(root => root.getDirectoryHandle('ship3out')).then(storage =>
+            Promise.all(['ship3out-disc-import', 'ship3out-music'].map((name, i) =>
+                navigator.locks.request(name, {ifAvailable: true}, lock => lock && cleanZipImports(storage, i === 1))))
+        ).catch(error => { if (error.name !== 'NotFoundError') console.warn('Could not clean interrupted ZIP import:', error); });
+    }
 
     function openWorker() {
         const instance = new Worker(new URL('disc-worker.js', import.meta.url));

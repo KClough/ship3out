@@ -17,6 +17,7 @@ typedef struct {
     uint32_t event, revision;
     uint8_t status;
     char *folder;            /* Add: the chosen folder. Remove: the path being confirmed */
+    bool zip;
     bool copy, os_file_picker, inside, removed; /* inside: browsing a copy or linked folder, not the list of them */
     SDL_AtomicInt result;
     SDL_Thread *worker;

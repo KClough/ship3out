@@ -4,6 +4,48 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../disc_zip.h"
+
+static DiscZip zip;
+static mz_zip_archive_file_stat member;
+
+EM_JS(int, music_name, (const char *path), { return Module['zipMusicFile'](UTF8ToString(path)); });
+static bool music_file(const char *path) { return music_name(path) != 0; }
+
+EMSCRIPTEN_KEEPALIVE const char *zip_open(int music)
+{
+    zip.music = music ? music_file : NULL;
+    if (!mz_zip_reader_init_file(&zip.reader, "/archive/input.zip", 0))
+        return "Cannot read ZIP: invalid or truncated archive";
+    return disc_zip_scan(&zip);
+}
+
+EMSCRIPTEN_KEEPALIVE unsigned zip_count(void) { return mz_zip_reader_get_num_files(&zip.reader); }
+EMSCRIPTEN_KEEPALIVE const char *zip_name(unsigned i) { return disc_zip_member(&zip, i, &member); }
+
+EM_JS(size_t, write_zip_bytes, (const void *data, size_t size), {
+    try { return Module['zipOutput'].write(HEAPU8.subarray(data, data + size)); }
+    catch (error) { Module['zipError'] = error.message; return 0; }
+});
+
+static size_t zip_write(void *unused, mz_uint64 offset, const void *data, size_t n)
+{
+    (void)unused;
+    return offset <= member.m_uncomp_size && n <= member.m_uncomp_size - offset ? write_zip_bytes(data, n) : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE const char *zip_extract(unsigned i)
+{
+    if (!member.m_is_supported) return "encrypted or unsupported ZIP compression";
+    return mz_zip_reader_extract_to_callback(&zip.reader, i, zip_write, NULL, 0) ? NULL :
+           mz_zip_get_error_string(zip.reader.m_last_error);
+}
+
+EMSCRIPTEN_KEEPALIVE void zip_close(void)
+{
+    mz_zip_reader_end(&zip.reader);
+    memset(&zip, 0, sizeof zip);
+}
 
 static chd_file *disc;
 static uint8_t *hunk;

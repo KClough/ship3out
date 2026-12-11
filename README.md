@@ -19,6 +19,7 @@ You must supply your own legally obtained copy of the game. Ship3out distributes
 
 Run the game by launching its executable.
 Select a CUE or CHD file. You can use one of two modes: "Extract and play" and "Play from image". You can switch the modes later in options.
+You can also select a ZIP containing one CHD or one CUE alongside all its BIN files. ZIPs are unpacked for import only; the game keeps the extracted assets, not a link to the ZIP. On Android, selecting a ZIP needs no folder permission. Add Music also accepts a ZIP and copies its supported tracks with their folder structure.
 
 ## Views
 

@@ -1470,7 +1470,9 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
                 case LINK_MUSIC_BUSY: value = "CHOOSING MUSIC"; break;
                 case LINK_MUSIC_ADDED: value = "MUSIC ADDED"; break;
                 case LINK_MUSIC_EMPTY: value = "NO SUPPORTED TRACKS"; break;
-                case LINK_MUSIC_ERROR: value = "COULD NOT ADD FOLDER"; break;
+                case LINK_MUSIC_ERROR: value = "COULD NOT ADD MUSIC"; break;
+                case LINK_MUSIC_BAD_ZIP: value = "INVALID OR UNREADABLE ZIP"; break;
+                case LINK_MUSIC_ZIP_EMPTY: value = "NO SUPPORTED TRACKS IN ZIP"; break;
                 default: break;
                 }
             } else if (row == REMOVE_MUSIC) {
