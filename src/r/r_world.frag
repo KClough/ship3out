@@ -232,8 +232,16 @@ float wall_ratio() {
 }
 #endif
 
+#if defined(SKY_DRAW) && defined(DEKO3D)
+// Keep the regular viewport for clipping on Maxwell. Place the late sky at
+// cleared depth explicitly; nearer opaque pixels still occlude it.
+layout(depth_less) out float gl_FragDepth;
+#endif
 
 void main() {
+#if defined(SKY_DRAW) && defined(DEKO3D)
+    gl_FragDepth = 0.0;
+#endif
 #if !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)
     gl_FragDepth = gl_FragCoord.z;
     // Just in front of the wall it touches. Strictly increasing in the

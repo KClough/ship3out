@@ -1902,9 +1902,11 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             /* OPAQUE DIAGNOSTIC END */
         }
         if (!probe && sky_last && draw->sky != draw->end) {
+#ifndef __SWITCH__
             /* Collapse only the viewport's depth range, preserving XY clipping
              * and interpolation. Reverse-Z depth zero passes in untouched pixels. */
             SDL_SetGPUViewport(pass, &(SDL_GPUViewport){ .w = tile.w, .h = tile.h });
+#endif
             SDL_BindGPUGraphicsPipeline(pass, r->sky);
             SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){
                 .texture = r->vram, .sampler = r->sampler }, 1);
