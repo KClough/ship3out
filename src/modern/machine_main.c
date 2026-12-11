@@ -1468,7 +1468,8 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
         frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :
-                        reply.skipped_draw ? LINK_PICTURE_NONE : ship_scene_native ? LINK_PICTURE_RGB : ask.scene_picture;
+                        reply.skipped_draw || (reply.field.head.flags & SCENE_FIELD_NATIVE) ? LINK_PICTURE_NONE :
+                        ship_scene_native ? LINK_PICTURE_RGB : ask.scene_picture;
         if (frame.picture == LINK_PICTURE_NONE) gpu_discard_scanout();
         else if (!(rgb = gpu_scanout())) {
             frame.picture = LINK_PICTURE_NONE;

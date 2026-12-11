@@ -416,7 +416,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     memcpy(&field, section, sizeof field);
     head = field.head;
     const bool ui = head.flags & SCENE_FIELD_UI;
-    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI))
+    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_NATIVE))
         || (field.serial ? !field.generation || !field.views || field.views > R_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;

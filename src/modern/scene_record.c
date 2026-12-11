@@ -23,7 +23,7 @@ typedef struct {
     int16_t display[4];
     bool skipped_draw;
     ShipClassicPicture classic;
-    bool ui;
+    bool ui, native;
     SceneNativeSkyBank *sky_bank;
     uint32_t sky_generation;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
@@ -731,6 +731,7 @@ static void scene_clear(SceneBuffer *scene)
     scene->serial = 0;
     scene->skipped_draw = false;
     scene->ui = false;
+    scene->native = false;
     memset(scene->banks, 0, sizeof scene->banks);
 }
 
@@ -809,6 +810,7 @@ void ship_scene_native_runs(const ShipOrderingTag *ot, unsigned stage)
 
 void ship_scene_native_frustum(const ShipRenderer *r)
 {
+    open_scene.native = true;
     SceneNativeFrustum *f = scene_append(&open_scene, sizeof *f);
     if (f) *f = (SceneNativeFrustum){.head = {SCENE_NATIVE_FRUSTUM, 0, sizeof *f},
         .screen = r->screen, .horizontal = r->horizontal, .vertical = r->vertical,
@@ -1106,6 +1108,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     }
     if (scene) {
         if (scene->ui) field->head.flags |= SCENE_FIELD_UI;
+        if (scene->native) field->head.flags |= SCENE_FIELD_NATIVE;
         field->serial = scene->serial;
         field->generation = scene->generation;
         field->views = scene->views;

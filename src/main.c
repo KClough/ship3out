@@ -420,7 +420,7 @@ typedef struct {
     SDL_Texture *texture;
     int         tex_w, tex_h;
     uint64_t    hash;          /* computed only for explicit picture verification */
-    bool        hash_valid;
+    bool        hash_valid, native_rgb;
     RateRing    frames, physics, classic_pictures;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
@@ -1141,6 +1141,7 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
     m->hash_valid = false;
+    m->native_rgb = false;
     const bool flipped = m->last.display_serial != previous_display && m->last.display_serial != UINT32_MAX;
     if (flipped || m->last.frame != previous_frame || m->last.physics_steps) {
         const uint64_t now = SDL_GetTicksNS();
@@ -1488,7 +1489,7 @@ static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int 
 
 /* Returns where the picture went. */
 static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
-                      MenuTouchPicture *touch)
+                      MenuTouchPicture *touch, bool upload)
 {
     cell = fit(cell, aspect);
     int w = (int)m->last.width, h = (int)m->last.height;
@@ -1502,8 +1503,9 @@ static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, Aspect
         SDL_SetTextureBlendMode(m->texture, SDL_BLENDMODE_NONE);
         m->tex_w = w;
         m->tex_h = h;
+        upload = true;
     }
-    upload_picture(m->texture, m->rgb, w, h);
+    if (upload) upload_picture(m->texture, m->rgb, w, h);
     SDL_FRect source;
     render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
                    cell, cell, &m->last, false);
@@ -1548,7 +1550,6 @@ static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, do
 {
     uint64_t now = SDL_GetTicksNS();
     char text[64];
-    if (tag != 'R') fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now);
     osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1);
     text_box(renderer, cell, AT_TOP_LEFT, 0, text);
     if (m->part == DEMO_RACE)
@@ -1591,7 +1592,7 @@ static bool write_shot(const char *dir, const Machine *m)
     snprintf(path, sizeof path, "%s/%s-%u.png", dir, m->name, m->last.frame);
     if (SDL_CreateDirectory(dir) &&
         ((tag_of(m) == 'M' && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
-         (m->last.picture == LINK_PICTURE_RGB &&
+         ((m->last.picture == LINK_PICTURE_RGB || m->native_rgb) &&
           ship_shot_png(path, m->last.width, m->last.height, 3, m->rgb)))) return true;
     log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
     return false;
@@ -2062,7 +2063,7 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
         } else if (!strcmp(word, "shot")) {
             const char *dir = n == 2 ? arg : shot_dir;
             for (int i = 0; i < count; i++)
-                if (machines[i].last.width && machines[i].last.picture == LINK_PICTURE_RGB &&
+                if (machines[i].last.width && (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].native_rgb) &&
                     write_shot(dir, &machines[i]))
                     dev_say("wrote %s/%s-%u.png\n", dir, machines[i].name, machines[i].last.frame);
             if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
@@ -2855,6 +2856,10 @@ int main(int argc, char **argv)
     RScene r_scene = { 0 };
     MrPresent *mr = NULL;
     uint32_t mr_frame = UINT32_MAX;
+    uint64_t mr_motion = 0, mr_texture = 0, mr_epoch = 0;
+    uint32_t mr_serial = 0;
+    double mr_blend = -1;
+    ColourMode mr_color = COLOUR_DITHER;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
@@ -4490,7 +4495,7 @@ int main(int argc, char **argv)
         phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
             const Machine *m = &machines[i];
-            if (!m->asked || !picture_on_view(&cfg.view, focus, i)
+            if ((use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) || !m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
             write_shot(shot_dir, m);
@@ -4875,22 +4880,33 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
-                if (use_mr && r_scene.field.serial && r_scene.view_count && r_scene.views[0].native.head.type) {
+                bool upload = true;
+                if (use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) {
                     const size_t bytes = (size_t)m->last.width * m->last.height * 3;
                     if (m->rgb_cap < bytes) {
                         uint8_t *rgb = realloc(m->rgb, bytes);
                         if (rgb) { m->rgb = rgb; m->rgb_cap = bytes; }
                     }
-                    if (m->rgb_cap < bytes || !mr_present_picture(&mr,&r_scene,blend,cfg.classic_color,
-                                                                  m->rgb,m->last.width,m->last.height)) {
+                    upload = mr_frame == UINT32_MAX || mr_serial != r_scene.held || mr_epoch != r_scene.resource_epoch ||
+                             mr_motion != r_scene.motion_version || mr_texture != r_scene.texture_version ||
+                             mr_blend != blend || mr_color != cfg.classic_color ||
+                             m->tex_w != (int)m->last.width || m->tex_h != (int)m->last.height;
+                    if (m->rgb_cap < bytes || (upload && !mr_present_picture(&mr,&r_scene,blend,cfg.classic_color,
+                                                                            m->rgb,m->last.width,m->last.height))) {
                         log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
                                    r_scene.held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
                     }
+                    m->native_rgb = true;
+                    if (shot_frame_n && mr_frame != m->last.frame && in_frames(shot_frames,shot_frame_n,m->last.frame))
+                        write_shot(shot_dir,m);
                     mr_frame = m->last.frame;
+                    mr_serial = r_scene.held; mr_epoch = r_scene.resource_epoch;
+                    mr_motion = r_scene.motion_version; mr_texture = r_scene.texture_version;
+                    mr_blend = blend; mr_color = cfg.classic_color;
                 } else mr_frame = UINT32_MAX;
                 cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
-                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL);
+                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload);
                 continue;
             }
             const bool scene = r_scene.field.serial != 0;
@@ -5029,7 +5045,9 @@ int main(int argc, char **argv)
                 }
                 cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
                 const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
-                overlay(renderer, panes[c], &machines[i], osd.fps, tag_of(&machines[i]), lines, 3);
+                const double fps = use_mr ? osd.fps : machines[i].last.display_serial == UINT32_MAX ? -1 :
+                                   rate_hz(&machines[i].classic_pictures, SDL_GetTicksNS());
+                overlay(renderer, panes[c], &machines[i], fps, tag_of(&machines[i]), lines, 3);
             }
         }
         if (osd_mode > OSD_CURRENT && running) {
@@ -5216,7 +5234,7 @@ int main(int argc, char **argv)
         if (cell->r) {
             if (r_gpu && !r_gpu_shot(r_gpu, shot))
                 log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
-        } else if (!((machines[cell->machine].last.picture == LINK_PICTURE_RGB || mr_frame == machines[cell->machine].last.frame) &&
+        } else if (!((machines[cell->machine].last.picture == LINK_PICTURE_RGB || machines[cell->machine].native_rgb) &&
                      ship_shot_png(shot, machines[cell->machine].last.width, machines[cell->machine].last.height,
                                    3, machines[cell->machine].rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
