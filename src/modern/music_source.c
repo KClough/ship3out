@@ -286,7 +286,7 @@ static bool visit_kept(void *data, const char *path, const char *relative)
     return ignored->visit(ignored->context, path, relative);
 }
 
-bool ship_music_visit_cached(const char *assets, const char *folder, ShipMusicFileVisitor visit, void *context)
+bool ship_music_visit_cached(const char *assets, const char *folder, bool verify_files, ShipMusicFileVisitor visit, void *context)
 {
     char *path = cache_path(assets, folder, ".index");
     if (!path) return ship_music_visit_folder(folder, visit, context);
@@ -309,7 +309,7 @@ bool ship_music_visit_cached(const char *assets, const char *folder, ShipMusicFi
         for (char *p = out; *p && ok;) {
             const char *relative = p + SDL_strlen(p) + 1;
             char *next = p + (relative - p + SDL_strlen(relative) + 1);
-            if (cached_file_exists(p)) {
+            if (!verify_files || cached_file_exists(p)) {
                 if (ship_music_decode_supported(relative)) ok = visit(context, p, relative);
                 if (out != p) SDL_memmove(out, p, next - p);
                 out += next - p;
@@ -633,7 +633,7 @@ bool ship_music_entries(const char *assets, ShipMusicEntries *list)
     Listing listing = {.list = list};
     char *music;
     if (SDL_asprintf(&music, "%s/music", assets) < 0) return false;
-    ship_music_visit_cached(assets, music, list_file, &listing);
+    ship_music_visit_cached(assets, music, true, list_file, &listing);
     SDL_free(music);
     sort_entries(list, 0);
     size_t size = 0;
@@ -646,7 +646,7 @@ bool ship_music_entries(const char *assets, ShipMusicEntries *list)
         if (!length) continue;
         const size_t first = list->count;
         listing.source = source;
-        ship_music_visit_cached(assets, source, list_file, &listing);
+        ship_music_visit_cached(assets, source, true, list_file, &listing);
         sort_entries(list, first);
         if (list->count > first) continue;
         /* Without tracks, name the folder as a scan would. */

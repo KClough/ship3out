@@ -25,7 +25,7 @@ typedef struct {
 
 /* Both roots are optional. When both contain the same relative music path,
  * prefer the active extraction. The music files themselves stay on disk. */
-void ship_music_playlist_open(ShipMusicPlaylist *, const ShipDisc *, const char *assets, const char *user_assets);
+void ship_music_playlist_open(ShipMusicPlaylist *, const ShipDisc *, const char *assets, const char *user_assets, bool verify_files);
 void ship_music_playlist_close(ShipMusicPlaylist *);
 
 static inline ShipMusicTrack *ship_music_track(const ShipMusicPlaylist *playlist, unsigned track)

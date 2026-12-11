@@ -36,7 +36,7 @@ void ship_game_music_reload(ShipGame *game, const char *assets)
 {
     const char *user = getenv("SHIP3OUT_MUSIC_ASSETS");
     ShipMusicPlaylist list;
-    ship_music_playlist_open(&list, &game->disc, game->disc.image && user ? NULL : assets, user);
+    ship_music_playlist_open(&list, &game->disc, game->disc.image && user ? NULL : assets, user, true);
     const unsigned folder = find_track(&list, ship_music_track(&game->playlist, game->music_folder));
     const unsigned old = ship_game_music_selected(game);
     const unsigned selected = !old && folder >= 2 ? 0 :

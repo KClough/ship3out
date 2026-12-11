@@ -89,7 +89,7 @@ static void add_sources(const char *root)
     SDL_free(original);
     const ShipDisc disc = {0};
     ShipMusicPlaylist playlist;
-    ship_music_playlist_open(&playlist, &disc, assets, NULL);
+    ship_music_playlist_open(&playlist, &disc, assets, NULL, true);
     assert(playlist.count == 2);
     const ShipMusicTrack *copy = ship_music_track(&playlist, 2);
     const ShipMusicTrack *linked = ship_music_track(&playlist, 3);
@@ -102,12 +102,15 @@ static void add_sources(const char *root)
     /* The cache doesn't discover new paths on open. Re-adding the same source
      * discovers them and retains one copy of the linked folder. */
     write_wav(b, "Album/Replacement.wav", 44100, 2, false);
+    ship_music_playlist_open(&playlist, &disc, assets, NULL, false);
+    assert(playlist.count == 2 && !strcmp(ship_music_track(&playlist, 3)->path, original));
+    ship_music_playlist_close(&playlist);
     SDL_free(original);
-    ship_music_playlist_open(&playlist, &disc, assets, NULL);
+    ship_music_playlist_open(&playlist, &disc, assets, NULL, true);
     assert(playlist.count == 1 && strcmp(playlist.tracks[0].path, copied) == 0);
     ship_music_playlist_close(&playlist);
     assert(ship_music_source_add(assets, b, false) == LINK_MUSIC_ADDED);
-    ship_music_playlist_open(&playlist, &disc, assets, NULL);
+    ship_music_playlist_open(&playlist, &disc, assets, NULL, true);
     assert(playlist.count == 2);
     assert(strstr(ship_music_track(&playlist, 2)->path, "/Album/Replacement.wav"));
     assert(strcmp(ship_music_track(&playlist, 3)->path, copied) == 0);
@@ -132,7 +135,7 @@ static unsigned playlist_count(const char *assets)
 {
     const ShipDisc disc = {0};
     ShipMusicPlaylist playlist;
-    ship_music_playlist_open(&playlist, &disc, assets, NULL);
+    ship_music_playlist_open(&playlist, &disc, assets, NULL, true);
     const unsigned count = playlist.count;
     ship_music_playlist_close(&playlist);
     return count;
@@ -241,7 +244,7 @@ int main(void)
     ShipDiscEntry entries[] = {{.path = SHIP_DISC_MUSIC_PATH "02 Retail.wav", .lba = 950}};
     ShipDisc disc = {.entries = entries, .track_count = 2};
     ShipMusicPlaylist playlist;
-    ship_music_playlist_open(&playlist, &disc, root, user);
+    ship_music_playlist_open(&playlist, &disc, root, user, true);
     const char *const order[] = {"alpha.WAV", "Beta.wav", "broken.wav", "Zeta.wav", "Middle.wav", "Deep.wav", "02 Retail.wav", "Deep.wav"};
     assert(playlist.count == SDL_arraysize(order));
     for (unsigned i = 0; i < playlist.count; ++i) {
@@ -276,14 +279,14 @@ int main(void)
     ship_music_playlist_close(&playlist);
 
     disc.image = &disc;
-    ship_music_playlist_open(&playlist, &disc, NULL, user);
+    ship_music_playlist_open(&playlist, &disc, NULL, user, true);
     assert(playlist.count == 5);
     const ShipMusicTrack *original = ship_music_track(&playlist, 5);
     assert(!original->path && original->disc_track == 2 && original->lba == 950);
     assert(ship_music_folder_step(&playlist, 4, 1) == 5);
     assert(ship_music_folder_step(&playlist, 5, 1) == 6);
     ship_music_playlist_close(&playlist);
-    ship_music_playlist_open(&playlist, &disc, NULL, NULL);
+    ship_music_playlist_open(&playlist, &disc, NULL, NULL, true);
     assert(ship_music_folder_step(&playlist, 2, 1) == 2);
     assert(ship_music_folder_step(&playlist, 1, -1) == 2);
     ship_music_playlist_close(&playlist);
@@ -303,7 +306,7 @@ int main(void)
         SDL_free(album);
     }
     assert(ship_music_source_add(root, directory, false) == LINK_MUSIC_ADDED);
-    ship_music_playlist_open(&playlist, &disc, root, user);
+    ship_music_playlist_open(&playlist, &disc, root, user, true);
     assert(playlist.count == SDL_arraysize(order) + FOLDERS);
     const unsigned last_track = playlist.count + 1;
     const ShipMusicTrack *last = ship_music_track(&playlist, last_track);

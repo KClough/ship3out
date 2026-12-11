@@ -242,7 +242,13 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
     };
     if (ship_loading_bind(&game->loading)) abort();
     const char *music_assets = getenv("SHIP3OUT_MUSIC_ASSETS");
-    ship_music_playlist_open(&game->playlist, &game->disc, image && music_assets ? NULL : assets, music_assets);
+#ifdef __ANDROID__
+    /* Opening every cached document through its provider stalls startup. */
+    const bool verify_music = false;
+#else
+    const bool verify_music = true;
+#endif
+    ship_music_playlist_open(&game->playlist, &game->disc, image && music_assets ? NULL : assets, music_assets, verify_music);
     return true;
 }
 

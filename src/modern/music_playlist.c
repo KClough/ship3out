@@ -22,6 +22,7 @@ typedef struct {
     const char *folder_prefix;
     const char *cache;
     unsigned source;
+    bool verify_files;
 } Scan;
 
 static void add_candidate(Scan *scan, Candidate file)
@@ -87,7 +88,7 @@ static bool scan_linked_folder(void *data, const char *folder)
     Scan *scan = data;
     ++scan->source;
     /* A removable drive or a revoked document grant must not hide other sources. */
-    ship_music_visit_cached(scan->cache, folder, add_file, scan);
+    ship_music_visit_cached(scan->cache, folder, scan->verify_files, add_file, scan);
     return true;
 }
 
@@ -95,7 +96,7 @@ static void scan_music(Scan *scan, const char *assets)
 {
     char *path;
     if (SDL_asprintf(&path, "%s/music", assets) < 0) return;
-    ship_music_visit_cached(scan->cache, path, add_file, scan);
+    ship_music_visit_cached(scan->cache, path, scan->verify_files, add_file, scan);
     SDL_free(path);
 }
 #endif
@@ -123,9 +124,9 @@ static int by_folder_and_name(const void *a, const void *b)
     return !order && left->path && right->path ? strcmp(left->path, right->path) : order;
 }
 
-void ship_music_playlist_open(ShipMusicPlaylist *playlist, const ShipDisc *disc, const char *assets, const char *user_assets)
+void ship_music_playlist_open(ShipMusicPlaylist *playlist, const ShipDisc *disc, const char *assets, const char *user_assets, bool verify_files)
 {
-    Scan scan = {.cache = user_assets && *user_assets ? user_assets : assets};
+    Scan scan = {.cache = user_assets && *user_assets ? user_assets : assets, .verify_files = verify_files};
     if (assets && *assets) scan_music(&scan, assets);
     if (user_assets && *user_assets && (!assets || strcmp(assets, user_assets))) {
         scan.source = 1;

@@ -9,7 +9,7 @@ typedef bool (*ShipMusicFolderVisitor)(void *, const char *folder);
 /* Relative names include the selected folder, but never its ancestors. */
 bool ship_music_visit_folder(const char *folder, ShipMusicFileVisitor, void *);
 /* Load a folder's saved catalog, scanning only if it has no valid cache. Hidden tracks and subfolders are skipped. */
-bool ship_music_visit_cached(const char *assets, const char *folder, ShipMusicFileVisitor, void *);
+bool ship_music_visit_cached(const char *assets, const char *folder, bool verify_files, ShipMusicFileVisitor, void *);
 void ship_music_sources_visit(const char *assets, ShipMusicFolderVisitor, void *);
 bool ship_music_copy_preferred(const char *assets);
 /* Returns LINK_MUSIC_ADDED, LINK_MUSIC_EMPTY or LINK_MUSIC_ERROR. Adding a linked
