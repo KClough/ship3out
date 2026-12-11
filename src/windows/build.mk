@@ -21,8 +21,9 @@ windows: $(WIN_SDL_LIB) $(WIN_DISC_ENCODER)
 ifneq ($(findstring mingw32,$(CC)),)
 # Static, so the program runs without the toolchain's DLLs; winpthread
 # provides clock_gettime. A console program, so logs and errors show.
+$(BUILD)/ship3out.exe: $(UPDATE_OBJ)
 $(BUILD)/ship3out.exe: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(WIN_DISC_ENCODER) $(BUILD)/windows/ship3out-res.o src/windows/build.mk
-	$(CC) $(CFLAGS) $(LDFLAGS) -static -mconsole -o $@ $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(filter-out -mwindows,$(SDL_LIBS)) -lwinpthread -lm
+	$(CC) $(CFLAGS) $(LDFLAGS) -static -mconsole -o $@ $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(filter-out -mwindows,$(SDL_LIBS)) $(UPDATE_LIBS) -lwinpthread -lm
 
 WINDRES ?= $(patsubst %gcc,%windres,$(CC))
 $(BUILD)/windows/ship3out-res.o: src/windows/ship3out.rc src/icon/ship3out.ico

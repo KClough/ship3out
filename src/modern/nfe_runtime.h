@@ -51,6 +51,7 @@ typedef struct {
     bool save_confirm;
     bool card_auto;              /* native: card loaded at boot, saved on change; no Load/Save row */
     uint8_t quit_prompt;
+    bool update_yes;
     uint8_t loaded;              /* 80175b80 */
     int32_t presentation_mode;   /* 801757f0 */
     char player_names[12][9];    /* 80173424 */

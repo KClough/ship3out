@@ -36,6 +36,7 @@ typedef struct {
     LinkKeyLabel key_label;
     unsigned key_button, key_command;
     LinkInputMenu input_menu;
+    int32_t update;
     LinkInputCommand input_command;
     uint8_t music_source_status;
     LinkMusicPicker music_picker;

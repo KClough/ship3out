@@ -721,8 +721,47 @@ check-counter-sdk: $(BUILD)/modern/check-counter-sdk $(BUILD)/modern/check-count
 	$(BUILD)/modern/check-counter-sdk-sanitize $(BUILD)/modern/counter-sdk-sanitize.bin
 	tools/check_capture.sh $(BUILD)/modern/counter-sdk-sanitize.bin counter-sdk.bin
 
+AUTO_UPDATE ?= 0
+ifeq ($(AUTO_UPDATE),1)
+ifeq ($(strip $(findstring emcc,$(CC))$(findstring aarch64-none-elf,$(CC))),)
+ifeq ($(shell printf '%s\n' '$(RELEASE)' | grep -Ex '[1-9][0-9]{0,9}' | awk '$$1 <= 2147483647'),)
+$(error AUTO_UPDATE=1 requires a positive numeric RELEASE)
+endif
+include src/update/deps.mk
+UPDATE_OBJ := $(BUILD)/release-update.o $(BUILD)/release-http.o
+$(BUILD)/release-public.h: src/update/public.pem | $(BUILD)
+	xxd -i -n ship_public_key $< > $@.tmp && mv $@.tmp $@
+$(BUILD)/main.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
+$(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/transport.h $(UPDATE_READY) $(BUILD)/release-public.h $(CHDR_SRC)/unity.c | $(BUILD)
+	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -c -o $@ $<
+$(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
+	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) $(UPDATE_HTTP_FLAGS) -c -o $@ $<
+ifeq ($(findstring linux-android,$(CC))$(filter Darwin,$(shell uname -s)),)
+$(BUILD)/deps/chdr.o: CPPFLAGS += -DMINIZ_ARCHIVE_APIS -DMINIZ_STDIO
+$(BUILD)/check-release-update: tests/release_update.c src/update/release.c src/update/install.h $(BUILD)/release-http.o $(BUILD)/release-public.h $(BUILD)/deps/chdr.o
+	$(CC) $(WARN) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -Wl,--wrap=curl_easy_perform -o $@ $< $(filter %.o,$^) $(UPDATE_LIBS) $(SDL_LIBS)
+.PHONY: check-release-update
+check-release-update: $(BUILD)/check-release-update
+	python3 tests/release_update.py $<
+endif
+endif
+else ifneq ($(AUTO_UPDATE),0)
+$(error AUTO_UPDATE must be 0 or 1)
+endif
+.PHONY: force-update-build sign-release
+$(BUILD)/.update-release: force-update-build | $(BUILD)
+	@printf '%s\n' '$(AUTO_UPDATE):$(RELEASE)' > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
+$(BUILD)/main.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
+UPDATE_SIGN_KEY ?= $(HOME)/.android/ship3out-update-slh-dsa-sha2-256s.pem
+sign-release:
+	@set -eu; test "$$(basename "$(MANIFEST)")" = SHA512SUMS; tmp=$$(mktemp "$(MANIFEST).sig.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	    openssl pkeyutl -sign -rawin -inkey "$(UPDATE_SIGN_KEY)" -in "$(MANIFEST)" -out "$$tmp"; \
+	    openssl pkeyutl -verify -rawin -pubin -inkey src/update/public.pem -in "$(MANIFEST)" -sigfile "$$tmp"; \
+	    chmod 644 "$$tmp"; mv "$$tmp" "$(MANIFEST).sig"
+
+$(BUILD)/ship3out: $(UPDATE_OBJ)
 $(BUILD)/ship3out: $(WINDOW_OBJS)
-	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(SDL_LIBS) $(ACTIVATION_LIBS) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
+	$(CC) $(CFLAGS) $(LDFLAGS) -pthread -o $@ $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(SDL_LIBS) $(UPDATE_LIBS) $(ACTIVATION_LIBS) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
 
 # SDL exposes no GPU timestamps. The optional Vulkan loader adapter uses only
 # public Vulkan entry points; keep it beside the executable for runtime lookup.

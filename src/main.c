@@ -7,6 +7,9 @@
 
 #define _GNU_SOURCE
 #include "host_input.h"
+#ifdef SHIP_RELEASE
+#include "update/host.h"
+#endif
 #include "shot_png.h"
 #include "menu_ink.h"
 #include "menu_touch.h"
@@ -3152,6 +3155,11 @@ int main(int argc, char **argv)
     const double frame_ns = (double)PSX_FRAME_PAL_NUM / PSX_FRAME_PAL_DEN * 1e9 / PSX_CPU_HZ;
     const size_t gamepad_slots = LINK_PAD_SLOTS;
     HostGamepad gamepads[LINK_PAD_SLOTS] = {0};
+#ifdef SHIP_RELEASE
+    StartupUpdate update = {0};
+    const bool update_supported = solo_native && !config_path && !record_path && !play_path && ship_update_supported();
+    if (update_supported) update.page = config_update_page(&cfg, time(NULL));
+#endif
     HostRoute route = {0};
     HostKeyboards keyboards = {.distinct = keyboards_distinct()};
     bool keyboard_last[2] = {false, false};
@@ -3594,6 +3602,10 @@ int main(int argc, char **argv)
         const Demo *playback = watched ? watched : dev.live ? NULL : played; /* dev: live after the CLI demo */
         const bool playing = playback != NULL;
         const bool settings_available = !playing && !record_legacy && solo_native;
+#ifdef SHIP_RELEASE
+        update_poll(&update);
+        if (update.restart) { running = false; break; }
+#endif
         LinkAdapters adapter_prompt = {0};
         if (settings_available && r_gpu && adapter_count) {
             adapter_prompt.count = adapter_count;
@@ -3736,6 +3748,10 @@ int main(int argc, char **argv)
                 ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
+#ifdef SHIP_RELEASE
+            if (update_supported && settings_available)
+                settings.flags |= LINK_SETTINGS_UPDATE_OPTION | (cfg.startup_updates > 0 ? LINK_SETTINGS_STARTUP_UPDATES : 0);
+#endif
             if (live_solo && !capture_native) settings.flags |= LINK_SETTINGS_NO_AUTO_RECORD;
             if (manual_native) settings.input_devices |= LINK_INPUT_SIM_LOCKED;
         }
@@ -4062,6 +4078,9 @@ int main(int argc, char **argv)
 #ifndef __EMSCRIPTEN__
                                 .music_picker = settings_available ? music_setup.picker : (LinkMusicPicker){0},
 #endif
+#ifdef SHIP_RELEASE
+                                .update = settings_available ? update.page : 0,
+#endif
                                 .menu_tap = playing ? m->cursor.menu_tap : menu_tap,
                                 .settings = replay_rate && (!watch_stopping || watch_requested) ? m->cursor.settings : settings,
                                 .input_menu = playing && exact_playback && m->cursor.input_menu ? *m->cursor.input_menu :
@@ -4109,6 +4128,10 @@ int main(int argc, char **argv)
                     break;
                 }
                 const LinkInputCommand command = machines[i].last.input_command;
+#ifdef SHIP_RELEASE
+                if (settings_available && machines[i].last.phase == PHASE_MENU)
+                    update_command(&update, &cfg, command.op);
+#endif
 #ifndef __EMSCRIPTEN__
                 if (settings_available && machines[i].last.phase == PHASE_MENU &&
                     command.op >= LINK_DISC_EXTRACT && command.op <= LINK_DISC_CLEANUP)
@@ -4166,6 +4189,10 @@ int main(int argc, char **argv)
                     }
                     cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
                     cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
+#ifdef SHIP_RELEASE
+                    if (update_supported && ((edit->flags ^ settings.flags) & LINK_SETTINGS_STARTUP_UPDATES))
+                        cfg.startup_updates = (edit->flags & LINK_SETTINGS_STARTUP_UPDATES) != 0;
+#endif
 #ifdef SHIP_TOUCH_PAD
                     cfg.touch_overlay = link_touch_overlay(edit->input_devices);
                     cfg.touch_digital = (edit->input_devices & LINK_INPUT_TOUCH_DIGITAL) != 0;
@@ -5259,6 +5286,24 @@ int main(int argc, char **argv)
     destroy_gpu_adapters(adapters, &adapter_count);
     r_profile_quit();
     SDL_DestroyWindow(window);
+#ifdef SHIP_RELEASE
+    if (update.worker) {
+        int result;
+        SDL_WaitThread(update.worker, &result);
+#ifndef __ANDROID__
+        if (update.page == UPDATE_INSTALLING && result == 0) update.restart = true;
+#endif
+        update.worker = NULL;
+    }
+#endif
     SDL_Quit();
+#ifdef SHIP_RELEASE
+    if (update.restart) {
+#if !defined(_WIN32) && !defined(__ANDROID__)
+        close(instance_fd); /* Let the replacement claim the window before this process exits. */
+#endif
+        return ship_update_restart();
+    }
+#endif
     return failed || !replay_ok ? 1 : 0;
 }

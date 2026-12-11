@@ -653,6 +653,10 @@ static void test_config(const char *directory)
     assert(cfg.map[1][RACE_DROP][0].device == MAP_DEVICE_FIRST + 8 &&
            cfg.map[1][RACE_DROP][0].code == SDL_SCANCODE_KP_ENTER && !cfg.map[1][RACE_DROP][1].device);
     assert(config_set(&cfg, "language", "2") && config_set(&cfg, "gpu-adapter", "0"));
+    assert(config_update_page(&cfg, 20000) == UPDATE_CONSENT);
+    assert(config_set(&cfg, "startup-updates", "off") && config_update_page(&cfg, 20000) == 0);
+    assert(config_set(&cfg, "startup-updates", "on") && config_set(&cfg, "last-update-check", "20000"));
+    assert(!config_update_page(&cfg, 30800) && config_update_page(&cfg, 30801) == UPDATE_DUE);
     assert(config_set(&cfg, "music-track", "65538"));
     assert(!config_set(&cfg, "music-track", "4294967296"));
     assert(config_save(&cfg));
@@ -661,6 +665,7 @@ static void test_config(const char *directory)
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
+    assert(loaded.startup_updates == 1 && loaded.last_update_check == 20000);
     assert(!memcmp(cfg.map, loaded.map, sizeof cfg.map));
     for (unsigned i = 0; i < CONFIG_MAP_DEVICES; i++) {
         bool used = false;

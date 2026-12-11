@@ -90,6 +90,12 @@ Variables are overridable on the command line, for example
 `WIN_BUILD`, `SWITCH_BUILD`, `R_SHADER_CROSS`, `WEB_BIND`, `WEB_TLS`,
 `WEB_SERVE_ARGS`.
 
+Startup update checks are compiled out by default. Enable them for a native
+build with `AUTO_UPDATE=1 RELEASE=N` (positive numeric version). Linux needs
+libcurl and OpenSSL libcrypto 3.5+ with SLH-DSA; the AppImage bundles these.
+Windows, macOS and Android use system HTTPS and build pinned static libcrypto
+with Perl. Default builds do not need these updater dependencies.
+
 Music extraction defaults to FLAC. Set `MUSIC_CODECS=0` to build without the
 optional music codecs and extract to 16-bit PCM WAV instead. WAV playback and
 playing directly from CUE/BIN or CHD still work in that build.

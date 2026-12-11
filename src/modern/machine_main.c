@@ -1257,6 +1257,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         settings->changed = false;
         settings->key_label = ask.key_label;
         settings->key_command = 0;
+        settings->update = ask.update;
         settings->input_menu = ask.input_menu;
         settings->music_source_status = (uint8_t)ask.music_sources;
         settings->music_picker = ask.music_picker;

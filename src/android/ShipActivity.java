@@ -22,7 +22,7 @@ import java.util.Locale;
 import org.libsdl.app.SDLActivity;
 import org.libsdl.app.SDLSurface;
 
-public final class ShipActivity extends SDLActivity {
+public class ShipActivity extends SDLActivity {
     private static final int PICK_IMAGE = 31001, PICK_FOLDER = 31002, PICK_MUSIC = 31003;
     private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     private int pickerEvent;

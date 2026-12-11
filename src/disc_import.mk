@@ -27,7 +27,7 @@ endif
 WINDOW_OBJS += $(DISC_IMAGE_OBJS) $(BUILD)/disc_setup.o $(BUILD)/disc_source.o $(BUILD)/music_setup.o
 $(BUILD)/deps/chdr.o: $(CHDR_SRC)/unity.c src/disc_import.mk
 	mkdir -p $(@D)
-	$(CC) $(CFLAGS) -w $(CHDR_CPPFLAGS) -I$(CHDR_SRC)/deps/lzma-25.01/include -I$(CHDR_SRC)/deps/miniz-3.1.1 \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -w $(CHDR_CPPFLAGS) -I$(CHDR_SRC)/deps/lzma-25.01/include -I$(CHDR_SRC)/deps/miniz-3.1.1 \
 	    -I$(CHDR_SRC)/deps/zstd-1.5.7 -DWANT_RAW_DATA_SECTOR=1 -DWANT_SUBCODE=1 -DVERIFY_BLOCK_CRC=1 \
 	    -DDRFLAC_API=static -c -o $@ $<
 $(BUILD)/disc_import.o: $(CHDR_SRC)/unity.c $(MUSIC_CONFIG)

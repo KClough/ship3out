@@ -921,6 +921,7 @@ static void detached_actions_check(void)
 int main(int argc, char **argv)
 {
     assert(argc == 3 || argc == 5);
+    const bool updates = strcmp(argv[1], "updates") == 0;
     const bool split_eliminator = strcmp(argv[1], "split-eliminator") == 0;
     const bool split_legacy = strcmp(argv[1], "split-legacy") == 0;
     const bool split = split_eliminator || split_legacy || strcmp(argv[1], "split") == 0;
@@ -974,13 +975,51 @@ int main(int argc, char **argv)
         }
     }
     ship_game_boot(&game, music ? 0x1234a5a5u : 0);
-    if (split) {
+    if (split || updates) {
         ship_game_startup(&game);
         ship_game_frontend_open(&game);
         ship_game_frontend_begin(&game);
         ship_game_frontend_assets(&game);
         ship_game_frontend_finish(&game);
-        if (split_legacy) split_menu_legacy_check();
+        if (updates) {
+            ShipPortSettings *s = &game.port_settings;
+            s->update = UPDATE_CONSENT;
+            split_menu_frame(0, 0, 1); /* language selection still owns the first frame */
+            assert(game.frame.menu_shown.menu.view != SHIP_MENU_UPDATE);
+            split_menu_frame(0, 2 * 256 + 1, 0); /* tap the first language */
+            assert(game.frame.menu_shown.menu.view == SHIP_MENU_UPDATE);
+            const int states[] = {UPDATE_CONSENT, UPDATE_CONSENT, UPDATE_DUE, 7, 7, UPDATE_FAILED};
+            const unsigned choices[] = {0, 1, 0, 0, 1, 0};
+            const unsigned commands[] = {LINK_UPDATE_DISABLE, LINK_UPDATE_ENABLE, LINK_UPDATE_CHECK,
+                                         LINK_UPDATE_DISMISS, LINK_UPDATE_INSTALL, LINK_UPDATE_DISMISS};
+            for (unsigned i = 0; i < sizeof states / sizeof *states; i++) {
+                s->update = states[i];
+                split_menu_frame(0, SHIP_MENU_UPDATE * 256 + choices[i] + 1, 0);
+                assert(s->input_command.op == commands[i]);
+            }
+            s->update = 0;
+            s->values.flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 |
+                              LINK_SETTINGS_NATIVE_MENU | LINK_SETTINGS_UPDATE_OPTION;
+            s->values.input_devices = LINK_INPUT_PLAYER_BRAKES;
+            game.frontend.screen = 11;
+            s->page = SHIP_SETTINGS_MISC;
+            s->open = true;
+            split_menu_frame(0, 0, 11);
+            const LinkMenu *menu = &game.frame.menu_shown.menu;
+            assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_MISC);
+            unsigned count = 0;
+            while (count < LINK_MENU_TARGETS && menu->targets[count].w) ++count;
+            assert(count >= 2);
+            const unsigned toggle = menu->view * 256 + count - 1; /* row before Done */
+            split_menu_frame(0, toggle, 11);
+            assert(s->changed && (s->values.flags & LINK_SETTINGS_STARTUP_UPDATES));
+            s->changed = false;
+            split_menu_frame(0, toggle, 11);
+            assert(s->changed && !(s->values.flags & LINK_SETTINGS_STARTUP_UPDATES));
+            s->values.flags &= ~LINK_SETTINGS_UPDATE_OPTION;
+            split_menu_frame(0, 0, 11);
+            assert(menu->targets[count - 2].w && !menu->targets[count - 1].w);
+        } else if (split_legacy) split_menu_legacy_check();
         else split_menu_check(split_eliminator);
         ship_game_close(&game);
         return fclose(out) != 0;

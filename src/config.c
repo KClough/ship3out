@@ -382,6 +382,8 @@ void config_defaults(Config *cfg)
     cfg->music = true;
     cfg->skip_movies = false;
     cfg->language = 0;
+    cfg->startup_updates = -1;
+    cfg->last_update_check = 0;
     cfg->osd_mode = OSD_OFF;
     cfg->touch_overlay = TOUCH_OVERLAY_AUTO;
     cfg->touch_digital = false;
@@ -760,6 +762,23 @@ bool config_set(Config *cfg, const char *key, const char *value)
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);
     if (!strcmp(key, "music")) return parse_bool(value, &cfg->music);
     if (!strcmp(key, "skip-movies")) return parse_bool(value, &cfg->skip_movies);
+    if (!strcmp(key, "startup-updates")) {
+        if (!strcmp(value, "ask")) cfg->startup_updates = -1;
+        else {
+            bool on;
+            if (!parse_bool(value, &on)) return false;
+            cfg->startup_updates = on;
+        }
+        return true;
+    }
+    if (!strcmp(key, "last-update-check")) {
+        char *end;
+        errno = 0;
+        long long timestamp = strtoll(value, &end, 10);
+        if (errno || end == value || *end || timestamp < 0) return false;
+        cfg->last_update_check = timestamp;
+        return true;
+    }
     if (!strcmp(key, "language")) {
         if (!strcmp(value, "ask")) cfg->language = 0;
         else if (value[0] >= '1' && value[0] <= '5' && !value[1]) cfg->language = (unsigned)(value[0] - '0');
@@ -1144,6 +1163,8 @@ bool config_save(const Config *cfg)
     snprintf(steps, sizeof steps, "%u", cfg->r_sim_steps);
     if (cfg->language) snprintf(language, sizeof language, "%u", cfg->language);
     const char *const off_on[] = {"off", "on"};
+    char last_check[24];
+    snprintf(last_check, sizeof last_check, "%lld", (long long)cfg->last_update_check);
     const char *const feedback[] = {"off", "light", "strong"};
     const char *const touch_policies[] = {"auto", "on", "off"};
     const SavedSetting base_settings[] = {
@@ -1157,6 +1178,8 @@ bool config_save(const Config *cfg)
         {"input-lag", cfg->input_lag_original ? "original" : "reduced"},
         {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
                       cfg->recording == RECORD_AUTOSAVED ? "autosaved" : "off"}, {"language", language},
+        {"startup-updates", cfg->startup_updates < 0 ? "ask" : off_on[cfg->startup_updates]},
+        {"last-update-check", last_check},
         {"port-1-analog-airbrakes", off_on[cfg->analog_airbrakes[0]]},
         {"port-2-analog-airbrakes", off_on[cfg->analog_airbrakes[1]]},
         {"port-1-trigger-feedback", feedback[cfg->trigger_feedback[0]]},

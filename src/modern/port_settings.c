@@ -22,7 +22,7 @@ enum {
     INPUT_DEVICE, KEYBOARD_PAGE, KEY_BUTTON, KEY_CAPTURE, KEY_RESET, CONTROL_RESET, NAME_COLUMN,
     CONTROLLERS_PAGE, ACTION_PORT_1, ACTION_PORT_2, CONTROLLER_CHOICE, BIND_KEYS, BIND_PAD, BIND_AXIS,
     PRESENTATION, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, TOUCH_OVERLAY, TOUCH_STEERING,
-    MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, DONE,
+    MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, STARTUP_UPDATES, DONE,
     GAME_FIRST, CONTROL_FIRST = GAME_FIRST + SHIP_GAME_OPTION_COUNT,
 };
 
@@ -59,7 +59,7 @@ static const uint8_t keyboard_rows[] = {KEY_BUTTON, KEY_CAPTURE, KEY_RESET, DONE
 static const uint8_t name_rows[] = {
     NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, DONE,
 };
-static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, DONE};
+static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
 static const uint8_t action_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, GAME_PAGE, MISC_PAGE, CONTROLLERS_PAGE, DISC_FILES, DONE};
 static const uint8_t control_setup_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, CONTROLLERS_PAGE, GAME_PAGE, MISC_PAGE, DISC_FILES, DONE};
 static const uint8_t action_game_rows[] = {
@@ -271,6 +271,8 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if ((row == WINDOW || row == SCALE) && (values->input_devices & LINK_INPUT_FIXED_DISPLAY)) return false;
     if ((row == TOUCH_OVERLAY || row == TOUCH_STEERING) && !(values->input_devices & LINK_INPUT_TOUCH)) return false;
     if (row == SKIP_MOVIES && !(values->flags & LINK_SETTINGS_MOVIE_OPTION)) return false;
+    if (row == STARTUP_UPDATES)
+        return (values->input_devices & LINK_INPUT_PLAYER_BRAKES) && (values->flags & LINK_SETTINGS_UPDATE_OPTION);
     if ((row == INPUT_DEVICE || row == KEYBOARD_PAGE) &&
         !(values->input_devices & LINK_INPUT_DEVICE_SELECT)) return false;
     if ((row == ANALOG_AIRBRAKES || row == ADAPTIVE_AIRBRAKES) &&
@@ -759,7 +761,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         }
         const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 : 0;
         const bool accept = row == OFFSET_RESET || row == CONTROL_RESET || row == PRESENTATION ||
-            row == TOUCH_STEERING ||
+            row == TOUCH_STEERING || row == STARTUP_UPDATES ||
             (row == OVERLAY && (values->input_devices & LINK_INPUT_OSD_MASK));
         if (row_disabled(values, row) || (!direction && !(accept && confirm))) return action;
         bool host = true;
@@ -871,6 +873,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
             values->flags ^= LINK_SETTINGS_AUTO_RECORD;
             break;
         case SKIP_MOVIES: values->flags ^= LINK_SETTINGS_SKIP_MOVIES; break;
+        case STARTUP_UPDATES: values->flags ^= LINK_SETTINGS_STARTUP_UPDATES; break;
         case ANALOG_AIRBRAKES: case ADAPTIVE_AIRBRAKES: {
             const unsigned port = section == SHIP_SETTINGS_ACTION_PORT_2;
             unsigned brakes = link_settings_brakes(values, port);
@@ -1040,6 +1043,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
                    v->flags & LINK_SETTINGS_AUTO_RECORD ? "AUTOSAVED" : "ENABLED";
         return v->flags & LINK_SETTINGS_AUTO_RECORD ? "ON" : "OFF";
     case SKIP_MOVIES: return v->flags & LINK_SETTINGS_SKIP_MOVIES ? "ON" : "OFF";
+    case STARTUP_UPDATES: return v->flags & LINK_SETTINGS_STARTUP_UPDATES ? "ON" : "OFF";
     case ANALOG_AIRBRAKES: return link_settings_brakes(v, brake_port) & LINK_BRAKE_ANALOG ? "ON" : "OFF";
     case ADAPTIVE_AIRBRAKES: {
         static const char *const modes[] = {"OFF", "LIGHT", "STRONG", "OFF"};
@@ -1290,6 +1294,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
         [AUTO_RECORD] = (values->input_devices & (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES)) ==
             (LINK_INPUT_MAPPINGS | LINK_INPUT_RECORDING_MODES) ? "RECORDING" : "AUTO RECORD",
         [SKIP_MOVIES] = "SKIP INTRO",
+        [STARTUP_UPDATES] = "CHECK FOR UPDATES ON STARTUP",
         [ANALOG_AIRBRAKES] = "ANALOG AIRBRAKES",
         [ADAPTIVE_AIRBRAKES] = values->input_devices & (LINK_INPUT_PLAYER_BRAKES | LINK_INPUT_MAPPINGS) ?
             "TRIGGER FEEDBACK" : "ADAPTIVE AIRBRAKES",

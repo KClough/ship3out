@@ -88,6 +88,10 @@ enum {
 };
 /* New cancel/quit behavior is recorded with the other native menu settings. */
 #define LINK_SETTINGS_MENU_BACK UINT32_C(0x80000000)
+/* With LINK_INPUT_PLAYER_BRAKES, trigger feedback lives in input_devices,
+ * freeing its legacy flag bits for the startup-update row and its value. */
+#define LINK_SETTINGS_UPDATE_OPTION (1u << 29)
+#define LINK_SETTINGS_STARTUP_UPDATES (1u << 30)
 enum { LINK_INPUT_DEVICE_MASK = 3, LINK_INPUT_DEVICE_BITS = 2, LINK_INPUT_DEVICE_SELECT = 1u << 4 };
 /* New controller menus have their own layout and exact-replay state. The
  * previous layouts still use the selector word above. */
@@ -185,6 +189,9 @@ enum {
     LINK_BIND_BEGIN = 1, LINK_BIND_RESET, LINK_BIND_CANCEL, LINK_BIND_ACCEPT, LINK_PAD_CHOOSE, LINK_BIND_CLEAR,
 };
 enum { LINK_DISC_EXTRACT = 32, LINK_DISC_CANCEL, LINK_DISC_CLEANUP };
+enum { LINK_UPDATE_ENABLE = 40, LINK_UPDATE_DISABLE, LINK_UPDATE_CHECK, LINK_UPDATE_INSTALL, LINK_UPDATE_DISMISS };
+/* Zero: normal startup. Positive: verified release number available. */
+enum { UPDATE_CONSENT = -1, UPDATE_DUE = -2, UPDATE_CHECKING = -3, UPDATE_INSTALLING = -4, UPDATE_FAILED = -5 };
 /* MOVE's value is a LINK_MUSIC_STEP_*, PICK's a visible row; both carry the picker revision as kind. */
 enum { LINK_MUSIC_ADD = 35, LINK_MUSIC_MOVE, LINK_MUSIC_PICK, LINK_MUSIC_BACK, LINK_MUSIC_REMOVE };
 enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN };
@@ -435,6 +442,7 @@ typedef struct {
     uint32_t music_sources;  /* LINK_MUSIC_* in the low byte; source revision in the upper bits */
     uint32_t menu_tap;        /* presented menu view << 8 | one-based target */
     uint32_t race_demo;       /* LINK_RACE_* request bits */
+    int32_t update;           /* live startup only, never part of a recording */
     LinkRaceResume resume;
     uint8_t  text[LINK_TEXT_KEYS]; /* keys typed into a text field; live solo play only */
     LinkSettings settings;    /* live native port settings; flags 0 when unavailable */
@@ -551,7 +559,7 @@ typedef struct {
     char     detail[160];
 } LinkFrame;
 
-_Static_assert(sizeof(LinkAsk) == (27 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkKeyLabel) +
+_Static_assert(sizeof(LinkAsk) == (28 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkKeyLabel) +
                sizeof(LinkOriginal) + sizeof(LinkAdapters) + sizeof(LinkInputMenu) + sizeof(LinkRaceResume) +
                sizeof(LinkMusicPicker),
                "LinkAsk must not pad");

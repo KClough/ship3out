@@ -146,6 +146,8 @@ typedef struct {
     bool       analog_airbrakes[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
     unsigned   language;       /* 0 asks on boot; otherwise retail language index + 1 */
+    int        startup_updates; /* -1 ask, 0 disabled, 1 enabled */
+    int64_t    last_update_check;
     OsdMode    osd_mode;
     bool       turbo;
     TouchOverlay touch_overlay;
@@ -161,6 +163,13 @@ typedef struct {
     char       audio_driver[32];  /* empty: the SDL default */
     LinkOriginal original;     /* the game's own options; only the present ones are kept */
 } Config;
+
+static inline int config_update_page(const Config *cfg, int64_t now)
+{
+    if (cfg->startup_updates < 0) return UPDATE_CONSENT;
+    if (!cfg->startup_updates) return 0;
+    return now < cfg->last_update_check || now - cfg->last_update_check > 3 * 3600 ? UPDATE_DUE : 0;
+}
 
 void config_defaults(Config *cfg);
 unsigned config_map_rows(unsigned page);

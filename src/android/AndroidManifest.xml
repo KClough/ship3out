@@ -3,20 +3,38 @@
     package="org.ship3out.game" android:versionCode="2" android:versionName="2.0">
     <uses-feature android:glEsVersion="0x00020000" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+#if AUTO_UPDATE
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+#endif
     <uses-permission android:name="android.permission.VIBRATE" />
 
     <application android:label="Ship3out" android:icon="@mipmap/ic_launcher" android:appCategory="game"
         android:allowBackup="false" android:extractNativeLibs="true"
         android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+#if AUTO_UPDATE
+        <provider android:name=".UpdatePackage" android:authorities="org.ship3out.game.update"
+            android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name=".UpdateActivity"
+#else
         <activity android:name="org.ship3out.game.ShipActivity"
+#endif
             android:screenOrientation="fullUser" android:launchMode="singleTask"
             android:enableOnBackInvokedCallback="false"
             android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:exported="true">
+#if AUTO_UPDATE
+        </activity>
+        <activity-alias android:name=".ShipActivity" android:targetActivity=".UpdateActivity" android:exported="true">
+#endif
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+#if AUTO_UPDATE
+        </activity-alias>
+#else
         </activity>
+#endif
     </application>
 </manifest>

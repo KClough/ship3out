@@ -957,6 +957,29 @@ void ship_game_frontend_draw(ShipGame *game)
     text->base.next = game->text_packets + game->frame.primitive_base;
     text->base.head = game->renderer.ot;
     game->frame.menu_pending.menu.view = 0;
+    const int update = game->port_settings.update;
+    if (update && screen != 1) {
+        char offer[48];
+        const char *title = "CHECKING FOR UPDATES";
+        if (update > 0) {
+            snprintf(offer, sizeof offer, "INSTALL V%d AND RESTART?", update);
+            title = offer;
+        } else if (update == UPDATE_CONSENT) title = "CHECK FOR UPDATES ON STARTUP?";
+        else if (update == UPDATE_INSTALLING) title = "INSTALLING UPDATE";
+        else if (update == UPDATE_FAILED) title = "UPDATE FAILED";
+        frontend_string(game, text, title, 28, 62, 2);
+        if (update == UPDATE_CONSENT || update > 0) {
+            ship_text_extended_string(text, game->language.strings[0xd0], 40, 110, 8, front->update_yes ? 8 : 7, game->text_shade);
+            ship_text_extended_string(text, game->language.strings[0xcf], 40, 124, 8, front->update_yes ? 7 : 8, game->text_shade);
+            ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
+            ship_menu_target(SHIP_MENU_UPDATE, 1, 32, 123, 100, 13);
+        } else if (update == UPDATE_FAILED) {
+            frontend_string(game, text, "CONTINUE", 40, 110, 2);
+            ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
+        }
+        game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+        return;
+    }
     if (front->recordings.open) {
         frontend_recordings(game, text);
         game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;

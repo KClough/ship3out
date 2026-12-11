@@ -102,7 +102,7 @@ check-disc-image: $(BUILD)/ship3out $(BUILD)/modern/check-game-boot
 	tools/check_disc_image.sh "$(IMAGE)" "$(BUILD)"
 endif
 check-game-boot: $(BUILD)/modern/check-game-boot
-	set -e; for stage in $(GAME_BOOT_STAGES) cards music movies detached-actions; do \
+	set -e; for stage in $(GAME_BOOT_STAGES) cards music movies updates detached-actions; do \
 	    capture=$(BUILD)/modern/game-$$stage-native.bin; \
 	    case " $(GAME_BOOT_STAGES) " in *" $$stage "*) compare="tools/check_capture.sh $$capture game-$$stage.bin";; *) compare=:;; esac; \
 	    $(call RUN_ASSET_CHECK,$(BUILD)/modern/check-game-boot $$stage $$capture,$$compare); \

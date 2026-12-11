@@ -31,9 +31,13 @@ android-native: $(ANDROID_SDL_LIB) $(ANDROID_DISC_ENCODER)
 	    "$(ANDROID_BUILD)/libmain.so"
 
 ifneq ($(findstring linux-android,$(CC)),)
+$(BUILD)/libmain.so: $(UPDATE_OBJ)
+ifneq ($(UPDATE_OBJ),)
+ANDROID_UPDATE_LINK := -Wl,--exclude-libs=libcrypto.a
+endif
 $(BUILD)/libmain.so: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(ANDROID_DISC_ENCODER) $(ANDROID_SDL_LIB) src/android/build.mk
 	$(CC) $(CFLAGS) $(LDFLAGS) -shared -Wl,-soname,libmain.so -Wl,--no-undefined -o $@ \
-	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(ANDROID_SDL_LIB) -llog -lm
+	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(UPDATE_LIBS) $(ANDROID_UPDATE_LINK) $(ANDROID_SDL_LIB) -llog -lm
 
 $(BUILD)/android/perf_hint.o: | $(BUILD)/android
 $(BUILD)/android:
@@ -53,26 +57,31 @@ $(ANDROID_FLAC_LIB): $(FLAC_RELEASE_SRC)/CMakeLists.txt src/android/build.mk
 	    -DINSTALL_MANPAGES=OFF -DENABLE_MULTITHREADING=OFF
 	+$(ANDROID_ENV) cmake --build $(ANDROID_FLAC_BUILD) --target FLAC
 
-$(ANDROID_STAGE)/classes.dex: $(SDL_RELEASE_SRC)/CMakeLists.txt src/android/build.mk src/android/ShipActivity.java
-	mkdir -p $(ANDROID_STAGE)/classes
-	javac --release 8 -encoding UTF-8 -classpath $(ANDROID_JAR) -d $(ANDROID_STAGE)/classes $(ANDROID_JAVA)/org/libsdl/app/*.java src/android/ShipActivity.java
-	jar cf $(ANDROID_STAGE)/sdl.jar -C $(ANDROID_STAGE)/classes .
-	$(ANDROID_TOOLS)/d8 --min-api $(ANDROID_MIN_SDK) --lib $(ANDROID_JAR) --output $(ANDROID_STAGE) $(ANDROID_STAGE)/sdl.jar
+ANDROID_GAME_JAVA := $(wildcard src/android/*.java) $(if $(filter 1,$(AUTO_UPDATE)),$(wildcard src/android/update/*.java))
+ANDROID_DEX := $(ANDROID_STAGE)/java-$(AUTO_UPDATE)/classes.dex
+$(ANDROID_DEX): $(SDL_RELEASE_SRC)/CMakeLists.txt src/android/build.mk $(ANDROID_GAME_JAVA)
+	mkdir -p $(@D)/classes
+	javac --release 8 -encoding UTF-8 -classpath $(ANDROID_JAR) -d $(@D)/classes $(ANDROID_JAVA)/org/libsdl/app/*.java $(ANDROID_GAME_JAVA)
+	jar cf $(@D)/sdl.jar -C $(@D)/classes .
+	$(ANDROID_TOOLS)/d8 --min-api $(ANDROID_MIN_SDK) --lib $(ANDROID_JAR) --output $(@D) $(@D)/sdl.jar
 
 $(ANDROID_KEYSTORE):
 	mkdir -p $(@D)
 	keytool -genkeypair -keystore $@ -storetype PKCS12 -alias androiddebugkey -storepass android \
 	    -keyalg RSA -keysize 2048 -validity 10000 -dname 'CN=Android Debug,O=Android,C=US'
 
-$(ANDROID_BUILD)/ship3out.apk: android-native $(ANDROID_STAGE)/classes.dex $(ANDROID_KEYSTORE) src/android/AndroidManifest.xml $(ANDROID_RES)
+$(ANDROID_BUILD)/ship3out.apk: android-native $(ANDROID_DEX) $(ANDROID_KEYSTORE) src/android/AndroidManifest.xml $(ANDROID_RES)
 	mkdir -p $(ANDROID_STAGE)/lib/arm64-v8a
 	$(ANDROID_LLVM)/llvm-strip --strip-unneeded $(ANDROID_SDL_LIB) -o $(ANDROID_STAGE)/lib/arm64-v8a/libSDL3.so
 	$(ANDROID_LLVM)/llvm-strip --strip-unneeded $(ANDROID_BUILD)/libmain.so -o $(ANDROID_STAGE)/lib/arm64-v8a/libmain.so
+	$(CC) -E -P -x assembler-with-cpp -DAUTO_UPDATE=$(AUTO_UPDATE) src/android/AndroidManifest.xml -o $(ANDROID_STAGE)/AndroidManifest.xml
 	$(ANDROID_TOOLS)/aapt2 compile --dir src/android/res -o $(ANDROID_STAGE)/res.zip
-	$(ANDROID_TOOLS)/aapt2 link -I $(ANDROID_JAR) --manifest src/android/AndroidManifest.xml \
+	$(ANDROID_TOOLS)/aapt2 link -I $(ANDROID_JAR) --manifest $(ANDROID_STAGE)/AndroidManifest.xml \
+	    $(if $(RELEASE),--replace-version --version-code $(RELEASE) --version-name $(RELEASE).0) \
 	    --min-sdk-version $(ANDROID_MIN_SDK) --target-sdk-version $(ANDROID_TARGET_SDK) -o $(ANDROID_STAGE)/unsigned.apk \
 	    $(ANDROID_STAGE)/res.zip
-	cd $(ANDROID_STAGE) && zip -q -0 unsigned.apk classes.dex lib/arm64-v8a/libSDL3.so lib/arm64-v8a/libmain.so
+	zip -q -0 -j $(ANDROID_STAGE)/unsigned.apk $(ANDROID_DEX)
+	cd $(ANDROID_STAGE) && zip -q -0 unsigned.apk lib/arm64-v8a/libSDL3.so lib/arm64-v8a/libmain.so
 	$(ANDROID_TOOLS)/zipalign -f -P 16 4 $(ANDROID_STAGE)/unsigned.apk $(ANDROID_STAGE)/aligned.apk
 	$(ANDROID_TOOLS)/apksigner sign --ks $(ANDROID_KEYSTORE) --ks-pass pass:android \
 	    --v4-signing-enabled false --out $@ $(ANDROID_STAGE)/aligned.apk

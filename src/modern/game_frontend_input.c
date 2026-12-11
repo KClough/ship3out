@@ -383,6 +383,31 @@ void ship_game_frontend_input(ShipGame *game)
         .analog = &front->input_pending,
     };
     ship_menu_take_tap(&input, &front->menu_tap);
+    const int update = game->port_settings.update;
+    if (update && front->screen != 1) {
+        const int tap = ship_menu_tapped_row(input.tap, SHIP_MENU_UPDATE);
+        unsigned command = 0;
+        if (update == UPDATE_DUE) command = LINK_UPDATE_CHECK;
+        else if (update == UPDATE_FAILED) {
+            if (tap == 0 || ship_menu_input(&input, 4) || ship_menu_input(&input, 5) || ship_menu_input(&input, 6))
+                command = LINK_UPDATE_DISMISS;
+        } else if (update == UPDATE_CONSENT || update > 0) {
+            if (tap == 0 || tap == 1) front->update_yes = tap == 1;
+            const bool back = ship_menu_input(&input, 4);
+            if (back || tap >= 0 || ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {
+                const bool yes = !back && front->update_yes;
+                command = update > 0 ? (yes ? LINK_UPDATE_INSTALL : LINK_UPDATE_DISMISS)
+                                     : (yes ? LINK_UPDATE_ENABLE : LINK_UPDATE_DISABLE);
+            } else if (ship_menu_input(&input, 0) || ship_menu_input(&input, 1)) front->update_yes = !front->update_yes;
+        }
+        if (command) {
+            game->port_settings.input_command = (LinkInputCommand){.op = command};
+            front->update_yes = false;
+        }
+        front->scene_flags = 0;
+        front->attract_deadline = front->idle_deadline = (int32_t)((uint32_t)front->clock + 20000u);
+        return;
+    }
     ShipRecordingBrowser *browser = &front->recordings;
     if (front->screen == 22 || browser->open) {
         ShipTrial *trial = &front->trial;

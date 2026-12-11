@@ -19,6 +19,7 @@ enum {
     SHIP_MENU_PAUSE = 128, SHIP_MENU_PAUSE_AUDIO = 131, SHIP_MENU_PAUSE_COURSE = 132,
     SHIP_MENU_PAUSE_CONFIRM = 136, SHIP_MENU_PAUSE_SETTINGS = 160,
     SHIP_MENU_MUSIC_PICKER = 200, SHIP_MENU_PAUSE_MUSIC_PICKER,
+    SHIP_MENU_UPDATE,
 };
 void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h);
 
