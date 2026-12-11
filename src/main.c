@@ -3557,7 +3557,7 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
-        const bool use_mr = solo_native && !use_r && !requested_r && timing->fps != R_FPS_PAL;
+        const bool use_mr = solo_native && !use_r && !requested_r && (timing->steps || timing->fps != R_FPS_PAL);
         const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
