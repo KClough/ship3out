@@ -37,6 +37,11 @@ switch: $(SWITCH_SDL_LIB) $(UAM)
 	    "$(SWITCH_BUILD)/ship3out.nro"
 
 ifneq ($(findstring aarch64-none-elf,$(CC)),)
+# The GTE runs for every vertex the renderer transforms, lights or clips;
+# -O3 suits its small integer stages. The rest of the game stays at -O2.
+$(BUILD)/modern/renderer/gte.o: CFLAGS += -O3
+$(BUILD)/modern/renderer/gte.o: src/switch/build.mk
+
 # switch.specs locates the libnx runtime through the environment.
 $(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(SWITCH_SDL_LIB) src/switch/build.mk
 	DEVKITPRO=$(DEVKITPRO) $(CC) -specs=$(DEVKITPRO)/libnx/switch.specs $(CFLAGS) $(LDFLAGS) -Wl,-Map,$@.map -o $@ $(filter %.o,$^) \
