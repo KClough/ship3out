@@ -499,13 +499,14 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
  * 1 for a profiled normal reply, 0 when unrequested, frozen or from E.
  * Each duration saturates at UINT32_MAX rather than wrapping on a slow load.
  * game: other game/SDK work; physics: race simulation/rules/effects;
- * graphics: draw preparation/presentation, including inline Classic raster;
+ * graphics: game-side draw preparation/presentation; raster: execution of
+ * Classic GP0 lists, regardless of which phase dispatched them;
  * scene: measured recorder work and motion snapshots; audio: SPU/CD mixing
  * and reply audio extraction; reply: ask setup, autosave, scanout/hash/packing.
- * SDK callbacks outside a draw scope remain in game. */
+ * Non-draw SDK callbacks outside a draw scope remain in game. */
 typedef struct {
     uint32_t samples;
-    uint32_t game_ns, physics_ns, graphics_ns, scene_ns, audio_ns, reply_ns;
+    uint32_t game_ns, physics_ns, graphics_ns, raster_ns, scene_ns, audio_ns, reply_ns;
 } LinkCpuProfile;
 
 typedef struct {
@@ -572,7 +573,7 @@ _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS *
                                LINK_MAP_PAGES * LINK_MAP_ROWS * LINK_MAP_SLOTS * LINK_INPUT_LABEL,
                "byte-only controller snapshot");
 _Static_assert(sizeof(LinkSpuWrite) == 8, "LinkSpuWrite must not pad");
-_Static_assert(sizeof(LinkCpuProfile) == 7 * 4, "LinkCpuProfile must not pad");
+_Static_assert(sizeof(LinkCpuProfile) == 8 * 4, "LinkCpuProfile must not pad");
 
 #define LINK_MAX_W 1024
 #define LINK_MAX_H 512

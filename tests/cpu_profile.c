@@ -25,11 +25,16 @@ int main(void)
     ship_cpu_enter(SHIP_CPU_GAME);
     now = 130;
     ship_cpu_enter(SHIP_CPU_GRAPHICS);
+    now = 140;
+    ShipCpuPhase before_raster = ship_cpu_enter(SHIP_CPU_RASTER);
+    now = 150;
+    ship_cpu_enter(before_raster);
     now = 170;
     ship_cpu_yield();
     now = 180;
     ship_cpu_finish(&reply);
-    assert(reply.samples == 1 && reply.game_ns == 20 && reply.graphics_ns == 40 && reply.reply_ns == 20);
+    assert(reply.samples == 1 && reply.game_ns == 20 && reply.graphics_ns == 30 &&
+           reply.raster_ns == 10 && reply.reply_ns == 20);
 
     /* A render scope resumes after an arbitrarily long host-side pause. */
     now = 1000000000;

@@ -451,7 +451,7 @@ enum {
     PERF_NATIVE = 8, PERF_R = 24, PERF_GPU = 40
 };
 
-enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_NATIVE_COUNT = 6 };
+enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_NATIVE_COUNT = 7 };
 typedef struct {
     uint64_t elapsed, frame_time, budget, ticks, r_frame, gpu_frame, submitted, gpu_dropped, replies;
     uint32_t field, race_clock;
@@ -542,7 +542,7 @@ static bool perf_capture_close(PerfCapture *capture)
           "r_frame,r_cached,r_submissions,gpu_frame,gpu_dropped,raster_w,raster_h,output_w,output_h,tile_w,tile_h,"
           "tiles,passes,depth_copies,"
           "input_ms,machine_roundtrip_ms,decode_ms,analysis_ms,render_ms,compose_ms,present_ms,pace_ms,"
-          "m_game_ms,m_physics_ms,m_raster_ms,m_scene_ms,m_audio_ms,m_reply_ms,"
+          "m_game_ms,m_physics_ms,m_draw_ms,m_raster_ms,m_scene_ms,m_audio_ms,m_reply_ms,"
           "r_prepare_ms,r_track_models_ms,r_effects_ms,r_upload_ms,r_encode_ms,r_resolve_encode_ms,r_submit_ms,r_cpu_ms,"
           "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms", out);
     /* OPAQUE DIAGNOSTIC BEGIN */
@@ -4149,9 +4149,10 @@ int main(int argc, char **argv)
                     osd_add(&osd, PERF_NATIVE, p->game_ns);
                     osd_add(&osd, PERF_NATIVE + 1, p->physics_ns);
                     osd_add(&osd, PERF_NATIVE + 2, p->graphics_ns);
-                    osd_add(&osd, PERF_NATIVE + 3, p->scene_ns);
-                    osd_add(&osd, PERF_NATIVE + 4, p->audio_ns);
-                    osd_add(&osd, PERF_NATIVE + 5, p->reply_ns);
+                    osd_add(&osd, PERF_NATIVE + 3, p->raster_ns);
+                    osd_add(&osd, PERF_NATIVE + 4, p->scene_ns);
+                    osd_add(&osd, PERF_NATIVE + 5, p->audio_ns);
+                    osd_add(&osd, PERF_NATIVE + 6, p->reply_ns);
                 }
                 if (settings_available && (machines[i].last.native_flags & LINK_NATIVE_EXIT)) {
                     running = false;
@@ -5028,19 +5029,20 @@ int main(int argc, char **argv)
                     {"Window / OSD", osd.ms[PERF_COMPOSE], OSD_CPU, false},
                     {"CPU M (active elapsed)", osd.ms[PERF_NATIVE] + osd.ms[PERF_NATIVE + 1] +
                         osd.ms[PERF_NATIVE + 2] + osd.ms[PERF_NATIVE + 3] +
-                        osd.ms[PERF_NATIVE + 4] + osd.ms[PERF_NATIVE + 5], OSD_CPU, true},
+                        osd.ms[PERF_NATIVE + 4] + osd.ms[PERF_NATIVE + 5] + osd.ms[PERF_NATIVE + 6], OSD_CPU, true},
                     {"Game / SDK", osd.ms[PERF_NATIVE], OSD_CPU, false},
                     {"Physics", osd.ms[PERF_NATIVE + 1], OSD_CPU, false},
-                    {"Draw / classic raster", osd.ms[PERF_NATIVE + 2], OSD_CPU, false},
-                    {"Scene recording", osd.ms[PERF_NATIVE + 3], OSD_CPU, false},
-                    {"Audio", osd.ms[PERF_NATIVE + 4], OSD_CPU, false},
-                    {"Reply / autosave", osd.ms[PERF_NATIVE + 5], OSD_CPU, false},
+                    {"Game draw preparation", osd.ms[PERF_NATIVE + 2], OSD_CPU, false},
+                    {"Classic raster", osd.ms[PERF_NATIVE + 3], OSD_CPU, false},
+                    {"Scene recording", osd.ms[PERF_NATIVE + 4], OSD_CPU, false},
+                    {"Audio", osd.ms[PERF_NATIVE + 5], OSD_CPU, false},
+                    {"Reply / autosave", osd.ms[PERF_NATIVE + 6], OSD_CPU, false},
                     {"Host hand-off / idle", -1, OSD_WAIT, true},
                     {"Machine roundtrip", osd.ms[PERF_MACHINE], OSD_WAIT, false},
                     {"Present / GPU queue", osd.ms[PERF_PRESENT], OSD_WAIT, false},
                     {"Frame pacing", osd.ms[PERF_PACE], OSD_WAIT, false},
                 };
-                unsigned row_count = 17;
+                unsigned row_count = 18;
                 char detail[192] = "", gpu_status[192] = "";
                 if (remastered && r_gpu) {
                     const RProfile *p = r_gpu_profile(r_gpu);

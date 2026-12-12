@@ -8,9 +8,9 @@
 
 /* Active service elapsed time, not CPU utilization. Only M's machine thread
  * changes this state. Raster helpers are included in their caller's elapsed
- * graphics phase, never added a second time as parallel CPU work. */
+ * raster phase, never added a second time as parallel CPU work. */
 typedef enum {
-    SHIP_CPU_GAME, SHIP_CPU_PHYSICS, SHIP_CPU_GRAPHICS,
+    SHIP_CPU_GAME, SHIP_CPU_PHYSICS, SHIP_CPU_GRAPHICS, SHIP_CPU_RASTER,
     SHIP_CPU_SCENE, SHIP_CPU_AUDIO, SHIP_CPU_REPLY, SHIP_CPU_PHASES,
 } ShipCpuPhase;
 
@@ -81,7 +81,8 @@ static inline void ship_cpu_finish(LinkCpuProfile *out)
     *out = (LinkCpuProfile){
         .samples = 1,
         .game_ns = values[SHIP_CPU_GAME], .physics_ns = values[SHIP_CPU_PHYSICS],
-        .graphics_ns = values[SHIP_CPU_GRAPHICS], .scene_ns = values[SHIP_CPU_SCENE],
+        .graphics_ns = values[SHIP_CPU_GRAPHICS], .raster_ns = values[SHIP_CPU_RASTER],
+        .scene_ns = values[SHIP_CPU_SCENE],
         .audio_ns = values[SHIP_CPU_AUDIO], .reply_ns = values[SHIP_CPU_REPLY],
     };
     ship_cpu_profile.enabled = false;

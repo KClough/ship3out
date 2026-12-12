@@ -9,6 +9,7 @@
 
 static uint16_t vram[VRAM_W * VRAM_H];
 void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
+void (*gpu_list_profile)(bool entering);
 
 /* COLOUR_TRUE shadow at 8 bits per channel, read only by the display; VRAM
  * stays authoritative for textures, copies and read-back. */
@@ -1052,10 +1053,13 @@ void gpu_gp0(uint32_t word)
 
 void gpu_gp0_list(const uint32_t *words, int count)
 {
+    if (!count) return;
+    if (gpu_list_profile) gpu_list_profile(true);
     batching = gpu_parallel_rows != NULL;
     for (int i = 0; i < count; ++i) gpu_gp0(words[i]);
     flush_draws();
     batching = false;
+    if (gpu_list_profile) gpu_list_profile(false);
 }
 
 /* The drawing state a list sent between the game's own may change. */

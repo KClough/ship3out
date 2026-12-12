@@ -18,6 +18,9 @@ void     gpu_set_colour(ColourMode mode);
  * The callback returns only after all rows are finished. */
 typedef void GpuRows(const void *job, int y, int end);
 extern void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
+/* Non-empty synchronous GP0 lists, including on-demand Classic redraws.
+ * The two notifications surround decoding and all raster helper work. */
+extern void (*gpu_list_profile)(bool entering);
 
 void     gpu_gp0(uint32_t word);          /* one command/data word */
 void     gpu_gp0_list(const uint32_t *words, int count); /* synchronous DMA chunk */

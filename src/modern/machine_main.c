@@ -98,6 +98,15 @@ static uint64_t race_deadline;
 static bool race_tick_busy;
 static uint32_t race_remainder;
 
+/* GP0 executes a whole list synchronously; queued SDK draws can dispatch
+ * here from outside the game-side draw scope. */
+static void profile_raster(bool entering)
+{
+    static ShipCpuPhase before;
+    if (entering) before = ship_cpu_enter(SHIP_CPU_RASTER);
+    else ship_cpu_enter(before);
+}
+
 static void capture_spu_reg(uint32_t phys, uint16_t value)
 {
     if (semantic_enabled) {
@@ -1202,6 +1211,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         if ((ask.race_demo & LINK_RACE_STOP) && (game.race_menu.watching || race_browser_enter))
             race_browser_stop = true;
         ship_cpu_begin((ask.scene_flags & LINK_SCENE_PROFILE) != 0);
+        gpu_list_profile = ship_cpu_profile.enabled ? profile_raster : NULL;
         scene_flags = ask.scene_flags;
         /* dev: snapshots; a restored machine takes the next ask */
         if (ask.dev & (DEV_SAVE | DEV_LOAD) && DEV_SLOT(ask.dev) >= DEV_SLOTS) abort();
@@ -1509,6 +1519,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
             frame.hash_hi = (uint32_t)(hash >> 32);
         }
         ship_cpu_finish(&frame.cpu_profile);
+        gpu_list_profile = NULL;
         if (!transfer(&frame, sizeof frame, true) ||
             !transfer((void *)rgb, frame.picture == LINK_PICTURE_RGB ? rgb_bytes : 0, true) ||
             !transfer(spu_pcm, frame.spu_frames * 4, true) ||
