@@ -1,4 +1,5 @@
-/* All workers finish before M advances beyond the submitted row range. */
+/* All workers finish before the caller advances beyond the submitted row
+ * range. */
 #define _GNU_SOURCE
 #include "raster_worker.h"
 #ifdef __ANDROID__
@@ -8,6 +9,8 @@
 #include <errno.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
@@ -26,25 +29,75 @@ enum { MAX_RASTER_THREADS = 256 };
 #ifdef __EMSCRIPTEN__
 enum { WEB_RASTER_THREADS = 2 };
 #endif
+/* Rows are claimed in chunks of about an eighth of an even share, so a
+ * thread the system delays leaves its rows to the others. */
+enum { CHUNKS_PER_THREAD = 8 };
 typedef struct Worker { pthread_t thread; int index; } Worker;
 static Worker *workers;
-static int helpers, remaining;
+static int helpers;
 static unsigned epoch;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+/* M and the window can both split rows; a second caller renders alone. */
+static pthread_mutex_t calling = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t finished = PTHREAD_COND_INITIALIZER;
 static GpuRows *render;
 static const void *data;
-static int first, end;
+static int first, end, chunk;
 static bool stopping;
+/* The next unclaimed row, counted from `first`, under the epoch it belongs
+ * to in the high half: a helper that wakes late claims nothing from a later
+ * job. Each row is claimed once and drawn by one thread, in draw order. */
+static _Atomic uint64_t next;
+/* Rows claimed but not yet drawn, or not yet claimed. */
+static atomic_int unfinished;
+#ifdef __SWITCH__
+static int caller_core = -1;
+
+/* Cores 0 to 2 are the application's. Helpers take the ones the caller is
+ * not on, so none waits for the caller to block: M splits from core 1 and the
+ * window, for high-rate Classic, from core 0. */
+static int helper_core(int index, int caller)
+{
+    if (caller < 0 || caller > 2) return (index + 1) % 3;
+    int core = (index - 1) % 2;
+    return core >= caller ? core + 1 : core;
+}
+#endif
+
+/* Draws chunks of the job of `job_epoch` until none is left to claim. */
+static void claim(unsigned job_epoch, GpuRows *rows, const void *job, int y, int height, int step)
+{
+    uint64_t at = atomic_load_explicit(&next, memory_order_relaxed);
+    for (;;) {
+        if ((unsigned)(at >> 32) != job_epoch) return;
+        int offset = (int)(uint32_t)at;
+        if (offset >= height) return;
+        int take = height - offset < step ? height - offset : step;
+        if (!atomic_compare_exchange_weak_explicit(&next, &at, at + (uint64_t)take,
+                                                   memory_order_relaxed, memory_order_relaxed))
+            continue;
+        rows(job, y + offset, y + offset + take);
+        /* Releases the rows to the caller; the last one wakes it. */
+        if (atomic_fetch_sub_explicit(&unfinished, take, memory_order_acq_rel) == take) {
+            pthread_mutex_lock(&lock);
+            pthread_cond_signal(&finished);
+            pthread_mutex_unlock(&lock);
+        }
+        at = atomic_load_explicit(&next, memory_order_relaxed);
+    }
+}
 
 static void *work(void *arg)
 {
-    struct Worker *w = arg;
 #ifdef __SWITCH__
-    /* libnx starts every thread on the process's default core 0, where the
-     * window runs; M has core 1. Helpers take core 2, then share core 0. */
-    svcSetThreadCoreMask(CUR_THREAD_HANDLE, (w->index + 1) % 3, 1u << ((w->index + 1) % 3));
+    /* libnx starts every thread on the process's default core 0. Each job
+     * moves the helper off its caller's core if it is not already. */
+    const int index = ((const Worker *)arg)->index;
+    int core = helper_core(index, -1);
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+#else
+    (void)arg;
 #endif
 #ifdef __ANDROID__
     ship_hint_join();
@@ -55,12 +108,21 @@ static void *work(void *arg)
         while (seen == epoch && !stopping) pthread_cond_wait(&changed, &lock);
         if (stopping) break;
         seen = epoch;
-        int i = w->index, n = helpers + 1, height = end - first;
-        int y = first + height * i / n, limit = first + height * (i + 1) / n;
+        GpuRows *rows = render;
+        const void *job = data;
+        int y = first, height = end - first, step = chunk;
+#ifdef __SWITCH__
+        int want = helper_core(index, caller_core);
+#endif
         pthread_mutex_unlock(&lock);
-        render(data, y, limit);
+#ifdef __SWITCH__
+        if (want != core) {
+            core = want;
+            svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+        }
+#endif
+        claim(seen, rows, job, y, height, step);
         pthread_mutex_lock(&lock);
-        if (!--remaining) pthread_cond_signal(&finished);
     }
     pthread_mutex_unlock(&lock);
 #ifdef __ANDROID__
@@ -71,19 +133,34 @@ static void *work(void *arg)
 
 static void split(GpuRows *rows, const void *job, int y, int limit)
 {
+    const int height = limit - y;
+    if (height < 1 || pthread_mutex_trylock(&calling)) {
+        rows(job, y, limit);
+        return;
+    }
+    int step = height / ((helpers + 1) * CHUNKS_PER_THREAD);
+    if (step < 1) step = 1;
     pthread_mutex_lock(&lock);
     render = rows;
     data = job;
     first = y;
     end = limit;
-    remaining = helpers;
-    ++epoch;
+    chunk = step;
+    const unsigned job_epoch = ++epoch;
+    atomic_store_explicit(&unfinished, height, memory_order_relaxed);
+    atomic_store_explicit(&next, (uint64_t)job_epoch << 32, memory_order_relaxed);
+#ifdef __SWITCH__
+    caller_core = (int)svcGetCurrentProcessorNumber();
+#endif
     pthread_cond_broadcast(&changed);
     pthread_mutex_unlock(&lock);
-    rows(job, y, y + (limit - y) / (helpers + 1));
-    pthread_mutex_lock(&lock);
-    while (remaining) pthread_cond_wait(&finished, &lock);
-    pthread_mutex_unlock(&lock);
+    claim(job_epoch, rows, job, y, height, step);
+    if (atomic_load_explicit(&unfinished, memory_order_acquire)) {
+        pthread_mutex_lock(&lock);
+        while (atomic_load_explicit(&unfinished, memory_order_acquire)) pthread_cond_wait(&finished, &lock);
+        pthread_mutex_unlock(&lock);
+    }
+    pthread_mutex_unlock(&calling);
 }
 
 static int logical_cpus(void)

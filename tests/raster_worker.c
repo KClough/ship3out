@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -20,16 +21,28 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t *seen;
 static int seen_count;
 
+static pthread_cond_t joined = PTHREAD_COND_INITIALIZER;
+static int expected, drawn[64];
+
+/* Rows are claimed as threads arrive, so each thread holds its first rows
+ * until every thread has some: a thread that never runs fails the count. */
 static void rows(const void *job, int y, int end)
 {
     (void)job;
-    (void)y;
-    (void)end;
     pthread_t self = pthread_self();
     pthread_mutex_lock(&lock);
+    for (int row = y; row < end; ++row) ++drawn[row];
     int i = 0;
     while (i < seen_count && !pthread_equal(seen[i], self)) ++i;
-    if (i == seen_count) seen[seen_count++] = self;
+    if (i == seen_count) {
+        seen[seen_count++] = self;
+        pthread_cond_broadcast(&joined);
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 10;
+        while (seen_count < expected &&
+               pthread_cond_timedwait(&joined, &lock, &deadline) == 0) {}
+    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -66,7 +79,7 @@ static int available_threads(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    int expected = !strcmp(argv[1], "auto") ? available_threads() : atoi(argv[1]);
+    expected = !strcmp(argv[1], "auto") ? available_threads() : atoi(argv[1]);
     assert(expected >= 1);
     seen = calloc((size_t)expected, sizeof *seen);
     assert(seen != NULL);
@@ -79,8 +92,10 @@ int main(int argc, char **argv)
             continue;
         }
         assert(gpu_parallel_rows != NULL);
+        memset(drawn, 0, sizeof drawn);
         gpu_parallel_rows(rows, NULL, 0, 64);
         assert(seen_count == expected);
+        for (int row = 0; row < 64; ++row) assert(drawn[row] == 1);
         raster_worker_stop();
     }
     printf("raster worker %s: exact thread count; three start/stop cycles\n", argv[1]);
