@@ -891,6 +891,11 @@ $(BUILD)/r/r_track.o: $(BUILD)/r/r_track_indices.h
 $(BUILD)/r/r_gpu.o: $(BUILD)/r/r_box_vert.h $(BUILD)/r/r_box_frag.h $(BUILD)/r/r_box_compute.h
 R_SHADER_HEADERS := $(addprefix $(BUILD)/r/,r_box_vert.h r_box_frag.h r_box_compute.h r_world_vert.h r_world_frag.h \
     r_track_vert.h r_track_frag.h r_model_vert.h r_model_frag.h r_sky_frag.h r_track_indices.h)
+# The Switch's late sky takes its depth from the vertex shader (r_world.c).
+ifneq ($(findstring aarch64-none-elf,$(CC)),)
+R_SHADER_HEADERS += $(addprefix $(BUILD)/r/,r_sky_vert.h r_sky_early_frag.h)
+$(BUILD)/r/r_world.o: $(BUILD)/r/r_sky_vert.h $(BUILD)/r/r_sky_early_frag.h
+endif
 include src/r/shadercross.mk
 include src/r/uam.mk
 # Each shader header holds SPIR-V (WGSL on the web) and the SDL_shadercross
@@ -964,6 +969,10 @@ $(BUILD)/r/r_model_frag.h: src/r/r_world.frag
 $(BUILD)/r/r_model_frag.h: R_SHADER_FLAGS += -DMODEL_BLEND
 $(BUILD)/r/r_sky_frag.h: src/r/r_world.frag
 $(BUILD)/r/r_sky_frag.h: R_SHADER_FLAGS += -DSKY_DRAW
+$(BUILD)/r/r_sky_vert.h: src/r/r_world.vert
+$(BUILD)/r/r_sky_vert.h: R_SHADER_FLAGS += -DSKY_EARLY_Z
+$(BUILD)/r/r_sky_early_frag.h: src/r/r_world.frag
+$(BUILD)/r/r_sky_early_frag.h: R_SHADER_FLAGS += -DSKY_DRAW -DSKY_EARLY_Z
 $(BUILD)/r/r_track_indices.h: src/r/r_track_indices.comp
 $(R_SHADER_HEADERS): $(R_SHADER_TOOLS) Makefile | $(BUILD)/r
 	$(R_SHADER_COMPILE)

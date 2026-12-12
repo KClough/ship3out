@@ -50,5 +50,11 @@ void main() {
         clip = vec4(view.scale * position.xy + view.origin * position.z, 1.0, position.z);
     }
     clip.xy = clip.xy * tile.scale + tile.shift * clip.w;
+#ifdef SKY_EARLY_Z
+    // The late sky at cleared depth, reverse Z's far value: only untouched
+    // pixels pass, and the depth test can run before shading. Drawn only
+    // where every vertex is beyond depth 1, so no primitive is clipped.
+    clip.z = 0.0;
+#endif
     gl_Position = clip;
 }

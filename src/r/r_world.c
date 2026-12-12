@@ -10,6 +10,10 @@
 #include "r_track_vert.h"
 #include "r_world_vert.h"
 #include "r_world_frag.h"
+#ifdef __SWITCH__
+#include "r_sky_vert.h"
+#include "r_sky_early_frag.h"
+#endif
 
 #include <math.h>
 #include <stdlib.h>
@@ -22,6 +26,11 @@ enum { R_SKY = R_PIPELINES };
 /* OPAQUE DIAGNOSTIC BEGIN */
 enum { R_BACKGROUND_COVERAGE = R_SKY + 1 };
 /* OPAQUE DIAGNOSTIC END */
+/* The Switch's late sky at cleared depth from its vertex shader, so the depth
+ * test runs before shading. Without depth clip: only depth 0 is drawn. */
+enum { R_SKY_EARLY = R_SKY + 2 };
+/* Runs of late sky quads that alternate between that pipeline and R_SKY. */
+enum { R_SKY_RUNS = 16 };
 enum { R_CLEAR = 1u << 27, R_RAW = 1u << 28, R_FILTERED = 1u << 29, VRAM_BYTES = SCENE_VRAM_W * SCENE_VRAM_H * 2 };
 
 typedef struct {
@@ -82,6 +91,13 @@ typedef struct {
     RContactRanges contact_ranges; /* each ship's walls and keyed contacts in contacts */
     RModelDraws models;
     uint32_t first, clear, world, sky, end;
+#ifdef __SWITCH__
+    /* Where each run of sky quads starts, and whether it takes R_SKY_EARLY.
+     * Over R_SKY_RUNS runs, the whole sky takes R_SKY. */
+    uint32_t sky_run_first[R_SKY_RUNS];
+    bool sky_run_early[R_SKY_RUNS];
+    unsigned sky_runs;
+#endif
     size_t semi_first, semi_end;
     bool soft; /* translucent smoke, fire or flares read the opaque depth */
     bool flares;
@@ -103,6 +119,9 @@ struct RWorld {
     SDL_GPUSampler *sampler;
     SDL_GPUGraphicsPipeline *pipeline[R_PIPELINES];
     SDL_GPUGraphicsPipeline *sky;
+#ifdef __SWITCH__
+    SDL_GPUGraphicsPipeline *sky_early;
+#endif
     /* OPAQUE DIAGNOSTIC BEGIN */
     SDL_GPUGraphicsPipeline *coverage;
     /* OPAQUE DIAGNOSTIC END */
@@ -123,7 +142,7 @@ static SDL_GPUGraphicsPipeline *make_pipeline(RWorld *r, SDL_GPUShader *vert, SD
                                               SDL_GPUTextureFormat format, unsigned variant, RGeometry geometry)
 {
     const bool world = variant < R_BACKGROUND;
-    const bool sky = variant == R_SKY;
+    const bool sky = variant == R_SKY || variant == R_SKY_EARLY;
     /* OPAQUE DIAGNOSTIC BEGIN */
     const bool coverage = variant == R_BACKGROUND_COVERAGE;
     const unsigned blend = sky || coverage ? R_OPAQUE : world ? variant : variant - R_BACKGROUND;
@@ -154,7 +173,8 @@ static SDL_GPUGraphicsPipeline *make_pipeline(RWorld *r, SDL_GPUShader *vert, SD
             },
         },
         .rasterizer_state = { .fill_mode = SDL_GPU_FILLMODE_FILL, .cull_mode = SDL_GPU_CULLMODE_NONE,
-                              .front_face = SDL_GPU_FRONTFACE_CLOCKWISE, .enable_depth_clip = true },
+                              .front_face = SDL_GPU_FRONTFACE_CLOCKWISE,
+                              .enable_depth_clip = variant != R_SKY_EARLY },
         .multisample_state = { .sample_count = SDL_GPU_SAMPLECOUNT_1 },
         /* OPAQUE DIAGNOSTIC BEGIN: probes at far depth pass only over written opaque depth. */
         .depth_stencil_state = { .compare_op = coverage ? SDL_GPU_COMPAREOP_LESS : SDL_GPU_COMPAREOP_GREATER_OR_EQUAL,
@@ -198,6 +218,19 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 2, .num_uniform_buffers = 3 }) : NULL;
     bool ok = model_frag && sky_frag &&
               (r->sky = make_pipeline(r, vert, sky_frag, format, R_SKY, R_TRANSIENT));
+#ifdef __SWITCH__
+    if (ok) {
+        SDL_GPUShader *sky_vert = r_shader_create(device, R_SHADER_CODE(r_sky_vert), (SDL_GPUShaderCreateInfo){
+            .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_uniform_buffers = 2 });
+        SDL_GPUShader *sky_early_frag = sky_vert ? r_shader_create(device, R_SHADER_CODE(r_sky_early_frag),
+            (SDL_GPUShaderCreateInfo){ .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1,
+                                       .num_uniform_buffers = 1 }) : NULL;
+        ok = sky_early_frag &&
+             (r->sky_early = make_pipeline(r, sky_vert, sky_early_frag, format, R_SKY_EARLY, R_TRANSIENT));
+        if (sky_early_frag) SDL_ReleaseGPUShader(device, sky_early_frag);
+        if (sky_vert) SDL_ReleaseGPUShader(device, sky_vert);
+    }
+#endif
     for (unsigned i = 0; i < R_PIPELINES && ok; i++)
         ok = (r->pipeline[i] = make_pipeline(r, vert, frag, format, i, R_TRANSIENT)) != NULL;
     for (unsigned i = 0; i < R_BACKGROUND && ok; i++)
@@ -256,6 +289,9 @@ void r_world_destroy(RWorld *r)
     for (unsigned i = 0; i < R_PIPELINES; i++)
         if (r->pipeline[i]) SDL_ReleaseGPUGraphicsPipeline(r->device, r->pipeline[i]);
     if (r->sky) SDL_ReleaseGPUGraphicsPipeline(r->device, r->sky);
+#ifdef __SWITCH__
+    if (r->sky_early) SDL_ReleaseGPUGraphicsPipeline(r->device, r->sky_early);
+#endif
     /* OPAQUE DIAGNOSTIC BEGIN */
     if (r->coverage) SDL_ReleaseGPUGraphicsPipeline(r->device, r->coverage);
     /* OPAQUE DIAGNOSTIC END */
@@ -1163,6 +1199,20 @@ static uint32_t emit_overlays(RWorld *r, const RScene *scene, const RView *view,
     return count;
 }
 
+#ifdef __SWITCH__
+static void sky_run(DrawView *draw, uint32_t first, bool early)
+{
+    if (draw->sky_runs > R_SKY_RUNS || (draw->sky_runs && draw->sky_run_early[draw->sky_runs - 1] == early))
+        return;
+    if (draw->sky_runs == R_SKY_RUNS) {
+        draw->sky_runs++;
+        return;
+    }
+    draw->sky_run_first[draw->sky_runs] = first;
+    draw->sky_run_early[draw->sky_runs++] = early;
+}
+#endif
+
 static void bind_pipeline(RWorld *r, SDL_GPURenderPass *pass, SDL_GPUGraphicsPipeline *pipeline)
 {
     SDL_BindGPUGraphicsPipeline(pass, pipeline);
@@ -1412,6 +1462,13 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
             }
             if (src->flags & SCENE_DRAW_SEMI)
                 r->semi[semis++] = (SemiDraw){ count, 6, 1u + ((src->tpage >> 5) & 3u), depth / 4, R_TRANSIENT };
+#ifdef __SWITCH__
+            /* Clip w is the vertex's depth. The late pipeline's near plane
+             * is at w = 1, so a quad wholly beyond it is never clipped there. */
+            bool early = !(corner[0].material & R_CLEAR);
+            for (unsigned k = 0; k < 4; k++) early = early && corner[k].xyz[2] > 1.0f;
+            sky_run(draw, count, early);
+#endif
             for (unsigned k = 0; k < 6; k++) out[count++] = corner[quad_indices[k]];
         }
         draw->semi_end = semis;
@@ -1678,6 +1735,37 @@ static void draw_sky(SDL_GPURenderPass *pass, const DrawView *draw, RProfiler *p
     /* OPAQUE DIAGNOSTIC END */
 }
 
+#ifdef __SWITCH__
+/* The late sky on Switch, in its original order. Quads wholly beyond the near
+ * plane take R_SKY_EARLY: the same x, y and w, at cleared depth from the
+ * vertex shader, so covered pixels are rejected before shading. The rest keep
+ * R_SKY, whose fragment shader writes that depth, so the near plane still
+ * clips them where it did. Either way a fragment tests depth 0 and nothing
+ * writes depth. */
+static void draw_late_sky(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
+                          const DrawView *draw, RProfiler *profile)
+{
+    const unsigned runs = draw->sky_runs <= R_SKY_RUNS ? draw->sky_runs : 0;
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    const bool measure = profile->gpu_opaque == R_OPAQUE_TIMINGS || profile->gpu_opaque == R_OPAQUE_COUNTERS;
+    if (measure) r_profile_gpu_opaque_group(profile, R_OPAQUE_SKY);
+    /* OPAQUE DIAGNOSTIC END */
+    for (unsigned i = 0; i < (runs ? runs : 1); i++) {
+        const uint32_t first = runs ? draw->sky_run_first[i] : draw->sky;
+        const uint32_t end = i + 1 < runs ? draw->sky_run_first[i + 1] : draw->end;
+        SDL_BindGPUGraphicsPipeline(pass, runs && draw->sky_run_early[i] ? r->sky_early : r->sky);
+        SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){
+            .texture = r->vram, .sampler = r->sampler }, 1);
+        SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){ .buffer = r->vertices }, 1);
+        SDL_PushGPUVertexUniformData(cmd, 0, &draw->sky_camera, sizeof draw->sky_camera);
+        SDL_DrawGPUPrimitives(pass, end - first, 1, first, 0);
+    }
+    /* OPAQUE DIAGNOSTIC BEGIN */
+    if (measure) r_profile_gpu_opaque_group(profile, R_OPAQUE_GROUPS);
+    /* OPAQUE DIAGNOSTIC END */
+}
+#endif
+
 /* OPAQUE DIAGNOSTIC BEGIN */
 
 static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
@@ -1801,17 +1889,19 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             /* OPAQUE DIAGNOSTIC END */
         }
         if (!probe && sky_last && draw->sky != draw->end) {
-#ifndef __SWITCH__
+#ifdef __SWITCH__
+            draw_late_sky(r, cmd, pass, draw, profile);
+#else
             /* Collapse only the viewport's depth range, preserving XY clipping
              * and interpolation. Reverse-Z depth zero passes in untouched pixels. */
             SDL_SetGPUViewport(pass, &(SDL_GPUViewport){ .w = tile.w, .h = tile.h });
-#endif
             SDL_BindGPUGraphicsPipeline(pass, r->sky);
             SDL_BindGPUFragmentSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){
                 .texture = r->vram, .sampler = r->sampler }, 1);
             SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){ .buffer = r->vertices }, 1);
             SDL_PushGPUVertexUniformData(cmd, 0, &draw->sky_camera, sizeof draw->sky_camera);
             draw_sky(pass, draw, profile, false);
+#endif
         }
     }
     if (probe) {
