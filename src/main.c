@@ -86,6 +86,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 #ifdef _WIN32
 #include <direct.h>
 #include <io.h>
@@ -1473,6 +1476,31 @@ static SDL_PixelFormat picture_format(SDL_Renderer *renderer)
     return SDL_PIXELFORMAT_BGRA32;
 }
 
+/* Packed RGB rows to BGRA32 rows `pitch` bytes apart. */
+static void picture_rows(uint8_t *pixels, int pitch, const uint8_t *rgb, int w, int h)
+{
+    for (int y = 0; y < h; ++y) {
+        const uint8_t *src = rgb + (size_t)y * (size_t)w * 3;
+        uint8_t *dst = pixels + (size_t)y * (size_t)pitch;
+        int x = 0;
+#ifdef __ARM_NEON
+        /* Sixteen pixels per step, deinterleaved and reinterleaved. */
+        const uint8x16_t opaque = vdupq_n_u8(255);
+        for (; x + 16 <= w; x += 16, src += 48, dst += 64) {
+            const uint8x16x3_t in = vld3q_u8(src);
+            const uint8x16x4_t out = { { in.val[2], in.val[1], in.val[0], opaque } };
+            vst4q_u8(dst, out);
+        }
+#endif
+        for (; x < w; ++x, src += 3, dst += 4) {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        }
+    }
+}
+
 static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int h)
 {
     if (texture->format != SDL_PIXELFORMAT_BGRA32) {
@@ -1482,16 +1510,7 @@ static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int 
     void *pixels;
     int pitch;
     if (!SDL_LockTexture(texture, NULL, &pixels, &pitch)) return;
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *src = rgb + (size_t)y * (size_t)w * 3;
-        uint8_t *dst = (uint8_t *)pixels + (size_t)y * (size_t)pitch;
-        for (int x = 0; x < w; ++x, src += 3, dst += 4) {
-            dst[0] = src[2];
-            dst[1] = src[1];
-            dst[2] = src[0];
-            dst[3] = 255;
-        }
-    }
+    picture_rows(pixels, pitch, rgb, w, h);
     SDL_UnlockTexture(texture);
 }
 
