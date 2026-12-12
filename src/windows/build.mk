@@ -2,7 +2,7 @@
 # E and machine processes are desktop-POSIX only.
 WIN_BUILD ?= build/windows
 WIN_CC ?= x86_64-w64-mingw32-gcc
-WIN_AR ?= x86_64-w64-mingw32-ar
+WIN_AR ?= x86_64-w64-mingw32-gcc-ar
 WIN_DEPS := $(WIN_BUILD)/deps
 WIN_SDL_PREFIX := $(WIN_DEPS)/sdl
 WIN_SDL_LIB := $(WIN_SDL_PREFIX)/lib/libSDL3.a
@@ -12,7 +12,7 @@ WIN_DISC_ENCODER := $(if $(filter 1,$(MUSIC_CODECS)),$(WIN_FLAC_LIB))
 
 .PHONY: windows
 windows: $(WIN_SDL_LIB) $(WIN_DISC_ENCODER)
-	$(MAKE) CC="$(WIN_CC)" AR="$(WIN_AR)" BUILD="$(WIN_BUILD)" \
+	$(MAKE) CC="$(WIN_CC)" AR="$(WIN_AR)" BUILD="$(WIN_BUILD)" LTO=1 \
 	    SDL_CFLAGS="-I$(WIN_SDL_PREFIX)/include" \
 	    SDL_LIBS="$$(PKG_CONFIG_LIBDIR=$(WIN_SDL_PREFIX)/lib/pkgconfig pkg-config --static --libs sdl3)" \
 	    FLAC_CFLAGS="-I$(WIN_FLAC_PREFIX)/include -DFLAC__NO_DLL" FLAC_LIBS= \

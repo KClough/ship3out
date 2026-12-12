@@ -38,7 +38,7 @@ It needs `curl`, `shasum`, `tar`, `cmake`, a C++ compiler, and host SDL3.
 I only ever built this in Linux. This should be possible to build using WSL as well, but not tested.
 You will need:
 
-- `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-ar` (`WIN_CC`, `WIN_AR`).
+- `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-gcc-ar` (`WIN_CC`, `WIN_AR`).
 - CMake, which builds SDL3 and FLAC for the target.
 - `curl`, `tar`, and `git`: the first build fetches the SDL3 and FLAC release tarballs and libchdr.
 
@@ -89,6 +89,12 @@ Variables are overridable on the command line, for example
 `ANDROID_SDK`, `ANDROID_NDK`, `ANDROID_BUILD` (default `build/android`), `ANDROID_KEYSTORE`,
 `WIN_BUILD`, `SWITCH_BUILD`, `R_SHADER_CROSS`, `WEB_BIND`, `WEB_TLS`,
 `WEB_SERVE_ARGS`.
+
+`LTO=1` adds link-time optimisation. `make windows` and `make switch` always
+use it. For a release AppImage or app, build in a clean build directory, for
+example `make BUILD=build/release LTO=1 appImage`, so no object built without
+it is reused. Run the checks without it: tests that replace functions with
+`-Wl,--wrap` can't intercept calls that LTO has inlined.
 
 Startup update checks are compiled out by default. Enable them for a native
 build with `AUTO_UPDATE=1 RELEASE=N` (positive numeric version). Linux needs
