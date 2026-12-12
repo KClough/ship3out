@@ -16,9 +16,15 @@ Run builds from the repository root. Outputs go under `build/`.
 **Linux AppImage**
 
 Build natively on x86_64 or aarch64. The first build uses `curl` and `sha256sum`
-to fetch and verify linuxdeploy and the AppImage runtime. Packaging does not
-require FUSE. For distribution, build on the oldest Linux system you support:
-the AppImage uses the host's glibc and graphics drivers.
+to fetch and verify linuxdeploy, the AppImage runtime and the SDL release.
+Packaging does not require FUSE. For distribution, build on the oldest Linux
+system you support: the AppImage uses the host's glibc and graphics drivers.
+
+The AppImage bundles that SDL release with `src/sdl3-release.patch`, not the
+host's SDL, and builds its programs against it in `build/appimage`. Building it
+needs `cmake` and the development packages that SDL's `docs/README-linux.md`
+lists, so that its X11, Wayland, PipeWire, PulseAudio and ALSA backends are
+included; the build stops and names any that would be missing.
 
 **Icons**
 
@@ -38,7 +44,7 @@ It needs `curl`, `shasum`, `tar`, `cmake`, a C++ compiler, and host SDL3.
 I only ever built this in Linux. This should be possible to build using WSL as well, but not tested.
 You will need:
 
-- `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-ar` (`WIN_CC`, `WIN_AR`).
+- `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-gcc-ar` (`WIN_CC`, `WIN_AR`).
 - CMake, which builds SDL3 and FLAC for the target.
 - `curl`, `tar`, and `git`: the first build fetches the SDL3 and FLAC release tarballs and libchdr.
 
@@ -75,7 +81,7 @@ You will need:
 |---|---|---|
 | `make` | `build/ship3out`, `build/ship3out-machine-e` | Default goal. Builds E on desktop. |
 | `make machines` | both machine binaries | Adds the M worker. |
-| `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
+| `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers, the patched SDL and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
 | `make windows` | `build/windows/ship3out.exe` | Static, console subsystem. |
 | `make switch` | `build/switch/ship3out.nro` | Needs devkitPro. |
@@ -89,6 +95,12 @@ Variables are overridable on the command line, for example
 `ANDROID_SDK`, `ANDROID_NDK`, `ANDROID_BUILD` (default `build/android`), `ANDROID_KEYSTORE`,
 `WIN_BUILD`, `SWITCH_BUILD`, `R_SHADER_CROSS`, `WEB_BIND`, `WEB_TLS`,
 `WEB_SERVE_ARGS`.
+
+`LTO=1` adds link-time optimisation. `make windows` and `make switch` always
+use it. For a release AppImage or app, build in a clean build directory, for
+example `make BUILD=build/release LTO=1 appImage`, so no object built without
+it is reused. Run the checks without it: tests that replace functions with
+`-Wl,--wrap` can't intercept calls that LTO has inlined.
 
 Startup update checks are compiled out by default. Enable them for a native
 build with `AUTO_UPDATE=1 RELEASE=N` (positive numeric version). Linux needs

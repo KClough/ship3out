@@ -5,19 +5,11 @@ DEVKITPRO ?= /opt/devkitpro
 SWITCH_BUILD ?= build/switch
 SWITCH_TOOLS := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
 SWITCH_ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
-# Physics must match the x86-64 desktop builds bit for bit. GNU C lets GCC
-# fuse a * b + c into one fused multiply-add, which AArch64 has and baseline
-# x86-64 does not, and that rounds once instead of twice. The flag rides in
-# CC so every unit (game, PSY-Z, GTE, window) and the link step get it.
-SWITCH_FP := -ffp-contract=off
 # Link-time optimisation lets GCC inline the GTE, PSY-Z and small game
 # helpers across units. It rides in CC like the FP flag, so the compile and
 # the link both see it and command-line CFLAGS cannot drop it.
 SWITCH_LTO := -flto=auto
-# Nothing reads errno after a math call, so sqrt and lround can be single
-# instructions; both round exactly as the library does.
-SWITCH_MATH := -fno-math-errno
-SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_FP) $(SWITCH_LTO) $(SWITCH_MATH) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
+SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_LTO) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
 SWITCH_DEPS := $(SWITCH_BUILD)/deps
 SWITCH_SDL_REV := 07ea26a3ca7b60bac414823f0f45e8738c61c217
 SWITCH_SDL := $(SWITCH_DEPS)/sdl3-nx
@@ -40,11 +32,6 @@ switch: $(SWITCH_SDL_LIB) $(UAM)
 	    "$(SWITCH_BUILD)/ship3out.nro"
 
 ifneq ($(findstring aarch64-none-elf,$(CC)),)
-# The GTE runs for every vertex the renderer transforms, lights or clips;
-# -O3 suits its small integer stages. The rest of the game stays at -O2.
-$(BUILD)/modern/renderer/gte.o: CFLAGS += -O3
-$(BUILD)/modern/renderer/gte.o: src/switch/build.mk
-
 # switch.specs locates the libnx runtime through the environment.
 $(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(SWITCH_SDL_LIB) src/switch/build.mk
 	DEVKITPRO=$(DEVKITPRO) $(CC) -specs=$(DEVKITPRO)/libnx/switch.specs $(CFLAGS) $(LDFLAGS) -Wl,-Map,$@.map -o $@ $(filter %.o,$^) \

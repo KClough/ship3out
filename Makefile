@@ -11,6 +11,29 @@ endif
 
 CC     ?= cc
 CFLAGS ?= -O2 -g
+# Physics must match on every platform bit for bit. GNU C lets GCC and Clang
+# fuse a * b + c into one fused multiply-add where the CPU has one (AArch64
+# always does: Switch, Android, Apple silicon, ARM Linux; baseline x86-64
+# does not), and that rounds once instead of twice. override keeps the flag
+# when CFLAGS comes from the command line; target-specific CFLAGS += still
+# add to it, but a plain global CFLAGS += after this line would be ignored.
+override CFLAGS += -ffp-contract=off
+# Nothing reads errno after a math call, so sqrt and lround can be single
+# instructions; both round exactly as the library does.
+override CFLAGS += -fno-math-errno
+# LTO=1 adds link-time optimisation, which lets the compiler inline the GTE,
+# PSY-Z and the many small game helpers across files. For release builds:
+# make windows turns it on; on Linux and macOS use make LTO=1 in a clean
+# build directory. Tests that wrap functions with -Wl,--wrap can't intercept
+# calls that LTO has inlined, so run the checks without it. GCC objects are
+# fat, so archives made with plain ar still link.
+ifeq ($(LTO),1)
+ifneq ($(findstring clang,$(shell $(CC) --version 2>/dev/null)),)
+override CFLAGS += -flto
+else
+override CFLAGS += -flto=auto -ffat-lto-objects
+endif
+endif
 CPPFLAGS += -Iinclude -Ithird_party -MMD -MP
 WARN   := -std=c11 -Wall -Wextra
 SDL_CFLAGS := $(shell pkg-config --cflags sdl3)
@@ -245,8 +268,10 @@ $(BUILD)/modern/renderer/renderer.o: src/modern/renderer.c src/modern/renderer.h
 $(BUILD)/modern/renderer/renderer_clip.o: $(RENDERER_CLIP) src/modern/renderer.h $(MODERN_GRAPHICS_HEADERS) Makefile | $(BUILD)/modern/renderer
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) -c -o $@ $<
 
+# The GTE runs for every vertex the renderer transforms, lights or clips;
+# -O3 suits its small integer stages. The rest of the game stays at -O2.
 $(BUILD)/modern/renderer/gte.o: src/gte.c include/wipe/gte.h Makefile | $(BUILD)/modern/renderer
-	$(CC) $(WARN) $(CPPFLAGS) -fwrapv $(CFLAGS) -c -o $@ $<
+	$(CC) $(WARN) $(CPPFLAGS) -fwrapv $(CFLAGS) -O3 -c -o $@ $<
 
 $(BUILD)/modern/renderer/model_renderer.o: src/modern/model_renderer.c src/modern/renderer.h src/modern/billboard_shape.h include/wipe/scene.h $(MODERN_GRAPHICS_HEADERS) Makefile | $(BUILD)/modern/renderer
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) -c -o $@ $<
