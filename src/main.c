@@ -3537,7 +3537,10 @@ int main(int argc, char **argv)
             }
         }
         if (hotkey[LINK_HOTKEY_TURBO]) turbo = !turbo;
-        if (hotkey[LINK_HOTKEY_OSD]) osd_mode = osd_cycle(osd_mode, 1);
+        if (hotkey[LINK_HOTKEY_OSD]) {
+            cfg.osd_mode = osd_mode = osd_cycle(osd_mode, 1);
+            if (!config_path && !play_path && !record_path) config_save(&cfg);
+        }
         if (hotkey[LINK_HOTKEY_FULLSCREEN]) set_fullscreen(window, &cfg, !cfg.fullscreen);
         if (hotkey[LINK_HOTKEY_SCREENSHOT]) {
             for (int i = 0; i < count; i++) {
