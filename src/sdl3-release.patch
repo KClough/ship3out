@@ -1,0 +1,316 @@
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2098,6 +2098,7 @@
+     Uint8 clear_stencil;                   /**< The value to clear the stencil component to at the beginning of the render pass. Ignored if SDL_GPU_LOADOP_CLEAR is not used. */
+     Uint8 mip_level;                       /**< The mip level to use as the depth stencil target. */
+     Uint8 layer;                           /**< The layer index to use as the depth stencil target. */
++    bool depth_read_only;                  /**< Test and sample depth without writing it. Requires READ_ONLY_DEPTH, LOAD/STORE, and no cycling. */
+ } SDL_GPUDepthStencilTargetInfo;
+ 
+ /**
+@@ -2593,6 +2594,7 @@
+ #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
++#define SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN   "SDL.gpu.device.read_only_depth"
+ 
+ 
+ /* State Creation */
+diff --git a/src/gpu/SDL_sysgpu.h b/src/gpu/SDL_sysgpu.h
+--- a/src/gpu/SDL_sysgpu.h
++++ b/src/gpu/SDL_sysgpu.h
+@@ -68,6 +68,7 @@
+     SDL_GPUTexture *color_targets[MAX_COLOR_TARGET_BINDINGS];
+     Uint32 num_color_targets;
+     SDL_GPUTexture *depth_stencil_target;
++    bool depth_read_only; // the depth target may also be sampled
+ 
+     SDL_GPUGraphicsPipeline *graphics_pipeline;
+ 
+diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
+--- a/src/gpu/SDL_gpu.c
++++ b/src/gpu/SDL_gpu.c
+@@ -76,7 +76,8 @@
+     }                                                                                                                                   \
+                                                                                                                                         \
+     for (Uint32 texture_sampler_index = 0; texture_sampler_index < num_bindings; texture_sampler_index += 1) {                          \
+-        if (rp->depth_stencil_target != NULL && rp->depth_stencil_target == texture_sampler_bindings[texture_sampler_index].texture) {  \
++        if (rp->depth_stencil_target != NULL && !rp->depth_read_only &&                                                                 \
++            rp->depth_stencil_target == texture_sampler_bindings[texture_sampler_index].texture) {                                      \
+             SDL_assert_release(!"Texture cannot be simultaneously bound as a depth stencil target and a sampler!");                     \
+         }                                                                                                                               \
+     }
+@@ -1904,8 +1905,10 @@
+         commandBufferHeader->render_pass.num_color_targets = num_color_targets;
+         if (depth_stencil_target_info != NULL) {
+             commandBufferHeader->render_pass.depth_stencil_target = depth_stencil_target_info->texture;
++            commandBufferHeader->render_pass.depth_read_only = depth_stencil_target_info->depth_read_only;
+         } else {
+             commandBufferHeader->render_pass.depth_stencil_target = NULL;
++            commandBufferHeader->render_pass.depth_read_only = false;
+         }
+     }
+ 
+diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
+--- a/src/gpu/vulkan/SDL_gpu_vulkan.c
++++ b/src/gpu/vulkan/SDL_gpu_vulkan.c
+@@ -61,6 +61,10 @@
+     Uint8 MSFT_layered_driver;
+     // Only required for decoding HDR ASTC textures
+     Uint8 EXT_texture_compression_astc_hdr;
++    // Any one gives STORE_OP_NONE, which read-only depth needs (core since 1.3)
++    Uint8 KHR_load_store_op_none;
++    Uint8 EXT_load_store_op_none;
++    Uint8 QCOM_render_pass_store_ops;
+ } VulkanExtensions;
+ 
+ // Defines
+@@ -654,6 +658,7 @@
+     VULKAN_TEXTURE_USAGE_MODE_COMPUTE_STORAGE_READ_WRITE,
+     VULKAN_TEXTURE_USAGE_MODE_COLOR_ATTACHMENT,
+     VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT,
++    VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_READ_ONLY,
+     VULKAN_TEXTURE_USAGE_MODE_PRESENT
+ } VulkanTextureUsageMode;
+ 
+@@ -830,6 +835,7 @@
+ 
+     VkPipeline pipeline;
+     SDL_GPUPrimitiveType primitiveType;
++    bool writesDepth;
+ 
+     VulkanGraphicsPipelineResourceLayout *resourceLayout;
+ 
+@@ -893,6 +899,7 @@
+     SDL_GPUStoreOp storeOp;
+     SDL_GPULoadOp stencilLoadOp;
+     SDL_GPUStoreOp stencilStoreOp;
++    bool readOnly;
+ } RenderPassDepthStencilTargetDescription;
+ 
+ typedef struct CommandPoolHashTableKey
+@@ -968,6 +975,9 @@
+     Uint32 resolveAttachmentSubresourceCount;
+ 
+     VulkanTextureSubresource *depthStencilAttachmentSubresource; // may be NULL
++    // The render pass samples its depth target, which is in
++    // DEPTH_STENCIL_READ_ONLY_OPTIMAL (SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN).
++    bool depthReadOnly;
+ 
+     // Dynamic state
+ 
+@@ -2745,6 +2755,10 @@
+         srcStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+         memoryBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+         memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++    } else if (sourceUsageMode == VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_READ_ONLY) {
++        srcStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++        memoryBarrier.srcAccessMask = 0; // reads only: an execution dependency suffices
++        memoryBarrier.oldLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+     } else {
+         SDL_LogError(SDL_LOG_CATEGORY_GPU, "Unrecognized texture source barrier type!");
+         return;
+@@ -2782,6 +2796,10 @@
+         dstStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+         memoryBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+         memoryBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++    } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_READ_ONLY) {
++        dstStages = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++        memoryBarrier.dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
++        memoryBarrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+     } else if (destinationUsageMode == VULKAN_TEXTURE_USAGE_MODE_PRESENT) {
+         dstStages = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT;
+         memoryBarrier.dstAccessMask = 0;
+@@ -2888,6 +2906,21 @@
+     return flags;
+ }
+ 
++// A sampler bound to the depth target of a read-only depth pass reads it in
++// the layout the pass holds it in; every other sampled texture rests in
++// SHADER_READ_ONLY_OPTIMAL.
++static VkImageLayout VULKAN_INTERNAL_SampledImageLayout(
++    VulkanCommandBuffer *commandBuffer,
++    VkImageView view)
++{
++    if (commandBuffer->depthReadOnly &&
++        commandBuffer->depthStencilAttachmentSubresource != NULL &&
++        commandBuffer->depthStencilAttachmentSubresource->parent->fullView == view) {
++        return VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
++    }
++    return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++}
++
+ static VulkanTextureUsageMode VULKAN_INTERNAL_DefaultTextureUsageMode(
+     VulkanTexture *texture)
+ {
+@@ -3554,6 +3587,7 @@
+     result = result * hashFactor + hashTableKey->depthStencilTargetDescription.stencilLoadOp;
+     result = result * hashFactor + hashTableKey->depthStencilTargetDescription.stencilStoreOp;
+     result = result * hashFactor + hashTableKey->depthStencilTargetDescription.format;
++    result = result * hashFactor + hashTableKey->depthStencilTargetDescription.readOnly;
+ 
+     result = result * hashFactor + hashTableKey->sampleCount;
+ 
+@@ -3601,6 +3635,10 @@
+         return 0;
+     }
+ 
++    if (a->depthStencilTargetDescription.readOnly != b->depthStencilTargetDescription.readOnly) {
++        return 0;
++    }
++
+     if (a->depthStencilTargetDescription.loadOp != b->depthStencilTargetDescription.loadOp) {
+         return 0;
+     }
+@@ -5227,7 +5265,7 @@
+ 
+             imageInfos[imageInfoCount].sampler = commandBuffer->vertexSamplerBindings[i];
+             imageInfos[imageInfoCount].imageView = commandBuffer->vertexSamplerTextureViewBindings[i];
+-            imageInfos[imageInfoCount].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++            imageInfos[imageInfoCount].imageLayout = VULKAN_INTERNAL_SampledImageLayout(commandBuffer, imageInfos[imageInfoCount].imageView);
+ 
+             currentWriteDescriptorSet->pImageInfo = &imageInfos[imageInfoCount];
+ 
+@@ -5346,7 +5384,7 @@
+ 
+             imageInfos[imageInfoCount].sampler = commandBuffer->fragmentSamplerBindings[i];
+             imageInfos[imageInfoCount].imageView = commandBuffer->fragmentSamplerTextureViewBindings[i];
+-            imageInfos[imageInfoCount].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++            imageInfos[imageInfoCount].imageLayout = VULKAN_INTERNAL_SampledImageLayout(commandBuffer, imageInfos[imageInfoCount].imageView);
+ 
+             currentWriteDescriptorSet->pImageInfo = &imageInfos[imageInfoCount];
+ 
+@@ -6197,14 +6235,16 @@
+         attachmentDescriptions[attachmentDescriptionCount].format = SDLToVK_TextureFormat[container->header.info.format];
+         attachmentDescriptions[attachmentDescriptionCount].samples = SDLToVK_SampleCount[container->header.info.sample_count];
+         attachmentDescriptions[attachmentDescriptionCount].loadOp = SDLToVK_LoadOp[depthStencilTargetInfo->load_op];
+-        attachmentDescriptions[attachmentDescriptionCount].storeOp = SDLToVK_StoreOp[depthStencilTargetInfo->store_op];
++        // A read-only target keeps its contents: STORE would count as a write.
++        attachmentDescriptions[attachmentDescriptionCount].storeOp = depthStencilTargetInfo->depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : SDLToVK_StoreOp[depthStencilTargetInfo->store_op];
+         attachmentDescriptions[attachmentDescriptionCount].stencilLoadOp = SDLToVK_LoadOp[depthStencilTargetInfo->stencil_load_op];
+-        attachmentDescriptions[attachmentDescriptionCount].stencilStoreOp = SDLToVK_StoreOp[depthStencilTargetInfo->stencil_store_op];
+-        attachmentDescriptions[attachmentDescriptionCount].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+-        attachmentDescriptions[attachmentDescriptionCount].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++        attachmentDescriptions[attachmentDescriptionCount].stencilStoreOp = depthStencilTargetInfo->depth_read_only ? VK_ATTACHMENT_STORE_OP_NONE : SDLToVK_StoreOp[depthStencilTargetInfo->stencil_store_op];
++        const VkImageLayout depthLayout = depthStencilTargetInfo->depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++        attachmentDescriptions[attachmentDescriptionCount].initialLayout = depthLayout;
++        attachmentDescriptions[attachmentDescriptionCount].finalLayout = depthLayout;
+ 
+         depthStencilAttachmentReference.attachment = attachmentDescriptionCount;
+-        depthStencilAttachmentReference.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
++        depthStencilAttachmentReference.layout = depthLayout;
+ 
+         subpass.pDepthStencilAttachment = &depthStencilAttachmentReference;
+ 
+@@ -6453,6 +6493,7 @@
+     inputAssemblyStateCreateInfo.topology = SDLToVK_PrimitiveType[createinfo->primitive_type];
+ 
+     graphicsPipeline->primitiveType = createinfo->primitive_type;
++    graphicsPipeline->writesDepth = createinfo->depth_stencil_state.enable_depth_test && createinfo->depth_stencil_state.enable_depth_write;
+ 
+     // Viewport
+ 
+@@ -7289,6 +7330,7 @@
+         key.depthStencilTargetDescription.storeOp = depthStencilTargetInfo->store_op;
+         key.depthStencilTargetDescription.stencilLoadOp = depthStencilTargetInfo->stencil_load_op;
+         key.depthStencilTargetDescription.stencilStoreOp = depthStencilTargetInfo->stencil_store_op;
++        key.depthStencilTargetDescription.readOnly = depthStencilTargetInfo->depth_read_only;
+     }
+ 
+     SDL_LockMutex(renderer->renderPassFetchLock);
+@@ -7970,16 +8012,23 @@
+ 
+     if (depthStencilTargetInfo != NULL) {
+         VulkanTextureContainer *textureContainer = (VulkanTextureContainer *)depthStencilTargetInfo->texture;
++        const bool readOnly = depthStencilTargetInfo->depth_read_only;
++        if (readOnly && (depthStencilTargetInfo->cycle ||
++                         depthStencilTargetInfo->load_op != SDL_GPU_LOADOP_LOAD ||
++                         depthStencilTargetInfo->store_op != SDL_GPU_STOREOP_STORE)) {
++            SDL_LogError(SDL_LOG_CATEGORY_GPU, "Read-only depth needs LOAD, STORE and no cycling");
++        }
+         VulkanTextureSubresource *subresource = VULKAN_INTERNAL_PrepareTextureSubresourceForWrite(
+             renderer,
+             vulkanCommandBuffer,
+             textureContainer,
+             depthStencilTargetInfo->layer,
+             depthStencilTargetInfo->mip_level,
+-            depthStencilTargetInfo->cycle,
+-            VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT);
++            readOnly ? false : depthStencilTargetInfo->cycle,
++            readOnly ? VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_READ_ONLY : VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT);
+ 
+         vulkanCommandBuffer->depthStencilAttachmentSubresource = subresource;
++        vulkanCommandBuffer->depthReadOnly = readOnly;
+         VULKAN_INTERNAL_TrackTexture(vulkanCommandBuffer, subresource->parent);
+         clearCount += 1;
+     }
+@@ -8099,6 +8148,10 @@
+     VulkanRenderer *renderer = vulkanCommandBuffer->renderer;
+     VulkanGraphicsPipeline *pipeline = (VulkanGraphicsPipeline *)graphicsPipeline;
+ 
++    if (vulkanCommandBuffer->depthReadOnly && pipeline->writesDepth) {
++        SDL_LogError(SDL_LOG_CATEGORY_GPU, "A pipeline that writes depth can't run in a read-only depth pass");
++    }
++
+     renderer->vkCmdBindPipeline(
+         vulkanCommandBuffer->commandBuffer,
+         VK_PIPELINE_BIND_POINT_GRAPHICS,
+@@ -8237,10 +8290,11 @@
+         VULKAN_INTERNAL_TextureSubresourceTransitionToDefaultUsage(
+             renderer,
+             vulkanCommandBuffer,
+-            VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT,
++            vulkanCommandBuffer->depthReadOnly ? VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_READ_ONLY : VULKAN_TEXTURE_USAGE_MODE_DEPTH_STENCIL_ATTACHMENT,
+             vulkanCommandBuffer->depthStencilAttachmentSubresource);
+         vulkanCommandBuffer->depthStencilAttachmentSubresource = NULL;
+     }
++    vulkanCommandBuffer->depthReadOnly = false;
+ 
+     vulkanCommandBuffer->currentGraphicsPipeline = NULL;
+ 
+@@ -11238,6 +11292,7 @@
+     }
+         CHECK(KHR_swapchain)
+         else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
++        else CHECK(KHR_load_store_op_none) else CHECK(EXT_load_store_op_none) else CHECK(QCOM_render_pass_store_ops)
+ #undef CHECK
+     }
+ 
+@@ -11253,7 +11308,10 @@
+         supports->KHR_driver_properties +
+         supports->KHR_portability_subset +
+         supports->MSFT_layered_driver +
+-        supports->EXT_texture_compression_astc_hdr);
++        supports->EXT_texture_compression_astc_hdr +
++        supports->KHR_load_store_op_none +
++        supports->EXT_load_store_op_none +
++        supports->QCOM_render_pass_store_ops);
+ }
+ 
+ static inline void CreateDeviceExtensionArray(
+@@ -11271,6 +11329,9 @@
+     CHECK(KHR_portability_subset)
+     CHECK(MSFT_layered_driver)
+     CHECK(EXT_texture_compression_astc_hdr)
++    CHECK(KHR_load_store_op_none)
++    CHECK(EXT_load_store_op_none)
++    CHECK(QCOM_render_pass_store_ops)
+ #undef CHECK
+ }
+ 
+@@ -12831,6 +12892,14 @@
+         renderer->props,
+         SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING,
+         driverVer);
++    // DEPTH_STENCIL_READ_ONLY_OPTIMAL lets a pass test against a depth target
++    // while its shaders sample it; STORE_OP_NONE ends the pass without writing it.
++    SDL_SetBooleanProperty(
++        renderer->props,
++        SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN,
++        renderer->supports.KHR_load_store_op_none ||
++            renderer->supports.EXT_load_store_op_none ||
++            renderer->supports.QCOM_render_pass_store_ops);
+     // Log this only if VK_KHR_driver_properties is not available.
+ 
+     if (renderer->supports.KHR_driver_properties) {
