@@ -212,10 +212,24 @@ typedef struct {
     bool dither;
     int  clut_x, clut_y;
     TexturePage page;
+    /* The texture window as masks, u = (u & u_keep) | u_set within the page,
+     * and the mask bits, as they stood when the primitive arrived: a queued
+     * draw keeps them through later GP0(0xE2) and GP0(0xE6). */
+    int  u_keep, u_set, v_keep, v_set;
+    bool mask_set, mask_check;
 } Style;
 
-/* A draw's state for its pixel loop, read into registers once. The texture
- * window is folded into masks: u = (u & u_keep) | u_set, within the page. */
+static void style_state(Style *s)
+{
+    s->u_keep = ~tw_mask_u & 0xFF;
+    s->u_set = tw_off_u & tw_mask_u & 0xFF;
+    s->v_keep = ~tw_mask_v & 0xFF;
+    s->v_set = tw_off_v & tw_mask_v & 0xFF;
+    s->mask_set = mask_set;
+    s->mask_check = mask_check;
+}
+
+/* A draw's state for its pixel loop, read into registers once. */
 typedef struct {
     Style s;
     Store st;
@@ -226,9 +240,8 @@ typedef struct {
 
 static inline Pen pen_of(const Style *s)
 {
-    Store st = store_now();
-    return (Pen){ *s, st, ~tw_mask_u & 0xFF, tw_off_u & tw_mask_u & 0xFF,
-                  ~tw_mask_v & 0xFF, tw_off_v & tw_mask_v & 0xFF,
+    Store st = { vram, colour_mode, s->mask_set, s->mask_check };
+    return (Pen){ *s, st, s->u_keep, s->u_set, s->v_keep, s->v_set,
                   st.px + s->page.y * VRAM_W + s->page.x,
                   st.px + s->clut_y * VRAM_W + s->clut_x };
 }
@@ -240,7 +253,7 @@ enum { STORE_ANY, STORE_TRUNCATE, STORE_DITHER, STORE_TRUE };
 
 static int store_how(const Style *s)
 {
-    if (mask_set || mask_check) return STORE_ANY;
+    if (s->mask_set || s->mask_check) return STORE_ANY;
     if (colour_mode == COLOUR_TRUE) return STORE_TRUE;
     return colour_mode == COLOUR_DITHER && s->dither ? STORE_DITHER : STORE_TRUNCATE;
 }
@@ -843,6 +856,7 @@ static void draw_polygon(void)
     }
 
     s.page = page;
+    style_state(&s);
     triangle(&v[0], &v[1], &v[2], &s);
     if (verts == 4) triangle(&v[1], &v[3], &v[2], &s);
 }
@@ -852,6 +866,7 @@ static void draw_rect(void)
     uint32_t cmd = fifo[0] >> 24;
     /* Rectangles are never dithered. */
     Style s = {.textured = cmd & 4, .semi = cmd & 2, .raw = cmd & 1, .page = page};
+    style_state(&s);
     unsigned w = 1;
     Rgb c = colour_of(fifo[0]);
     uint32_t xy = fifo[w++];
@@ -907,7 +922,8 @@ static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
         (y1 > y0 ? y1 - y0 : y0 - y1) > 511) return;
 
     /* Lines are dithered whenever the draw mode allows, shaded or not. */
-    const Style s = {.semi = semi, .dither = tex_dither, .page = page};
+    Style s = {.semi = semi, .dither = tex_dither, .page = page};
+    style_state(&s);
     const Pen pen = pen_of(&s);
 
     int i_dx = x1 > x0 ? x1 - x0 : x0 - x1;
@@ -1101,6 +1117,32 @@ static void run_command(void)
         return;
     }
     if (cmd >= 0x60 && cmd < 0x80) { draw_rect(); return; }
+    /* Queued draws carry their own texture window and mask bits, and the
+     * offset only moves later vertices; the drawing area still drains the
+     * queue, which relies on one area for all its draws. */
+    switch (cmd) {
+    case 0xE2:
+        /* Texture window, in units of eight texels. */
+        tw_mask_u = (int)((fifo[0] & 0x1F) * 8);
+        tw_mask_v = (int)(((fifo[0] >> 5) & 0x1F) * 8);
+        tw_off_u  = (int)(((fifo[0] >> 10) & 0x1F) * 8);
+        tw_off_v  = (int)(((fifo[0] >> 15) & 0x1F) * 8);
+        env_texwindow = fifo[0] & 0xFFFFFu;
+        return;
+    case 0xE5:
+        off_x = (int)(fifo[0] & 0x7FF);
+        off_y = (int)((fifo[0] >> 11) & 0x7FF);
+        env_offset = fifo[0] & 0x3FFFFFu;
+        if (off_x & 0x400) off_x -= 0x800;
+        if (off_y & 0x400) off_y -= 0x800;
+        return;
+    case 0xE6:
+        mask_set   = (fifo[0] & 1) != 0;
+        mask_check = (fifo[0] & 2) != 0;
+        return;
+    default:
+        break;
+    }
     flush_draws();
     if (cmd >= 0x40 && cmd < 0x60) { draw_line(); return; }
     if (cmd >= 0x80 && cmd < 0xA0) { copy_vram(); return; }
@@ -1127,14 +1169,6 @@ static void run_command(void)
     switch (cmd) {
     case 0x00: case 0x01: case 0x03: case 0x1F: break;  /* nop, cache, irq */
     case 0x02: fill_rect(); break;
-    case 0xE2:
-        /* Texture window, in units of eight texels. */
-        tw_mask_u = (int)((fifo[0] & 0x1F) * 8);
-        tw_mask_v = (int)(((fifo[0] >> 5) & 0x1F) * 8);
-        tw_off_u  = (int)(((fifo[0] >> 10) & 0x1F) * 8);
-        tw_off_v  = (int)(((fifo[0] >> 15) & 0x1F) * 8);
-        env_texwindow = fifo[0] & 0xFFFFFu;
-        break;
     case 0xE3:
         area_x0 = (int)(fifo[0] & 0x3FF);
         area_y0 = (int)((fifo[0] >> 10) & 0x1FF);
@@ -1144,17 +1178,6 @@ static void run_command(void)
         area_x1 = (int)(fifo[0] & 0x3FF);
         area_y1 = (int)((fifo[0] >> 10) & 0x1FF);
         env_area_br = fifo[0] & 0xFFFFFFu;
-        break;
-    case 0xE5:
-        off_x = (int)(fifo[0] & 0x7FF);
-        off_y = (int)((fifo[0] >> 11) & 0x7FF);
-        env_offset = fifo[0] & 0x3FFFFFu;
-        if (off_x & 0x400) off_x -= 0x800;
-        if (off_y & 0x400) off_y -= 0x800;
-        break;
-    case 0xE6:
-        mask_set   = (fifo[0] & 1) != 0;
-        mask_check = (fifo[0] & 2) != 0;
         break;
     default:
         break;
