@@ -472,6 +472,28 @@ static inline void span_next(SpanEdge *e)
     if (e->carry >= e->dy) { e->carry -= e->dy; ++e->x; }
 }
 
+#ifdef __SIZEOF_INT128__
+/* n / d truncated toward zero, exactly as C divides, by one reciprocal of d
+ * shared across numerators: q = floor(a * floor((2^64 - 1) / b) / 2^64) for
+ * a = |n|, b = |d| is floor(a / b) or one less, and one test settles it. */
+__extension__ typedef unsigned __int128 Wide;
+typedef struct { uint64_t m, b; bool negative; } Recip;
+
+static inline Recip recip_of(long long d)
+{
+    const uint64_t b = d < 0 ? -(uint64_t)d : (uint64_t)d;
+    return (Recip){ UINT64_MAX / b, b, d < 0 };
+}
+
+static inline long long div_by(long long n, Recip r)
+{
+    const uint64_t a = n < 0 ? -(uint64_t)n : (uint64_t)n;
+    uint64_t q = (uint64_t)(((Wide)a * r.m) >> 64);
+    if (a - q * r.b >= r.b) ++q;
+    return (n < 0) != r.negative ? -(long long)q : (long long)q;
+}
+#endif
+
 typedef struct {
     const Vertex *v[3], *origin;
     const Style *style;
@@ -719,17 +741,27 @@ static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_
     long long dudx = 0, dvdx = 0, dudy = 0, dvdy = 0;
     long long drdx = 0, dgdx = 0, dbdx = 0, drdy = 0, dgdy = 0, dbdy = 0;
 
+    /* Gradients may be negative; multiply to define fixed-point scaling. Up
+     * to ten of them share one divisor, so where the compiler has 128-bit
+     * products they share one division too. */
+#ifdef __SIZEOF_INT128__
+    Recip per_det = {0};
+    if (s->textured || s->gouraud) per_det = recip_of(det);
+#define GRADIENT(n) (div_by((n) * (1 << ATTRIB_SHIFT), per_det) * (1LL << ATTRIB_POST_SHIFT))
+#else
+#define GRADIENT(n) (((n) * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT))
+#endif
+
     if (s->textured) {
         long long du_y = ((long long)(v1->u - v0->u) * (v2->y - v1->y)) - ((long long)(v2->u - v1->u) * (v1->y - v0->y));
         long long dv_y = ((long long)(v1->v - v0->v) * (v2->y - v1->y)) - ((long long)(v2->v - v1->v) * (v1->y - v0->y));
         long long dx_u = ((long long)(v1->x - v0->x) * (v2->u - v1->u)) - ((long long)(v2->x - v1->x) * (v1->u - v0->u));
         long long dx_v = ((long long)(v1->x - v0->x) * (v2->v - v1->v)) - ((long long)(v2->x - v1->x) * (v1->v - v0->v));
 
-        /* Gradients may be negative; multiply to define fixed-point scaling. */
-        dudx = (du_y * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dvdx = (dv_y * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dudy = (dx_u * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dvdy = (dx_v * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
+        dudx = GRADIENT(du_y);
+        dvdx = GRADIENT(dv_y);
+        dudy = GRADIENT(dx_u);
+        dvdy = GRADIENT(dx_v);
     }
 
     if (s->gouraud) {
@@ -740,13 +772,14 @@ static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_
         long long dx_g = ((long long)(v1->x - v0->x) * (v2->c.g - v1->c.g)) - ((long long)(v2->x - v1->x) * (v1->c.g - v0->c.g));
         long long dx_b = ((long long)(v1->x - v0->x) * (v2->c.b - v1->c.b)) - ((long long)(v2->x - v1->x) * (v1->c.b - v0->c.b));
 
-        drdx = (dr_y * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dgdx = (dg_y * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dbdx = (db_y * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        drdy = (dx_r * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dgdy = (dx_g * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
-        dbdy = (dx_b * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT);
+        drdx = GRADIENT(dr_y);
+        dgdx = GRADIENT(dg_y);
+        dbdx = GRADIENT(db_y);
+        drdy = GRADIENT(dx_r);
+        dgdy = GRADIENT(dx_g);
+        dbdy = GRADIENT(dx_b);
     }
+#undef GRADIENT
 
     Triangle tri = {{v0, v1, v2}, tl_v, s, v0_in->c, minx, right, det > 0,
                     dudx, dvdx, dudy, dvdy, drdx, dgdx, dbdx, drdy, dgdy, dbdy};
