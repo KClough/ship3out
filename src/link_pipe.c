@@ -31,6 +31,7 @@ struct LinkPipe {
     SDL_Condition *changed;
     Ring ring[2]; /* to the machine, to the window */
     bool closed;
+    unsigned waiters; /* sides in SDL_WaitCondition; changed only under lock */
 #ifdef __EMSCRIPTEN__
     _Atomic int changes; /* counts the broadcasts, for the window's wait */
 #endif
@@ -53,9 +54,13 @@ LinkPipe *link_pipe_create(void)
     return pipe;
 }
 
+/* Called with the lock held. A side counts itself under the lock, after
+ * finding it must wait and before waiting, so with no waiter counted nobody
+ * can miss this change: whoever waits next first sees it under the lock.
+ * Skipping the broadcast saves a system call per transfer chunk. */
 static void changed(LinkPipe *pipe)
 {
-    SDL_BroadcastCondition(pipe->changed);
+    if (pipe->waiters) SDL_BroadcastCondition(pipe->changed);
 #ifdef __EMSCRIPTEN__
     ++pipe->changes;
     emscripten_futex_wake(&pipe->changes, INT32_MAX);
@@ -78,7 +83,9 @@ bool link_pipe_transfer(LinkPipe *pipe, bool machine, void *data, size_t bytes, 
                 continue;
             }
 #endif
+            ++pipe->waiters;
             SDL_WaitCondition(pipe->changed, pipe->lock);
+            --pipe->waiters;
         }
         if (writing ? pipe->closed : r->used == 0) break;
         const size_t n = SDL_min(bytes, writing ? r->size - r->used : r->used);

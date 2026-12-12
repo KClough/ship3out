@@ -838,6 +838,14 @@ $(BUILD)/check-cpu-profile: tests/cpu_profile.c src/modern/cpu_profile.h include
 	$(CC) $(WARN) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $<
 check-modern-checks: check-controller-input check-touch-pad check-demo-actions check-osd check-cpu-profile
 
+.PHONY: check-link-pipe
+check-link-pipe: $(BUILD)/check-link-pipe
+	$(BUILD)/check-link-pipe
+
+$(BUILD)/check-link-pipe: tests/link_pipe.c $(BUILD)/link_pipe.o Makefile
+	$(CC) $(WARN) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L $(SDL_CFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter-out Makefile,$^) $(SDL_LIBS)
+check-modern-checks: check-link-pipe
+
 .PHONY: check-mr-camera
 check-mr-camera: $(BUILD)/modern/check-mr-camera
 	$<
