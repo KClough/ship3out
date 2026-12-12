@@ -83,6 +83,21 @@ $(WINDOW_M_OBJS): $(BUILD)/window-m/%.o: src/%.c $(GAME_MAIN_HEADERS) src/modern
 -include $(WINDOW_M_OBJS:.o=.d)
 $(BUILD)/ship3out: $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS)
 
+# Floating-point parity: every target must print the x86-64 build's digest.
+# Each unit includes one game source to drive its static helpers.
+FP_PARITY_UNITS := 0 1 2 3 4 5 6
+FP_PARITY_OBJS := $(FP_PARITY_UNITS:%=$(BUILD)/modern/fp-parity-units/unit%.o)
+$(FP_PARITY_OBJS): $(BUILD)/modern/fp-parity-units/unit%.o: tests/fp_parity.c $(GAME_MAIN_HEADERS) src/modern/game_main.mk Makefile
+	mkdir -p $(dir $@)
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) -Ithird_party $(CFLAGS) -DFP_PARITY_UNIT=$* -MMD -MP -c -o $@ $<
+-include $(FP_PARITY_OBJS:.o=.d)
+$(BUILD)/modern/fp-parity: $(FP_PARITY_OBJS) $(GAME_MAIN_LIBS) src/spu.c
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(FP_PARITY_OBJS) \
+	    $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) src/spu.c -lm
+.PHONY: fp-parity
+fp-parity: $(BUILD)/modern/fp-parity
+	$<
+
 .PHONY: check-game-stack
 $(BUILD)/modern/check-game-stack: tests/game_stack.c src/modern/game_stack.c src/modern/game_stack.h src/modern/ship_abort.h | $(BUILD)/modern
 	$(CC) $(WARN) -Isrc/modern $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
