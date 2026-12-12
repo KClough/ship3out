@@ -23,9 +23,10 @@ void ship_surface_contact(Ship *ship, const TrackFace *face, int32_t contact, co
     VECTOR *vel = &ship->vel;
     if (contact > 0) {
         const uint32_t scale = (uint32_t)in->speed_scale * (in->wrecks[ship->ship_index] > 0 ? 10u : 77u);
-        vel->vx = (int32_t)((uint32_t)vel->vx + (uint32_t)ship_motion_delta(in->step, push(face->normal.vx, scale, xz_shift)));
-        vel->vy = (int32_t)((uint32_t)vel->vy + (uint32_t)ship_motion_delta(in->step, push(face->normal.vy, scale, y_shift)));
-        vel->vz = (int32_t)((uint32_t)vel->vz + (uint32_t)ship_motion_delta(in->step, push(face->normal.vz, scale, xz_shift)));
+        const ShipMotionStep step = face->flags & 0x20 ? (ShipMotionStep){0} : in->step;
+        vel->vx = (int32_t)((uint32_t)vel->vx + (uint32_t)ship_motion_delta(step, push(face->normal.vx, scale, xz_shift)));
+        vel->vy = (int32_t)((uint32_t)vel->vy + (uint32_t)ship_motion_delta(step, push(face->normal.vy, scale, y_shift)));
+        vel->vz = (int32_t)((uint32_t)vel->vz + (uint32_t)ship_motion_delta(step, push(face->normal.vz, scale, xz_shift)));
         return;
     }
     if (in->step.count <= 1 || vel->vy > 0) {
@@ -34,7 +35,6 @@ void ship_surface_contact(Ship *ship, const TrackFace *face, int32_t contact, co
         if (in->second)
             ship_sound_position_play(in->sound, in->spatial, 5, 1, ship->pos, in->second, 0x1180);
     }
-    const int32_t before[3] = {vel->vx, vel->vy, vel->vz};
     vel->vx = (int32_t)((uint32_t)vel->vx - (uint32_t)(vel->vx >> 3));
     if (vel->vy > 0)
         vel->vy = (int32_t)(0u - (uint32_t)(vel->vy >> 2));
@@ -43,17 +43,11 @@ void ship_surface_contact(Ship *ship, const TrackFace *face, int32_t contact, co
     const int16_t normal[3] = {face->normal.vx, face->normal.vy, face->normal.vz};
     int32_t *axis[3] = {&vel->vx, &vel->vy, &vel->vz};
     const unsigned shift[3] = {xz_shift, y_shift, xz_shift};
-    const double fraction = ship_motion_relaxation(in->step, 1.0 / 8);
     for (unsigned a = 0; a < 3; ++a) {
         const uint32_t support = (uint32_t)push(normal[a], scale, shift[a]);
         const int32_t depth = (int32_t)((uint32_t)normal[a] * (uint32_t)contact) >> 4;
         const uint32_t correction = (uint32_t)((int32_t)((uint32_t)depth * scale) >> shift[a]);
-        if (a == 1)
-            *axis[a] = (int32_t)((uint32_t)*axis[a] + (uint32_t)ship_motion_delta(in->step, (int32_t)(support - correction)));
-        else {
-            const int32_t delta = (int32_t)((uint32_t)*axis[a] - (uint32_t)before[a] + support - correction);
-            *axis[a] = (int32_t)((uint32_t)before[a] + (uint32_t)ship_motion_quantize(in->step, delta * fraction));
-        }
+        *axis[a] = (int32_t)((uint32_t)*axis[a] + support - correction);
     }
     if (vel->vy < -0x3e80)
         vel->vy = -0x3e80;

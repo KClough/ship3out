@@ -57,36 +57,56 @@ static void install_rescue(Ship *ship, const ShipPhysics *in)
 }
 
 /* Words: velocity += (next - own centre) * c * speed_scale >> (shift + 6). */
-static void section_push(Ship *ship, int32_t c, int32_t scale, int32_t shift, ShipMotionStep step)
+static void section_push(Ship *ship, int32_t c, int32_t scale, int32_t shift)
 {
     const Section *own = ship->section;
     int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
     for (unsigned a = 0; a < 3; ++a)
-        *vel[a] = add(*vel[a], ship_motion_delta(step,
-            sra(mul(mul(sub(own->next->pos[a], own->pos[a]), c), scale), shift + 6)));
+        *vel[a] = add(*vel[a], sra(mul(mul(sub(own->next->pos[a], own->pos[a]), c), scale), shift + 6));
 }
 
-/* Retail kicks velocity before drifting. A substep relaxes toward the same
- * PAL end velocity and drifts by its share of the interval. */
-static void integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t response,
-                      const ShipPhysics *in, bool fixed_speed)
+typedef struct { int32_t response, drag; } Resistance;
+
+static Resistance resistance(const Ship *ship, ShipBrakePressure pressure, bool airborne)
+{
+    const int16_t brakes = (int16_t)add(pressure.left, pressure.right);
+    return (Resistance){
+        airborne ? add(sll(brakes, 2), 20) : ship->ground_response_divisor + (brakes >> 2),
+        sra(mul(ship->base_drag_divisor, 0x4a - (brakes >> 3)), 7),
+    };
+}
+
+static int32_t apply_drag(int32_t gained, int32_t drag, int32_t scale, int32_t shift)
+{
+    return sub(gained, sra(divide(mul(gained, scale), drag, "the drag"), shift));
+}
+
+static int32_t pal_velocity(int32_t velocity, int32_t target, int32_t force, int32_t mass,
+                            Resistance r, int32_t scale, int32_t shift, bool airborne, int32_t *acc)
+{
+    const int32_t align = divide(sub(target, velocity), r.response, "the acceleration response");
+    const int32_t total = add(align, divide(force, mass, "the mass"));
+    *acc = airborne ? sra(mul(total, mul(scale, 77)), shift + 6) : sra(mul(total, 77), 6);
+    const int32_t gained = add(velocity, airborne ? *acc : sra(mul(*acc, scale), shift));
+    return apply_drag(gained, r.drag, scale, shift);
+}
+
+typedef enum { DRIVE_NORMAL, DRIVE_IMPULSE, DRIVE_DRIFT } DriveMode;
+
+static void integrate_delta(Ship *ship, const int32_t delta[3], Resistance r, const ShipPhysics *in,
+                            bool fixed_speed, DriveMode mode)
 {
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
     int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
     int32_t *const pos[3] = {&ship->pos.vx, &ship->pos.vy, &ship->pos.vz};
-    if (step.count > 1) {
+    if (step.count > 1 && mode == DRIVE_NORMAL) {
         const double normalized = ldexp(scale, -(shift & 31));
-        const double align = normalized * (77.0 / 64) / response;
-        const double friction = drag ? normalized / drag : 0;
-        /* When the wall response holds PAL's incoming speed as the target,
-         * alignment damps longitudinal error just like sideways slip. */
+        const double align = normalized * (77.0 / 64) / r.response;
+        const double friction = normalized / r.drag;
+        /* For a fixed pre-impulse speed, alignment damps longitudinal
+         * error just like sideways slip. */
         const double across = ship_motion_relaxation(step, align + friction - align * friction);
-        int32_t delta[3];
-        for (unsigned a = 0; a < 3; ++a) {
-            const int32_t end = sub(gained[a], sra(divide(mul(gained[a], scale), drag, "the drag"), shift));
-            delta[a] = sub(end, *vel[a]);
-        }
         double correction = 0;
         if (!fixed_speed) {
             const double along = ship_motion_relaxation(step, friction);
@@ -104,10 +124,45 @@ static void integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t
         }
         return;
     }
-    for (unsigned a = 0; a < 3; ++a)
-        *vel[a] = sub(gained[a], sra(divide(mul(gained[a], scale), drag, "the drag"), shift));
-    for (unsigned a = 0; a < 3; ++a)
-        *pos[a] = add(*pos[a], ship_signed_shift(mul(*vel[a], scale), shift + 6));
+    for (unsigned a = 0; a < 3; ++a) {
+        *vel[a] = add(*vel[a], mode == DRIVE_DRIFT ? ship_motion_delta(step, delta[a]) : delta[a]);
+        *pos[a] = add(*pos[a], ship_motion_delta(step, ship_signed_shift(mul(*vel[a], scale), shift + 6)));
+    }
+}
+
+/* A contact pays the full PAL kick once. During its drift, compare changed
+ * controls with the original controls at the same pose and velocity. That
+ * leaves later impacts intact and never reapplies the original drag. */
+static void integrate(Ship *ship, const int32_t target[3], const int32_t force[3], ShipDrive drive,
+                      const ShipPhysics *in, const ShipTrackMotion *motion, bool airborne, bool fixed_speed)
+{
+    const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
+    int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
+    DriveMode mode = DRIVE_NORMAL;
+    if (motion && in->wall.now < motion->drive_until) {
+        mode = motion->drive_until - in->wall.now == SHIP_MOTION_UNITS &&
+               in->wall.now >= motion->jump_until ? DRIVE_IMPULSE : DRIVE_DRIFT;
+    }
+    const bool drift = mode == DRIVE_DRIFT;
+    const Resistance r = resistance(ship, drive.brakes, airborne);
+    int32_t delta[3] = {0};
+    if (!drift || drive.thrust != motion->drive.thrust ||
+        drive.brakes.left + drive.brakes.right != motion->drive.brakes.left + motion->drive.brakes.right) {
+        const Resistance prior = drift ? resistance(ship, motion->drive.brakes, airborne) : r;
+        for (unsigned a = 0; a < 3; ++a) {
+            const int32_t end = pal_velocity(*vel[a], target[a], add(force[a], ship->thrust[a]),
+                ship->mass, r, scale, shift, airborne, &ship->acc[a]);
+            int32_t base = *vel[a];
+            if (drift) {
+                const int32_t change = sra(mul(sub(drive.thrust, motion->drive.thrust), ship->dir[a]), 6);
+                int32_t unused;
+                base = pal_velocity(base, target[a], add(force[a], sub(ship->thrust[a], change)),
+                    ship->mass, prior, scale, shift, airborne, &unused);
+            }
+            delta[a] = sub(end, base);
+        }
+    }
+    integrate_delta(ship, delta, r, in, fixed_speed, mode);
 }
 
 static void lift(Ship *ship, int32_t a, int32_t scale, int32_t shift, ShipMotionStep step)
@@ -168,10 +223,11 @@ static void track_lift(Ship *ship, uint8_t track, int32_t a, int32_t scale, int3
 }
 
 /* Yaw from the airbrakes and rate[0]. */
-static void airbrake_yaw(const Ship *ship, int16_t *yaw, int32_t scale, int32_t shift, const ShipPhysics *in)
+static void airbrake_yaw(const Ship *ship, int16_t *yaw, ShipBrakePressure pressure, const ShipPhysics *in)
 {
+    const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
-    const int16_t brakes = (int16_t)ship_signed_shift(sub(ship->left_airbrake, ship->right_airbrake), 3);
+    const int16_t brakes = (int16_t)ship_signed_shift(sub(pressure.left, pressure.right), 3);
     *yaw = (int16_t)add(*yaw, ship_motion_delta(step,
         ship_signed_shift(mul(mul(brakes, ship->speed), scale), shift + 15)));
     int32_t steering = ship->rate[0];
@@ -197,27 +253,35 @@ static int16_t damped_turn(int16_t rate, int32_t kick, int32_t scale, unsigned s
 
 /* Returns the contact distance the final test reads. */
 static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[3],
-                        const TrackFace *face, bool fixed_speed)
+                        const TrackFace *face, ShipTrackMotion *motion, ShipDrive drive, bool fixed_speed)
 {
     const Circuit *circuit = in->wall.circuit;
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
-    if ((face->flags & 0x20) && (ship->flags & 0x20)) section_push(ship, in->strong_pads ? 0x268 : 0x4d, scale, shift, step);
-    if ((face[1].flags & 0x20) && !(ship->flags & 0x20)) section_push(ship, in->strong_pads ? 0x9a : 0x4d, scale, shift, step);
-    if (!(ship->flags & 0x20)) ++face;
-
     const VECTOR origin = face_origin(circuit, face);
     int32_t dist = ship_effect_plane_distance(in->wall.gte, origin, ship->pos, face->normal);
     if (dist < -300) dist = -300;
-    ship_surface_contact(ship, face, dist, &in->surface);
     int32_t clamped = dist;
-
-    const int16_t brakes = (int16_t)add(ship->left_airbrake, ship->right_airbrake);
-    const int32_t response = ship->ground_response_divisor + (brakes >> 2);
-    const int32_t drag = sra(mul(ship->base_drag_divisor, 0x4a - (brakes >> 3)), 7);
-    int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
-    for (unsigned a = 0; a < 3; ++a)
-        ship->acc[a] = divide(sub(target[a], *vel[a]), response, "the acceleration response");
+    const int64_t now = in->wall.now;
+    const bool boost = (face->flags & 0x20) && (!motion || now >= motion->pad_until);
+    const bool landing = dist <= 0 && (!motion || now >= motion->floor_until);
+    if (boost) {
+        const int32_t gain = in->strong_pads ? (ship->flags & 0x20 ? 0x268 : 0x9a) : 0x4d;
+        section_push(ship, gain, scale, shift);
+    }
+    /* Support sampled with a boost is part of its full PAL kick. */
+    if (landing || (dist > 0 && (boost || !motion ||
+        (now >= motion->drive_until && now >= motion->pad_until)))) {
+        ship_surface_contact(ship, face, dist, &in->surface);
+    }
+    if (motion && (boost || landing)) {
+        if (boost) motion->pad_until = now + SHIP_MOTION_UNITS;
+        if (landing) motion->floor_until = now + SHIP_MOTION_UNITS;
+        if (now >= motion->drive_until) {
+            motion->drive_until = now + SHIP_MOTION_UNITS;
+            motion->drive = drive;
+        }
+    }
     if (dist < 75) dist = 75;
     const int32_t m = ship->hover_force_coefficient;
     const int32_t normal[3] = {face->normal.vx, face->normal.vy, face->normal.vz};
@@ -226,27 +290,28 @@ static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[
         force[a] = sub(mul(normal[a], sll(m, 8)) / dist, mul(normal[a], m));
     force[1] = add(force[1], 30000);
     const int32_t dy = sub(ship->section->pos[1], ship->pos.vy);
-    const int32_t mass = ship->mass;
     track_lift(ship, in->wall.track, sub(dist, 400), scale, shift, step);
     force[1] = add(force[1], sll(dy, 6));
 
-    int32_t gained[3];
-    for (unsigned a = 0; a < 3; ++a) {
-        const int32_t acc = add(ship->acc[a], divide(add(force[a], ship->thrust[a]), mass, "the mass"));
-        ship->acc[a] = sra(mul(acc, 77), 6);
-        const int32_t kick = sra(mul(ship->acc[a], scale), shift);
-        gained[a] = add(*vel[a], kick);
-    }
-    VECTOR start;
-    if (step.count > 1) start = ship->pos;
-    integrate(ship, gained, drag, response, in, fixed_speed);
+    const VECTOR start = ship->pos;
+    integrate(ship, target, force, drive, in, motion, false, fixed_speed);
 
     const VECTOR probe = {add(ship->dir[0] >> 5, ship->pos.vx), add(ship->dir[1] >> 5, ship->pos.vy),
                           add(ship->dir[2] >> 5, ship->pos.vz), 0};
     dist = ship_effect_plane_distance(in->wall.gte, origin, probe, face->normal);
     if (ship->skip_ground_angles != 0) return dist;
     int32_t pitch_dist = dist;
-    if (step.count > 1) {
+    const bool impulse = motion && now < motion->drive_until && now >= motion->jump_until;
+    const bool sample_pitch = !impulse || motion->drive_until - now == SHIP_MOTION_UNITS;
+    if (impulse && sample_pitch) {
+        /* Sample pitch from the same complete displacement as the impulse.
+         * Otherwise the next pulse starts with a different thrust vector. */
+        const VECTOR projected = {
+            add(add(start.vx, ship->dir[0] >> 5), ship_signed_shift(mul(ship->vel.vx, scale), shift + 6)),
+            add(add(start.vy, ship->dir[1] >> 5), ship_signed_shift(mul(ship->vel.vy, scale), shift + 6)),
+            add(add(start.vz, ship->dir[2] >> 5), ship_signed_shift(mul(ship->vel.vz, scale), shift + 6)), 0};
+        pitch_dist = ship_effect_plane_distance(in->wall.gte, origin, projected, face->normal);
+    } else if (!impulse && step.count > 1) {
         /* The pitch controller measures a PAL tick's displacement, not a
          * substep's. Keep the actual probe distance for the wreck check. */
         const int32_t n = step.count - 1;
@@ -256,10 +321,12 @@ static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[
         pitch_dist = ship_effect_plane_distance(in->wall.gte, origin, projected, face->normal);
     }
 
-    clamped = sub(clamped, pitch_dist);
-    const int32_t pitch = pitch_dist < 600 ? sra(mul(add(clamped, 5), scale), shift) : sub(0, sra(mul(scale, 50), shift));
-    ship->rate[1] = damped_turn(ship->rate[1], pitch, scale, shift + 2, step, sra);
-    airbrake_yaw(ship, &ship->angle[0], scale, shift, in);
+    if (sample_pitch) {
+        clamped = sub(clamped, pitch_dist);
+        const int32_t pitch = pitch_dist < 600 ? sra(mul(add(clamped, 5), scale), shift) : sub(0, sra(mul(scale, 50), shift));
+        ship->rate[1] = damped_turn(ship->rate[1], pitch, scale, shift + 2, impulse ? (ShipMotionStep){0} : step, sra);
+    }
+    airbrake_yaw(ship, &ship->angle[0], drive.brakes, in);
     if (in->surface.wrecks[ship->ship_index] != -1) return dist;
     const int32_t roll = shift != 0 ?
         ship_signed_shift(mul(mul(mul(ship->rate[0], scale), scale), scale), shift + 5 + shift + shift) :
@@ -268,7 +335,8 @@ static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[
     return dist;
 }
 
-static void off_track(Ship *ship, const ShipPhysics *in, const int32_t target[3])
+static void off_track(Ship *ship, const ShipPhysics *in, const int32_t target[3],
+                      const ShipTrackMotion *motion, ShipDrive drive)
 {
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
@@ -285,24 +353,11 @@ static void off_track(Ship *ship, const ShipPhysics *in, const int32_t target[3]
     }
     if (ship_vector_magnitude(fall, gte) > 32000) install_rescue(ship, in);
 
-    const int16_t brakes = (int16_t)add(ship->left_airbrake, ship->right_airbrake);
-    const int32_t response = add(sll(brakes, 2), 20);
-    const int32_t mass = ship->mass;
-    const int32_t drag = sra(mul(ship->base_drag_divisor, 0x4a - (brakes >> 3)), 7);
     const int32_t lift_force[3] = {0, 80000, 0};
-    int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
-    for (unsigned a = 0; a < 3; ++a)
-        ship->acc[a] = divide(sub(target[a], *vel[a]), response, "the airborne response");
-    int32_t gained[3];
-    for (unsigned a = 0; a < 3; ++a) {
-        const int32_t acc = add(ship->acc[a], divide(add(ship->thrust[a], lift_force[a]), mass, "the mass"));
-        ship->acc[a] = sra(mul(acc, mul(scale, 77)), shift + 6);
-        gained[a] = add(*vel[a], ship->acc[a]);
-    }
-    integrate(ship, gained, drag, response, in, false);
-
-    ship->rate[1] = damped_turn(ship->rate[1], sub(0, sra(mul(scale, 60), shift)), scale, shift + 2, step, sra);
-    airbrake_yaw(ship, &ship->angle[0], scale, shift, in);
+    integrate(ship, target, lift_force, drive, in, motion, true, false);
+    if (!motion || in->wall.now >= motion->drive_until || in->wall.now < motion->jump_until)
+        ship->rate[1] = damped_turn(ship->rate[1], sub(0, sra(mul(scale, 60), shift)), scale, shift + 2, step, sra);
+    airbrake_yaw(ship, &ship->angle[0], drive.brakes, in);
     /* Airborne, retail damps the roll rate toward zero, not with sra. */
     ship->rate[2] = damped_turn(ship->rate[2], ship_signed_shift(mul(ship->rate[0], scale), shift + 5),
                                 scale, shift + 1, step, ship_signed_shift);
@@ -317,7 +372,7 @@ static void add_pitch(int16_t *angle, double *fraction, double delta, bool clamp
     *fraction = value - whole;
 }
 
-void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
+void ship_physics_step(Ship *ship, ShipDrive drive, const ShipPhysics *in)
 {
     if (ship->ship_index > 14) {
         fprintf(stderr, "ship_physics_step: ship_index %u is past the 15 racers; retail reads other game "
@@ -334,6 +389,7 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
     const int32_t k = ship->ship_class == 0 ? 1 : ship->ship_class <= 2 ? 3 : 6;
+    drive.thrust = mul(drive.thrust, k);
     double *fraction = step.count > 1 && in->pitch_fractions ? &in->pitch_fractions[ship->ship_index] : NULL;
     const VECTOR quarter = {ship->vel.vx >> 2, ship->vel.vy >> 2, ship->vel.vz >> 2, 0};
     int32_t length = sll(ship_vector_magnitude(quarter, gte), 2);
@@ -350,6 +406,7 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
         if (ship_face_contains(circuit, face, ship->pos, dist, 2, gte) == 0) ship->flags |= 0x10;
     }
     bool fixed_speed = false;
+    ShipTrackMotion *motion = step.count > 1 && in->track_motion ? &in->track_motion[ship->ship_index] : NULL;
     ShipWallImpact *impact = step.count > 1 && in->wall.impacts ? &in->wall.impacts[ship->ship_index] : NULL;
     if (impact) impact->touching = false;
     if (!(ship->flags & 0x10)) {
@@ -366,8 +423,20 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
                 fixed_speed = true;
             }
         } else ship_wall_collision(ship, ground->point, &in->wall);
+        if (!(ship->flags & 0x20)) ++ground;
     }
     if (impact && !impact->touching) impact->blocked = 0;
+    const Section *own = ship->section;
+    const bool jump_exit = !(ship->flags & 8) && !(own->flags & 2) && (own->prev->flags & 2) &&
+        (!motion || in->wall.now >= motion->jump_until);
+    int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
+    if (motion && jump_exit) {
+        motion->jump_until = motion->drive_until = in->wall.now + SHIP_MOTION_UNITS;
+        motion->drive = drive;
+        /* Establish launch velocity before any independent pad or landing. */
+        for (unsigned a = 0; a < 3; ++a)
+            *vel[a] = sll(mul(sub(own->next->pos[a], own->pos[a]), scale), shift + 2);
+    }
 
     int32_t target[3];
     if (fraction && *fraction) {
@@ -376,25 +445,29 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
         const double direction_delta[3] = {-rsin(yaw) * dc, (rsin(pitch) - rsin(next)) * *fraction, rcos(yaw) * dc};
         for (unsigned a = 0; a < 3; ++a) {
             const double dir = ship->dir[a] + direction_delta[a];
-            ship->thrust[a] = (int32_t)floor(thrust * k * dir * (1.0 / 64));
+            ship->thrust[a] = (int32_t)floor(drive.thrust * dir * (1.0 / 64));
             target[a] = (int32_t)(length * dir * (1.0 / 4096));
         }
     } else {
         for (unsigned a = 0; a < 3; ++a) {
-            ship->thrust[a] = sra(mul(thrust, mul(ship->dir[a], k)), 6);
+            ship->thrust[a] = sra(mul(drive.thrust, ship->dir[a]), 6);
             target[a] = ship_signed_shift(mul(length, ship->dir[a]), 12);
         }
     }
 
     int16_t *const angle = ship->angle;
-    if (ground) dist = on_track(ship, in, target, ground, fixed_speed);
-    else off_track(ship, in, target);
+    if (ground) dist = on_track(ship, in, target, ground, motion, drive, fixed_speed);
+    else off_track(ship, in, target, motion, drive);
 
     /* Keep PAL's pitch-rate deadband, but don't round each resulting
      * angular displacement to a whole angle unit. */
     const int32_t pitch_pal = sra(mul(ship->rate[1] >> 4, scale), shift);
     const int32_t pitch = fraction ? 0 : ship_motion_delta(step, pitch_pal);
-    const double fractional_step = fraction ? (double)pitch_pal / step.count : 0;
+    double fractional_step = fraction ? (double)pitch_pal / step.count : 0;
+    /* Distribute exact binary fractions: at 3x, 5x, 6x or 7x a tiny
+     * remainder can select the adjacent heading for the next pad kick. */
+    if (fraction && motion && in->wall.now < motion->drive_until && in->wall.now >= motion->jump_until)
+        fractional_step = ship_motion_delta(step, mul(pitch_pal, 256)) / 256.0;
     if (fraction) add_pitch(&angle[1], fraction, fractional_step, true);
     else {
         angle[1] = (int16_t)add(angle[1], pitch);
@@ -403,16 +476,14 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
     angle[2] = damped_turn(angle[2], sra(mul(ship->rate[2], scale), shift), scale, shift + 3, step, sra);
     for (unsigned a = 0; a < 3; ++a) angle[a] = (int16_t)ship_angle_fold(angle[a]);
 
-    const Section *own = ship->section;
-    int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
-    int32_t *const pos[3] = {&ship->pos.vx, &ship->pos.vy, &ship->pos.vz};
-    const bool jump_exit = !(ship->flags & 8) && !(own->flags & 2) && (own->prev->flags & 2) &&
-        (step.phase == 0 || own != ship->last_section);
-    if (jump_exit) {
+    if (jump_exit || (motion && in->wall.now < motion->jump_until)) {
         if (fraction) add_pitch(&angle[1], fraction, -fractional_step, false);
         else angle[1] = (int16_t)sub(angle[1], pitch);
+    }
+    if (jump_exit && !motion) {
+        int32_t *const pos[3] = {&ship->pos.vx, &ship->pos.vy, &ship->pos.vz};
         for (unsigned a = 0; a < 3; ++a)
-            *pos[a] = sub(*pos[a], ship_motion_delta(step, ship_signed_shift(mul(*vel[a], scale), shift + 6)));
+            *pos[a] = sub(*pos[a], ship_signed_shift(mul(*vel[a], scale), shift + 6));
         for (unsigned a = 0; a < 3; ++a)
             *vel[a] = sll(mul(sub(own->next->pos[a], own->pos[a]), scale), shift + 2);
         for (unsigned a = 0; a < 3; ++a)

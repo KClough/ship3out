@@ -90,7 +90,9 @@ uint32_t ship_weapon_type_flag(int32_t index, const CallbackRecord *weapons);
  * then each clamps to [0,0x100]. Native pressure sets the target within
  * that range, using the same ramp; a digital press takes precedence. */
 void ship_airbrakes(Ship *ship, const volatile uint32_t *buttons);
-void ship_airbrakes_step(Ship *ship, const volatile uint32_t *buttons, uint16_t airbrakes, ShipMotionStep step);
+/* Keep live pressure on the ship. Return the effective pressure for drag
+ * and yaw, accounting for PAL ramping the brakes before applying force. */
+ShipBrakePressure ship_airbrakes_step(Ship *, const volatile uint32_t *buttons, uint16_t airbrakes, ShipMotionStep);
 /* 8011a938: a non-mode-zero racer (80134ad8 false for ship->ship_index) with
  * timer 0x14c seeds *countdown (DAT_80175cd4) with 0x14c. A positive timer
  * decreases by speed_scale (wrapped), otherwise it becomes zero; a

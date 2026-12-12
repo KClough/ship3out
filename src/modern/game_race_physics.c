@@ -176,8 +176,10 @@ static void race_contact_bind(ShipGame *game, ShipDamage *damage, ShipPhysics *p
             .spatial = &game->spatial, .first = first, .second = second,
             .speed_scale = r->speed_scale, .physics_shift = r->physics_shift},
         .strong_pads = race_cheat_flags.mirror_and_craft_cheats[1], .rescue = (void (*)())ship_track_return};
-    if (game->motion_step.count > 1)
+    if (game->motion_step.count > 1) {
         physics->pitch_fractions = r->pitch_fractions;
+        physics->track_motion = r->track_motion;
+    }
 }
 
 /* The hooks that split their PAL update into substeps. */
@@ -526,6 +528,7 @@ static void race_replay_motion(ShipGame *game)
                 .sample = race_replay_sample(ship,
                     race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0),
                 .last_section = ship->last_section, .wall = race->wall_impacts[i],
+                .track = race->track_motion[i],
             };
         }
     } else if (race->playback_mode == 2 && replay->detached) {
@@ -537,6 +540,7 @@ static void race_replay_motion(ShipGame *game)
             race_replay_restore(ship, &pose->sample, &race->pitch_fractions[i]);
             ship->last_section = pose->last_section;
             race->wall_impacts[i] = pose->wall;
+            race->track_motion[i] = pose->track;
         }
     }
 }

@@ -31,6 +31,19 @@
  * recorded 33,783 calls, with zero out-of-table inputs. */
 void ship_section_projection(VECTOR *out, VECTOR pos, const int32_t next[3], const int32_t at[3], Gte *);
 
+typedef struct {
+    int32_t thrust;
+    ShipBrakePressure brakes;
+} ShipDrive;
+
+/* Only a repeat of the same event is gated. The first impulse has already
+ * paid for one PAL step of drive; subsequent input changes still apply. */
+typedef struct {
+    int64_t pad_until, floor_until, jump_until;
+    int64_t drive_until;
+    ShipDrive drive;
+} ShipTrackMotion;
+
 /* Inputs of the physics step 800f04e8. The wall context also supplies the
  * circuit (DAT_801985d4), the track (DAT_801d1b7c[5]) and the GTE; the
  * surface context the racers (801910e0), the wreck counters (801e9da4),
@@ -42,6 +55,7 @@ typedef struct {
     void (*rescue)();               /* 800ef810, the caller-bound native rescue handler */
     int16_t steering_rate;          /* before controls, for the subdivided yaw drift */
     double *pitch_fractions;        /* per ship; only used by detached substeps */
+    ShipTrackMotion *track_motion;  /* per ship at 2x-8x */
 } ShipPhysics;
 /* 800f04e8: the player's physics step (80119d50 is the only caller). Words
  * and halfwords wrap; variable shift counts take their low five bits.
@@ -84,7 +98,7 @@ typedef struct {
  * its caller's leftover registers; only 80119d50 and 80132aec write it,
  * keeping it in 0..9); and a zero divisor or INT32_MIN / -1 in the
  * acceleration response, mass or drag (retail's break 7 and break 6). */
-void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *);
+void ship_physics_step(Ship *ship, ShipDrive drive, const ShipPhysics *);
 /* The rescue install above: ship->handler = rescue (800ef810), flags bit 1,
  * timer 500, thrust_scalar 0, droid height 0x400 and droid state 2. */
 void ship_physics_install_rescue(Ship *ship, Racer *racer, void (*rescue)());

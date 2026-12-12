@@ -21,6 +21,7 @@
 #include "surface_contact.h"
 #include "wall_response.h"
 #include "ship_physics.h"
+#include "ship_control.h"
 #include "player_control.h"
 #include "ai_control.h"
 #include "ship_collision.h"
@@ -5005,7 +5006,7 @@ static void wall_substep_cases(void)
                            .speed_scale = 1, .physics_shift = 0}};
     physics.wall.response.substepped = false;
     *ship = launch;
-    ship_physics_step(ship, 0, &physics);
+    ship_physics_step(ship, (ShipDrive){0}, &physics);
     const int32_t pal = ship->vel.vx;
     for (unsigned n = 2; n <= 8; ++n) {
         memset(impacts, 0, sizeof impacts);
@@ -5013,7 +5014,7 @@ static void wall_substep_cases(void)
         for (unsigned i = 0; i < n; ++i) {
             physics.surface.step = (ShipMotionStep){n, i};
             physics.wall.now = ship_motion_time(110, physics.surface.step);
-            ship_physics_step(ship, 0, &physics);
+            ship_physics_step(ship, (ShipDrive){0}, &physics);
         }
         assert(abs(ship->vel.vx - pal) <= 8);
     }
@@ -5022,7 +5023,7 @@ static void wall_substep_cases(void)
     for (unsigned i = 0; i < 6; ++i) {
         physics.surface.step = i < 4 ? (ShipMotionStep){8, i + 4} : (ShipMotionStep){4, i - 4};
         physics.wall.now = ship_motion_time(i < 4 ? 117 : 118, physics.surface.step);
-        ship_physics_step(ship, 0, &physics);
+        ship_physics_step(ship, (ShipDrive){0}, &physics);
     }
     assert(abs(ship->vel.vx - pal) <= 8);
 
@@ -5031,11 +5032,165 @@ static void wall_substep_cases(void)
     physics.surface.step = (ShipMotionStep){8, 3};
     physics.wall.now = ship_motion_time(118, physics.surface.step);
     ship->pos.vx = 1000;
-    ship_physics_step(ship, 0, &physics);
+    ship_physics_step(ship, (ShipDrive){0}, &physics);
     in.now = ship_motion_time(118, (ShipMotionStep){4, 2});
     ship->vel.vx = -8192;
     assert(ship_wall_contact(ship, nose, &track, 1, &in) == 1);
     assert(ship->vel.vx == -2112);
+}
+
+static void track_substep_cases(void)
+{
+    geometry_prepare();
+    memset(game, 0, sizeof *game);
+    WallWorld world = {0};
+    const ShipDamage damage = wall_damage(&world);
+    const Circuit circuit = {32, 64, 3, game->points, game->faces, game->sections, 0, 0, {0}};
+    game->points[0].vz = 1024;
+    Section *track = game->sections + 1;
+    track->prev = track - 1;
+    track->next = track + 1;
+    track->next->pos[2] = 2048;
+    track->face_count = 2;
+    ShipTrackMotion motion = {0};
+    ShipPhysics physics = {
+        .wall = {.response = {.damage = &damage}, .circuit = &circuit, .gte = geometry_gte},
+        .surface = {.racers = game->racers, .wrecks = world.arrays[2], .sound = sound, .spatial = spatial,
+                    .first = input->cameras, .speed_scale = 2, .physics_shift = 1},
+        .track_motion = &motion,
+    };
+    const Ship flying = {.section = track, .last_section = track, .pos = {0,-260,0,0},
+                         .dir = {0,0,4096}, .vel = {0,0,20480,0}, .flags = 0x20,
+                         .mass = 140, .base_drag_divisor = 500, .ground_response_divisor = 10};
+    enum { FLOOR, PAD, STRONG_PAD, REVERSE_EXIT };
+    for (int event = FLOOR; event <= REVERSE_EXIT; ++event) {
+        Ship start = flying;
+        const bool pad = event == PAD || event == STRONG_PAD;
+        physics.strong_pads = event == STRONG_PAD;
+        track->prev->flags = event == REVERSE_EXIT ? 2 : 0;
+        if (event == REVERSE_EXIT) start.dir[2] = -4096;
+        if (event == FLOOR) {
+            start.pos.vy = 4;
+            start.vel.vy = 2880;
+            start.hover_force_coefficient = 30;
+        }
+        game->faces[0] = game->faces[1] = (TrackFace){
+            .point = {0,1,1,0}, .normal = {0,-4096,0}, .flags = pad ? 0x21 : 1,
+        };
+        Ship pal = start;
+        physics.surface.step = (ShipMotionStep){0};
+        ship_physics_step(&pal, (ShipDrive){0}, &physics);
+        for (unsigned n = 2; n <= 8; ++n) {
+            /* Enter on the last substep: the response must start now, not
+             * one tick later or twice on opposite sides of phase zero. */
+            Ship ship = start;
+            motion = (ShipTrackMotion){0};
+            for (unsigned i = 0; i < n; ++i) {
+                const unsigned step = n - 1 + i;
+                physics.surface.step = (ShipMotionStep){n, step % n};
+                physics.wall.now = ship_motion_time(10 + step / n, physics.surface.step);
+                const int32_t z = ship.pos.vz;
+                ship_physics_step(&ship, (ShipDrive){0}, &physics);
+                assert(ship.pos.vz > z);
+                if (!i && pad) {
+                    assert(ship.vel.vz == pal.vel.vz && ship.vel.vy == pal.vel.vy);
+                    game->faces[0].flags = game->faces[1].flags = 1;
+                }
+                if (!i && event == FLOOR) assert(ship.vel.vy < 0 && ship.vel.vz < start.vel.vz);
+            }
+            if (pad) game->faces[0].flags = game->faces[1].flags = 0x21;
+            assert(ship.pos.vz == pal.pos.vz && ship.vel.vz == pal.vel.vz);
+            assert(ship.pos.vy == pal.pos.vy && ship.vel.vy == pal.vel.vy);
+            if (pad) {
+                /* Returning to a pad after exactly 40 ms earns a second
+                 * full pulse, even when the first began just before phase zero. */
+                Ship next = pal;
+                physics.surface.step = (ShipMotionStep){0};
+                ship_physics_step(&next, (ShipDrive){0}, &physics);
+                physics.surface.step = (ShipMotionStep){n, n - 1};
+                physics.wall.now = ship_motion_time(11, physics.surface.step);
+                ship_physics_step(&ship, (ShipDrive){0}, &physics);
+                assert(ship.vel.vz == next.vel.vz && ship.vel.vy == next.vel.vy);
+            }
+        }
+    }
+    track->prev->flags = 0;
+    for (int height = 1; height <= 30; ++height) {
+        game->faces[0].flags = game->faces[1].flags = 0x21;
+        Ship pal = flying;
+        pal.pos.vy = -height;
+        Ship ship = pal;
+        physics.surface.step = (ShipMotionStep){0};
+        ship_physics_step(&pal, (ShipDrive){0}, &physics);
+        motion = (ShipTrackMotion){0};
+        for (unsigned phase = 0; phase < 8; ++phase) {
+            physics.surface.step = (ShipMotionStep){8, phase};
+            physics.wall.now = ship_motion_time(20, physics.surface.step);
+            ship_physics_step(&ship, (ShipDrive){0}, &physics);
+            assert(ship.vel.vy == pal.vel.vy);
+        }
+    }
+
+    /* Start a pad, floor hit or jump at 8x. Change rate at the frame
+     * boundary and hit a different surface before the first timer expires. */
+    for (int event = FLOOR; event <= REVERSE_EXIT; ++event) {
+        Ship ship = flying;
+        motion = (ShipTrackMotion){0};
+        track->prev->flags = event == REVERSE_EXIT ? 2 : 0;
+        game->faces[0].flags = game->faces[1].flags = event == PAD || event == STRONG_PAD ? 0x21 : 1;
+        if (event == REVERSE_EXIT) ship.dir[2] = -4096;
+        physics.strong_pads = event == STRONG_PAD;
+        if (event == FLOOR) ship.pos.vy = 4;
+        physics.surface.step = (ShipMotionStep){8, 4};
+        physics.wall.now = ship_motion_time(21, physics.surface.step);
+        ship_physics_step(&ship, (ShipDrive){0}, &physics);
+        const int32_t speed = ship.vel.vz;
+        if (event == REVERSE_EXIT) {
+            assert(speed == 32768);
+            ship.dir[2] = 4096;
+        }
+        physics.surface.step = (ShipMotionStep){4, 0};
+        physics.wall.now = ship_motion_time(22, physics.surface.step);
+        Ship throttle = ship, braking = ship;
+        ship_physics_step(&throttle, (ShipDrive){.thrust = 1024}, &physics);
+        ship_physics_step(&braking, (ShipDrive){.brakes = {256, 256}}, &physics);
+        assert(throttle.vel.vz > speed && braking.vel.vz < speed);
+
+        game->faces[0].flags = game->faces[1].flags = 0x21;
+        ship.pos.vy = 4;
+        ship.vel.vy = 2880;
+        ship_physics_step(&ship, (ShipDrive){0}, &physics);
+        /* The jump hasn't consumed either event. The other starts have
+         * consumed exactly one. A landing removes 1/8 after the pad kick. */
+        const int32_t boosted = speed + (event == FLOOR || event == REVERSE_EXIT ? 2048 * 77 / 64 : 0);
+        if (event == FLOOR) {
+            assert(ship.vel.vy == 2880 && ship.vel.vz == boosted);
+        } else {
+            assert(ship.vel.vy < 0 && ship.vel.vz == boosted - (boosted >> 3));
+        }
+        const VECTOR after = ship.vel;
+        physics.surface.step.phase = 1;
+        physics.wall.now = ship_motion_time(22, physics.surface.step);
+        ship.pos.vy = 4;
+        ship_physics_step(&ship, (ShipDrive){0}, &physics);
+        assert(ship.vel.vy == after.vy && ship.vel.vz == after.vz);
+    }
+    for (unsigned n = 2; n <= 8; ++n) {
+        Ship ship = flying;
+        ship.right_airbrake = 256;
+        uint32_t buttons = 0x800;
+        int left = 0, right = 0;
+        for (unsigned phase = 0; phase < n; ++phase) {
+            const ShipBrakePressure p = ship_airbrakes_step(&ship, &buttons, 0, (ShipMotionStep){n, phase});
+            left += p.left;
+            right += p.right;
+        }
+        assert(ship.left_airbrake == 38 && ship.right_airbrake == 218);
+        assert(abs(left - 38 * (int)n) <= (int)n && abs(right - 218 * (int)n) <= (int)n);
+        buttons = 0;
+        const ShipBrakePressure p = ship_airbrakes_step(&ship, &buttons, 40, (ShipMotionStep){n, 0});
+        assert(p.left == 40 && ship.left_airbrake == 40);
+    }
 }
 
 static unsigned pass_calls, pass_results[3], pass_gated, pass_near_gate, pass_alternate, pass_all, pass_scrapes,
@@ -5507,7 +5662,8 @@ static void physics_cases(void)
             {game->racers, w.arrays[2], sound, spatial, &input->cameras[input->geometry.selected[0]],
              w.two ? &input->cameras[input->geometry.selected[1]] : NULL, speed_scale, physics_shift, {0}},
             .strong_pads = strong, .rescue = physics_rescue};
-        ship_physics_step(ship, ship->thrust_scalar, &in);
+        const ShipDrive drive = {ship->thrust_scalar, {ship->left_airbrake, ship->right_airbrake}};
+        ship_physics_step(ship, drive, &in);
         assert(w.debris.records == game->missile_debris);
         assert(!memcmp(ring, ring_before, sizeof ring_before));
         assert(!memcmp(game->faces, faces_before, sizeof faces_before));
@@ -7278,6 +7434,7 @@ int main(int argc, char **argv)
         wall_contact_cases();
         wall_collision_cases();
         wall_substep_cases();
+        track_substep_cases();
         free(game);
     } else {
         voice_cases();

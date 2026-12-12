@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 typedef struct { unsigned count, phase; } ShipMotionStep;
+typedef struct { int16_t left, right; } ShipBrakePressure;
 
 /* One PAL update, divisible by every supported step count (1..8). */
 enum { SHIP_MOTION_UNITS = 840 };

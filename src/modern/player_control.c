@@ -38,8 +38,9 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
     const ShipMotionStep motion = physics->surface.step;
     const bool checkpoint = motion.phase == 0;
     const int16_t step = (int16_t)sra(mul(scale, 19), shift);
+    const ShipDrive idle = {ship->thrust_scalar, {ship->left_airbrake, ship->right_airbrake}};
     if (damage->wrecks[index] != -1) {
-        if (ship->active == 0) ship_physics_step(ship, ship->thrust_scalar, physics);
+        if (ship->active == 0) ship_physics_step(ship, idle, physics);
         return;
     }
     if (ship->flags_ec & 0x8000) {
@@ -54,7 +55,7 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
         }
         ship->active = 0;
         ship->thrust_scalar = 0;
-        ship_physics_step(ship, ship->thrust_scalar, physics);
+        ship_physics_step(ship, (ShipDrive){.brakes = idle.brakes}, physics);
     }
     uint32_t held = control->flags;
     if (held & 4) {
@@ -181,7 +182,8 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
         if (thresholds[level] < speed / divisors[level])
             feedback(ship, damage, 19200, 0xcc);
     }
-    ship_airbrakes_step(ship, &control->flags, in->airbrakes ? in->airbrakes[index] : 0, motion);
+    const ShipBrakePressure brakes = ship_airbrakes_step(ship, &control->flags,
+        in->airbrakes ? in->airbrakes[index] : 0, motion);
     if (checkpoint || in->substep_actions) {
         ship_view_toggle(index, control, &in->view);
         /* Pickup 15 has a legacy held-fire path, still tested only at PAL cadence. */
@@ -200,7 +202,7 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
             if (thrust > limit) thrust = limit;
         }
     }
-    ship_physics_step(ship, thrust, physics);
+    ship_physics_step(ship, (ShipDrive){thrust, brakes}, physics);
     if (stalled) {
         damage->wrecks[index] = 100;
         ship->flags_ec |= 4;
