@@ -30,7 +30,12 @@ typedef struct RTrack RTrack;
 
 RTrack *r_track_create(SDL_GPUDevice *device);
 void r_track_destroy(RTrack *track);
-bool r_track_prepare(RTrack *track, SDL_GPUCommandBuffer *cmd, const RScene *scene);
+/* Builds the track on the CPU and stages its uploads. r_track_upload records
+ * them into a copy pass, and r_track_expand then builds the index buffer. */
+bool r_track_prepare(RTrack *track, const RScene *scene);
+bool r_track_pending(const RTrack *track);
+void r_track_upload(RTrack *track, SDL_GPUCopyPass *copy);
+void r_track_expand(RTrack *track, SDL_GPUCommandBuffer *cmd);
 void r_track_bind(const RTrack *track, SDL_GPURenderPass *pass);
 RTrackRange r_track_range(const RTrack *track, unsigned view);
 uint32_t r_track_first(const RTrack *track, size_t draw);

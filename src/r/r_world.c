@@ -1598,7 +1598,7 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
     r_profile_cpu(profile, R_CPU_UPLOAD, started);
     started = r_profile_clock(profile);
     r_profile_gpu_stage(profile, R_GPU_UPLOAD);
-    if (!r_track_prepare(r->track, cmd, scene) || !r_models_prepare(r->models, scene)) {
+    if (!r_track_prepare(r->track, scene) || !r_models_prepare(r->models, scene)) {
         SDL_UnmapGPUTransferBuffer(r->device, r->vertex_upload);
         return false;
     }
@@ -1657,8 +1657,11 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
         r->probe_h = height;
     }
     started = r_profile_clock(profile);
-    if (update_vram || count || scene->model_faces) {
+    /* The track's staged uploads share this copy pass. Its index expansion
+     * follows the pass, before any draw reads the indices. */
+    if (r_track_pending(r->track) || update_vram || count || scene->model_faces) {
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+        r_track_upload(r->track, copy);
         r_models_upload(r->models, copy);
         /* Whole rows, at their place in the transfer buffer. A partial
          * upload keeps the texture's other rows, so it doesn't cycle. */
@@ -1671,6 +1674,7 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
             &(SDL_GPUBufferRegion){ .buffer = r->vertices, .size = count * sizeof(Vertex) }, true);
         SDL_EndGPUCopyPass(copy);
     }
+    r_track_expand(r->track, cmd);
     r_profile_cpu(profile, R_CPU_UPLOAD, started);
     if (shared_probe) {
         RWorldTarget probe = *target;

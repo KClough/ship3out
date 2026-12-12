@@ -21,6 +21,15 @@ typedef struct { uint32_t vertex, index; } TrackVisible;
 _Static_assert(SCENE_SHIP_COUNT <= 16 && sizeof(TrackSurface) == 16 && sizeof(RShadowProjection) == 64,
                "GPU track and shadow storage layout");
 
+/* Uploads staged by r_track_prepare. They are recorded into the world's
+ * copy pass, so a new scene costs one copy pass and one barrier. */
+typedef struct {
+    SDL_GPUBuffer *old;
+    size_t patch_count;
+    uint32_t old_count, visible_count, visibility_bytes, surface_bytes, bank_offset, geometry_offset;
+    bool active, update_banks;
+} TrackPending;
+
 struct RTrack {
     SDL_GPUDevice *device;
     SDL_GPUComputePipeline *expand;
@@ -35,6 +44,7 @@ struct RTrack {
     const SceneDraw **patches;
     size_t draw_cap, patch_cap;
     uint16_t shadow_receivers[SCENE_MESH_BATCH / 2];
+    TrackPending pending;
 };
 
 RTrack *r_track_create(SDL_GPUDevice *device)
@@ -61,6 +71,7 @@ void r_track_destroy(RTrack *track)
     if (track->surfaces) SDL_ReleaseGPUBuffer(track->device, track->surfaces);
     if (track->banks) SDL_ReleaseGPUBuffer(track->device, track->banks);
     if (track->upload) SDL_ReleaseGPUTransferBuffer(track->device, track->upload);
+    if (track->pending.old) SDL_ReleaseGPUBuffer(track->device, track->pending.old);
     free(track->meshes);
     free(track->draw_first);
     free(track->patches);
@@ -194,8 +205,12 @@ static void shadow_receivers(RTrack *track, const RView *view, bool clear)
     }
 }
 
-bool r_track_prepare(RTrack *track, SDL_GPUCommandBuffer *cmd, const RScene *scene)
+bool r_track_prepare(RTrack *track, const RScene *scene)
 {
+    /* Staged work from a frame that failed before its copy pass is dropped
+     * with that frame's command buffer. */
+    if (track->pending.old) SDL_ReleaseGPUBuffer(track->device, track->pending.old);
+    memset(&track->pending, 0, sizeof track->pending);
     const bool reset = scene->resource_epoch != track->resource_epoch || scene->generation != track->generation;
     if (!reset && track->serial == scene->held) return true;
     track->serial = scene->held;
@@ -331,14 +346,32 @@ bool r_track_prepare(RTrack *track, SDL_GPUCommandBuffer *cmd, const RScene *sce
         track->vertices = expanded;
         track->vertex_cap = cap;
     }
-    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-    if (old_count && old)
-        SDL_CopyGPUBufferToBuffer(copy, &(SDL_GPUBufferLocation){ .buffer = old },
-            &(SDL_GPUBufferLocation){ .buffer = track->vertices }, old_count * sizeof(RTrackVertex), false);
+    track->pending = (TrackPending){
+        .old = old, .patch_count = patch_count, .old_count = old_count, .visible_count = visible_count,
+        .visibility_bytes = visibility_bytes, .surface_bytes = surface_bytes, .bank_offset = bank_offset,
+        .geometry_offset = geometry_offset, .active = true, .update_banks = update_banks };
+    return true;
+}
+
+bool r_track_pending(const RTrack *track)
+{
+    return track->pending.active;
+}
+
+void r_track_upload(RTrack *track, SDL_GPUCopyPass *copy)
+{
+    if (!track->pending.active) return;
+    const uint32_t visibility_bytes = track->pending.visibility_bytes;
+    const size_t patch_count = track->pending.patch_count;
+    if (track->pending.old_count && track->pending.old)
+        SDL_CopyGPUBufferToBuffer(copy, &(SDL_GPUBufferLocation){ .buffer = track->pending.old },
+            &(SDL_GPUBufferLocation){ .buffer = track->vertices },
+            track->pending.old_count * sizeof(RTrackVertex), false);
     upload(copy, track, 0, track->visibility, 0, visibility_bytes, true);
-    upload(copy, track, visibility_bytes, track->surfaces, 0, surface_bytes, true);
-    if (update_banks) upload(copy, track, bank_offset, track->banks, 0, BANK_BYTES, true);
-    uint32_t source = geometry_offset;
+    upload(copy, track, visibility_bytes, track->surfaces, 0, track->pending.surface_bytes, true);
+    if (track->pending.update_banks)
+        upload(copy, track, track->pending.bank_offset, track->banks, 0, BANK_BYTES, true);
+    uint32_t source = track->pending.geometry_offset;
     for (size_t i = 0; i < patch_count;) {
         const uint32_t id = track->patches[i++]->mesh;
         const uint32_t first = track->meshes[id].first;
@@ -354,8 +387,14 @@ bool r_track_prepare(RTrack *track, SDL_GPUCommandBuffer *cmd, const RScene *sce
         upload(copy, track, source, track->vertices, first * sizeof(RTrackVertex), bytes, false);
         source += bytes;
     }
-    SDL_EndGPUCopyPass(copy);
-    if (old) SDL_ReleaseGPUBuffer(track->device, old);
+}
+
+void r_track_expand(RTrack *track, SDL_GPUCommandBuffer *cmd)
+{
+    if (!track->pending.active) return;
+    const uint32_t visible_count = track->pending.visible_count;
+    if (track->pending.old) SDL_ReleaseGPUBuffer(track->device, track->pending.old);
+    memset(&track->pending, 0, sizeof track->pending);
 
     /* Disjoint ranges preserve stream order regardless of dispatch order.
      * A bounded X axis also covers scenes with more than 65535 visible faces.
@@ -369,7 +408,6 @@ bool r_track_prepare(RTrack *track, SDL_GPUCommandBuffer *cmd, const RScene *sce
     SDL_PushGPUComputeUniformData(cmd, 0, grid, sizeof grid);
     SDL_DispatchGPUCompute(expand, columns, (visible_count + columns - 1) / columns, 1);
     SDL_EndGPUComputePass(expand);
-    return true;
 }
 
 void r_track_bind(const RTrack *track, SDL_GPURenderPass *pass)
