@@ -1125,7 +1125,12 @@ static size_t image_read_pcm(void *source, unsigned track, uint32_t frame, size_
         uint32_t sector = frame / SAMPLES_PER_SECTOR;
         if (sector >= t->count) break;
         if (img->pcm_track != track || sector < img->pcm_sector || sector - img->pcm_sector >= img->pcm_sectors) {
-            const unsigned n = SDL_min(t->count - sector, PCM_READ_AHEAD);
+            unsigned n = SDL_min(t->count - sector, PCM_READ_AHEAD);
+            /* A CHD decompresses whole hunks and read_frames keeps only the last one. Ending the
+               refill at a hunk's end means each refill decompresses at most one new hunk, so the
+               game thread pays for one hunk every few frames instead of up to five at once. */
+            if (t->bin < 0)
+                n = SDL_min(n, img->frames_per_hunk - (unsigned)((t->first + sector) % img->frames_per_hunk));
             DiscImport job = {0};
             const uint8_t *bytes = read_frames(img, t, sector, n, &job);
             if (!bytes) {
