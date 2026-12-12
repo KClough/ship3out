@@ -11,6 +11,13 @@ endif
 
 CC     ?= cc
 CFLAGS ?= -O2 -g
+# Physics must match on every platform bit for bit. GNU C lets GCC and Clang
+# fuse a * b + c into one fused multiply-add where the CPU has one (AArch64
+# always does: Switch, Android, Apple silicon, ARM Linux; baseline x86-64
+# does not), and that rounds once instead of twice. override keeps the flag
+# when CFLAGS comes from the command line; target-specific CFLAGS += still
+# add to it, but a plain global CFLAGS += after this line would be ignored.
+override CFLAGS += -ffp-contract=off
 CPPFLAGS += -Iinclude -Ithird_party -MMD -MP
 WARN   := -std=c11 -Wall -Wextra
 SDL_CFLAGS := $(shell pkg-config --cflags sdl3)
