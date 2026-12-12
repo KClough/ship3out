@@ -246,7 +246,7 @@ $(BUILD)/modern/renderer/renderer_clip.o: $(RENDERER_CLIP) src/modern/renderer.h
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/modern/renderer/gte.o: src/gte.c include/wipe/gte.h Makefile | $(BUILD)/modern/renderer
-	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
+	$(CC) $(WARN) $(CPPFLAGS) -fwrapv $(CFLAGS) -c -o $@ $<
 
 $(BUILD)/modern/renderer/model_renderer.o: src/modern/model_renderer.c src/modern/renderer.h src/modern/billboard_shape.h include/wipe/scene.h $(MODERN_GRAPHICS_HEADERS) Makefile | $(BUILD)/modern/renderer
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) -c -o $@ $<

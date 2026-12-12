@@ -1,6 +1,6 @@
 PSYZ := third_party/psyz
 PSYZ_CFLAGS := -std=gnu11 -Wall -Wextra -D__psyz -DPSYZ_RETAIL_LAYOUT -DPSYZ_RAW_GPU \
-    -fno-strict-aliasing -I$(PSYZ)/psyz/include -I$(PSYZ)/decomp/src/libgpu -Iinclude -Isrc/psyz -Isrc/modern -Isrc/modern/game
+    -fwrapv -fno-strict-aliasing -I$(PSYZ)/psyz/include -I$(PSYZ)/decomp/src/libgpu -Iinclude -Isrc/psyz -Isrc/modern -Isrc/modern/game
 PSYZ_SOURCES := $(PSYZ)/psyz/src/psyz/libgpu.c $(PSYZ)/psyz/src/psyz/libgte.c \
     $(PSYZ)/psyz/src/psyz/libgte_sw_sqrt.c $(PSYZ)/psyz/src/psyz/kernel.c \
     $(PSYZ)/decomp/src/libgpu/sys.c $(PSYZ)/decomp/src/libgpu/ext.c $(PSYZ)/decomp/src/libgpu/prim.c \
