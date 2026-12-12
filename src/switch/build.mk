@@ -10,7 +10,11 @@ SWITCH_ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 # x86-64 does not, and that rounds once instead of twice. The flag rides in
 # CC so every unit (game, PSY-Z, GTE, window) and the link step get it.
 SWITCH_FP := -ffp-contract=off
-SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_FP) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
+# Link-time optimisation lets GCC inline the GTE, PSY-Z and small game
+# helpers across units. It rides in CC like the FP flag, so the compile and
+# the link both see it and command-line CFLAGS cannot drop it.
+SWITCH_LTO := -flto=auto
+SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_FP) $(SWITCH_LTO) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
 SWITCH_DEPS := $(SWITCH_BUILD)/deps
 SWITCH_SDL_REV := 07ea26a3ca7b60bac414823f0f45e8738c61c217
 SWITCH_SDL := $(SWITCH_DEPS)/sdl3-nx
