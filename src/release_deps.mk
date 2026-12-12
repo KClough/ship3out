@@ -1,8 +1,8 @@
-# Sources shared by the Windows and Android cross-builds. SDL gets
-# src/sdl3-release.patch: read-only depth in its Vulkan and Direct3D 12
-# backends (SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN), so R tests against
-# and samples the depth target in one pass instead of copying it every frame.
-# Android renders with Vulkan and Windows with Direct3D 12.
+# Sources shared by the Windows and Android cross-builds and the Linux
+# AppImage. SDL gets src/sdl3-release.patch: read-only depth in its Vulkan and
+# Direct3D 12 backends (SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN), so R tests
+# against and samples the depth target in one pass instead of copying it every
+# frame. Android and the AppImage render with Vulkan, Windows with Direct3D 12.
 RELEASE_DEPS ?= build/deps
 SDL_RELEASE := SDL3-3.4.20
 SDL_RELEASE_SHA256 := f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f

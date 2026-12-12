@@ -3,6 +3,46 @@ APPIMAGE_ARCH := $(shell uname -m)
 .PHONY: appimage appImage
 ifneq ($(filter Linux-x86_64 Linux-aarch64,$(shell uname -s)-$(APPIMAGE_ARCH)),)
 APPIMAGE := $(BUILD)/ship3out-$(APPIMAGE_ARCH).AppImage
+
+# The AppImage ships the release SDL with src/sdl3-release.patch instead of the
+# build host's, so R gets read-only depth on Vulkan and skips the depth copy
+# every frame. The patch adds a field to SDL_GPUDepthStencilTargetInfo, so the
+# AppImage's programs are compiled against its headers in their own build
+# directory, never mixed with objects built against the system SDL.
+ifeq ($(APPIMAGE_SDL),)
+APPIMAGE_BUILD ?= $(BUILD)/appimage
+APPIMAGE_SDL_PREFIX := $(BUILD)/deps/appimage-sdl
+APPIMAGE_SDL_CMAKE := $(BUILD)/deps/cmake-appimage-sdl
+APPIMAGE_SDL_LIB := $(APPIMAGE_SDL_PREFIX)/lib/libSDL3.so
+APPIMAGE_SDL_PC := PKG_CONFIG_LIBDIR="$(abspath $(APPIMAGE_SDL_PREFIX))/lib/pkgconfig" pkg-config
+# What players get from a distribution's SDL. SDL leaves out a backend whose
+# development files are missing, so stop rather than ship one without it.
+APPIMAGE_SDL_NEEDS := SDL_VIDEO_DRIVER_X11 SDL_VIDEO_DRIVER_X11_XINPUT2 SDL_VIDEO_DRIVER_X11_XRANDR \
+    SDL_VIDEO_DRIVER_X11_XCURSOR SDL_VIDEO_DRIVER_X11_XFIXES SDL_VIDEO_DRIVER_WAYLAND \
+    SDL_VIDEO_DRIVER_WAYLAND_DYNAMIC_LIBDECOR SDL_VIDEO_VULKAN SDL_GPU_VULKAN \
+    SDL_AUDIO_DRIVER_PIPEWIRE SDL_AUDIO_DRIVER_PULSEAUDIO SDL_AUDIO_DRIVER_ALSA \
+    SDL_JOYSTICK_LINUX SDL_JOYSTICK_HIDAPI SDL_UDEV_DYNAMIC HAVE_DBUS_DBUS_H
+
+appimage appImage: $(APPIMAGE_SDL_LIB)
+	+$(MAKE) BUILD="$(APPIMAGE_BUILD)" APPIMAGE_SDL="$(abspath $(APPIMAGE_SDL_PREFIX))" \
+	    SDL_CFLAGS="$$($(APPIMAGE_SDL_PC) --cflags sdl3)" SDL_LIBS="$$($(APPIMAGE_SDL_PC) --libs sdl3)" \
+	    "$(APPIMAGE_BUILD)/$(notdir $(APPIMAGE))"
+	cp -f "$(APPIMAGE_BUILD)/$(notdir $(APPIMAGE))" "$(APPIMAGE)"
+
+# Every backend loads its system libraries at run time, as a distribution's
+# SDL does, so the library needs nothing beyond glibc.
+$(APPIMAGE_SDL_LIB): $(SDL_RELEASE_SRC)/CMakeLists.txt src/linux/build.mk
+	cmake -S $(SDL_RELEASE_SRC) -B $(APPIMAGE_SDL_CMAKE) -DCMAKE_BUILD_TYPE=Release \
+	    -DCMAKE_INSTALL_PREFIX=$(abspath $(APPIMAGE_SDL_PREFIX)) -DCMAKE_INSTALL_LIBDIR=lib \
+	    -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_DEPS_SHARED=ON -DSDL_TEST_LIBRARY=OFF
+	@set -eu; cfg=$(APPIMAGE_SDL_CMAKE)/include-config-release/build_config/SDL_build_config.h; missing=; \
+	for d in $(APPIMAGE_SDL_NEEDS); do grep -q "^#define $$d " "$$cfg" || missing="$$missing $$d"; done; \
+	if [ -n "$$missing" ]; then echo "The AppImage's SDL would lack:$$missing." \
+	    "Install the development packages that $(SDL_RELEASE_SRC)/docs/README-linux.md lists." >&2; exit 1; fi
+	+cmake --build $(APPIMAGE_SDL_CMAKE)
+	cmake --install $(APPIMAGE_SDL_CMAKE)
+	touch $@
+else
 appimage appImage: $(APPIMAGE)
 
 LINUXDEPLOY_RELEASE := 1-alpha-20251107-1
@@ -36,11 +76,15 @@ $(APPIMAGE): $(APPIMAGE_BINS) $(R_PROFILE_LIBRARY) src/linux/ship3out.desktop $(
 	cp src/icon/ship3out.svg "$$stage/AppDir/usr/share/icons/hicolor/scalable/apps"; \
 	cp src/icon/hicolor/256x256/apps/ship3out.png "$$stage/AppDir"; \
 	$(if $(R_PROFILE_LIBRARY),install -m755 "$(R_PROFILE_LIBRARY)" "$$stage/AppDir/usr/bin";) \
+	LD_LIBRARY_PATH="$(APPIMAGE_SDL)/lib$${LD_LIBRARY_PATH:+:$$LD_LIBRARY_PATH}" \
 	APPIMAGE_EXTRACT_AND_RUN=1 LDAI_RUNTIME_FILE="$(abspath $(APPIMAGE_RUNTIME))" \
 	LDAI_OUTPUT="$$(realpath "$$stage")/$(@F)" "$(LINUXDEPLOY)" --appdir "$$stage/AppDir" \
 		$(foreach exe,$(APPIMAGE_BINS),--executable "$(exe)") --desktop-file src/linux/ship3out.desktop \
 		--output appimage; \
+	grep -qaF SDL.gpu.device.read_only_depth "$$stage/AppDir/usr/lib/libSDL3.so.0" || \
+		{ echo 'The AppImage did not get the patched SDL.' >&2; exit 1; }; \
 	mv "$$stage/$(@F)" "$@"
+endif
 else
 appimage appImage:
 	@echo 'AppImage packaging requires a native x86_64 or aarch64 Linux build.' >&2; exit 1
