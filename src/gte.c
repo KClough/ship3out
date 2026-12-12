@@ -34,14 +34,8 @@ static void build_unr_table(void)
 /* Leading bits equal to the sign bit, 1..32.  This is what LZCR holds. */
 static int32_t count_leading_bits(uint32_t value)
 {
-    uint32_t sign = (value >> 31) & 1;
-    int32_t count = 0;
-    for (int bit = 31; bit >= 0; bit--) {
-        if (((value >> bit) & 1) != sign)
-            break;
-        count++;
-    }
-    return count;
+    const uint32_t other = value >> 31 ? ~value : value;
+    return other ? __builtin_clz(other) : 32;
 }
 
 void gte_reset(Gte *g)
@@ -110,16 +104,20 @@ uint32_t gte_peek_data(const Gte *g, unsigned index)
     }
 }
 
+/* Out of line, so the register read the game makes constantly stays small. */
+__attribute__((cold, noinline, noreturn))
+static void undefined_code_read(unsigned i, uint32_t origin, void *caller)
+{
+    fprintf(stderr, "undefined GTE CODE read: register %u, producer %08x, caller %p\n", i, origin, caller);
+    abort();
+}
+
 uint32_t gte_read_data(const Gte *g, unsigned index)
 {
     unsigned i = index & 31;
     uint32_t origin = i == 6 ? g->code_origin[0] :
         i >= 20 && i <= 22 ? g->code_origin[i - 19] : 0;
-    if (origin) {
-        fprintf(stderr, "undefined GTE CODE read: register %u, producer %08x, caller %p\n",
-                i, origin, __builtin_return_address(0));
-        abort();
-    }
+    if (origin) undefined_code_read(i, origin, __builtin_return_address(0));
     return gte_peek_data(g, i);
 }
 
@@ -438,9 +436,10 @@ static int64_t divide(Gte *g)
         set_flag(g, 17);
         return 0x1FFFF;
     }
-    int shift = 0;
-    uint32_t divisor = g->sz[3];
-    while (!(divisor & 0x8000)) { divisor <<= 1; shift++; }
+    /* SZ3 is not zero here, since H >= 2 * 0 takes the branch above.
+     * Normalise it to bit 15. */
+    const int shift = __builtin_clz((uint32_t)g->sz[3]) - 16;
+    const uint32_t divisor = (uint32_t)g->sz[3] << shift;
     uint64_t numerator = (uint64_t)g->h << shift;
     uint32_t u = unr_table[(divisor - 0x7FC0) >> 7] + 0x101;
     uint32_t step = (0x2000080u - divisor * u) >> 8;
