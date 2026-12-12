@@ -96,17 +96,18 @@ static inline int vram_at(int x, int y)
 #define ALWAYS_INLINE inline __attribute__((always_inline))
 
 /* VRAM write state. Pixel loops snapshot it: a byte store to vram_hi may
- * alias any global, which would otherwise reload it for every pixel. */
-typedef struct { ColourMode mode; bool set, check; } Store;
+ * alias any global, which would otherwise reload it for every pixel. That
+ * includes the VRAM pointer itself where it is one. */
+typedef struct { uint16_t *px; ColourMode mode; bool set, check; } Store;
 
-static inline Store store_now(void) { return (Store){ colour_mode, mask_set, mask_check }; }
+static inline Store store_now(void) { return (Store){ vram, colour_mode, mask_set, mask_check }; }
 
 /* One pixel to both buffers under one mask test.  `r`,`g`,`b` are the
  * untruncated colour, used only in COLOUR_TRUE. */
 static ALWAYS_INLINE void store_at(Store st, int i, uint16_t colour, int r, int g, int b)
 {
-    if (st.check && (vram[i] & 0x8000u)) return;
-    vram[i] = st.set ? (colour | 0x8000u) : colour;
+    if (st.check && (st.px[i] & 0x8000u)) return;
+    st.px[i] = st.set ? (colour | 0x8000u) : colour;
     if (st.mode == COLOUR_TRUE) {
         vram_hi[i * 3 + 0] = (uint8_t)r;
         vram_hi[i * 3 + 1] = (uint8_t)g;
@@ -216,12 +217,53 @@ typedef struct {
     Style s;
     Store st;
     int u_keep, u_set, v_keep, v_set;
+    /* The texture page's first row and the CLUT, for texel_in(). */
+    const uint16_t *tex, *clut;
 } Pen;
 
 static inline Pen pen_of(const Style *s)
 {
-    return (Pen){ *s, store_now(), ~tw_mask_u & 0xFF, tw_off_u & tw_mask_u & 0xFF,
-                  ~tw_mask_v & 0xFF, tw_off_v & tw_mask_v & 0xFF };
+    Store st = store_now();
+    return (Pen){ *s, st, ~tw_mask_u & 0xFF, tw_off_u & tw_mask_u & 0xFF,
+                  ~tw_mask_v & 0xFF, tw_off_v & tw_mask_v & 0xFF,
+                  st.px + s->page.y * VRAM_W + s->page.x,
+                  st.px + s->clut_y * VRAM_W + s->clut_x };
+}
+
+/* How a specialised pixel loop stores: whatever the state says, read per
+ * pixel, or one fixed case with neither mask bit. Truncation covers dithered
+ * mode for a primitive that is not dithered, which is all that differs. */
+enum { STORE_ANY, STORE_TRUNCATE, STORE_DITHER, STORE_TRUE };
+
+static int store_how(const Style *s)
+{
+    if (mask_set || mask_check) return STORE_ANY;
+    if (colour_mode == COLOUR_TRUE) return STORE_TRUE;
+    return colour_mode == COLOUR_DITHER && s->dither ? STORE_DITHER : STORE_TRUNCATE;
+}
+
+/* The pen with the fixed case's state as constants, for the loop to fold. */
+static ALWAYS_INLINE Pen pen_as(const Style *s, int how)
+{
+    Pen p = pen_of(s);
+    if (how != STORE_ANY) {
+        p.st.mode = how == STORE_TRUE ? COLOUR_TRUE : how == STORE_DITHER ? COLOUR_DITHER : COLOUR_TRUNCATE;
+        p.st.set = p.st.check = false;
+        p.s.dither = how == STORE_DITHER;
+    }
+    return p;
+}
+
+/* The texel depth when no texel read can wrap around the end of a VRAM row,
+ * or -1. Coordinates stay within 0..255 and a page's rows within VRAM, so
+ * only the column can wrap: 4-bit pages and CLUTs never do. */
+static int unwrapped_depth(const Style *s)
+{
+    switch (s->page.depth) {
+    case 0: return 0;
+    case 1: return s->page.x + 128 <= VRAM_W && s->clut_x + 256 <= VRAM_W ? 1 : -1;
+    default: return s->page.x + 256 <= VRAM_W ? 2 : -1;
+    }
 }
 
 /* Fetch one texel through the texture page and CLUT.  Returns false for
@@ -232,24 +274,42 @@ static ALWAYS_INLINE bool texel(const Pen *p, int u, int v, uint16_t *out)
     v = (v & p->v_keep) | p->v_set;
 
     const TexturePage *page = &p->s.page;
+    const uint16_t *px = p->st.px;
+#define AT(x, y) px[vram_at(x, y)]
     uint16_t raw;
     switch (page->depth) {
     case 0: {                                                   /* 4 bit */
-        uint16_t word = vram_get(page->x + (u >> 2), page->y + v);
+        uint16_t word = AT(page->x + (u >> 2), page->y + v);
         unsigned index = (word >> ((u & 3) * 4)) & 0xF;
-        raw = vram_get(p->s.clut_x + (int)index, p->s.clut_y);
+        raw = AT(p->s.clut_x + (int)index, p->s.clut_y);
         break;
     }
     case 1: {                                                   /* 8 bit */
-        uint16_t word = vram_get(page->x + (u >> 1), page->y + v);
+        uint16_t word = AT(page->x + (u >> 1), page->y + v);
         unsigned index = (word >> ((u & 1) * 8)) & 0xFF;
-        raw = vram_get(p->s.clut_x + (int)index, p->s.clut_y);
+        raw = AT(p->s.clut_x + (int)index, p->s.clut_y);
         break;
     }
     default:                                                    /* 15 bit */
-        raw = vram_get(page->x + u, page->y + v);
+        raw = AT(page->x + u, page->y + v);
         break;
     }
+#undef AT
+    if (raw == 0) return false;
+    *out = raw;
+    return true;
+}
+
+/* texel() for a page and CLUT that unwrapped_depth() found need no wrap. */
+static ALWAYS_INLINE bool texel_in(const Pen *p, int u, int v, uint16_t *out, int depth)
+{
+    u = (u & p->u_keep) | p->u_set;
+    v = (v & p->v_keep) | p->v_set;
+    const uint16_t *row = p->tex + v * VRAM_W;
+    uint16_t raw;
+    if (depth == 0) raw = p->clut[(row[u >> 2] >> ((u & 3) * 4)) & 0xF];
+    else if (depth == 1) raw = p->clut[(row[u >> 1] >> ((u & 1) * 8)) & 0xFF];
+    else raw = row[u];
     if (raw == 0) return false;
     *out = raw;
     return true;
@@ -269,10 +329,10 @@ static ALWAYS_INLINE Rgb dither_at(ColourMode mode, int x, int y, int r, int g, 
 }
 
 /* One pixel. Callers pass the primitive's flags as constants where they can,
- * leaving no flag tests in their loops; `raw` and `u`,`v` matter only when
- * textured. */
+ * leaving no flag tests in their loops; `raw`, `depth` and `u`,`v` matter
+ * only when textured, and a negative depth reads through texel(). */
 static ALWAYS_INLINE void plot(const Pen *p, int x, int y, Rgb c, int u, int v,
-                               bool textured, bool semi, bool raw)
+                               bool textured, bool semi, bool raw, int depth)
 {
     const Style *s = &p->s;
     const int i = vram_at(x, y);
@@ -281,7 +341,7 @@ static ALWAYS_INLINE void plot(const Pen *p, int x, int y, Rgb c, int u, int v,
 
     if (textured) {
         uint16_t t;
-        if (!texel(p, u, v, &t)) return;
+        if (!(depth < 0 ? texel(p, u, v, &t) : texel_in(p, u, v, &t, depth))) return;
         Rgb tc = unpack(t);
         if (raw) {
             if (!(semi && (t & 0x8000u))) { put_at(p->st, i, t); return; }
@@ -316,7 +376,7 @@ static ALWAYS_INLINE void plot(const Pen *p, int x, int y, Rgb c, int u, int v,
                  clamp8(out.g), clamp8(out.b));
         return;
     }
-    uint16_t bg_bits = vram[i];
+    uint16_t bg_bits = p->st.px[i];
     uint16_t out_color;
     uint32_t sum, carry, diff, borrow;
     uint32_t fg_m, bg_m;
@@ -407,9 +467,10 @@ typedef struct {
 
 /* The row loop as one instance per combination of flags, all constants. */
 static ALWAYS_INLINE void triangle_rows_as(const Triangle *t, int first, int end,
-                                           bool textured, bool gouraud, bool semi, bool raw)
+                                           bool textured, bool gouraud, bool semi, bool raw,
+                                           int depth, int how)
 {
-    const Pen pen = pen_of(t->style);
+    const Pen pen = pen_as(t->style, how);
     const Vertex *o = t->origin;
     const int shift = ATTRIB_SHIFT + ATTRIB_POST_SHIFT;
     const long long half = 1LL << (shift - 1);
@@ -444,20 +505,53 @@ static ALWAYS_INLINE void triangle_rows_as(const Triangle *t, int first, int end
                     col = (Rgb){r >> shift, g >> shift, b >> shift};
                     r += drdx; g += dgdx; b += dbdx;
                 }
-                plot(&pen, x, y, col, (int)(u >> shift), (int)(v >> shift), textured, semi, raw);
+                plot(&pen, x, y, col, (int)(u >> shift), (int)(v >> shift), textured, semi, raw, depth);
                 if (textured) { u += dudx; v += dvdx; }
             }
         }
     }
 }
 
+/* The loop instance for the flags, the texel depth if no read wraps, and the
+ * store case; `k` packs textured, gouraud, semi and raw from bit 3 down.
+ * Raw texels ignore the colour and the dither, so those drop out. */
+static unsigned rows_key(const Style *s, unsigned k, int *depth, int *how)
+{
+    *how = store_how(s);
+    *depth = s->textured ? unwrapped_depth(s) : -1;
+    if (k & 1) {
+        k &= ~4u;
+        if (*how == STORE_DITHER) *how = STORE_TRUNCATE;
+    }
+    if (*how == STORE_ANY || (s->textured && *depth < 0)) {
+        *how = STORE_ANY;
+        *depth = -1;
+    }
+    return k << 4 | (unsigned)(*depth + 1) << 2 | (unsigned)*how;
+}
+
 static void triangle_rows(const void *data, int first, int end)
 {
     const Triangle *t = data;
     const Style *s = t->style;
-    switch (s->textured << 3 | s->gouraud << 2 | s->semi << 1 | (s->textured && s->raw)) {
-#define ROWS(k) case k: triangle_rows_as(t, first, end, (k) & 8, (k) & 4, (k) & 2, (k) & 1); break;
-    ROWS(0) ROWS(2) ROWS(4) ROWS(6) ROWS(8) ROWS(9) ROWS(10) ROWS(11) ROWS(12) ROWS(13) ROWS(14) ROWS(15)
+    const unsigned k = s->textured << 3 | s->gouraud << 2 | s->semi << 1 | (s->textured && s->raw);
+    int depth, how;
+    switch (rows_key(s, k, &depth, &how)) {
+#define ROWS(k, d, h) case (k) << 4 | ((d) + 1) << 2 | (h): \
+        triangle_rows_as(t, first, end, (k) & 8, (k) & 4, (k) & 2, (k) & 1, d, h); return;
+#define PLAIN(k, d) ROWS(k, d, STORE_TRUNCATE) ROWS(k, d, STORE_TRUE)
+#define SHADED(k, d) PLAIN(k, d) ROWS(k, d, STORE_DITHER)
+#define PAGES(k, as) as(k, 0) as(k, 1) as(k, 2)
+    PLAIN(0, -1) PLAIN(2, -1) SHADED(4, -1) SHADED(6, -1)
+    PAGES(8, SHADED) PAGES(10, SHADED) PAGES(12, SHADED) PAGES(14, SHADED)
+    PAGES(9, PLAIN) PAGES(11, PLAIN)
+    default: break;
+    }
+    /* Anything else: the masks, or a page or CLUT that wraps. */
+    switch (k << 4) {
+    ROWS(0, -1, STORE_ANY) ROWS(2, -1, STORE_ANY) ROWS(4, -1, STORE_ANY) ROWS(6, -1, STORE_ANY)
+    ROWS(8, -1, STORE_ANY) ROWS(9, -1, STORE_ANY) ROWS(10, -1, STORE_ANY) ROWS(11, -1, STORE_ANY)
+    ROWS(12, -1, STORE_ANY) ROWS(13, -1, STORE_ANY) ROWS(14, -1, STORE_ANY) ROWS(15, -1, STORE_ANY)
 #undef ROWS
     }
 }
@@ -468,24 +562,38 @@ typedef struct {
     const Style *style;
 } Rectangle;
 
-static ALWAYS_INLINE void rect_rows_as(const Rectangle *r, int y, int end, bool textured, bool semi, bool raw)
+static ALWAYS_INLINE void rect_rows_as(const Rectangle *r, int y, int end, bool textured, bool semi, bool raw,
+                                       int depth, int how)
 {
-    const Pen pen = pen_of(r->style);
+    const Pen pen = pen_as(r->style, how);
     const int left = r->left, right = r->right, u = r->u, v = r->v;
     const Rgb colour = r->colour;
     for (; y < end; ++y)
         for (int x = left; x < right; ++x)
-            plot(&pen, x, y, colour, u + x, v + y, textured, semi, raw);
+            plot(&pen, x, y, colour, u + x, v + y, textured, semi, raw, depth);
 }
 
+/* As triangle_rows(), in the same key; rectangles are never dithered. */
 static void rect_rows(const void *data, int y, int end)
 {
     const Rectangle *r = data;
     const Style *s = r->style;
-    switch (s->textured << 2 | s->semi << 1 | (s->textured && s->raw)) {
-#define ROWS(k) case k: rect_rows_as(r, y, end, (k) & 4, (k) & 2, (k) & 1); break;
-    ROWS(0) ROWS(2) ROWS(4) ROWS(5) ROWS(6) ROWS(7)
+    const unsigned k = s->textured << 3 | s->semi << 1 | (s->textured && s->raw);
+    int depth, how;
+    switch (rows_key(s, k, &depth, &how)) {
+#define ROWS(k, d, h) case (k) << 4 | ((d) + 1) << 2 | (h): \
+        rect_rows_as(r, y, end, (k) & 8, (k) & 2, (k) & 1, d, h); return;
+    PLAIN(0, -1) PLAIN(2, -1)
+    PAGES(8, PLAIN) PAGES(9, PLAIN) PAGES(10, PLAIN) PAGES(11, PLAIN)
+    default: break;
+    }
+    switch (k << 4) {
+    ROWS(0, -1, STORE_ANY) ROWS(2, -1, STORE_ANY)
+    ROWS(8, -1, STORE_ANY) ROWS(9, -1, STORE_ANY) ROWS(10, -1, STORE_ANY) ROWS(11, -1, STORE_ANY)
 #undef ROWS
+#undef PLAIN
+#undef SHADED
+#undef PAGES
     }
 }
 
@@ -833,7 +941,7 @@ static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
         if (x >= area_x0 && x <= area_x1 && y >= area_y0 && y <= area_y1) {
             Rgb c = { (curr >> RGB_SHIFT) & 0xFF, (curg >> RGB_SHIFT) & 0xFF,
                       (curb >> RGB_SHIFT) & 0xFF };
-            plot(&pen, x, y, c, 0, 0, false, semi, false);
+            plot(&pen, x, y, c, 0, 0, false, semi, false, -1);
         }
         curx += dxdk; cury += dydk;
         curr += drdk; curg += dgdk; curb += dbdk;
