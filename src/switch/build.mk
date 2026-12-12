@@ -14,7 +14,10 @@ SWITCH_FP := -ffp-contract=off
 # helpers across units. It rides in CC like the FP flag, so the compile and
 # the link both see it and command-line CFLAGS cannot drop it.
 SWITCH_LTO := -flto=auto
-SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_FP) $(SWITCH_LTO) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
+# Nothing reads errno after a math call, so sqrt and lround can be single
+# instructions; both round exactly as the library does.
+SWITCH_MATH := -fno-math-errno
+SWITCH_CC := $(SWITCH_TOOLS)gcc $(SWITCH_ARCH) $(SWITCH_FP) $(SWITCH_LTO) $(SWITCH_MATH) -D__SWITCH__ -isystem $(DEVKITPRO)/libnx/include
 SWITCH_DEPS := $(SWITCH_BUILD)/deps
 SWITCH_SDL_REV := 07ea26a3ca7b60bac414823f0f45e8738c61c217
 SWITCH_SDL := $(SWITCH_DEPS)/sdl3-nx
