@@ -5901,7 +5901,8 @@ static void pair_collision_cases(void)
         const ShipDamage damage=wall_damage(&w);
         const ShipWallResponse response={&damage,&input->cameras[input->geometry.selected[0]],
             w.two ? &input->cameras[input->geometry.selected[1]] : NULL,w.mode,&w.debris,&w.random,false};
-        const ShipCollision in={&response,table,&probes,geometry_gte,input->geometry.selected[0],input->geometry.selected[1]};
+        const ShipCollision in={.response=&response, .models=table, .probes=&probes, .gte=geometry_gte,
+            .viewed=input->geometry.selected[0], .other_viewed=input->geometry.selected[1]};
         Gte other; memset(&other,0x99,sizeof other); const Gte other_before=other;
         ship_psyz_gte_bind(&other);
         if (scan) ship_collision_scan(game->ships,second,game->order,order_count,&in);
@@ -5925,6 +5926,67 @@ static void pair_collision_cases(void)
     printf("inter-ship collision: %u calls (%u scans, %u contacts, %u precise tests, %u sound-state changes, %u debris changes)\n",
            pair_calls,pair_scans,pair_hits,pair_models,pair_sounds,pair_debris);
     assert(pair_hits && pair_models && pair_sounds && pair_debris);
+}
+
+/* Reuse a close contact with the precise probe already spent. Set the
+ * contact flags to keep sound, damage and debris out of this motion test. */
+static void pair_substep_cases(void)
+{
+    Racer racers[3] = {0};
+    racers[1].control_type = racers[2].control_type = 1;
+    const Ship initial[3] = {
+        {.mass=90, .flags=0x80, .pos={-200,30,10,0}, .vel={16381,-75,447,0}},
+        {.mass=80, .flags=0x80, .pos={180,20,90,0}, .vel={-7397,195,-300,0}},
+        {.mass=70, .flags=0x80, .pos={100,15,40,0}}
+    };
+    Ship ships[3], pal[3];
+    ShipDamage damage = {.racers=racers, .ships=ships};
+    ShipWallResponse response = {.damage=&damage};
+    Gte gte = {0};
+    int32_t probes = 1;
+    ShipCollision in = {.response=&response, .gte=&gte, .probes=&probes};
+    memcpy(pal,initial,sizeof pal);
+    ship_pair_collision(pal,0,1,&in);
+    for (unsigned n=2; n<=8; ++n) {
+        ShipContactTimes contacts = {0};
+        in.contacts = &contacts;
+        in.substepped = 7;
+        in.frame = 0;
+        in.step = (ShipMotionStep){n,n-1};
+        memcpy(ships,initial,sizeof ships);
+        ship_pair_collision(ships,0,1,&in);
+        for (unsigned i=0; i<2; ++i) {
+            assert(!memcmp(&ships[i].pos,&initial[i].pos,sizeof(VECTOR)));
+            assert(!memcmp(&ships[i].vel,&pal[i].vel,sizeof(VECTOR)));
+        }
+        /* The same ship can still hit a different rival immediately. */
+        ship_pair_collision(ships,0,2,&in);
+        assert(ships[2].vel.vx != 0);
+        ship_pair_collision(ships,1,2,&in);
+        in.frame++;
+        in.step.phase = 0;
+        memcpy(ships,initial,sizeof ships);
+        ship_pair_collision(ships,1,2,&in);
+        assert(ships[2].vel.vx != 0); /* AI/AI still resets at the frame edge. */
+        /* Change multiplier mid-cooldown. Compare fractions directly so
+         * the expected boundary is independent of the simulation clock. */
+        for (unsigned rate=2; rate<=8; ++rate) {
+            ShipContactTimes pending = contacts;
+            in.contacts = &pending;
+            memcpy(ships,initial,sizeof ships);
+            for (unsigned tick=0; tick<=rate; ++tick) {
+                in.frame = 1 + tick/rate;
+                in.step = (ShipMotionStep){rate,tick%rate};
+                ship_pair_collision(ships,1,0,&in);
+                if (tick*n >= (n-1)*rate) {
+                    assert(ships[0].vel.vx == pal[0].vel.vx);
+                    break;
+                }
+                assert(ships[0].vel.vx == initial[0].vel.vx);
+            }
+        }
+    }
+    puts("ship contacts: PAL impulses and pair cooldowns at 2x-8x, including rate changes");
 }
 
 static unsigned start_calls, start_skips, start_seeds, start_player, start_ai, start_views, start_feedback;
@@ -6134,7 +6196,8 @@ static void frame_cases(void)
             .viewed = viewed, .speed_scale = scale, .physics_shift = shift,
         };
         const ShipControllers controllers={&player,&ai,&rescue,&start};
-        const ShipCollision collision={&physics.wall.response,model_table,&probes,geometry_gte,viewed,input->geometry.selected[1]};
+        const ShipCollision collision={.response=&physics.wall.response, .models=model_table, .probes=&probes,
+            .gte=geometry_gte, .viewed=viewed, .other_viewed=input->geometry.selected[1]};
         const ShipUpdate in={game->racers,game->laps,game->order,&count,&game->circuit,geometry_gte,&controllers,&collision,viewed,selected,w.phase};
         Gte alien;memset(&alien,0x9d,sizeof alien);const Gte alien_before=alien;
         ship_psyz_gte_bind(&alien);ship_update(game->ships,&in);
@@ -6453,6 +6516,7 @@ static void sound_game_cases(void)
     player_cases();
     ai_cases();
     pair_collision_cases();
+    pair_substep_cases();
     start_cases();
     frame_cases();
     pause_request_cases();
@@ -6746,21 +6810,8 @@ static void output_list_cases(void)
     free(reuse_indices);free(free_indices);free(entries);
 }
 
-int main(int argc, char **argv)
+static void voice_cases(void)
 {
-    assert(argc == 2 && (output = fopen(argv[1], "wb")));
-    sound = calloc(1, sizeof *sound); completion = calloc(1, sizeof *completion);
-    spatial = calloc(1, sizeof *spatial);
-    input = calloc(1,sizeof *input); input_before = calloc(1,sizeof *input_before);
-    assert(input && input_before);
-    ram_before = malloc(RAM_SIZE); ram_after = malloc(RAM_SIZE);
-    assert(sound && spatial && completion && ram_before && ram_after); completion->sound = sound;
-    Gte geometry_owner = {0}; geometry_gte = &geometry_owner;
-    Gte *previous_gte = ship_psyz_gte_bind(geometry_gte);
-    if (sizeof(void *) > 4)
-        assert((uintptr_t)sound > UINT32_MAX && (uintptr_t)completion > UINT32_MAX &&
-               (uintptr_t)spatial > UINT32_MAX && (uintptr_t)input > UINT32_MAX);
-    ship_psyz_clock_reset();
     const ShipSoundPhase phase = {0x12345678,-0x1234567};
     const int free_channels[] = {-1,0,10,20};
     for (unsigned cursor = 0; cursor < 21; ++cursor) {
@@ -7081,10 +7132,37 @@ int main(int argc, char **argv)
     event_cases();
     sound_game_cases();
     output_list_cases();
+    printf("sound voices: %u independent cases, %u game/SDK/register captures; SPU RAM unchanged\n", cases, captures);
+}
+
+int main(int argc, char **argv)
+{
+    const bool collisions = argc == 3 && !strcmp(argv[2], "--ship-collisions");
+    assert((argc == 2 || collisions) && (output = fopen(argv[1], "wb")));
+    sound = calloc(1, sizeof *sound); completion = calloc(1, sizeof *completion);
+    spatial = calloc(1, sizeof *spatial);
+    input = calloc(1,sizeof *input); input_before = calloc(1,sizeof *input_before);
+    assert(input && input_before);
+    ram_before = malloc(RAM_SIZE); ram_after = malloc(RAM_SIZE);
+    assert(sound && spatial && completion && ram_before && ram_after); completion->sound = sound;
+    Gte geometry_owner = {0}; geometry_gte = &geometry_owner;
+    Gte *previous_gte = ship_psyz_gte_bind(geometry_gte);
+    if (sizeof(void *) > 4)
+        assert((uintptr_t)sound > UINT32_MAX && (uintptr_t)completion > UINT32_MAX &&
+               (uintptr_t)spatial > UINT32_MAX && (uintptr_t)input > UINT32_MAX);
+    ship_psyz_clock_reset();
+    if (collisions) {
+        assert((game = calloc(1, sizeof *game)));
+        pair_substep_cases();
+        pair_collision_cases();
+        frame_cases();
+        free(game);
+    } else {
+        voice_cases();
+    }
     assert(fclose(output) == 0);
     ship_psyz_gte_bind(previous_gte);
     free(input); free(input_before);
     free(sound); free(spatial); free(completion); free(ram_before); free(ram_after);
-    printf("sound voices: %u independent cases, %u game/SDK/register captures; SPU RAM unchanged\n", cases, captures);
     return 0;
 }

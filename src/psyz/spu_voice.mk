@@ -184,6 +184,10 @@ $(BUILD)/modern/check-sound-voices: tests/psyz_sound_voices.c tests/weapon_recor
 $(BUILD)/modern/check-sound-voices-sanitize: tests/psyz_sound_voices.c tests/weapon_records.h $(EVENT_ACTION_SOURCES) $(EVENT_ACTION_HEADERS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/modern
 	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
 
+.PHONY: check-ship-collisions
+check-ship-collisions: $(BUILD)/modern/check-sound-voices
+	$< /dev/null --ship-collisions
+
 check-sound-voices: $(BUILD)/modern/check-sound-voices $(BUILD)/modern/check-sound-voices-sanitize
 	$(BUILD)/modern/check-sound-voices $(BUILD)/modern/sound-voices-native.bin
 	tools/check_capture.sh $(BUILD)/modern/sound-voices-native.bin sound-voices.bin

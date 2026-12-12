@@ -305,7 +305,8 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
         .collision = &x->collision, .viewed = race_primary_racer_index, .selected = race_replay_target_index, .phase = race_phase,
         .player_step = game->motion_step};
     if (game->motion_step.count > 1) {
-        x->collision.responded = r->contact_responded;
+        x->collision.contacts = &r->contacts;
+        x->collision.frame = r->frame_clock;
         x->collision.step = game->motion_step;
     }
 }
@@ -650,10 +651,9 @@ enum {
  * held sample came late in the update or the multiplier changes. */
 static bool race_hyperthrust_due(ShipGameRace *race, unsigned port, ShipMotionStep step)
 {
-    const int64_t now = (int64_t)race->frame_clock * SHIP_TRAIL_UNITS +
-                        step.phase * (SHIP_TRAIL_UNITS / step.count);
+    const int64_t now = ship_motion_time(race->frame_clock, step);
     if (now < race->next_hyperthrust[port]) return false;
-    race->next_hyperthrust[port] = now + SHIP_TRAIL_UNITS;
+    race->next_hyperthrust[port] = now + SHIP_MOTION_UNITS;
     return true;
 }
 
@@ -737,7 +737,6 @@ void ship_game_race_frame_ships(ShipGame *game)
         for (uint16_t m = game->motion_players; m; m &= m - 1)
             if (race_ships[__builtin_ctz((unsigned)m)].handler == ship_start_control)
                 game->motion_held |= (uint16_t)(m & -m);
-        memset(game->race.contact_responded, 0, sizeof game->race.contact_responded);
         physics.collision.substepped = game->motion_players;
         for (unsigned i = 0; i < 15; ++i)
             if (race_ships[i].handler == ship_ai_control) physics.collision.substepped |= 1u << i;
@@ -933,8 +932,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         moved[count++] = (ShipListEntry){.ship_index = (int16_t)index};
     }
     advanced |= count != 0;
-    /* Ship-to-ship contact after every ship's step, as the PAL update tests
-     * it after each ship's; the pair's impulse stays once per update. */
+    /* Probe after all ships move. The pair owns its next response time. */
     if (advanced && race_phase != 1) {
         ai.collision.step.phase = phase;
         ai.collision.substepped = game->motion_players | game->motion_ai;

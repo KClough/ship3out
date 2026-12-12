@@ -6,6 +6,12 @@
 #include "ship_scan.h"
 #include "wall_response.h"
 
+/* Next eligible response in simulation time, indexed by unordered pair.
+ * Direct pair calls can alias the two ships, so include the diagonal. */
+typedef struct {
+    int64_t next[15 * 16 / 2];
+} ShipContactTimes;
+
 /* 800eb4f8/800ed988. response supplies the common damage, cameras, debris
  * and RNG owners; its wall-response mode is not read. models is 8017bee0,
  * probes is 8017ed84, and viewed/other_viewed are 8019be44/8018ae98. A
@@ -17,11 +23,9 @@ typedef struct {
     int32_t *probes;
     Gte *gte;
     int32_t viewed, other_viewed;
-    /* Detached substeps; NULL responded keeps retail. Every step detects,
-     * but a pair responds once per PAL update, at the first step that finds
-     * it. Ships in substepped then replace that step's share of their PAL
-     * displacement, not a whole update's. */
-    uint16_t *responded; /* [15] partner masks, cleared each PAL update */
+    /* NULL on the original PAL path. Substeps still probe every contact. */
+    ShipContactTimes *contacts;
+    int32_t frame;
     ShipMotionStep step;
     uint16_t substepped;
     uint16_t *pushed;    /* dev: [15] partner masks pushed apart, for the lab trace */

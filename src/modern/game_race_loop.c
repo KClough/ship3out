@@ -56,6 +56,7 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
     }
     memset(race->next_hyperthrust, 0, sizeof race->next_hyperthrust);
     memset(race->step_sections, 0, sizeof race->step_sections);
+    memset(&race->contacts, 0, sizeof race->contacts);
     race->crossings_pending = 0;
     race->music_banner = 0;
     game->sound_engine.reverb_gate = 0; /* 80176270 */

@@ -6,6 +6,15 @@
 
 typedef struct { unsigned count, phase; } ShipMotionStep;
 
+/* One PAL update, divisible by every supported step count (1..8). */
+enum { SHIP_MOTION_UNITS = 840 };
+
+static inline int64_t ship_motion_time(int32_t frame, ShipMotionStep step)
+{
+    const unsigned fraction = step.phase ? step.phase * (SHIP_MOTION_UNITS / step.count) : 0;
+    return (int64_t)frame * SHIP_MOTION_UNITS + fraction;
+}
+
 /* Split a PAL delta, distributing integer remainders across its phases.
  * At constant input, summing all phases yields the original delta exactly.
  * count 0/1 is the untouched PAL path; phase is zero-based. */

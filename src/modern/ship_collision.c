@@ -72,24 +72,28 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
         ship_psyz_gte_bind(previous);
         return;
     }
-    if (in->responded) {
-        /* Contact persists, but this PAL update's impulse is spent. */
-        if (in->responded[first] & (1u << second)) {
+    const bool type_second = ship_racer_type_zero(racers,second);
+    const ShipMotionStep none = {0};
+    const ShipMotionStep step_a = in->contacts && (in->substepped & (1u << first)) ? in->step : none;
+    const ShipMotionStep step_b = in->contacts && (in->substepped & (1u << second)) ? in->step : none;
+    const bool mixed = step_a.count && step_b.count && type_first != type_second;
+    if (in->contacts) {
+        const int32_t hi = first > second ? first : second;
+        const int32_t lo = first > second ? second : first;
+        int64_t *next = &in->contacts->next[hi * (hi + 1) / 2 + lo];
+        const int64_t now = ship_motion_time(in->frame, in->step);
+        if (now < *next) {
             a->flags |= 0x80; b->flags |= 0x80;
             ship_psyz_gte_bind(previous);
             return;
         }
-        in->responded[first] |= 1u << second;
-        in->responded[second] |= 1u << first;
+        /* Player/AI: a full 40 ms from impact, even across a frame boundary.
+         * Other pairs retain one response per PAL update. */
+        *next = mixed ? now + SHIP_MOTION_UNITS : ((int64_t)in->frame + 1) * SHIP_MOTION_UNITS;
     }
-    const ShipMotionStep none = {0};
-    const ShipMotionStep step_a = in->responded && (in->substepped & (1u << first)) ? in->step : none;
-    const ShipMotionStep step_b = in->responded && (in->substepped & (1u << second)) ? in->step : none;
 
-    const bool type_second = ship_racer_type_zero(racers,second);
     const int32_t mass_b = type_second ? b->mass : b->mass * 2;
-    const bool type_first_mass = ship_racer_type_zero(racers,first);
-    const int32_t mass_a = type_first_mass ? a->mass : a->mass * 2;
+    const int32_t mass_a = type_first ? a->mass : a->mass * 2;
     const int32_t velocity_b[3] = {b->vel.vx,b->vel.vy,b->vel.vz};
     const int32_t velocity_a[3] = {a->vel.vx,a->vel.vy,a->vel.vz};
     int32_t merged[3], half_b[3], half_a[3];
@@ -102,21 +106,36 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
     int32_t *const pos_a[3] = {&a->pos.vx,&a->pos.vy,&a->pos.vz};
     int32_t *const vel_b[3] = {&b->vel.vx,&b->vel.vy,&b->vel.vz};
     int32_t *const vel_a[3] = {&a->vel.vx,&a->vel.vy,&a->vel.vz};
-    for (unsigned axis = 0; axis < 3; ++axis)
-        *pos_b[axis] = sub(*pos_b[axis],ship_motion_delta(step_b,ship_signed_shift(*vel_b[axis],6)));
-    for (unsigned axis = 0; axis < 3; ++axis)
-        *pos_a[axis] = sub(*pos_a[axis],ship_motion_delta(step_a,ship_signed_shift(*vel_a[axis],6)));
+    int32_t separation[3];
+    if (mixed) {
+        /* PAL backs out a whole incoming drift before computing repulsion.
+         * Do that only in the separation vector. Start outgoing motion at
+         * the actual contact, without rewinding either ship. */
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            const int32_t incoming = sub(ship_signed_shift(velocity_a[axis],6),
+                                         ship_signed_shift(velocity_b[axis],6));
+            separation[axis] = sub(delta[axis],incoming);
+        }
+    } else {
+        for (unsigned axis = 0; axis < 3; ++axis)
+            *pos_b[axis] = sub(*pos_b[axis],ship_motion_delta(step_b,ship_signed_shift(*vel_b[axis],6)));
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            *pos_a[axis] = sub(*pos_a[axis],ship_motion_delta(step_a,ship_signed_shift(*vel_a[axis],6)));
+            separation[axis] = sub(*pos_a[axis],*pos_b[axis]);
+        }
+    }
     /* Keep component stores sequenced when first == second. */
     *vel_b[0]=add(merged[0],half_b[0]); *vel_b[1]=add(merged[1],half_b[1]);
     *vel_b[2]=add(merged[2],half_b[2]); *vel_a[0]=add(merged[0],half_a[0]);
     *vel_a[1]=add(merged[1],half_a[1]); *vel_a[2]=add(merged[2],half_a[2]);
-    const int32_t separation[3] = {sub(a->pos.vx,b->pos.vx),sub(a->pos.vy,b->pos.vy),sub(a->pos.vz,b->pos.vz)};
     for (unsigned axis = 0; axis < 3; ++axis) *vel_a[axis] = add(*vel_a[axis],mul(separation[axis],4));
     for (unsigned axis = 0; axis < 3; ++axis) *vel_b[axis] = sub(*vel_b[axis],mul(separation[axis],4));
-    for (unsigned axis = 0; axis < 3; ++axis)
-        *pos_b[axis] = add(*pos_b[axis],ship_motion_delta(step_b,ship_signed_shift(*vel_b[axis],6)));
-    for (unsigned axis = 0; axis < 3; ++axis)
-        *pos_a[axis] = add(*pos_a[axis],ship_motion_delta(step_a,ship_signed_shift(*vel_a[axis],6)));
+    if (!mixed) {
+        for (unsigned axis = 0; axis < 3; ++axis)
+            *pos_b[axis] = add(*pos_b[axis],ship_motion_delta(step_b,ship_signed_shift(*vel_b[axis],6)));
+        for (unsigned axis = 0; axis < 3; ++axis)
+            *pos_a[axis] = add(*pos_a[axis],ship_motion_delta(step_a,ship_signed_shift(*vel_a[axis],6)));
+    }
     if (in->pushed) { in->pushed[first] |= 1u << second; in->pushed[second] |= 1u << first; } /* dev: */
     if (!(a->flags & 0x80) && !(b->flags & 0x80)) {
         const VECTOR midpoint = {add(a->pos.vx,b->pos.vx) >> 1,add(a->pos.vy,b->pos.vy) >> 1,add(a->pos.vz,b->pos.vz) >> 1,0};

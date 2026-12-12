@@ -21,6 +21,7 @@
 #include "gate_hazard.h"
 #include "race_rules.h"
 #include "ai_control.h"
+#include "ship_collision.h"
 #include "game_race_menu.h"
 
 /* Independent route state for a spectator. The recorded player camera keeps
@@ -73,7 +74,7 @@ typedef struct {
 
 /* Nozzle pose and emitted colour at each simulation step. Each supported
  * step count divides SHIP_TRAIL_UNITS exactly. */
-enum { SHIP_TRAIL_SAMPLES = 64, SHIP_TRAIL_UNITS = 840 };
+enum { SHIP_TRAIL_SAMPLES = 64, SHIP_TRAIL_UNITS = SHIP_MOTION_UNITS };
 typedef struct {
     int32_t center[3], axis_a[3], axis_b[3];
     uint32_t time, rgb;
@@ -226,7 +227,7 @@ typedef struct {
     double pitch_fractions[15]; /* Reduced input at 2×–8×: residual above the retail pitch field */
     uint16_t precise_pitch_players;
     ShipAiMotion ai_motion[15]; /* the PAL update's AI decisions, for its substeps */
-    uint16_t contact_responded[15]; /* ship pairs already pushed apart this PAL update */
+    ShipContactTimes contacts;
     uint16_t contact_pushed[15];    /* dev: the same since the last trace sample */
     /* PAL 2X-8X lap crossings: each ship's section and position after its
      * latest step; its latest forward crossing of the lap line, in PAL
@@ -237,7 +238,7 @@ typedef struct {
     double crossings[15];
     uint16_t crossings_pending;
     uint16_t airbrakes[15];     /* native pressure, per racer: low byte left, high right */
-    int64_t next_hyperthrust[2]; /* earliest repeat in SHIP_TRAIL_UNITS per PAL update */
+    int64_t next_hyperthrust[2]; /* earliest repeat in simulation time */
     VECTOR ship_tips[2][16];     /* 801e12ac; XYZ only */
     int32_t cockpit_offsets[6];  /* 8017628c..801762a0 */
     uint8_t cockpit_color[3];    /* 801e1b0c */
