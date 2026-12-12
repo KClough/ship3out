@@ -8,7 +8,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { R_VIEWS_MAX = 4, R_SHIP_WALLS = 12, R_KEYED_CONTACTS = 256 };
+enum { R_VIEWS_MAX = 4, R_SHIP_WALLS = 12, R_KEYED_CONTACTS = 256, R_VRAM_LOG = 32 };
+
+/* The VRAM rows a texture write covered, first to end, at its texture_version. */
+typedef struct { uint64_t version; uint16_t first, end; } RVramWrite;
 
 typedef struct {
     SceneView view;
@@ -110,6 +113,8 @@ typedef struct {
     size_t overlay_count, overlay_cap, overlay_quads;
     uint16_t *vram;
     uint64_t texture_version, motion_version;
+    /* The last R_VRAM_LOG writes, at texture_version % R_VRAM_LOG. */
+    RVramWrite vram_log[R_VRAM_LOG];
 } RScene;
 
 /* The retail event system routes direct-color screen halves at x=0/256

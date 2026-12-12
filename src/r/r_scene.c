@@ -247,6 +247,8 @@ static bool read_texture(RScene *scene, const SceneHeader *head, const uint8_t *
         memcpy(scene->vram + (size_t)(tex.y + row) * SCENE_VRAM_W + tex.x,
                data + sizeof tex + (size_t)row * tex.w * 2, (size_t)tex.w * 2);
     scene->texture_version++;
+    scene->vram_log[scene->texture_version % R_VRAM_LOG] = (RVramWrite){
+        scene->texture_version, (uint16_t)tex.y, (uint16_t)(tex.y + tex.h) };
     return true;
 }
 

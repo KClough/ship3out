@@ -1538,6 +1538,23 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
                       RDepthMode depth_mode, uint32_t coverage_vertex);
 /* OPAQUE DIAGNOSTIC END */
 
+/* The VRAM rows written since the texture held version uploaded: all of them
+ * unless every write since is still in the scene's log. */
+static void vram_rows(const RScene *scene, uint64_t uploaded, uint32_t *first, uint32_t *end)
+{
+    if (!uploaded || uploaded >= scene->texture_version || scene->texture_version - uploaded > R_VRAM_LOG)
+        return;
+    uint32_t low = SCENE_VRAM_H, high = 0;
+    for (uint64_t version = uploaded + 1; version <= scene->texture_version; version++) {
+        const RVramWrite *write = &scene->vram_log[version % R_VRAM_LOG];
+        if (write->version != version || write->first >= write->end || write->end > SCENE_VRAM_H) return;
+        low = SDL_min(low, write->first);
+        high = SDL_max(high, write->end);
+    }
+    *first = low;
+    *end = high;
+}
+
 bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
                   const RScene *scene, double blend, int width, int height, float horizontal)
 {
@@ -1567,10 +1584,13 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
     r_profile_cpu(profile, R_CPU_PREPARE, started);
     started = r_profile_clock(profile);
     const bool update_vram = r->uploaded != scene->texture_version;
+    uint32_t vram_first = 0, vram_end = SCENE_VRAM_H;
     if (update_vram) {
-        void *vram = SDL_MapGPUTransferBuffer(r->device, r->vram_upload, true);
+        vram_rows(scene, r->uploaded, &vram_first, &vram_end);
+        const size_t row_bytes = SCENE_VRAM_W * sizeof *scene->vram, offset = vram_first * row_bytes;
+        uint8_t *vram = SDL_MapGPUTransferBuffer(r->device, r->vram_upload, true);
         if (!vram) return false;
-        memcpy(vram, scene->vram, VRAM_BYTES);
+        memcpy(vram + offset, (const uint8_t *)scene->vram + offset, (vram_end - vram_first) * row_bytes);
         SDL_UnmapGPUTransferBuffer(r->device, r->vram_upload);
     }
     Vertex *vertices = SDL_MapGPUTransferBuffer(r->device, r->vertex_upload, true);
@@ -1640,8 +1660,13 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
     if (update_vram || count || scene->model_faces) {
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
         r_models_upload(r->models, copy);
-        if (update_vram) SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){ .transfer_buffer = r->vram_upload },
-            &(SDL_GPUTextureRegion){ .texture = r->vram, .w = SCENE_VRAM_W, .h = SCENE_VRAM_H, .d = 1 }, true);
+        /* Whole rows, at their place in the transfer buffer. A partial
+         * upload keeps the texture's other rows, so it doesn't cycle. */
+        const bool whole = vram_first == 0 && vram_end == SCENE_VRAM_H;
+        if (update_vram) SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){ .transfer_buffer = r->vram_upload,
+                .offset = vram_first * SCENE_VRAM_W * 2, .pixels_per_row = SCENE_VRAM_W, .rows_per_layer = SCENE_VRAM_H },
+            &(SDL_GPUTextureRegion){ .texture = r->vram, .y = vram_first, .w = SCENE_VRAM_W,
+                                     .h = vram_end - vram_first, .d = 1 }, whole);
         if (count) SDL_UploadToGPUBuffer(copy, &(SDL_GPUTransferBufferLocation){ .transfer_buffer = r->vertex_upload },
             &(SDL_GPUBufferRegion){ .buffer = r->vertices, .size = count * sizeof(Vertex) }, true);
         SDL_EndGPUCopyPass(copy);
