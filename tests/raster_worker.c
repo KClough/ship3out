@@ -22,7 +22,7 @@ static pthread_t *seen;
 static int seen_count;
 
 static pthread_cond_t joined = PTHREAD_COND_INITIALIZER;
-static int expected, drawn[64];
+static int expected, *drawn;
 
 /* Rows are claimed as threads arrive, so each thread holds its first rows
  * until every thread has some: a thread that never runs fails the count. */
@@ -81,8 +81,11 @@ int main(int argc, char **argv)
     assert(argc == 2);
     expected = !strcmp(argv[1], "auto") ? available_threads() : atoi(argv[1]);
     assert(expected >= 1);
+    /* Each thread must be able to claim a row before the barrier opens. */
+    const int height = expected > 64 ? expected : 64;
+    drawn = malloc((size_t)height * sizeof *drawn);
     seen = calloc((size_t)expected, sizeof *seen);
-    assert(seen != NULL);
+    assert(drawn && seen);
     for (int pass = 0; pass < 3; ++pass) {
         seen_count = 0;
         raster_worker_start();
@@ -92,13 +95,14 @@ int main(int argc, char **argv)
             continue;
         }
         assert(gpu_parallel_rows != NULL);
-        memset(drawn, 0, sizeof drawn);
-        gpu_parallel_rows(rows, NULL, 0, 64);
+        memset(drawn, 0, (size_t)height * sizeof *drawn);
+        gpu_parallel_rows(rows, NULL, 0, height);
         assert(seen_count == expected);
-        for (int row = 0; row < 64; ++row) assert(drawn[row] == 1);
+        for (int row = 0; row < height; ++row) assert(drawn[row] == 1);
         raster_worker_stop();
     }
     printf("raster worker %s: exact thread count; three start/stop cycles\n", argv[1]);
     free(seen);
+    free(drawn);
     return 0;
 }
