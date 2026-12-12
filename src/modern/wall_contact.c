@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/modern/UPSTREAM_NOTICE. */
 #include "wall_response.h"
 #include "effects.h"
+#include "motion_step.h"
 #include "race_selection.h"
 #include "ship_geometry.h"
 #include "track_geometry.h"
@@ -30,6 +31,30 @@ static bool nose_crosses_wall(const Circuit *circuit, const TrackFace *face, VEC
                              (int32_t)((uint32_t)nose.vy + (uint32_t)lround(t * drift.vy)),
                              (int32_t)((uint32_t)nose.vz + (uint32_t)lround(t * drift.vz)), 0};
     return ship_face_contains(circuit, face, crossing, 0, 1, gte) == 1;
+}
+
+/* Keep earlier faces on cooldown across a seam (A -> B -> A). Section
+ * face offsets and counts are signed 16-bit, so their sum fits uint16_t. */
+static void record_impact(ShipWallImpact *last, const TrackFace *face, bool nose, const ShipWallContact *in)
+{
+    const int64_t elapsed = in->now - last->time;
+    unsigned count = 0;
+    if (in->response.substepped && last->face && elapsed < SHIP_MOTION_UNITS) {
+        for (unsigned i = 0; i < last->count; ++i) {
+            const int64_t age = last->prior[i].age + elapsed;
+            if (age < SHIP_MOTION_UNITS) {
+                last->prior[count].face = last->prior[i].face;
+                last->prior[count++].age = (uint16_t)age;
+            }
+        }
+        last->prior[count].face = (uint16_t)(last->face - in->circuit->faces);
+        last->prior[count++].age = (uint16_t)elapsed;
+    }
+    last->count = (uint8_t)count;
+    last->face = face;
+    last->time = in->now;
+    last->nose = last->touching = nose;
+    last->blocked = 0;
 }
 
 int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *section, int32_t mode,
@@ -76,6 +101,7 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
     if (result)
         return result;
     Racer *racers = in->response.damage->racers;
+    ShipWallImpact *last = in->impacts ? &in->impacts[ship->ship_index] : NULL;
     face = &circuit->faces[section->face] + start;
     bool scraped = false;
     while (count > 0) {
@@ -84,14 +110,36 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
             ++face;
         }
         const TrackPoint *corner = &circuit->points[face->point[0]];
+        /* Separate on every probe, but respond only once per face per 40 ms. */
+        const bool same = in->response.substepped && last && last->face == face;
+        bool repeat = false;
+        if (in->response.substepped && last && in->now - last->time < SHIP_MOTION_UNITS) {
+            repeat = same;
+            for (unsigned i = 0; !repeat && i < last->count; ++i)
+                repeat = face == circuit->faces + last->prior[i].face &&
+                         in->now - last->time + last->prior[i].age < SHIP_MOTION_UNITS;
+        }
         const VECTOR point = {corner->vx, corner->vy, corner->vz, 0};
         int32_t deepest = 0;
         unsigned deepest_probe = 1;
         const int32_t nose_distance = ship_effect_plane_distance(in->gte, point, probe[1], face->normal);
         if (nose_distance <= 0 &&
             (mode == 1 || ship_face_contains(circuit, face, probe[1], nose_distance, 1, in->gte) == 1)) {
-            if (face != in->responded_wall)
-                ship_wall_scrape(ship, face, corner, (int32_t)along, nose_distance, &in->response);
+            /* Continuous contact: the extra probes already stopped part
+             * of this interval's inward travel. Count it toward the next
+             * scrape's strength, never toward the separation distance. */
+            if (repeat) {
+                if (same && last->nose) {
+                    last->touching = true;
+                    const int64_t blocked = last->blocked - (int64_t)nose_distance;
+                    last->blocked = blocked > SHIP_WALL_SCRAPE_LIMIT ? SHIP_WALL_SCRAPE_LIMIT : (int16_t)blocked;
+                }
+            } else {
+                int32_t distance = nose_distance;
+                if (same && in->now - last->time == SHIP_MOTION_UNITS && distance > -SHIP_WALL_SCRAPE_LIMIT)
+                    distance -= last->blocked;
+                ship_wall_scrape(ship, face, corner, (int32_t)along, distance, &in->response);
+            }
             scraped = true;
             result = 1;
             deepest = nose_distance;
@@ -107,7 +155,7 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                 deepest = distance;
                 deepest_probe = i;
             }
-            if (face != in->responded_wall) {
+            if (!repeat) {
                 if (in->response.substepped && !scraped && !(section->flags & 0xc) && nose_distance > 0 &&
                     nose_crosses_wall(circuit, face, point, probe[1], nose_distance, ship->vel, in->gte)) {
                     /* Classify the impact, but use actual penetration for both
@@ -136,8 +184,8 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                 ship->pos.vy = (int32_t)((uint32_t)ship->pos.vy + (uint32_t)lround(y * scale));
                 ship->pos.vz = (int32_t)((uint32_t)ship->pos.vz + (uint32_t)lround(z * scale));
             }
-            if (in->contact_walls)
-                in->contact_walls[ship->ship_index] = face;
+            if (last && !repeat)
+                record_impact(last, face, scraped, in);
             break;
         }
         ++face;

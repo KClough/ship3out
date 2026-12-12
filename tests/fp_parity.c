@@ -25,7 +25,7 @@ void fp_integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t res
     in.surface.speed_scale = scale;
     in.surface.physics_shift = shift;
     in.surface.step = (ShipMotionStep){step.count, step.phase};
-    integrate(ship, gained, drag, response, &in);
+    integrate(ship, gained, drag, response, &in, false);
 }
 int16_t fp_damped_turn(int16_t rate, int32_t kick, int32_t scale, unsigned shift, FpStep step, int toward_zero)
 {

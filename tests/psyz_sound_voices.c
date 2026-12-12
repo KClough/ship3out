@@ -4920,6 +4920,124 @@ static VECTOR wall_strip_at(const WallStrip *strip, int32_t q, int32_t u, int32_
         c[a] = strip->base[a] + along[a] * (strip->width * q + u) + up[a] * v + strip->sign * normal[a] * depth / 4096;
     return (VECTOR){c[0], c[1], c[2], pad};
 }
+static void wall_substep_cases(void)
+{
+    geometry_prepare();
+    memset(game, 0, sizeof *game);
+    const WallStrip strip = {.sign = 1, .width = 1000, .height = 1000};
+    wall_strip_points(&strip);
+    wall_strip_faces(&strip, false);
+    game->faces[0].flags = 0;
+    game->faces[1].flags = 1;
+    const Circuit circuit = {32, 64, 1, game->points, game->faces, game->sections, 0, 0, {0}};
+    const Section section = {.face_count = 3, .pos = {0, 0, -1000}};
+    const VECTOR probe[] = {{100,500,500,0}, {200,500,500,0}, {-5,500,500,0}, {100,500,500,0}};
+    WallWorld w = {0};
+    const ShipDamage damage = wall_damage(&w);
+    ShipWallImpact impacts[2] = {0};
+    int16_t levels[2] = {0};
+    ShipWallContact in = {.response = {.damage = &damage, .substepped = true}, .circuit = &circuit,
+                          .levels = levels, .gte = geometry_gte, .impacts = impacts};
+    Ship *ship = game->ships;
+    for (unsigned n = 2; n <= 8; ++n) {
+        /* A slide on the last substep. The next frame begins too soon
+         * for another kick, but must still keep the hull out of the wall. */
+        const ShipMotionStep end = {n, n - 1};
+        in.now = ship_motion_time(10 * n, end);
+        ship->vel = (VECTOR){-800,0,3200,0};
+        assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
+        assert(ship->vel.vx == 0 && ship->vel.vz == 3200);
+        ship->vel.vx = -800;
+        for (unsigned step = 0; step < n - 1; ++step) {
+            in.now = ship_motion_time(10 * n + 1, (ShipMotionStep){n, step});
+            ship->pos = probe[0];
+            assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
+            assert(ship->pos.vx > probe[0].vx + 5 && ship->pos.vz == probe[0].vz);
+            assert(ship->vel.vx == -800);
+        }
+        ship->ship_index = 1;
+        assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
+        assert(ship->vel.vx == 0);
+        ship->ship_index = 0;
+        ship->vel.vx = -800;
+        in.now = ship_motion_time(10 * n + 1, end);
+        assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
+        assert(ship->vel.vx == 0);
+    }
+
+    /* Crossing a seam must not rearm the first face. */
+    const Section other = {.face = 15, .face_count = 3, .pos = {0, 0, -1000}};
+    game->faces[15].flags = 0;
+    game->faces[16].flags = 1;
+    in.now += SHIP_MOTION_UNITS / 8;
+    ship->vel.vx = -800;
+    assert(ship_wall_contact(ship, probe, &other, 1, &in) == 1 && ship->vel.vx == 0);
+    in.now += SHIP_MOTION_UNITS / 8;
+    ship->vel.vx = -800;
+    assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1 && ship->vel.vx == -800);
+
+    /* Eight real 10-unit contacts during the next 40 ms give the same
+     * second kick as one 80-unit scrape, without an 80-unit correction. */
+    const VECTOR nose[] = {{100,500,500,0}, {-10,500,500,0}, {15,500,500,0}, {25,500,500,0}};
+    w.debris = (DebrisRing){.mask = 127, .records = game->missile_debris};
+    in.response.first = &input->cameras[0];
+    in.response.debris = &w.debris;
+    in.response.random = &w.random;
+    in.response.mode = 2;
+    for (unsigned step = 0; step <= 8; ++step) {
+        in.now = ship_motion_time(100 + step / 8, (ShipMotionStep){8, step % 8});
+        ship->pos = nose[0];
+        ship->vel = (VECTOR){-8192,0,0,0};
+        assert(ship_wall_contact(ship, nose, &section, 1, &in) == 1);
+        assert(ship->pos.vx == 111);
+        assert(ship->vel.vx == (step == 0 ? -2112 : step == 8 ? 0 : -8192));
+        assert(w.debris.index == (step == 8 ? 16 : 8));
+    }
+
+    /* Match one PAL step of longitudinal recovery, including an 8x to
+     * 4x transition halfway through the response. */
+    Section track = section;
+    track.prev = track.next = &track;
+    const Ship launch = {.section = &track, .pos = {502,500,500,0}, .dir = {-4096,0,0},
+                         .vel = {-16384,0,0,0}, .flags = 0x20, .skip_ground_angles = 1,
+                         .mass = 140, .base_drag_divisor = 500, .ground_response_divisor = 10};
+    ShipPhysics physics = {.wall = in, .surface = {.racers = game->racers, .wrecks = w.arrays[2],
+                           .speed_scale = 1, .physics_shift = 0}};
+    physics.wall.response.substepped = false;
+    *ship = launch;
+    ship_physics_step(ship, 0, &physics);
+    const int32_t pal = ship->vel.vx;
+    for (unsigned n = 2; n <= 8; ++n) {
+        memset(impacts, 0, sizeof impacts);
+        *ship = launch;
+        for (unsigned i = 0; i < n; ++i) {
+            physics.surface.step = (ShipMotionStep){n, i};
+            physics.wall.now = ship_motion_time(110, physics.surface.step);
+            ship_physics_step(ship, 0, &physics);
+        }
+        assert(abs(ship->vel.vx - pal) <= 8);
+    }
+    memset(impacts, 0, sizeof impacts);
+    *ship = launch;
+    for (unsigned i = 0; i < 6; ++i) {
+        physics.surface.step = i < 4 ? (ShipMotionStep){8, i + 4} : (ShipMotionStep){4, i - 4};
+        physics.wall.now = ship_motion_time(i < 4 ? 117 : 118, physics.surface.step);
+        ship_physics_step(ship, 0, &physics);
+    }
+    assert(abs(ship->vel.vx - pal) <= 8);
+
+    /* Break nose contact just before the next response. The next shallow
+     * hit must not inherit the travel blocked by the previous scrape. */
+    physics.surface.step = (ShipMotionStep){8, 3};
+    physics.wall.now = ship_motion_time(118, physics.surface.step);
+    ship->pos.vx = 1000;
+    ship_physics_step(ship, 0, &physics);
+    in.now = ship_motion_time(118, (ShipMotionStep){4, 2});
+    ship->vel.vx = -8192;
+    assert(ship_wall_contact(ship, nose, &track, 1, &in) == 1);
+    assert(ship->vel.vx == -2112);
+}
+
 static unsigned pass_calls, pass_results[3], pass_gated, pass_near_gate, pass_alternate, pass_all, pass_scrapes,
     pass_softs;
 static void wall_contact_cases(void)
@@ -4994,7 +5112,7 @@ static void wall_contact_cases(void)
         const ShipWallContact in = {{&damage, &input->cameras[input->geometry.selected[0]],
                                      w.two ? &input->cameras[input->geometry.selected[1]] : NULL,
                                      w.mode, &w.debris, &w.random, false},
-                                    &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, NULL};
+                                    &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, 0};
         result = ship_wall_contact(&game->ships[slot], probe, section, mode, &in);
         assert(w.debris.records == game->missile_debris);
         assert(!memcmp(section, &section_before, sizeof section_before));
@@ -5101,7 +5219,7 @@ static void wall_collision_cases(void)
         const ShipWallContact in = {{&damage, &input->cameras[input->geometry.selected[0]],
                                      w.two ? &input->cameras[input->geometry.selected[1]] : NULL,
                                      w.mode, &w.debris, &w.random, false},
-                                    &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, NULL};
+                                    &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, 0};
         ship_wall_collision(ship, point, &in);
         assert(w.debris.records == game->missile_debris);
         assert(!memcmp(ring, ring_before, sizeof ring_before));
@@ -5385,7 +5503,7 @@ static void physics_cases(void)
         const ShipPhysics in = {
             {{&damage, &input->cameras[input->geometry.selected[0]],
               w.two ? &input->cameras[input->geometry.selected[1]] : NULL, w.mode, &w.debris, &w.random},
-             &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, NULL},
+             &game->circuit, track, input->geometry.selected[0], levels, geometry_gte, NULL, 0},
             {game->racers, w.arrays[2], sound, spatial, &input->cameras[input->geometry.selected[0]],
              w.two ? &input->cameras[input->geometry.selected[1]] : NULL, speed_scale, physics_shift, {0}},
             .strong_pads = strong, .rescue = physics_rescue};
@@ -5583,7 +5701,7 @@ static void player_cases(void)
         const ShipDamage damage = wall_damage(&w);
         const ShipPhysics physics = {
             {{&damage, &input->cameras[input->geometry.selected[0]], w.two ? &input->cameras[input->geometry.selected[1]] : NULL,
-              w.mode, &w.debris, &w.random}, &game->circuit, 0, viewed, levels, geometry_gte, NULL, NULL},
+              w.mode, &w.debris, &w.random}, &game->circuit, 0, viewed, levels, geometry_gte, NULL, 0},
             {game->racers,w.arrays[2],sound,spatial,&input->cameras[input->geometry.selected[0]],
              w.two ? &input->cameras[input->geometry.selected[1]] : NULL,scale,shift,{0}},
             .strong_pads = strong, .rescue = physics_rescue};
@@ -6175,7 +6293,7 @@ static void frame_cases(void)
         const ShipDamage damage=wall_damage(&w);
         const ShipPhysics physics={
             {{&damage,&input->cameras[input->geometry.selected[0]],w.two ? &input->cameras[input->geometry.selected[1]] : NULL,
-              w.mode,&w.debris,&w.random},&game->circuit,0,viewed,levels,geometry_gte,NULL,NULL},
+              w.mode,&w.debris,&w.random},&game->circuit,0,viewed,levels,geometry_gte,NULL,0},
             {game->racers,w.arrays[2],sound,spatial,&input->cameras[input->geometry.selected[0]],
              w.two ? &input->cameras[input->geometry.selected[1]] : NULL,scale,shift,{0}}, .rescue = ship_track_return};
         const ShipDrain drain={.targeted=game->targeted};
@@ -7156,6 +7274,10 @@ int main(int argc, char **argv)
         pair_substep_cases();
         pair_collision_cases();
         frame_cases();
+        wall_response_cases();
+        wall_contact_cases();
+        wall_collision_cases();
+        wall_substep_cases();
         free(game);
     } else {
         voice_cases();

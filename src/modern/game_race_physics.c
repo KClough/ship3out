@@ -55,7 +55,6 @@ typedef struct {
 void ship_game_race_simulation_init(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
-    memset(race->contact_walls, 0, sizeof race->contact_walls);
     race->precise_pitch_players = 0;
     memset(race->watch, 0, sizeof race->watch);
     race->director = false;
@@ -172,7 +171,7 @@ static void race_contact_bind(ShipGame *game, ShipDamage *damage, ShipPhysics *p
             .mode = r->collision_mode, .debris = &r->debris.debris, .random = &cosmetic_random},
             .circuit = &r->circuit.circuit, .track = game->entry.track_id, .selected = race_primary_racer_index,
             .levels = game->sound_engine.pulse, .gte = &game->gte,
-            .contact_walls = r->contact_walls},
+            .impacts = r->wall_impacts, .now = ship_motion_time(r->frame_clock, game->motion_step)},
         .surface = {.racers = race_racers, .wrecks = r->wrecks, .sound = &game->sound,
             .spatial = &game->spatial, .first = first, .second = second,
             .speed_scale = r->speed_scale, .physics_shift = r->physics_shift},
@@ -526,7 +525,7 @@ static void race_replay_motion(ShipGame *game)
             frame->ship[i] = (ShipReplayPose){
                 .sample = race_replay_sample(ship,
                     race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0),
-                .last_section = ship->last_section, .wall = race->contact_walls[i],
+                .last_section = ship->last_section, .wall = race->wall_impacts[i],
             };
         }
     } else if (race->playback_mode == 2 && replay->detached) {
@@ -537,7 +536,7 @@ static void race_replay_motion(ShipGame *game)
             const ShipReplayPose *pose = &frame->ship[i];
             race_replay_restore(ship, &pose->sample, &race->pitch_fractions[i]);
             ship->last_section = pose->last_section;
-            race->contact_walls[i] = pose->wall;
+            race->wall_impacts[i] = pose->wall;
         }
     }
 }
@@ -724,7 +723,6 @@ void ship_game_race_frame_ships(ShipGame *game)
     const CountdownState *countdown = &race_countdown_state;
     game->race.replay.checkpoint_running = (countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on;
     if (!game->race.replay.checkpoint_running) return;
-    memset(game->race.contact_walls, 0, sizeof game->race.contact_walls);
     RacePhysics physics;
     race_physics_bind(&physics, game);
     if (game->motion_step.count > 1) {
@@ -858,6 +856,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     RacePhysics ai;
     race_physics_bind(&ai, game);
     ai.physics.surface.step = (ShipMotionStep){steps, phase};
+    ai.physics.wall.now = ship_motion_time(race->frame_clock, ai.physics.surface.step);
     ai.player.substep_actions = live_actions || recorded_actions;
     uint32_t installed = 0;
     if (ai.player.substep_actions) ai.weapons.installed = &installed;
@@ -906,14 +905,8 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         if (!player_motion) continue;
         if (ai.player.substep_actions && ship->handler == ship_start_control)
             ship_view_toggle(index, &control, &ai.start.view);
-        const TrackFace *previous_wall = race->contact_walls[index];
-        /* Probe every step, but don't stack the full wall impulse, damage
-         * and debris on persistent contact within one PAL interval. */
-        ai.physics.wall.responded_wall = previous_wall;
-        race->contact_walls[index] = NULL;
         ai.physics.steering_rate = ship->rate[0];
         ship_update_player_motion(race_ships, index, &control, &ai.update);
-        if (!race->contact_walls[index]) race->contact_walls[index] = previous_wall;
         if (!replayed) race_substep_camera(game, racer, ai.physics.surface.step);
         advanced = true;
     }

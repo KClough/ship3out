@@ -50,6 +50,22 @@ void ship_wall_hit(Ship *ship, const TrackFace *face, int32_t spin, int32_t dist
  * above 14 aborts, as for the hit. */
 void ship_wall_scrape(Ship *ship, const TrackFace *face, const TrackPoint *corner,
                       int32_t spin, int32_t distance, const ShipWallResponse *);
+enum { SHIP_WALL_SCRAPE_LIMIT = 150 };
+
+/* Time of the last response, not the last probe that touched the wall. */
+typedef struct {
+    const TrackFace *face;
+    int64_t time;
+    int32_t speed;                  /* incoming alignment target */
+    int16_t blocked;                /* nose travel stopped by intervening probes */
+    bool nose;
+    bool touching;                  /* nose still on this face in this step */
+    /* At most two branch faces per probe pass, eight passes per tick.
+     * Ages are relative to time, so replay needn't store 15 more clocks. */
+    uint8_t count;
+    struct { uint16_t face, age; } prior[15];
+} ShipWallImpact;
+
 /* Inputs of the wall contact pass 800ecb6c. The responses' damage context
  * also supplies the racers (801910e0, for 800eaf60) and the race flags
  * (8018ae34, whose height_gate enables the height test). */
@@ -60,8 +76,8 @@ typedef struct {
     int32_t selected;               /* DAT_8019be44, for 800eaf60 */
     int16_t *levels;                /* DAT_8017622c[2], for 800eaf60 */
     Gte *gte;                       /* 800ed8ac's SQR and 800eaa04 */
-    const TrackFace **contact_walls; /* optional per-ship contact output */
-    const TrackFace *responded_wall; /* suppress repeat response to this face within one PAL tick */
+    ShipWallImpact *impacts;        /* per ship, for subdivided PAL motion */
+    int64_t now;                    /* ship_motion_time at this probe */
 } ShipWallContact;
 /* 800ecb6c: the wall contact pass over a section's faces. probe[0] is the
  * ship's position, probe[1] its nose and probe[2..3] its sides (800ed48c).

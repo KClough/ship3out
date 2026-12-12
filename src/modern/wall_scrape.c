@@ -19,8 +19,8 @@ void ship_wall_scrape(Ship *ship, const TrackFace *face, const TrackPoint *corne
     if (in->mode == 2) {
         if (strength < 50)
             strength = 50;
-        if (strength > 150)
-            strength = 150;
+        if (strength > SHIP_WALL_SCRAPE_LIMIT)
+            strength = SHIP_WALL_SCRAPE_LIMIT;
         vel->vx = (int32_t)((uint32_t)vel->vx + (uint32_t)(face->normal.vx * 2 * strength / 80));
         vel->vy = (int32_t)((uint32_t)vel->vy + (uint32_t)((face->normal.vy >> 1) * strength / 320));
         const int32_t dz = face->normal.vz * 2 * strength / 80;

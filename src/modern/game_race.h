@@ -22,6 +22,7 @@
 #include "race_rules.h"
 #include "ai_control.h"
 #include "ship_collision.h"
+#include "wall_response.h"
 #include "game_race_menu.h"
 
 /* Independent route state for a spectator. The recorded player camera keeps
@@ -50,7 +51,7 @@ typedef struct {
 typedef struct {
     ShipReplaySample sample;
     Section *last_section;
-    const TrackFace *wall;
+    ShipWallImpact wall;
 } ShipReplayPose;
 
 /* Approved M-only correction: trail tables over one racer's own first slot
@@ -223,7 +224,7 @@ typedef struct {
     uint32_t text_index;
     int32_t hud_mode;            /* 80173f98 */
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
-    const TrackFace *contact_walls[15]; /* suppress repeat response within one subdivided PAL tick */
+    ShipWallImpact wall_impacts[15];
     double pitch_fractions[15]; /* Reduced input at 2×–8×: residual above the retail pitch field */
     uint16_t precise_pitch_players;
     ShipAiMotion ai_motion[15]; /* the PAL update's AI decisions, for its substeps */

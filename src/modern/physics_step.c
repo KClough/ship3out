@@ -69,7 +69,7 @@ static void section_push(Ship *ship, int32_t c, int32_t scale, int32_t shift, Sh
 /* Retail kicks velocity before drifting. A substep relaxes toward the same
  * PAL end velocity and drifts by its share of the interval. */
 static void integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t response,
-                      const ShipPhysics *in)
+                      const ShipPhysics *in, bool fixed_speed)
 {
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
@@ -79,18 +79,22 @@ static void integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t
         const double normalized = ldexp(scale, -(shift & 31));
         const double align = normalized * (77.0 / 64) / response;
         const double friction = drag ? normalized / drag : 0;
-        const double along = ship_motion_relaxation(step, friction);
+        /* When the wall response holds PAL's incoming speed as the target,
+         * alignment damps longitudinal error just like sideways slip. */
         const double across = ship_motion_relaxation(step, align + friction - align * friction);
         int32_t delta[3];
-        double longitudinal = 0;
         for (unsigned a = 0; a < 3; ++a) {
             const int32_t end = sub(gained[a], sra(divide(mul(gained[a], scale), drag, "the drag"), shift));
             delta[a] = sub(end, *vel[a]);
-            longitudinal += (double)delta[a] * ship->dir[a];
         }
-        /* The alignment target has the current speed. It damps sideways
-         * slip, not acceleration along the unit heading (12-bit fixed point). */
-        const double correction = longitudinal * (along - across) / (4096.0 * 4096);
+        double correction = 0;
+        if (!fixed_speed) {
+            const double along = ship_motion_relaxation(step, friction);
+            double longitudinal = 0;
+            for (unsigned a = 0; a < 3; ++a)
+                longitudinal += (double)delta[a] * ship->dir[a];
+            correction = longitudinal * (along - across) / (4096.0 * 4096);
+        }
         for (unsigned a = 0; a < 3; ++a) {
             const int32_t before = *vel[a];
             const double kick = delta[a] * across + ship->dir[a] * correction;
@@ -192,17 +196,12 @@ static int16_t damped_turn(int16_t rate, int32_t kick, int32_t scale, unsigned s
 }
 
 /* Returns the contact distance the final test reads. */
-static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[3])
+static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[3],
+                        const TrackFace *face, bool fixed_speed)
 {
     const Circuit *circuit = in->wall.circuit;
     const int32_t scale = in->surface.speed_scale, shift = in->surface.physics_shift;
     const ShipMotionStep step = in->surface.step;
-    const TrackFace *face = first_face(circuit, ship->section);
-    if (step.count > 1) {
-        ShipWallContact contact = in->wall;
-        contact.response.substepped = true;
-        ship_wall_collision(ship, face->point, &contact);
-    } else ship_wall_collision(ship, face->point, &in->wall);
     if ((face->flags & 0x20) && (ship->flags & 0x20)) section_push(ship, in->strong_pads ? 0x268 : 0x4d, scale, shift, step);
     if ((face[1].flags & 0x20) && !(ship->flags & 0x20)) section_push(ship, in->strong_pads ? 0x9a : 0x4d, scale, shift, step);
     if (!(ship->flags & 0x20)) ++face;
@@ -240,7 +239,7 @@ static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[
     }
     VECTOR start;
     if (step.count > 1) start = ship->pos;
-    integrate(ship, gained, drag, response, in);
+    integrate(ship, gained, drag, response, in, fixed_speed);
 
     const VECTOR probe = {add(ship->dir[0] >> 5, ship->pos.vx), add(ship->dir[1] >> 5, ship->pos.vy),
                           add(ship->dir[2] >> 5, ship->pos.vz), 0};
@@ -300,7 +299,7 @@ static void off_track(Ship *ship, const ShipPhysics *in, const int32_t target[3]
         ship->acc[a] = sra(mul(acc, mul(scale, 77)), shift + 6);
         gained[a] = add(*vel[a], ship->acc[a]);
     }
-    integrate(ship, gained, drag, response, in);
+    integrate(ship, gained, drag, response, in, false);
 
     ship->rate[1] = damped_turn(ship->rate[1], sub(0, sra(mul(scale, 60), shift)), scale, shift + 2, step, sra);
     airbrake_yaw(ship, &ship->angle[0], scale, shift, in);
@@ -337,8 +336,39 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
     const int32_t k = ship->ship_class == 0 ? 1 : ship->ship_class <= 2 ? 3 : 6;
     double *fraction = step.count > 1 && in->pitch_fractions ? &in->pitch_fractions[ship->ship_index] : NULL;
     const VECTOR quarter = {ship->vel.vx >> 2, ship->vel.vy >> 2, ship->vel.vz >> 2, 0};
-    const int32_t length = sll(ship_vector_magnitude(quarter, gte), 2);
+    int32_t length = sll(ship_vector_magnitude(quarter, gte), 2);
     if (ship->autopilot_time_left == 0) ship->speed = (uint16_t)(length >> 1);
+
+    /* 80119d50, the only caller, leaves 0x80170000 in the register retail
+     * keeps the distance in; nothing below writes it off the track unless
+     * the section is a jump. */
+    int32_t dist = (int32_t)0x80170000u;
+    const TrackFace *ground = NULL;
+    if (ship->section->flags & 2) {
+        const TrackFace *face = first_face(circuit, ship->section);
+        dist = ship_effect_plane_distance(gte, face_origin(circuit, face), ship->pos, face->normal);
+        if (ship_face_contains(circuit, face, ship->pos, dist, 2, gte) == 0) ship->flags |= 0x10;
+    }
+    bool fixed_speed = false;
+    ShipWallImpact *impact = step.count > 1 && in->wall.impacts ? &in->wall.impacts[ship->ship_index] : NULL;
+    if (impact) impact->touching = false;
+    if (!(ship->flags & 0x10)) {
+        ground = first_face(circuit, ship->section);
+        if (step.count > 1) {
+            ShipWallContact contact = in->wall;
+            contact.response.substepped = true;
+            ship_wall_collision(ship, ground->point, &contact);
+            /* PAL samples speed before the impulse. Hold that alignment
+             * target for its 40 ms response, without freezing the heading. */
+            if (impact && impact->nose && contact.now - impact->time < SHIP_MOTION_UNITS) {
+                if (impact->time == contact.now) impact->speed = length;
+                length = impact->speed;
+                fixed_speed = true;
+            }
+        } else ship_wall_collision(ship, ground->point, &in->wall);
+    }
+    if (impact && !impact->touching) impact->blocked = 0;
+
     int32_t target[3];
     if (fraction && *fraction) {
         const int16_t pitch = ship->angle[1], next = (int16_t)(pitch + 1), yaw = ship->angle[0];
@@ -356,17 +386,8 @@ void ship_physics_step(Ship *ship, int32_t thrust, const ShipPhysics *in)
         }
     }
 
-    /* 80119d50, the only caller, leaves 0x80170000 in the register retail
-     * keeps the distance in; nothing below writes it off the track unless
-     * the section is a jump. */
-    int32_t dist = (int32_t)0x80170000u;
-    if (ship->section->flags & 2) {
-        const TrackFace *face = first_face(circuit, ship->section);
-        dist = ship_effect_plane_distance(gte, face_origin(circuit, face), ship->pos, face->normal);
-        if (ship_face_contains(circuit, face, ship->pos, dist, 2, gte) == 0) ship->flags |= 0x10;
-    }
     int16_t *const angle = ship->angle;
-    if (!(ship->flags & 0x10)) dist = on_track(ship, in, target);
+    if (ground) dist = on_track(ship, in, target, ground, fixed_speed);
     else off_track(ship, in, target);
 
     /* Keep PAL's pitch-rate deadband, but don't round each resulting
