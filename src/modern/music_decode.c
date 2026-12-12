@@ -15,6 +15,8 @@ typedef SDL_IOStream MusicFile;
 #endif
 
 #if SHIP_MUSIC_CODECS
+/* As src/dr_flac_impl.c, so both see one drflac struct. */
+#define DR_FLAC_BUFFER_SIZE 65536
 #include "dr_flac.h"
 #ifdef __EMSCRIPTEN__
 #include <errno.h>
