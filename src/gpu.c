@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
 
 #ifdef SHIP_MR_RASTER
 #include "mr_raster.h"
@@ -1404,38 +1407,64 @@ bool gpu_display_rgb24(void)
  * pixels at a time, so columns past the rounded fetch width stay black. */
 typedef struct { uint8_t *rgb; int stride, x, y; } DisplayRows;
 
+/* `bytes` from a ring of `size` bytes, starting `at` bytes in. */
+static void copy_ring(uint8_t *out, const uint8_t *ring, size_t size, size_t at, size_t bytes)
+{
+    while (bytes) {
+        size_t n = size - at < bytes ? size - at : bytes;
+        memcpy(out, ring + at, n);
+        out += n;
+        bytes -= n;
+        at = 0;
+    }
+}
+
+/* `n` 15-bit pixels widened to RGB with expand5(), whose values `wide` holds. */
+static void expand_run(uint8_t *out, const uint16_t *src, int n, const uint8_t *wide)
+{
+#ifdef __ARM_NEON
+    const uint16x8_t mask = vdupq_n_u16(31), scale = vdupq_n_u16(527), bias = vdupq_n_u16(23);
+    for (; n >= 8; n -= 8, src += 8, out += 24) {
+        const uint16x8_t v = vld1q_u16(src);
+        uint8x8x3_t rgb;
+        rgb.val[0] = vshrn_n_u16(vmlaq_u16(bias, vandq_u16(v, mask), scale), 6);
+        rgb.val[1] = vshrn_n_u16(vmlaq_u16(bias, vandq_u16(vshrq_n_u16(v, 5), mask), scale), 6);
+        rgb.val[2] = vshrn_n_u16(vmlaq_u16(bias, vandq_u16(vshrq_n_u16(v, 10), mask), scale), 6);
+        vst3_u8(out, rgb);
+    }
+#endif
+    for (; n > 0; --n, ++src, out += 3) {
+        const unsigned v = *src;
+        out[0] = wide[v & 31];
+        out[1] = wide[(v >> 5) & 31];
+        out[2] = wide[(v >> 10) & 31];
+    }
+}
+
 static void compose_rows(const void *data, int y, int end)
 {
     const DisplayRows *display = data;
-    const int left = display->x, top = display->y;
-    int vram_w = (disp_w + 2) & ~3;
-    if (vram_w > disp_w) vram_w = disp_w;
+    const int left = display->x & (VRAM_W - 1), top = display->y, width = disp_w;
+    const bool rgb24 = disp_24bit, true_colour = colour_mode == COLOUR_TRUE;
+    int vram_w = (width + 2) & ~3;
+    if (vram_w > width) vram_w = width;
+    if (vram_w < 0) vram_w = 0;
+    uint8_t wide[32];
+    for (int v = 0; v < 32; ++v) wide[v] = (uint8_t)expand5(v);
     for (; y < end; y++) {
-        const uint8_t *row = (const uint8_t *)&vram[((top + y) & (VRAM_H - 1)) * VRAM_W];
+        const int line = ((top + y) & (VRAM_H - 1)) * VRAM_W;
         uint8_t *out = display->rgb + (size_t)y * display->stride;
-        for (int x = 0; x < vram_w; x++) {
-            if (disp_24bit) {
-                size_t at = (size_t)(left * 2 + x * 3) % (VRAM_W * 2);
-                out[x * 3 + 0] = row[at];
-                out[x * 3 + 1] = row[(at + 1) % (VRAM_W * 2)];
-                out[x * 3 + 2] = row[(at + 2) % (VRAM_W * 2)];
-            } else if (colour_mode == COLOUR_TRUE) {
-                int i = vram_at(left + x, top + y);
-                out[x * 3 + 0] = vram_hi[i * 3 + 0];
-                out[x * 3 + 1] = vram_hi[i * 3 + 1];
-                out[x * 3 + 2] = vram_hi[i * 3 + 2];
-            } else {
-                uint16_t v = vram_get(left + x, top + y);
-                out[x * 3 + 0] = (uint8_t)expand5(v & 31);
-                out[x * 3 + 1] = (uint8_t)expand5((v >> 5) & 31);
-                out[x * 3 + 2] = (uint8_t)expand5((v >> 10) & 31);
-            }
+        if (rgb24) {
+            /* Packed triples, wrapping at the end of the VRAM row. */
+            copy_ring(out, (const uint8_t *)&vram[line], VRAM_W * 2, (size_t)left * 2, (size_t)vram_w * 3);
+        } else if (true_colour) {
+            copy_ring(out, &vram_hi[(size_t)line * 3], VRAM_W * 3, (size_t)left * 3, (size_t)vram_w * 3);
+        } else {
+            const int run = VRAM_W - left < vram_w ? VRAM_W - left : vram_w;
+            expand_run(out, &vram[line + left], run, wide);
+            expand_run(out + run * 3, &vram[line], vram_w - run, wide);
         }
-        for (int x = vram_w; x < disp_w; x++) {
-            out[x * 3 + 0] = 0;
-            out[x * 3 + 1] = 0;
-            out[x * 3 + 2] = 0;
-        }
+        if (width > vram_w) memset(out + vram_w * 3, 0, (size_t)(width - vram_w) * 3);
     }
 }
 
