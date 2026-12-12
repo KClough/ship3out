@@ -164,15 +164,34 @@ void log_tone(FILE *out, LogTone tone)
 #elif defined(__SWITCH__)
 #include <unistd.h>
 /* A homebrew's stdout and stderr go nowhere: keep them on the SD card,
- * beside the settings. */
+ * beside the settings. Every write to the card is a file system request
+ * that blocks its thread, the window's included, so stdout fills a buffer
+ * and reaches the card in blocks, after each difference or warning section
+ * and at exit. stderr stays unbuffered on the same file, so a message
+ * printed before abort() is never lost; only the info lines since the last
+ * flush are lost if the process dies without exiting. */
+static char stdout_buffer[16384];
+
 void log_install(void)
 {
     if (!freopen("sdmc:/switch/ship3out/ship3out.log", "w", stdout)) return;
-    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stdout, stdout_buffer, _IOFBF, sizeof stdout_buffer);
     fflush(stderr);
     if (dup2(fileno(stdout), STDERR_FILENO) >= 0) setvbuf(stderr, NULL, _IONBF, 0);
 }
-void log_tone(FILE *out, LogTone tone) { (void)out; (void)tone; }
+
+void log_tone(FILE *out, LogTone tone)
+{
+    static _Thread_local LogTone section;
+    if (out == stderr) {
+        /* stderr writes at once: put stdout's earlier lines first. */
+        fflush(stdout);
+    } else if (out == stdout) {
+        /* Flush a difference or warning section when it ends. */
+        if (tone == LOG_NEUTRAL && (section == LOG_DIFFERENCE || section == LOG_WARNING)) fflush(stdout);
+        section = tone;
+    }
+}
 #else
 void log_install(void) {}
 void log_tone(FILE *out, LogTone tone) { (void)out; (void)tone; }
