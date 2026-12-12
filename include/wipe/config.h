@@ -68,7 +68,7 @@ static inline bool link_race_widescreen(const LinkSettings *settings, bool retai
 }
 
 typedef enum { R_FPS_DISPLAY, R_FPS_PAL, R_FPS_60, R_FPS_120, R_FPS_144, R_FPS_240,
-               R_FPS_UNCAPPED, R_FPS_80, R_FPS_COUNT } RFpsMode;
+               R_FPS_UNCAPPED, R_FPS_COUNT } RFpsMode;
 typedef enum { INPUT_AUTO, INPUT_KEYBOARD, INPUT_CONTROLLER, INPUT_DEVICE_COUNT } InputDevice;
 typedef enum {
     KEY_BIND_UP, KEY_BIND_DOWN, KEY_BIND_LEFT, KEY_BIND_RIGHT, KEY_BIND_START, KEY_BIND_SELECT,

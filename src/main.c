@@ -1222,7 +1222,7 @@ static void usage(void)
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
-            "  --r-fps display|pal|60|80|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
+            "  --r-fps display|pal|60|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
             "  --r-vsync on|off             R display synchronization (default on)\n"
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
@@ -1325,7 +1325,6 @@ static uint64_t r_present_period(RFpsMode mode, uint64_t field_period, uint64_t 
     switch (mode) {
     case R_FPS_PAL: return 2 * field_period;
     case R_FPS_60: return SDL_NS_PER_SECOND / 60;
-    case R_FPS_80: return SDL_NS_PER_SECOND / 80;
     case R_FPS_120: return SDL_NS_PER_SECOND / 120;
     case R_FPS_144: return SDL_NS_PER_SECOND / 144;
     case R_FPS_240: return SDL_NS_PER_SECOND / 240;

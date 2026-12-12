@@ -70,7 +70,7 @@ These are defaults that can be remapped:
 
 The config file is `ship3out.cfg`; its `assets` key sets the default assets folder.
 
-Classic and Remastered remember their own simulation rate, FPS cap, and colour setting. Classic defaults to stock PAL. To keep the original draw distance and track detail at a higher frame rate, select Classic, then set the FPS cap to 80 or Uncapped. Turn VSync off to run above the display rate.
+Classic and Remastered remember their own simulation rate, FPS cap, and colour setting. Classic defaults to stock PAL. Select Uncapped to keep the original draw distance and track detail without a frame cap. Turn VSync off to run above the display rate.
 
 - Config: Linux `$XDG_CONFIG_HOME/ship3out` or `~/.config/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%APPDATA%\ship3out`.
 - Data: Linux `$XDG_DATA_HOME/ship3out` or `~/.local/share/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%LOCALAPPDATA%\ship3out`; Switch `sdmc:/switch/ship3out/`; Android app internal storage.

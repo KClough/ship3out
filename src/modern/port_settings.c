@@ -978,7 +978,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
     static const char *const aspects[] = {"4:3", "16:9", "STRETCH"};
     static const char *const old_colors[] = {"DITHER OFF", "DITHER ON", "TRUE RGB"};
     static const char *const colors[] = {"16BIT", "16BIT DITHERED", "32BIT"};
-    static const char *const fps[] = {"DISPLAY", "PAL", "60", "120", "144", "240", "UNCAPPED", "80"};
+    static const char *const fps[] = {"DISPLAY", "PAL", "60", "120", "144", "240", "UNCAPPED"};
     const LinkSettings *v = &game->port_settings.values;
     const RosterEntry *entry = &game->entry;
     const bool modern = (v->flags & LINK_SETTINGS_VIDEO_V2) != 0;
