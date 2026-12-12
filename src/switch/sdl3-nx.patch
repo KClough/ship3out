@@ -1,3 +1,23 @@
+diff --git a/include/SDL3/SDL_gpu.h b/include/SDL3/SDL_gpu.h
+index b3e9a89..f6d61ac 100644
+--- a/include/SDL3/SDL_gpu.h
++++ b/include/SDL3/SDL_gpu.h
+@@ -2098,6 +2098,7 @@ typedef struct SDL_GPUDepthStencilTargetInfo
+     Uint8 clear_stencil;                   /**< The value to clear the stencil component to at the beginning of the render pass. Ignored if SDL_GPU_LOADOP_CLEAR is not used. */
+     Uint8 mip_level;                       /**< The mip level to use as the depth stencil target. */
+     Uint8 layer;                           /**< The layer index to use as the depth stencil target. */
++    bool depth_read_only;                  /**< Test and sample depth without writing it. Requires READ_ONLY_DEPTH, LOAD/STORE, and no cycling. */
+ } SDL_GPUDepthStencilTargetInfo;
+ 
+ /**
+@@ -2593,6 +2594,7 @@ extern SDL_DECLSPEC SDL_PropertiesID SDLCALL SDL_GetGPUDeviceProperties(SDL_GPUD
+ #define SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING        "SDL.gpu.device.driver_name"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING     "SDL.gpu.device.driver_version"
+ #define SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING        "SDL.gpu.device.driver_info"
++#define SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN   "SDL.gpu.device.read_only_depth"
+ 
+ 
+ /* State Creation */
 diff --git a/src/audio/switch/SDL_switchaudio.c b/src/audio/switch/SDL_switchaudio.c
 index 83c0d7c..627b8e0 100644
 --- a/src/audio/switch/SDL_switchaudio.c
@@ -78,7 +98,7 @@ index 83c0d7c..627b8e0 100644
  
  static Uint8 *SWITCHAUDIO_GetDeviceBuf(SDL_AudioDevice *device, int *buffer_size)
 diff --git a/src/gpu/deko3d/SDL_gpu_deko3d.c b/src/gpu/deko3d/SDL_gpu_deko3d.c
-index 0e69ffb..e052aa0 100644
+index 0e69ffb..486cf7f 100644
 --- a/src/gpu/deko3d/SDL_gpu_deko3d.c
 +++ b/src/gpu/deko3d/SDL_gpu_deko3d.c
 @@ -132,6 +132,7 @@ typedef enum DKO_Work
@@ -100,12 +120,15 @@ index 0e69ffb..e052aa0 100644
  } DKO_WindowData;
  
  typedef struct DKO_CommandBuffer
-@@ -248,8 +253,12 @@ typedef struct DKO_CommandBuffer
+@@ -248,8 +253,15 @@ typedef struct DKO_CommandBuffer
      Uint32 indexCount; // indices the bound index buffer holds past its offset
      DKO_Work lastWork; // the kind of the last pass, for the barrier before the next
      Uint8 stencilReference;
 -    Uint32 rwStorageTextureBase;
 -    Uint32 rwStorageBufferBase;
++    // The render pass samples its depth target: pipelines bind without
++    // depth writes (SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN).
++    bool depthReadOnly;
 +    // A compute pass's read-write bindings. Shaders number them after the
 +    // read-only ones (SDL's MSL and DXIL order), a count only the pipeline
 +    // gives, so they are bound at pipeline bind.
@@ -115,7 +138,7 @@ index 0e69ffb..e052aa0 100644
      DKO_Texture *resolveSources[MAX_COLOR_TARGET_BINDINGS];
      DKO_Texture *resolveTargets[MAX_COLOR_TARGET_BINDINGS];
      Uint32 resolveLevels[MAX_COLOR_TARGET_BINDINGS];
-@@ -352,7 +361,7 @@ static bool DKO_Reserve(void **array, Uint32 *capacity, Uint32 count, size_t ele
+@@ -352,7 +364,7 @@ static bool DKO_Reserve(void **array, Uint32 *capacity, Uint32 count, size_t ele
  
  // ---------------------------------------------------------------- ranges (first fit, merged on free)
  
@@ -124,7 +147,7 @@ index 0e69ffb..e052aa0 100644
  {
      for (Uint32 i = 0; i < *count; i++) {
          DKO_Range *range = &(*free)[i];
-@@ -363,6 +372,13 @@ static bool DKO_RangeTake(DKO_Range **free, Uint32 *count, Uint32 size, Uint32 a
+@@ -363,6 +375,13 @@ static bool DKO_RangeTake(DKO_Range **free, Uint32 *count, Uint32 size, Uint32 a
          }
          Uint32 end = start + size;
          Uint32 rangeEnd = range->offset + range->size;
@@ -138,7 +161,7 @@ index 0e69ffb..e052aa0 100644
          *out = start;
          if (padding == 0) {
              range->offset = end;
-@@ -456,14 +472,14 @@ static bool DKO_Allocate(DKO_Renderer *renderer, DKO_HeapKind kind, Uint32 size,
+@@ -456,14 +475,14 @@ static bool DKO_Allocate(DKO_Renderer *renderer, DKO_HeapKind kind, Uint32 size,
          chosen = DKO_NewBlock(renderer, heap, size, true);
      } else {
          for (DKO_Block *block = heap->blocks; block; block = block->next) {
@@ -155,7 +178,7 @@ index 0e69ffb..e052aa0 100644
                  chosen = NULL;
              }
          }
-@@ -1114,7 +1130,7 @@ static bool DKO_LoadShader(DKO_Renderer *renderer, const Uint8 *code, size_t siz
+@@ -1114,7 +1133,7 @@ static bool DKO_LoadShader(DKO_Renderer *renderer, const Uint8 *code, size_t siz
      }
      Uint32 offset;
      SDL_LockMutex(renderer->stateLock);
@@ -164,7 +187,7 @@ index 0e69ffb..e052aa0 100644
      SDL_UnlockMutex(renderer->stateLock);
      if (!placed) {
          return SDL_SetError("deko3d: shader code memory is full (%u MiB)", DKO_CODE_SIZE >> 20);
-@@ -1177,6 +1193,10 @@ static SDL_GPUComputePipeline *DEKO3D_CreateComputePipeline(SDL_GPURenderer *dri
+@@ -1177,6 +1196,10 @@ static SDL_GPUComputePipeline *DEKO3D_CreateComputePipeline(SDL_GPURenderer *dri
          SDL_SetError("deko3d: shaders are DKSH (SDL_GPU_SHADERFORMAT_PRIVATE)");
          return NULL;
      }
@@ -175,7 +198,7 @@ index 0e69ffb..e052aa0 100644
      DKO_ComputePipeline *pipeline = SDL_calloc(1, sizeof(DKO_ComputePipeline));
      if (!pipeline) {
          return NULL;
-@@ -1585,7 +1605,10 @@ static void DKO_PassBarrier(DKO_CommandBuffer *cb, DKO_Work work)
+@@ -1585,7 +1608,10 @@ static void DKO_PassBarrier(DKO_CommandBuffer *cb, DKO_Work work)
      }
      // A command buffer's first work: an earlier one's copies may still run.
      bool copyEngine = work == DKO_WORK_COPY || last == DKO_WORK_COPY || last == DKO_WORK_NONE;
@@ -187,7 +210,41 @@ index 0e69ffb..e052aa0 100644
                      DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors |
                          (work == DKO_WORK_COPY ? DkInvalidateFlags_L2Cache : 0));
  }
-@@ -1907,33 +1930,16 @@ static void DEKO3D_BeginComputePass(SDL_GPUCommandBuffer *commandBuffer, const S
+@@ -1657,8 +1683,9 @@ static void DEKO3D_BeginRenderPass(SDL_GPUCommandBuffer *commandBuffer, const SD
+         // throws it away, where desktop drivers in practice keep it, and
+         // callers come to rely on that.
+     }
++    cb->depthReadOnly = depthStencilTargetInfo && depthStencilTargetInfo->depth_read_only;
+     if (depthStencilTargetInfo) {
+-        bool clearDepth = depthStencilTargetInfo->load_op == SDL_GPU_LOADOP_CLEAR;
++        bool clearDepth = depthStencilTargetInfo->load_op == SDL_GPU_LOADOP_CLEAR && !cb->depthReadOnly;
+         bool clearStencil = depthStencilTargetInfo->stencil_load_op == SDL_GPU_LOADOP_CLEAR;
+         if (clearDepth || clearStencil) {
+             dkCmdBufClearDepthStencil(cb->cmd, clearDepth, depthStencilTargetInfo->clear_depth, clearStencil ? 0xFF : 0,
+@@ -1687,6 +1714,7 @@ static void DEKO3D_EndRenderPass(SDL_GPUCommandBuffer *commandBuffer)
+         cb->numResolves = 0;
+     }
+     cb->graphics = NULL;
++    cb->depthReadOnly = false;
+ }
+ 
+ static void DEKO3D_BindGraphicsPipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUGraphicsPipeline *handle)
+@@ -1702,7 +1730,13 @@ static void DEKO3D_BindGraphicsPipeline(SDL_GPUCommandBuffer *commandBuffer, SDL
+     if (pipeline->numBlend) {
+         dkCmdBufBindBlendStates(cb->cmd, 0, pipeline->blend, pipeline->numBlend);
+     }
+-    dkCmdBufBindDepthStencilState(cb->cmd, &pipeline->depthStencil);
++    if (cb->depthReadOnly && pipeline->depthStencil.depthWriteEnable) {
++        DkDepthStencilState depthStencil = pipeline->depthStencil;
++        depthStencil.depthWriteEnable = 0;
++        dkCmdBufBindDepthStencilState(cb->cmd, &depthStencil);
++    } else {
++        dkCmdBufBindDepthStencilState(cb->cmd, &pipeline->depthStencil);
++    }
+     dkCmdBufBindMultisampleState(cb->cmd, &pipeline->multisample);
+     dkCmdBufSetSampleMask(cb->cmd, pipeline->sampleMask);
+     dkCmdBufSetStencil(cb->cmd, DkFace_FrontAndBack, pipeline->stencilWriteMask, cb->stencilReference, pipeline->stencilCompareMask);
+@@ -1907,33 +1941,16 @@ static void DEKO3D_BeginComputePass(SDL_GPUCommandBuffer *commandBuffer, const S
                                      Uint32 numStorageBufferBindings)
  {
      DKO_CommandBuffer *cb = (DKO_CommandBuffer *)commandBuffer;
@@ -228,7 +285,7 @@ index 0e69ffb..e052aa0 100644
  }
  
  static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_GPUComputePipeline *handle)
-@@ -1943,6 +1949,14 @@ static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_
+@@ -1943,6 +1960,14 @@ static void DEKO3D_BindComputePipeline(SDL_GPUCommandBuffer *commandBuffer, SDL_
      cb->compute = pipeline;
      DkShader const *shaders[1] = { &pipeline->shader.shader };
      dkCmdBufBindShaders(cb->cmd, DkStageFlag_Compute, shaders, 1);
@@ -243,7 +300,7 @@ index 0e69ffb..e052aa0 100644
  }
  
  static void DEKO3D_BindComputeSamplers(SDL_GPUCommandBuffer *commandBuffer, Uint32 firstSlot, const SDL_GPUTextureSamplerBinding *bindings, Uint32 numBindings)
-@@ -2168,25 +2182,45 @@ static bool DEKO3D_SupportsPresentMode(SDL_GPURenderer *driverData, SDL_Window *
+@@ -2168,25 +2193,45 @@ static bool DEKO3D_SupportsPresentMode(SDL_GPURenderer *driverData, SDL_Window *
      return mode == SDL_GPU_PRESENTMODE_VSYNC || mode == SDL_GPU_PRESENTMODE_IMMEDIATE;
  }
  
@@ -303,7 +360,7 @@ index 0e69ffb..e052aa0 100644
          DKO_Texture *texture = &data->images[i];
          texture->swapchain = true;
          texture->format = DkImageFormat_RGBA8_Unorm;
-@@ -2209,9 +2243,10 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
+@@ -2209,9 +2254,10 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
          maker.dimensions[1] = data->height;
          dkImageLayoutInitialize(&texture->layout, &maker);
          if (!DKO_Allocate(renderer, DKO_HEAP_GPU, (Uint32)dkImageLayoutGetSize(&texture->layout), dkImageLayoutGetAlignment(&texture->layout), &texture->alloc)) {
@@ -316,7 +373,7 @@ index 0e69ffb..e052aa0 100644
          dkImageInitialize(&texture->image, &texture->layout, texture->alloc.block->memblock, texture->alloc.offset);
          images[i] = &texture->image;
      }
-@@ -2219,8 +2254,39 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
+@@ -2219,8 +2265,39 @@ static bool DEKO3D_ClaimWindow(SDL_GPURenderer *driverData, SDL_Window *window)
      dkSwapchainMakerDefaults(&maker, renderer->device, nwindowGetDefault(), images, data->numImages);
      data->swapchain = dkSwapchainCreate(&maker);
      if (!data->swapchain) {
@@ -357,7 +414,7 @@ index 0e69ffb..e052aa0 100644
      }
      renderer->window = data;
      return true;
-@@ -2234,13 +2300,12 @@ static void DEKO3D_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window
+@@ -2234,13 +2311,12 @@ static void DEKO3D_ReleaseWindow(SDL_GPURenderer *driverData, SDL_Window *window
      if (!data) {
          return;
      }
@@ -374,7 +431,7 @@ index 0e69ffb..e052aa0 100644
  }
  
  static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Window *window, SDL_GPUSwapchainComposition composition, SDL_GPUPresentMode mode)
-@@ -2250,15 +2315,32 @@ static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Windo
+@@ -2250,15 +2326,32 @@ static bool DEKO3D_SetSwapchainParameters(SDL_GPURenderer *driverData, SDL_Windo
      if (composition != SDL_GPU_SWAPCHAINCOMPOSITION_SDR) {
          return SDL_SetError("deko3d: only SDR composition");
      }
@@ -409,7 +466,7 @@ index 0e69ffb..e052aa0 100644
      return true;
  }
  
-@@ -2269,42 +2351,119 @@ static SDL_GPUTextureFormat DEKO3D_GetSwapchainTextureFormat(SDL_GPURenderer *dr
+@@ -2269,42 +2362,119 @@ static SDL_GPUTextureFormat DEKO3D_GetSwapchainTextureFormat(SDL_GPURenderer *dr
      return SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
  }
  
@@ -541,7 +598,7 @@ index 0e69ffb..e052aa0 100644
  }
  
  // ---------------------------------------------------------------- submission and fences
-@@ -2318,10 +2477,17 @@ static bool DKO_Submit(DKO_CommandBuffer *cb)
+@@ -2318,10 +2488,17 @@ static bool DKO_Submit(DKO_CommandBuffer *cb)
      DkCmdList list = dkCmdBufFinishList(cb->cmd);
      SDL_LockMutex(renderer->submitLock);
      dkQueueSubmitCommands(renderer->queue, list);
@@ -560,6 +617,19 @@ index 0e69ffb..e052aa0 100644
      dkQueueFlush(renderer->queue);
      SDL_UnlockMutex(renderer->submitLock);
      dkCmdBufClear(cb->cmd);
+@@ -2444,6 +2621,12 @@ static SDL_PropertiesID DEKO3D_GetDeviceProperties(SDL_GPUDevice *device)
+         properties = SDL_CreateProperties();
+         SDL_SetStringProperty(properties, SDL_PROP_GPU_DEVICE_NAME_STRING, "NVIDIA Tegra X1 (deko3d)");
+         SDL_SetStringProperty(properties, SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, "deko3d");
++        // A render pass may sample its depth target while testing against
++        // it. Nothing writes depth then (DEKO3D_BindGraphicsPipeline), the
++        // barrier before every graphics pass waits for the last pass's depth
++        // writes and drops the texture cache (DKO_PassBarrier), and depth
++        // targets are never compressed, so texture reads see what ZROP wrote.
++        SDL_SetBooleanProperty(properties, SDL_PROP_GPU_DEVICE_READ_ONLY_DEPTH_BOOLEAN, true);
+     }
+     return properties;
+ }
 diff --git a/src/render/gpu/SDL_shaders_gpu.c b/src/render/gpu/SDL_shaders_gpu.c
 index e4ade83..919b7ac 100644
 --- a/src/render/gpu/SDL_shaders_gpu.c
