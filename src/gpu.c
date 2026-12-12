@@ -1006,6 +1006,16 @@ static void poly_word(uint32_t word)
     poly_want_colour = poly_shaded;
 }
 
+/* `n` pixels from VRAM index `i` in one colour, sixteen at a time. */
+static void fill_run(int i, int n, uint16_t colour, const uint8_t *hi16)
+{
+    const uint64_t four = colour * UINT64_C(0x0001000100010001);
+    uint16_t *px = &vram[i];
+    for (int k = 0; k < n; k += 4) memcpy(px + k, &four, sizeof four);
+    if (hi16)
+        for (int k = 0; k < n; k += 16) memcpy(&vram_hi[(size_t)(i + k) * 3], hi16, 48);
+}
+
 static void fill_rect(void)
 {
     /* GP0(0x02) ignores the drawing area, the mask bit and the dither. */
@@ -1014,16 +1024,21 @@ static void fill_rect(void)
     int w = (int)(((fifo[2] & 0x3FF) + 15) & ~15), h = (int)((fifo[2] >> 16) & 0x1FF);
     uint16_t colour = pack(c.r, c.g, c.b);
     Rgb      hi     = { clamp8(c.r), clamp8(c.g), clamp8(c.b) };
-    for (int row = 0; row < h; row++)
-        for (int col = 0; col < w; col++) {
-            int i = vram_at(x + col, y + row);
-            vram[i] = colour;
-            if (colour_mode == COLOUR_TRUE) {
-                vram_hi[i * 3 + 0] = (uint8_t)hi.r;
-                vram_hi[i * 3 + 1] = (uint8_t)hi.g;
-                vram_hi[i * 3 + 2] = (uint8_t)hi.b;
-            }
-        }
+    /* x and w are whole multiples of sixteen, so each row is at most two
+     * such runs, split where it wraps around the end of VRAM's row. */
+    uint8_t hi16[48];
+    for (int k = 0; k < 16; ++k) {
+        hi16[k * 3 + 0] = (uint8_t)hi.r;
+        hi16[k * 3 + 1] = (uint8_t)hi.g;
+        hi16[k * 3 + 2] = (uint8_t)hi.b;
+    }
+    const uint8_t *shadow = colour_mode == COLOUR_TRUE ? hi16 : NULL;
+    const int run = VRAM_W - x < w ? VRAM_W - x : w;
+    for (int row = 0; row < h; row++) {
+        const int line = vram_at(0, y + row);
+        fill_run(line + x, run, colour, shadow);
+        fill_run(line, w - run, colour, shadow);
+    }
 }
 
 static void copy_vram(void)
