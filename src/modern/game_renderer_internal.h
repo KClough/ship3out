@@ -8,7 +8,7 @@
  * Model matrices are unpacked native scalars, never little-endian wire words. */
 static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordList *list,
                                    const MATRIX *matrix, ShipModelSettings *settings,
-                                   uint32_t scene_owner, const int32_t *origin)
+                                   uint32_t scene_owner, const int32_t *origin, const MATRIX *world)
 {
     ShipModelMatrix packed;
     if (matrix) {
@@ -18,7 +18,7 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
     ShipModel model={.vertices=(s16 (*)[6])list->table,.primitives=(const u8 *)list->records,
         .matrix=matrix?&packed:NULL,.vertex_count=(unsigned)list->vertex_count+1,
         .primitive_count=(u16)list->count};
-    if (ship_scene_on && scene_owner) {
+    if (ship_scene_on && (scene_owner || ship_scene_native)) {
         SceneInstance instance = { .owner = scene_owner,
             .mode = matrix ? SCENE_MODEL_RESOLVED : SCENE_MODEL_WORLD };
         if (matrix) {
@@ -27,7 +27,9 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
         } else {
             for (unsigned i = 0; i < 3; i++) instance.translation[i] = origin[i];
         }
-        if (ship_scene_model_begin(&instance, (const int16_t *)list->table, model.vertex_count)) {
+        if (ship_scene_native)
+            ship_scene_native_model(&instance, &model, settings, world);
+        else if (ship_scene_model_begin(&instance, (const int16_t *)list->table, model.vertex_count)) {
             settings->observe = ship_scene_model_face;
             settings->verify_projection = ship_scene_check_projection();
             ship_renderer_model_faces(model.primitives, model.primitive_count, settings);

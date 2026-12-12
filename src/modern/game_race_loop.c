@@ -786,6 +786,7 @@ void ship_game_race_view_flush(ShipGame *game)
         ship_scene_submit(&game->renderer, &scene_grid_primitives[game->frame.index],
             (TransformObject *)(void *)camera->object->rotation, camera->rot,
             game->game_renderer.aspect, game->game_renderer.distance);
+        if (ship_scene_native) ship_scene_native_mark_sky(game->renderer.ot);
         game->renderer.defer_sky = NULL;
         game->renderer.ot = ordering;
         /* Bind the shared native scene routine's actual clear-color result

@@ -474,7 +474,8 @@ static void race_trail_mesh(ShipGame *game, unsigned index, const RacerResetBloc
         ship_game_model_detail(&model->list, &instance, NULL, NULL);
         if (scene_only) return;
     }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, model, 0, 0, 0);
+    ship_model_queue_push(&game->game_renderer, &race->model_queue, model, 0, 0,
+                          ship_scene_native ? SCENE_OWNER_TRAIL + index : 0);
 }
 
 /* The two dispatchers differ only in the thrust override's source. */

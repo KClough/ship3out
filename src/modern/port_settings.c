@@ -282,8 +282,9 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if (row == RACE_ASPECT && (values->flags & LINK_SETTINGS_R_PROJECTION)) return false;
     if (row >= GAME_FIRST && row < CONTROL_FIRST)
         return ship_settings_game_available(game, (ShipGameOption)(row - GAME_FIRST), paused);
-    if (row >= RESOLUTION && row <= VSYNC && !values->draw_distance) return false;
-    if ((row == FPS || row == VSYNC) && !values->r_box_limit) return false;
+    if (row == FPS || row == VSYNC) {
+        if (!(values->flags & LINK_SETTINGS_SIM_RATE) && !values->r_box_limit) return false;
+    } else if (row >= RESOLUTION && row <= VSYNC && !values->draw_distance) return false;
     if (row == INPUT_LAG && !(values->flags & LINK_SETTINGS_INPUT_LAG)) return false;
     if (row == SIM_RATE && !(values->flags & LINK_SETTINGS_SIM_RATE)) return false;
     if (paused && (row == RECORDS || row == LOAD_SAVE || row == RACE_ASPECT || row == SPLIT_LAYOUT)) return false;

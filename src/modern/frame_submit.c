@@ -19,6 +19,7 @@ void ship_frame_submit(ShipFrame *frame,DRAWENV *environment)
     int32_t tail=frame->head;
     if(tail!=frame->tail){
         ShipFrameCommand *command=&frame->commands[tail];
+        if (ship_scene_native) ship_scene_native_runs(frame->buffers[frame->index].ot,SCENE_NATIVE_FINAL);
         const bool skip=ship_scene_on && ship_scene_view(environment,frame->color,
             frame->skip_scene_draw,frame->skip_scene_ui);
         ShipSkyProjection *sky = &frame->buffers[frame->index].sky;

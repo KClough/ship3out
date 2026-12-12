@@ -1,7 +1,7 @@
 #ifndef WIPE_R_MODELS_H
 #define WIPE_R_MODELS_H
 
-#include "r_scene.h"
+#include "scene_pose.h"
 #include <SDL3/SDL.h>
 
 typedef enum { R_TRACK, R_MODEL, R_TRANSIENT, R_COCKPIT, R_FLARE } RGeometry;
@@ -43,9 +43,6 @@ static inline uint32_t r_contact_range(const RContactRanges *ranges, uint32_t ke
     return 0;
 }
 
-/* Map a retained PAL view-space pose into the live view, in native units.
- * The second endpoint is used only when blending the previous scene. */
-typedef struct { float row[3][4]; } RResolvedView;
 
 typedef struct RModels RModels;
 

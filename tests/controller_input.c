@@ -573,10 +573,15 @@ static void test_config(const char *directory)
     char folder[256];
     snprintf(folder, sizeof folder, "%s/ship3out", directory);
     assert(mkdir(folder, 0700) == 0);
+    assert(cfg.classic_color == COLOUR_DITHER && cfg.r_color == COLOUR_TRUE);
     FILE *profile = fopen(config_default_path(), "w");
-    assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\n",
+    assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
+    assert(cfg.classic_color == COLOUR_TRUNCATE && cfg.r_color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "r-color", "auto") && cfg.r_color == COLOUR_TRUE && cfg.classic_color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "m-color", "32bit") && cfg.classic_color == COLOUR_TRUE);
+    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.classic_color == COLOUR_TRUE);
     assert(cfg.analog_airbrakes[0] && cfg.analog_airbrakes[1]);
     assert(cfg.trigger_feedback[0] == 2 && cfg.trigger_feedback[1] == 2);
     assert(config_set(&cfg, "port-2-analog-airbrakes", "off"));
@@ -659,12 +664,23 @@ static void test_config(const char *directory)
     assert(!config_update_page(&cfg, 30800) && config_update_page(&cfg, 30801) == UPDATE_DUE);
     assert(config_set(&cfg, "music-track", "65538"));
     assert(!config_set(&cfg, "music-track", "4294967296"));
+    assert(cfg.timing[TIMING_M].fps == R_FPS_PAL && cfg.timing[TIMING_M].steps == 0);
+    assert(cfg.timing[TIMING_R].fps == R_FPS_DISPLAY && cfg.timing[TIMING_R].steps == 1);
+    assert(config_set(&cfg, "m-fps", "uncapped") && config_set(&cfg, "m-sim-steps", "8"));
+    assert(config_set(&cfg, "r-fps", "120") && config_set(&cfg, "r-sim-steps", "2"));
     assert(config_save(&cfg));
     cfg.gpu_adapter = -1;
     assert(config_save(&cfg));
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
+    assert(loaded.classic_color == COLOUR_TRUE && loaded.r_color == COLOUR_DITHER);
+    assert(config_set(&loaded, "view", "m"));
+    RaceTiming t = loaded.timing[timing_profile(&loaded.view)];
+    assert(t.fps == R_FPS_UNCAPPED && t.steps == 8);
+    assert(config_set(&loaded, "presentation", "remastered"));
+    t = loaded.timing[timing_profile(&loaded.view)];
+    assert(t.fps == R_FPS_120 && t.steps == 2);
     assert(loaded.startup_updates == 1 && loaded.last_update_check == 20000);
     assert(!memcmp(cfg.map, loaded.map, sizeof cfg.map));
     for (unsigned i = 0; i < CONFIG_MAP_DEVICES; i++) {
@@ -686,6 +702,7 @@ static void test_config(const char *directory)
     assert(profile);
     char line[256];
     while (fgets(line, sizeof line, profile)) {
+        assert(strncmp(line, "color =", sizeof "color =" - 1));
         assert(strncmp(line, "analog-airbrakes", sizeof "analog-airbrakes" - 1));
         assert(strncmp(line, "classic-background", sizeof "classic-background" - 1));
         assert(strncmp(line, "adaptive-airbrakes", sizeof "adaptive-airbrakes" - 1));

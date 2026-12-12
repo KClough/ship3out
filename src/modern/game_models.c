@@ -1,12 +1,14 @@
 /* Derived from ag3-decomp; game-code notice: src/modern/UPSTREAM_NOTICE. */
 #include "game_renderer_internal.h"
 #include "model_instances.h"
+#include "wipe/model_record.h"
 #include "ship_abort.h"
 #include <stdlib.h>
 #include <string.h>
 void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
 {
     if(queue->count>64)abort();
+    if (ship_scene_native) ship_scene_native_runs(game->renderer->ot, SCENE_NATIVE_MIDDLE);
     for(s32 i=0;i<queue->count;++i){
         TransformObject *transform=queue->nodes[i]->transform;transform->transform_dirty=1;
         /* The parent's loop head is charged here, before the routed scale. */
@@ -23,8 +25,12 @@ void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
             .later=ship_scene_on&&(later->records||later->fade)?later:NULL};
         ObjectHeader *node=queue->nodes[i];
         const uint32_t owner = ship_scene_on ? queue->scene_owners[i] : 0;
-        ship_game_model(game, &node->list, (const MATRIX *)node->transform->cached_transform, &settings, owner, NULL);
+        const bool mover = (owner >> 16) == (SCENE_OWNER_SHIP >> 16) ||
+            (owner >> 16) == (SCENE_OWNER_SHIP_EFFECT >> 16) || (owner >> 16) == (SCENE_OWNER_WEAPON >> 16);
+        ship_game_model(game, &node->list, (const MATRIX *)node->transform->cached_transform, &settings, owner, NULL,
+                        ship_scene_native && mover ? (const MATRIX *)node->transform : NULL);
     }
+    if (ship_scene_native) ship_scene_native_mark(game->renderer->ot);
     queue->count=0;
 }
 void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, ObjectHeader *node,
@@ -52,6 +58,8 @@ void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later)
 void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
                             const ShipModelLater *later)
 {
+    /* Only the geometry that reached the native queue is drawn by MR. */
+    if (ship_scene_native) return;
     if (!ship_scene_model_begin(instance, (const int16_t *)list->table, (unsigned)list->vertex_count + 1)) return;
     const ShipModelSettings settings = { .override_color = tint != NULL, .color = tint ? *tint : 0,
                                         .later = later, .observe = ship_scene_model_face };
@@ -61,13 +69,12 @@ void ship_game_model_detail(const VariableRecordList *list, const SceneInstance 
 
 VariableRecordList ship_model_records_scratch(const VariableRecordList *list, ShipModelScratch *scratch)
 {
-    static const uint8_t strides[9] = {0, 12, 24, 12, 24, 20, 28, 24, 36};
     const uint8_t *records = (const uint8_t *)list->records;
     size_t bytes = 0;
     for (s32 i = 0; i < list->count; i++) {
         const uint8_t kind = records[bytes];
-        if (!kind || kind > 8) { bytes++; break; } /* the writers stop advancing on this byte */
-        bytes += strides[kind];
+        if (!kind || kind > 8) { bytes++; break; }
+        bytes += ship_model_stride[kind];
     }
     if (bytes > scratch->cap) {
         uint8_t *grown = realloc(scratch->bytes, bytes);

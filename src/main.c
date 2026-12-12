@@ -29,6 +29,7 @@
 #include "r/r_gpu.h"
 #include "r/r_profile.h"
 #include "r/r_scene.h"
+#include "mr_present.h"
 #include "r/r_shader.h"
 #include "r/r_trace.h"
 
@@ -429,7 +430,7 @@ typedef struct {
     SDL_Texture *texture;
     int         tex_w, tex_h;
     uint64_t    hash;          /* computed only for explicit picture verification */
-    bool        hash_valid;
+    bool        hash_valid, native_rgb;
     RateRing    frames, physics, classic_pictures;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
@@ -863,7 +864,7 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
     if (n < 0 || (size_t)n >= sizeof path) return false;
     exe = path;
     char dither[8];
-    snprintf(dither, sizeof dither, "%d", (int)cfg->dither);
+    snprintf(dither, sizeof dither, "%d", (int)cfg->classic_color);
     char *argv[] = {
         (char *)exe, (char *)cfg->assets, dither, (char *)m->name, (char *)comparison,
         m->kind == MACHINE_M ? (cfg->music ? "on" : "off") : NULL, NULL
@@ -1149,6 +1150,7 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
     m->hash_valid = false;
+    m->native_rgb = false;
     const bool flipped = m->last.display_serial != previous_display && m->last.display_serial != UINT32_MAX;
     if (flipped || m->last.frame != previous_frame || m->last.physics_steps) {
         const uint64_t now = SDL_GetTicksNS();
@@ -1229,12 +1231,12 @@ static void usage(void)
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
-            "  --r-fps display|pal|60|120|144|240|uncapped  R presentation cap (default display)\n"
+            "  --r-fps display|pal|60|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
             "  --r-vsync on|off             R display synchronization (default on)\n"
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
             "  --r-sim-clock                shortcut for Detached 1X\n"
-            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update, either presentation (default 1)\n"
+            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update (default: R 1, M 0)\n"
             "  --r-palx4                    shortcut for --r-sim-steps %u\n"
             "  --input-lag original|reduced Input timing in live solo play (default reduced)\n"
             "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
@@ -1248,6 +1250,7 @@ static void usage(void)
             "                        the harness's save/load need it\n"
 #endif
             "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
+            "  --m-color MODE, --r-color MODE   set Classic or Remastered color independently\n"
             "  --scale 1..%d         window size in multiples of 512x384\n"
             "  --aspect 4:3|16:9|auto\n"
             "  --fullscreen on|off\n"
@@ -1494,7 +1497,7 @@ static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int 
 
 /* Returns where the picture went. */
 static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
-                      MenuTouchPicture *touch)
+                      MenuTouchPicture *touch, bool upload)
 {
     cell = fit(cell, aspect);
     int w = (int)m->last.width, h = (int)m->last.height;
@@ -1508,8 +1511,9 @@ static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, Aspect
         SDL_SetTextureBlendMode(m->texture, SDL_BLENDMODE_NONE);
         m->tex_w = w;
         m->tex_h = h;
+        upload = true;
     }
-    upload_picture(m->texture, m->rgb, w, h);
+    if (upload) upload_picture(m->texture, m->rgb, w, h);
     SDL_FRect source;
     render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
                    cell, cell, &m->last, false);
@@ -1554,7 +1558,6 @@ static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, do
 {
     uint64_t now = SDL_GetTicksNS();
     char text[64];
-    if (tag != 'R') fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now);
     osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1);
     text_box(renderer, cell, AT_TOP_LEFT, 0, text);
     if (m->part == DEMO_RACE)
@@ -1597,7 +1600,7 @@ static bool write_shot(const char *dir, const Machine *m)
     snprintf(path, sizeof path, "%s/%s-%u.png", dir, m->name, m->last.frame);
     if (SDL_CreateDirectory(dir) &&
         ((tag_of(m) == 'M' && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
-         (m->last.picture == LINK_PICTURE_RGB &&
+         ((m->last.picture == LINK_PICTURE_RGB || m->native_rgb) &&
           ship_shot_png(path, m->last.width, m->last.height, 3, m->rgb)))) return true;
     log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
     return false;
@@ -2068,7 +2071,7 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
         } else if (!strcmp(word, "shot")) {
             const char *dir = n == 2 ? arg : shot_dir;
             for (int i = 0; i < count; i++)
-                if (machines[i].last.width && machines[i].last.picture == LINK_PICTURE_RGB &&
+                if (machines[i].last.width && (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].native_rgb) &&
                     write_shot(dir, &machines[i]))
                     dev_say("wrote %s/%s-%u.png\n", dir, machines[i].name, machines[i].last.frame);
             if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
@@ -2260,6 +2263,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
             (cfg->trigger_feedback[p] << LINK_BRAKE_FEEDBACK_SHIFT);
         inputs |= brakes << link_brake_shift(p);
     }
+    const RaceTiming *timing = &cfg->timing[timing_profile(&cfg->view)];
     LinkSettings settings = {
         .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
                  LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_NATIVE_MENU |
@@ -2274,14 +2278,14 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
                  (cfg->skip_movies ? LINK_SETTINGS_SKIP_MOVIES : 0) |
                  (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->recording == RECORD_AUTOSAVED ? LINK_SETTINGS_AUTO_RECORD : 0) |
                  (cfg->r_vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
-                 (live ? LINK_SETTINGS_SIM_RATE | (cfg->r_sim_steps << LINK_SETTINGS_SIM_SHIFT) |
+                 (live ? LINK_SETTINGS_SIM_RATE | (timing->steps << LINK_SETTINGS_SIM_SHIFT) |
                          LINK_SETTINGS_INPUT_LAG |
                          (cfg->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = cfg->aspect,
-        .dither = fast_menu && cfg->color_auto ? COLOUR_TRUE : cfg->dither,
+        .dither = cfg->view.cells[0].r ? cfg->r_color : cfg->classic_color,
         .draw_distance = box_limit ? cfg->r_draw_distance : 0,
         .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
-        .r_fps = cfg->r_fps, .r_box_limit = box_limit,
+        .r_fps = timing->fps, .r_box_limit = box_limit,
         .input_devices = inputs | LINK_INPUT_RECORDING_MODES | (cfg->recording == RECORD_OFF ? LINK_INPUT_RECORDING_OFF : 0),
     };
     link_set_osd_mode(&settings, osd_mode);
@@ -2612,6 +2616,9 @@ int main(int argc, char **argv)
     bool verbose = false, m_process = false, list_adapters = false;
     bool force_legacy = false;
     const char *clock_option = NULL;
+    const RaceTiming saved_r = cfg.timing[TIMING_R];
+    ColourMode named_classic_color = cfg.classic_color, named_r_color = cfg.r_color;
+    bool fps_option = false;
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
@@ -2632,7 +2639,7 @@ int main(int argc, char **argv)
 #endif
         else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
             clock_option = arg;
-            cfg.r_sim_steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
+            cfg.timing[TIMING_R].steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
         }
         else if (arg[0] != '-') {
             if (!config_set(&cfg, "assets", arg)) {
@@ -2641,6 +2648,7 @@ int main(int argc, char **argv)
             }
         } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
             const char *value = argv[++i];
+            if (!strcmp(arg, "--r-fps")) fps_option = true;
             if (!strcmp(arg, "--config")) continue;
 #ifndef __EMSCRIPTEN__
             else if (!strcmp(arg, "--import")) import_image = value;
@@ -2689,11 +2697,31 @@ int main(int argc, char **argv)
                 usage();
                 return 2;
             }
+            else if (!strcmp(arg, "--m-color")) named_classic_color = cfg.classic_color;
+            else if (!strcmp(arg, "--r-color")) named_r_color = cfg.r_color;
         } else {
             usage();
             return 2;
         }
     }
+    /* An unqualified --color affects the requested views only, regardless of
+     * argument order. Keep explicit profile overrides even if not displayed. */
+    bool shows_classic = false, shows_r = false;
+    for (unsigned i = 0; i < cfg.view.cell_count; i++) {
+        if (cfg.view.cells[i].r) shows_r = true;
+        else shows_classic = true;
+    }
+    if (!shows_classic) cfg.classic_color = named_classic_color;
+    if (!shows_r) cfg.r_color = named_r_color;
+    RaceTiming *timing = &cfg.timing[timing_profile(&cfg.view)];
+    /* Apply the legacy --r-* timing overrides to the requested view, even
+     * when --view came after them. Don't alter the other saved profile. */
+    if (timing == &cfg.timing[TIMING_M]) {
+        if (fps_option) timing->fps = cfg.timing[TIMING_R].fps;
+        if (clock_option) timing->steps = cfg.timing[TIMING_R].steps;
+        cfg.timing[TIMING_R] = saved_r;
+    }
+    const unsigned recording_steps = timing->steps;
     if (no_checkpoints && !play_path) {
         log_printf(stderr, LOG_DIFFERENCE, "--no-checkpoints requires --play\n");
         return 2;
@@ -2805,11 +2833,11 @@ int main(int argc, char **argv)
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_native && !record_legacy ? 2 : cfg.pads;
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
-    if (force_legacy && cfg.r_sim_steps) {
+    if (force_legacy && timing->steps) {
         log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
-        cfg.r_sim_steps = 0;
+        timing->steps = 0;
     }
-    if (record_legacy && cfg.r_sim_steps && clock_option) {
+    if (record_legacy && timing->steps && clock_option) {
         log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m or --view r)\n",
                    clock_option);
         demo_close(played);
@@ -2834,22 +2862,28 @@ int main(int argc, char **argv)
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     RScene r_scene = { 0 };
+    MrPresent *mr = NULL;
+    uint32_t mr_frame = UINT32_MAX;
+    uint64_t mr_motion = 0, mr_texture = 0, mr_epoch = 0;
+    uint32_t mr_serial = 0;
+    double mr_blend = -1;
+    ColourMode mr_color = COLOUR_DITHER;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
     const bool r_traced = solo_native && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (clock_option && cfg.r_sim_steps && !solo_native && !(decoupled && sim_machine >= 0)) {
+    if (clock_option && timing->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
         log_printf(stderr, LOG_DIFFERENCE,
                    "%s needs a solo native view (--view m or --view r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
                    clock_option);
         return 2;
     }
-    if (solo_native && cfg.r_sim_steps) {
+    if (solo_native && timing->steps) {
         if ((play_path && !exact_playback) || record_legacy)
             log_printf(stderr, LOG_NEUTRAL, "[M] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
         else if (verbose)
-            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", cfg.r_sim_steps,
+            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", timing->steps,
                        cfg.input_lag_original ? "Original" : "Reduced");
     }
     if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
@@ -3160,7 +3194,7 @@ int main(int argc, char **argv)
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
     }
-    const int scene_machine = r_traced ? REF : r_machine; /* dev: the trace reads M's scenes without R */
+    const int scene_machine = solo_native ? REF : r_machine;
     SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
     unsigned r_clamped_request = 0;
     int race_source_w = 512, race_source_h = 256;
@@ -3236,7 +3270,7 @@ int main(int argc, char **argv)
         snprintf(manifest, sizeof manifest,
                  "machine %s, assets %s, input %s, music %s, dither %d, disc %s, exe %s, core %s",
                  exe, cfg.assets, play_path ? play_path : "live", cfg.music ? "on" : "off",
-                 (int)cfg.dither, cfg.disc, cfg.exe, cfg.core);
+                 (int)cfg.classic_color, cfg.disc, cfg.exe, cfg.core);
         if (!(semantic[c] = semantic_new(SEM_PROFILE_E_M, kinds, names, manifest))) return 1;
         semantic_any = true;
     }
@@ -3541,6 +3575,7 @@ int main(int argc, char **argv)
                     m->last.picture = LINK_PICTURE_RGB;
                 }
                 cfg.view.cells[0].r = requested_r;
+                timing = &cfg.timing[timing_profile(&cfg.view)];
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
@@ -3551,6 +3586,8 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
+        const bool use_mr = solo_native && !use_r && !requested_r && (timing->steps || timing->fps != R_FPS_PAL);
+        const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
             SDL_FRect viewport = {0};
@@ -3571,7 +3608,7 @@ int main(int argc, char **argv)
             }
             if (!config_path && !play_path && !record_path) config_save(&cfg);
         }
-        const bool scene_capture = use_r || switchable || r_traced;
+        const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
         if (dev.on) /* dev: */
             dev_turn(&dev, machines, count, recording, semantic, &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame,
@@ -3716,16 +3753,16 @@ int main(int argc, char **argv)
         /* A native recording's settings hold the rate each request went with;
          * its last word paces the window, and each request takes its own. */
         const bool replay_rate = playing && (exact_playback || watched);
-        const unsigned race_steps = live_solo || live_decoupled ? cfg.r_sim_steps
+        const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : timing->steps)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
         /* A detached race runs on M's own deadlines in either presentation. */
-        const bool paced = (use_r || race_steps) && !fast;
-        const bool race_sync = use_r && !fast && cfg.r_vsync;
-        if (paced != r_paced || r_fps != cfg.r_fps) {
+        const bool paced = (independent || race_steps) && !fast;
+        const bool race_sync = independent && !fast && cfg.r_vsync;
+        if (paced != r_paced || r_fps != timing->fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
-            r_fps = cfg.r_fps;
+            r_fps = timing->fps;
         }
         if (paced != r_paced) {
             r_paced = paced;
@@ -3762,7 +3799,7 @@ int main(int argc, char **argv)
         Machine *ref = &machines[REF];
         const Machine *sim = &machines[sim_machine >= 0 ? sim_machine : REF];
         const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
-        const bool was_menu = live_solo_r && r_menu_picture(&ref->last);
+        const bool was_menu = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
         bool menu_picture = was_menu, menu_changed = false;
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
@@ -3778,6 +3815,8 @@ int main(int argc, char **argv)
                 ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
+            if (manual_native) settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) |
+                (recording_steps << LINK_SETTINGS_SIM_SHIFT);
 #ifdef SHIP_RELEASE
             if (update_supported && settings_available)
                 settings.flags |= LINK_SETTINGS_UPDATE_OPTION | (cfg.startup_updates > 0 ? LINK_SETTINGS_STARTUP_UPDATES : 0);
@@ -4022,10 +4061,10 @@ int main(int argc, char **argv)
          * rasterize Classic for them. Resume requests get the normal picture. */
         const bool blind_idle = solo_native && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
-        const bool scene_publish = r_diagnostic || (use_r && !blind_idle);
+        const bool scene_publish = r_diagnostic || (independent && !blind_idle);
         /* The recording browser doesn't verify CLI picture checks. */
         const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
-            !solo_native || !use_r || (switchable && !requested_r) ? LINK_PICTURE_RGB :
+            !solo_native || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;
         /* Decoupled: the others take a field only on the turn after M's
          * crossed one, so its detached race samples run between their fields. */
@@ -4095,7 +4134,8 @@ int main(int argc, char **argv)
                                     : m->sent_dev | dev.ask[i], /* dev: */
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
-                                .scene_distance = scene_capture && i == scene_machine ? cfg.r_draw_distance : 0,
+                                .scene_distance = scene_capture && i == scene_machine ?
+                                    (use_mr ? SCENE_DRAW_NATIVE : cfg.r_draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4215,8 +4255,8 @@ int main(int argc, char **argv)
                     cfg.scale = (int)edit->scale;
                     cfg.aspect = (AspectMode)edit->aspect;
                     if (edit->dither != settings.dither) {
-                        cfg.dither = (ColourMode)edit->dither;
-                        cfg.color_auto = false;
+                        if (cfg.view.cells[0].r) cfg.r_color = (ColourMode)edit->dither;
+                        else cfg.classic_color = (ColourMode)edit->dither;
                     }
                     cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
                     cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
@@ -4244,11 +4284,11 @@ int main(int argc, char **argv)
                             save_presentation = !config_path;
                         }
                     }
-                    if (live_solo && i == r_machine) {
+                    if (live_solo && i == sim_machine) {
                         cfg.input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
                         const unsigned steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
-                        if (!manual_native && steps != cfg.r_sim_steps) {
-                            cfg.r_sim_steps = steps;
+                        if (!manual_native && steps != timing->steps) {
+                            timing->steps = steps;
                             event_ns = 0;
                         }
                     }
@@ -4256,7 +4296,9 @@ int main(int argc, char **argv)
                         cfg.r_draw_distance = edit->draw_distance;
                         cfg.r_resolution = edit->r_resolution;
                         cfg.r_box = edit->r_box;
-                        cfg.r_fps = (RFpsMode)edit->r_fps;
+                    }
+                    if (solo_native && i == sim_machine) {
+                        timing->fps = (RFpsMode)edit->r_fps;
                         cfg.r_vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
@@ -4483,7 +4525,7 @@ int main(int argc, char **argv)
         phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
             const Machine *m = &machines[i];
-            if (!m->asked || !picture_on_view(&cfg.view, focus, i)
+            if ((use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) || !m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
             write_shot(shot_dir, m);
@@ -4724,7 +4766,7 @@ int main(int argc, char **argv)
             if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
             continue;
         }
-        menu_picture = live_solo_r && r_menu_picture(&ref->last);
+        menu_picture = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
         menu_changed = menu_picture && (!was_menu || previous_scene != r_scene.field.serial ||
                                         previous_offset[0] != ref->last.screen_offset[0] ||
                                         previous_offset[1] != ref->last.screen_offset[1]);
@@ -4769,7 +4811,7 @@ int main(int argc, char **argv)
         uint64_t blend_ns = turn_ns;
 #ifdef __ANDROID__
         float target_rate = 0;
-        if (paced && use_r && !menu_picture) {
+        if (paced && independent && !menu_picture) {
             if (r_fps == R_FPS_DISPLAY) {
                 if (android_frame_event) target_rate = -1;
             } else {
@@ -4796,7 +4838,7 @@ int main(int argc, char **argv)
 #endif
         if (paced) {
             if (!display_paced)
-                present_period = menu_picture || !use_r ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
+                present_period = menu_picture || !independent ? field_period : r_present_period(r_fps, field_period, refresh, r_vsync);
             if (!display_paced && !present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
                 present_period = refresh;
             const uint64_t now = SDL_GetTicksNS();
@@ -4842,6 +4884,28 @@ int main(int argc, char **argv)
         const uint32_t previous_menu_view = menu_touch.picture.view;
         menu_touch.picture.view = 0;
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
+        double blend = 1;
+        if (independent) {
+            r_scene.hud_clock_ms = 0;
+            const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
+            r_scene.road_paced = paced_blend;
+            if (paced_blend) {
+                /* Non-player state still interpolates between PAL checkpoints. */
+                const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
+                if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
+                if (race_steps == 1)
+                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
+            }
+            /* PAL 2X-8X: state captured once per PAL update (cameras without
+             * live motion, resolved models, scenery) follows the published
+             * substep, from the previous PAL scene to this one, also when
+             * stepping or unpaced. Paced, the clock picks within the substep. */
+            if (r_scene.motion.steps > 1 && r_scene.previous) {
+                const double low = (double)r_scene.motion.phase / r_scene.motion.steps;
+                const double high = (r_scene.motion.phase + 1.0) / r_scene.motion.steps;
+                blend = paced_blend ? SDL_clamp(blend, low, high) : low;
+            }
+        }
         for (int c = 0; c < cell_count && running; c++) {
             if (!shown[c]) continue;
             SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
@@ -4849,8 +4913,33 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
+                bool upload = true;
+                if (use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) {
+                    const size_t bytes = (size_t)m->last.width * m->last.height * 3;
+                    if (m->rgb_cap < bytes) {
+                        uint8_t *rgb = realloc(m->rgb, bytes);
+                        if (rgb) { m->rgb = rgb; m->rgb_cap = bytes; }
+                    }
+                    upload = mr_frame == UINT32_MAX || mr_serial != r_scene.held || mr_epoch != r_scene.resource_epoch ||
+                             mr_motion != r_scene.motion_version || mr_texture != r_scene.texture_version ||
+                             mr_blend != blend || mr_color != cfg.classic_color ||
+                             m->tex_w != (int)m->last.width || m->tex_h != (int)m->last.height;
+                    if (m->rgb_cap < bytes || (upload && !mr_present_picture(&mr,&r_scene,blend,cfg.classic_color,
+                                                                            m->rgb,m->last.width,m->last.height))) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
+                                   r_scene.held,m->last.frame,m->last.width,m->last.height);
+                        failed = true; running = false; break;
+                    }
+                    m->native_rgb = true;
+                    if (shot_frame_n && mr_frame != m->last.frame && in_frames(shot_frames,shot_frame_n,m->last.frame))
+                        write_shot(shot_dir,m);
+                    mr_frame = m->last.frame;
+                    mr_serial = r_scene.held; mr_epoch = r_scene.resource_epoch;
+                    mr_motion = r_scene.motion_version; mr_texture = r_scene.texture_version;
+                    mr_blend = blend; mr_color = cfg.classic_color;
+                } else mr_frame = UINT32_MAX;
                 cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
-                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL);
+                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload);
                 continue;
             }
             const bool scene = r_scene.field.serial != 0;
@@ -4880,26 +4969,6 @@ int main(int argc, char **argv)
             if (profiling) {
                 osd_add(&osd, PERF_COMPOSE, r_start - perf_mark);
                 perf_mark = r_start;
-            }
-            double blend = 1;
-            r_scene.hud_clock_ms = 0;
-            const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
-            r_scene.road_paced = paced_blend;
-            if (paced_blend) {
-                /* Non-player state still interpolates between PAL checkpoints. */
-                const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
-                if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
-                if (race_steps == 1)
-                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
-            }
-            /* PAL 2X-8X: state captured once per PAL update (cameras without
-             * live motion, resolved models, scenery) follows the published
-             * substep, from the previous PAL scene to this one, also when
-             * stepping or unpaced. Paced, the clock picks within the substep. */
-            if (r_scene.motion.steps > 1 && r_scene.previous) {
-                const double low = (double)r_scene.motion.phase / r_scene.motion.steps;
-                const double high = (r_scene.motion.phase + 1.0) / r_scene.motion.steps;
-                blend = paced_blend ? SDL_clamp(blend, low, high) : low;
             }
             int w = SDL_min((int)cells[c].w, r_texture_limit);
             int h = SDL_min((int)cells[c].h, r_texture_limit), factor = 1;
@@ -4938,8 +5007,7 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            const ColourMode color = cfg.color_auto ? COLOUR_TRUE : cfg.dither;
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, color,
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, cfg.r_color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;
@@ -5010,7 +5078,9 @@ int main(int argc, char **argv)
                 }
                 cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
                 const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
-                overlay(renderer, panes[c], &machines[i], osd.fps, tag_of(&machines[i]), lines, 3);
+                const double fps = use_mr ? osd.fps : machines[i].last.display_serial == UINT32_MAX ? -1 :
+                                   rate_hz(&machines[i].classic_pictures, SDL_GetTicksNS());
+                overlay(renderer, panes[c], &machines[i], fps, tag_of(&machines[i]), lines, 3);
             }
         }
         if (osd_mode > OSD_CURRENT && running) {
@@ -5084,7 +5154,7 @@ int main(int argc, char **argv)
                 const OsdInfo info = {
                     .tag = remastered ? 'R' : tag_of(m),
                     .frame = m->last.frame,
-                    .fps = remastered ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
+                    .fps = remastered || use_mr ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
                     .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,
                     .fields = osd_mode == OSD_FULL ? rate_hz(&m->frames, now) : 0,
                     .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
@@ -5198,7 +5268,7 @@ int main(int argc, char **argv)
         if (cell->r) {
             if (r_gpu && !r_gpu_shot(r_gpu, shot))
                 log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
-        } else if (!(machines[cell->machine].last.picture == LINK_PICTURE_RGB &&
+        } else if (!((machines[cell->machine].last.picture == LINK_PICTURE_RGB || machines[cell->machine].native_rgb) &&
                      ship_shot_png(shot, machines[cell->machine].last.width, machines[cell->machine].last.height,
                                    3, machines[cell->machine].rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
@@ -5311,6 +5381,7 @@ int main(int argc, char **argv)
     }
     r_gpu_destroy(r_gpu);
     r_scene_free(&r_scene);
+    mr_present_free(mr);
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
     r_trace_close(); /* dev: */

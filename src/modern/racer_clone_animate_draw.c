@@ -67,6 +67,7 @@ void ship_racer_clone_animate_draw(CallbackRecord *record, const ShipWeapons *we
         shell_later(&node->list, weapons, (unsigned)record->ship_index, visible) : NULL;
     if (visible) {
         ship_weapon_scene_shell(record, ship, node, SCENE_SHIP_EFFECT_SHIELD, later);
-        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, 0);
+        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0,
+            ship_scene_native ? SCENE_OWNER_SHIP_EFFECT + record->ship_index*2 + SCENE_SHIP_EFFECT_SHIELD : 0);
     }
 }

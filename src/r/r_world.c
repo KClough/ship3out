@@ -1,3 +1,4 @@
+#include "scene_camera.h"
 #include "r_world.h"
 #include "r_track.h"
 #include "r_models.h"
@@ -1220,89 +1221,6 @@ static void draw_overlays(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPas
     if (current != clip) SDL_SetGPUScissor(pass, clip);
 }
 
-/* Layout, materials and visibility belong to the latest scene. */
-static void blend_view(SceneView *view, const SceneView *old, double blend)
-{
-    for (unsigned a = 0; a < 3; a++)
-        view->position[a] = (int32_t)SDL_round(old->position[a] +
-                             ((double)view->position[a] - old->position[a]) * blend);
-    for (unsigned a = 0; a < 9; a++)
-        view->rotation[a] = (int16_t)SDL_round(old->rotation[a] + (view->rotation[a] - old->rotation[a]) * blend);
-    view->distance = (int32_t)SDL_round(old->distance + ((double)view->distance - old->distance) * blend);
-    view->screen = (int32_t)SDL_round(old->screen + (view->screen - old->screen) * blend);
-    view->aspect = (int32_t)SDL_round(old->aspect + ((double)view->aspect - old->aspect) * blend);
-}
-
-/* Rebase the previous sky transform onto the current sector's mesh before
- * blending. The first column has double X, unlike the rest of the cylinder. */
-static void sky_transform(float matrix[2][3][4], const SceneSky *sky, const SceneSky *old, float t)
-{
-    const int delta = old ? (sky->cell - old->cell + 96) % 64 - 32 : 0;
-    const float angle = delta * (SDL_PI_F / 32), c = delta ? SDL_cosf(angle) : 1, s = delta ? SDL_sinf(angle) : 0;
-    for (unsigned a = 0; a < 3; a++) {
-        const int16_t *m = sky->rotation + a * 3;
-        for (unsigned edge = 0; edge < 2; edge++) {
-            float *out = matrix[edge][a];
-            out[0] = m[0];
-            out[1] = m[1];
-            out[2] = m[2];
-            out[3] = sky->translation[a];
-            if (old) {
-                const int16_t *p = old->rotation + a * 3;
-                const float x = p[0] * c - p[2] * s * (edge ? 0.5f : 1.0f);
-                const float z = p[2] * c + p[0] * s * (edge ? 2.0f : 1.0f);
-                out[0] = x + (out[0] - x) * t;
-                out[1] = p[1] + (out[1] - p[1]) * t;
-                out[2] = z + (out[2] - z) * t;
-                out[3] = old->translation[a] + (out[3] - old->translation[a]) * t;
-            }
-            for (unsigned j = 0; j < 3; j++) out[j] *= 1.0f / 4096;
-        }
-    }
-}
-
-/* Native model matrices include vertical aspect and full-scale Z bias.
- * Rebase a retained pose: remove the old bias, rotate between the eyes,
- * then add the live eye's translation and projection bias. */
-static void resolved_camera_delta(RResolvedView *delta, const SceneView *base,
-                                  const SceneView *live, const float rotation[9])
-{
-    for (unsigned a = 0; a < 3; ++a) {
-        const float scale = a == 1 ? live->aspect * (1.0f / 256) : 1;
-        for (unsigned k = 0; k < 3; ++k) {
-            double dot = a == k ? 4096 * 4096 : 0;
-            for (unsigned j = 0; j < 3; ++j)
-                dot += ((double)rotation[a * 3 + j] - base->rotation[a * 3 + j]) * base->rotation[k * 3 + j];
-            delta->row[a][k] = (float)dot * (scale / (4096 * 4096)) * (k == 1 ? 256.0f / base->aspect : 1);
-        }
-        double shift = (a == 2 ? live->distance : 0) - delta->row[a][2] * base->distance;
-        for (unsigned k = 0; k < 3; k++)
-            shift += (double)rotation[a * 3 + k] * (scale / 4096) *
-                     ((int64_t)live->position[k] - base->position[k]);
-        delta->row[a][3] = (float)shift;
-    }
-}
-
-/* Rebase the live eye onto the retained texture sector, not the retained
- * rotation. Including the authored azimuth keeps the strip in place when
- * the texture sector rolls over at a different yaw than the old matrix. */
-static void sky_live_camera(float matrix[3][4], const SceneSky *sky,
-                            const SceneView *view, const float rotation[9])
-{
-    const int angle = sky->azimuth - sky->cell * 64;
-    const float radians = angle * (SDL_PI_F / 2048);
-    const float c = SDL_cosf(radians), s = SDL_sinf(radians);
-    for (unsigned a = 0; a < 3; ++a) {
-        const float *m = rotation + a * 3;
-        const float scale = a == 1 ? view->aspect * (1.0f / (256 * 4096)) : 1.0f / 4096;
-        matrix[a][0] = (m[0] * c + m[2] * s) * scale;
-        matrix[a][1] = m[1] * scale;
-        matrix[a][2] = (m[2] * c - m[0] * s) * scale;
-        /* The backdrop turns with the eye but ignores world translation. */
-        matrix[a][3] = a == 2 ? view->distance : 0;
-    }
-}
-
 static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draws,
                      double blend, int w, int h, int width, int height, float horizontal, RProfiler *profile)
 {
@@ -1311,33 +1229,14 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
     const float sx = 2.0f / width, sy = 2.0f / height;
     const SceneField *field = &scene->field;
     const bool detached_pair = scene->previous && scene->motion.steps > 1;
-    const double view_blend = detached_pair ? (double)scene->motion.phase / scene->motion.steps : blend;
+    const double view_blend = scene_camera_blend(scene, blend);
     for (unsigned v = 0; v < scene->view_count; v++) {
         const RView *rv = &scene->views[v];
-        const SceneView *view = &rv->view;
+        const SceneView *view;
         SceneView blended;
-        const SceneRacePlayer *live_camera = NULL;
-        for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) {
-            const SceneRacePlayer *live = &scene->motion.player[p];
-            if (live->view != v + 1) continue;
-            blended = rv->view;
-            memcpy(blended.position, live->camera, sizeof blended.position);
-            if (live->camera_screen) {
-                blended.screen = live->camera_screen;
-                blended.aspect = live->camera_aspect;
-                blended.distance = live->camera_distance;
-            }
-            live_camera = live;
-            view = &blended;
-            break;
-        }
-        if (!live_camera && view_blend < 1) {
-            blended = *view;
-            blend_view(&blended, &scene->previous_views[v].view, view_blend);
-            view = &blended;
-        }
+        const float *live_camera = scene_camera_sample(scene, v, view_blend, &blended, &view);
         float scene_rotation[9];
-        const float *rotation = live_camera ? live_camera->camera_rotation : scene_rotation;
+        const float *rotation = live_camera ? live_camera : scene_rotation;
         if (!live_camera)
             for (unsigned a = 0; a < 9; ++a) scene_rotation[a] = view->rotation[a];
         RResolvedView retained[2];

@@ -2,6 +2,7 @@
 #include "asset.h"
 #include "billboard_shape.h"
 #include "wipe/scene.h"
+#include "wipe/model_record.h"
 
 #include <string.h>
 
@@ -25,8 +26,6 @@ static unsigned model_outside(const ShipRenderer *ctx, int16_t x, int16_t y)
     return outside | ((y > ctx->height) << 2) | ((y < 0) << 3);
 }
 
-static const uint8_t strides[9] = {0,12,24,12,24,20,28,24,36};
-static const uint8_t index_offsets[9] = {0,4,16,4,16,4,12,4,16};
 static const uint8_t color_offsets[9] = {0,8,20,8,20,8,16,8,20};
 
 static SceneModelFace model_face(const uint8_t *record, const uint8_t *next, const uint8_t *fade,
@@ -41,7 +40,7 @@ static SceneModelFace model_face(const uint8_t *record, const uint8_t *next, con
         face.tpage = ship_asset_u16(record + (kind == 6 ? 2 : 6));
     }
     for (unsigned i = 0; i < face.corners; i++) {
-        face.indices[i] = record[index_offsets[kind] + i];
+        face.indices[i] = record[ship_model_indices[kind] + i];
         if (textured) face.uv[i] = ship_asset_u16(record + (kind == 6 ? 4 : 8) + 2 * i);
         const uint32_t rgb = settings->override_color && !gouraud ? settings->color
             : ship_asset_u32(record + color_offsets[kind] + 4 * (gouraud ? i : 0));
@@ -101,9 +100,9 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
         SceneModelFace face = model_face(record, next, fade, settings);
         if (record[1] & 1) face.flags |= SCENE_DRAW_CULL;
         settings->observe(&face, NULL);
-        record += strides[kind];
-        if (next) next += strides[kind];
-        if (fade) fade += strides[kind];
+        record += ship_model_stride[kind];
+        if (next) next += ship_model_stride[kind];
+        if (fade) fade += ship_model_stride[kind];
     }
 }
 
@@ -147,7 +146,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
         if (!kind || kind > 8) return kind ? (int32_t)kind : -1;
         bool textured = !(kind & 1), gouraud = kind >= 5;
         unsigned corners = kind == 3 || kind == 4 || kind >= 7 ? 4 : 3;
-        const uint8_t *indices = record + index_offsets[kind];
+        const uint8_t *indices = record + ship_model_indices[kind];
         ShipModelVertex *v[4];
         unsigned outside = 15;
         bool near = false;
@@ -225,7 +224,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                 settings->observe(&face, xy);
             }
         }
-        record += strides[kind];
+        record += ship_model_stride[kind];
     } while (--remaining > 0);
     return 0;
 }

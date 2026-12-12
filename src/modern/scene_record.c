@@ -6,6 +6,7 @@
 #include "billboard_shape.h"
 
 #include "wipe/link.h"
+#include "wipe/model_record.h"
 
 #include <stdio.h>
 #include "ship_abort.h"
@@ -22,7 +23,9 @@ typedef struct {
     int16_t display[4];
     bool skipped_draw;
     ShipClassicPicture classic;
-    bool ui;
+    bool ui, native;
+    SceneNativeSkyBank *sky_bank;
+    uint32_t sky_generation;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
 } SceneBuffer;
 
@@ -40,6 +43,7 @@ static uint8_t overlay_layout;
 static ShipSceneCamera camera;
 static uint8_t hud_flags;
 static int64_t draw_distance;
+bool ship_scene_native;
 static uint32_t next_serial = 1;
 static uint32_t sent_serial;      /* the scene whose records the window holds */
 static bool reset_pending;
@@ -48,6 +52,9 @@ static char failure[96];
 static uint32_t dropped;
 static uint64_t record_ns;
 static uint32_t generation = 1, geometry_revision = 1, sent_generation, projection_checks;
+static bool sent_native_sky;
+static const ShipOrderingTag *native_ot;
+static uintptr_t native_before[SCENE_NATIVE_BUCKETS];
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -125,7 +132,7 @@ static uint32_t publish_model(const SceneModel *snapshot)
     for (uint32_t link = *bucket; link;) {
         const uint32_t *key = (const void *)(published_models.bytes + link - 1);
         const SceneModel *model = (const void *)(key + 2);
-        if (*key == hash && model->head.bytes == snapshot->head.bytes &&
+        if (*key == hash && model->head.type == snapshot->head.type && model->head.bytes == snapshot->head.bytes &&
             model->vertices == snapshot->vertices && !memcmp(model + 1, data, bytes))
             return model->id;
         link = key[1];
@@ -196,7 +203,7 @@ void ship_scene_track_pulse(unsigned face, uint16_t pulse)
 
 bool ship_scene_original_distance(void)
 {
-    return draw_distance == SCENE_DRAW_ORIGINAL;
+    return draw_distance >= SCENE_DRAW_ORIGINAL;
 }
 
 bool ship_scene_in_range(int32_t x, int32_t y, int32_t z)
@@ -217,15 +224,20 @@ void ship_scene_track_bank(uint32_t id, const uint8_t *tiles)
 {
     const uint32_t mask = 1u << (id % 32);
     if (open_scene.banks[id / 32] & mask) return;
-    SceneTrackBank *out = scene_append(&open_scene, sizeof *out);
+    const bool native = draw_distance == SCENE_DRAW_NATIVE;
+    const size_t bytes = native ? sizeof(SceneNativeTrackBank) : sizeof(SceneTrackBank);
+    SceneTrackBank *out = scene_append(&open_scene, bytes);
     if (!out) return;
     open_scene.banks[id / 32] |= mask;
-    out->head = (SceneHeader){ SCENE_TRACK_BANK, 0, sizeof *out };
+    out->head = (SceneHeader){ SCENE_TRACK_BANK, 0, bytes };
     out->bank = id;
-    for (unsigned i = 0; i < SCENE_TRACK_TILES; i++, tiles += 12) {
-        out->tile[i].tpage = ship_asset_u16(tiles);
-        out->tile[i].clut = ship_asset_u16(tiles + 2);
-        for (unsigned k = 0; k < 4; k++) out->tile[i].uv[k] = ship_asset_u16(tiles + 4 + k * 2);
+    /* The asset and wire tiles are six little-endian halfwords in the same
+     * order. R only consumes the 4x4 tiles. Do not ship coarse tiles to R. */
+    _Static_assert(sizeof(SceneTextureTile) == 12, "track material layout");
+    memcpy(out->tile, tiles + SCENE_TRACK_COARSE_TILES * sizeof(SceneTextureTile), sizeof out->tile);
+    if (native) {
+        SceneNativeTrackBank *all = (void *)out;
+        memcpy(all->coarse, tiles, sizeof all->coarse);
     }
 }
 
@@ -382,6 +394,55 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
     }
     ship_scene_timed(start);
     ship_scene_effect_verify(view, effect, classic_xy, site);
+}
+
+void ship_scene_native_model(const SceneInstance *pose, const ShipModel *model, const ShipModelSettings *settings,
+                             const MATRIX *world)
+{
+    if (!camera_set) return;
+    if (!model->vertex_count || model->vertex_count > SCENE_MODEL_VERTICES) abort();
+    unsigned count = 0;
+    size_t bytes = 0;
+    while (count < model->primitive_count) {
+        const unsigned kind = model->primitives[bytes];
+        if (!kind || kind > 8) break;
+        bytes += ship_model_stride[kind];
+        count++;
+    }
+    if (!count) return;
+    const size_t pairs = (model->vertex_count + 1) / 2 * sizeof *model->vertices;
+    /* Trails are rewritten every PAL frame. They belong to this scene,
+     * not the resident mesh dictionary for the lifetime of the circuit. */
+    const bool transient = !pose->owner || (pose->owner >> 16) == (SCENE_OWNER_TRAIL >> 16);
+    const size_t draw_bytes = sizeof(SceneNativeInstance) + (world ? sizeof(SceneNativeBasis) : 0) +
+                              (transient ? pairs : 0) + bytes;
+    uint8_t *p = scene_append(&open_scene, (transient ? 0 : sizeof(SceneModel)+pairs) + draw_bytes);
+    if (!p) return;
+    if (!transient) {
+        SceneModel *mesh = (void *)p;
+        *mesh = (SceneModel){.head={SCENE_NATIVE_MODEL, 0, sizeof *mesh+pairs}, .vertices=model->vertex_count};
+        memcpy(mesh+1,model->vertices,pairs);
+        p += mesh->head.bytes;
+    }
+    SceneNativeInstance *inst = (void *)p;
+    *inst = (SceneNativeInstance){.pose=*pose, .primitives=count, .depth_bias=settings->depth_bias,
+        .tint=settings->color, .tinted=settings->override_color, .has_world=world!=NULL,
+        .inline_vertices=transient ? model->vertex_count : 0};
+    inst->pose.head = (SceneHeader){SCENE_NATIVE_INSTANCE, 0, draw_bytes};
+    p += sizeof *inst;
+    if (world) {
+        SceneNativeBasis *basis=(void *)p;
+        memcpy(basis->rotation,world->m,sizeof basis->rotation);
+        basis->pad=0;
+        memcpy(basis->position,world->t,sizeof basis->position);
+        p+=sizeof *basis;
+    }
+    if (transient) {
+        inst->pose.mesh=UINT32_MAX;
+        memcpy(p,model->vertices,pairs);
+        p+=pairs;
+    }
+    memcpy(p,model->primitives,bytes);
 }
 
 bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed, unsigned vertices)
@@ -558,6 +619,25 @@ void ship_scene_shadow(const SceneShadow *shadow)
     out->head = (SceneHeader){ SCENE_SHADOW, 0, sizeof *out };
 }
 
+void ship_scene_native_sky(const GridPrimitiveSet *grid, const SVECTOR vertices[26][10], const uint32_t colors[64][8])
+{
+    if (open_scene.sky_generation == generation) return;
+    SceneNativeSkyBank *bank=open_scene.sky_bank;
+    if (!bank && !(open_scene.sky_bank=bank=malloc(sizeof *bank))) abort();
+    bank->head=(SceneHeader){SCENE_NATIVE_SKY_BANK,0,sizeof *bank};
+    memcpy(bank->vertices,vertices,sizeof bank->vertices);
+    memcpy(bank->colors,colors,sizeof bank->colors);
+    for (unsigned i=0;i<SCENE_SKY_SECTORS;++i) {
+        const POLY_FT4 *p=&grid->strip[i];
+        SceneTextureTile *t=&bank->rim[i].tile;
+        memcpy(&bank->rim[i].shade,&p->r0,4);
+        t->clut=p->clut; t->tpage=p->tpage;
+        memcpy(t->uv,&p->u0,2); memcpy(t->uv+1,&p->u1,2);
+        memcpy(t->uv+2,&p->u2,2); memcpy(t->uv+3,&p->u3,2);
+    }
+    open_scene.sky_generation=generation;
+}
+
 void ship_scene_sky(const SceneSky *sky)
 {
     if (!camera_set) return;
@@ -651,6 +731,7 @@ static void scene_clear(SceneBuffer *scene)
     scene->serial = 0;
     scene->skipped_draw = false;
     scene->ui = false;
+    scene->native = false;
     memset(scene->banks, 0, sizeof scene->banks);
 }
 
@@ -662,11 +743,14 @@ static void waiting_clear(void)
 
 void ship_scene_enable(uint32_t distance)
 {
-    if (distance > SCENE_DRAW_ALL && distance != SCENE_DRAW_ORIGINAL) abort();
+    if (distance > SCENE_DRAW_ALL && distance != SCENE_DRAW_ORIGINAL && distance != SCENE_DRAW_NATIVE) abort();
     const bool on = distance != 0;
+    const bool bank_format_changed = (distance == SCENE_DRAW_NATIVE) != (draw_distance == SCENE_DRAW_NATIVE);
     draw_distance = distance;
-    if (on == ship_scene_on) return;
+    ship_scene_native = distance == SCENE_DRAW_NATIVE;
+    if (on == ship_scene_on && !bank_format_changed) return;
     ship_scene_on = on;
+    native_ot = NULL;
     scene_clear(&open_scene);
     waiting_clear();
     camera_set = false;
@@ -681,6 +765,57 @@ void ship_scene_reset(void)
     reset_pending = true;
     sent_serial = 0;
     sent_generation = 0;
+}
+
+void ship_scene_native_mark(const ShipOrderingTag *ot)
+{
+    if (native_ot != ot) return;
+    for (unsigned i=0;i<SCENE_NATIVE_BUCKETS;++i) native_before[i]=getaddr(ot+i);
+}
+
+void ship_scene_native_mark_sky(const ShipOrderingTag *bucket)
+{
+    if (native_ot && bucket==native_ot+SCENE_NATIVE_BUCKETS-1)
+        native_before[SCENE_NATIVE_BUCKETS-1]=getaddr(bucket);
+}
+
+void ship_scene_native_runs(const ShipOrderingTag *ot, unsigned stage)
+{
+    if (stage==SCENE_NATIVE_EARLY) native_ot=ot;
+    else if (ot!=native_ot) return;
+    for (unsigned i=0;i<SCENE_NATIVE_BUCKETS;++i) {
+        const size_t start=open_scene.used;
+        const uintptr_t stop=stage!=SCENE_NATIVE_EARLY ? native_before[i] :
+            (i ? (uintptr_t)(ot+i-1) : 0xffffff);
+        uintptr_t at=getaddr(ot+i);
+        while (at!=stop && at!=0xffffff) {
+            const ShipOrderingTag *p=(const void *)at;
+            const unsigned n=getlen(p);
+            if (n) {
+                if (open_scene.used==start && !scene_append(&open_scene,sizeof(SceneHeader))) return;
+                uint32_t *words=scene_append(&open_scene,(n+1)*sizeof *words);
+                if (!words) return;
+                words[0]=n;
+                memcpy(words+1,p+1,n*sizeof *words);
+            }
+            at=getaddr(p);
+        }
+        if (open_scene.used>start) {
+            SceneHeader *h=(void *)(open_scene.bytes+start);
+            *h=(SceneHeader){SCENE_NATIVE_RUN,i|(stage<<11),open_scene.used-start};
+        }
+    }
+    if (stage==SCENE_NATIVE_FINAL) native_ot=NULL;
+}
+
+void ship_scene_native_frustum(const ShipRenderer *r)
+{
+    open_scene.native = true;
+    SceneNativeFrustum *f = scene_append(&open_scene, sizeof *f);
+    if (f) *f = (SceneNativeFrustum){.head = {SCENE_NATIVE_FRUSTUM, 0, sizeof *f},
+        .screen = r->screen, .horizontal = r->horizontal, .vertical = r->vertical,
+        .near = r->near, .width = r->width, .height = r->height,
+        .zsf3 = r->gte->zsf3, .zsf4 = r->gte->zsf4};
 }
 
 void ship_scene_camera(const ShipSceneCamera *view_camera)
@@ -973,12 +1108,14 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     }
     if (scene) {
         if (scene->ui) field->head.flags |= SCENE_FIELD_UI;
+        if (scene->native) field->head.flags |= SCENE_FIELD_NATIVE;
         field->serial = scene->serial;
         field->generation = scene->generation;
         field->views = scene->views;
         memcpy(field->display, scene->display, sizeof field->display);
         if (scene->serial != sent_serial) {
             if (sent_generation != scene->generation) {
+                sent_native_sky = false;
                 memset(sent_meshes, 0, sizeof sent_meshes);
                 memset(sent_banks, 0, sizeof sent_banks);
                 published_models.used = 0;
@@ -990,7 +1127,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             for (size_t at = 0; !failed && at < scene->used;) {
                 const SceneHeader *head = (const void *)(scene->bytes + at);
                 at += head->bytes;
-                if (head->type == SCENE_MODEL) {
+                if (head->type == SCENE_MODEL || head->type == SCENE_NATIVE_MODEL) {
                     model = publish_model((const void *)head);
                     continue;
                 }
@@ -1013,6 +1150,12 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                     *last_scene = scene->serial;
                     *known = *mesh;
                 }
+                if (head->type == SCENE_SKY && ship_scene_native && !sent_native_sky) {
+                    void *bank = scene_append(&publication,sizeof(SceneNativeSkyBank));
+                    if (!bank) break;
+                    memcpy(bank,scene->sky_bank,sizeof(SceneNativeSkyBank));
+                    sent_native_sky=true;
+                }
                 if (head->type == SCENE_TRACK_BANK) {
                     const SceneTrackBank *bank = (const void *)head;
                     if (sent_banks[bank->bank]) continue;
@@ -1021,7 +1164,9 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 void *out = scene_append(&publication, head->bytes);
                 if (out) {
                     memcpy(out, head, head->bytes);
-                    if (head->type == SCENE_INSTANCE) ((SceneInstance *)out)->mesh = model;
+                    if (head->type == SCENE_INSTANCE || (head->type == SCENE_NATIVE_INSTANCE &&
+                        !((const SceneNativeInstance *)head)->inline_vertices))
+                        ((SceneInstance *)out)->mesh = model;
                 }
             }
             sent_serial = scene->serial;

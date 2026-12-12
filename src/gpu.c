@@ -7,15 +7,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef SHIP_MR_RASTER
+#include "mr_raster.h"
+static uint16_t *vram;
+static void (*const mr_texture_hook)(const uint16_t *, int, int, int, int) = NULL;
+#define gpu_texture_hook mr_texture_hook
+#else
 static uint16_t vram[VRAM_W * VRAM_H];
 void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
 void (*gpu_list_profile)(bool entering);
+#endif
 
 /* COLOUR_TRUE shadow at 8 bits per channel, read only by the display; VRAM
  * stays authoritative for textures, copies and read-back. */
 static uint8_t    vram_hi[VRAM_W * VRAM_H * 3];
 static ColourMode colour_mode = COLOUR_TRUNCATE;
 
+#ifndef SHIP_MR_RASTER
 void gpu_set_colour(ColourMode mode) { colour_mode = mode; }
 
 void gpu_copy_vram(uint16_t *out) { memcpy(out, vram, sizeof vram); }
@@ -26,6 +34,7 @@ void gpu_observe_vram(void)
 {
     if (gpu_texture_hook) gpu_texture_hook(vram, 0, 0, VRAM_W, VRAM_H);
 }
+#endif
 
 /* Drawing state, set by the GP0 environment commands. */
 static int  area_x0, area_y0, area_x1 = VRAM_W - 1, area_y1 = VRAM_H - 1;
@@ -41,6 +50,7 @@ static bool mask_set, mask_check;
 /* Environment words as sent, for GP1(0x10) read-back. */
 static uint32_t env_texwindow, env_area_tl, env_area_br, env_offset;
 
+#ifndef SHIP_MR_RASTER
 /* Display state, set by GP1. */
 static int  disp_x, disp_y, disp_w = 320, disp_h = 240;
 /* Height comes from the GP1(0x07) vertical range, not the mode word. */
@@ -64,6 +74,10 @@ static bool scan_valid;
 
 /* GP1(0x04) DMA direction, readable in GPUSTAT. */
 static unsigned dma_dir;
+#else
+static int disp_w, disp_h;
+enum { disp_24bit = false };
+#endif
 
 /* ---- VRAM -------------------------------------------------------------- */
 
@@ -166,6 +180,7 @@ static ALWAYS_INLINE void put_rgb(Store st, int i, int x, int y, Rgb c, bool dit
 
 /* ---- texture ----------------------------------------------------------- */
 
+#ifndef SHIP_MR_RASTER
 uint32_t gpu_glyph_row(unsigned page, unsigned clut, int u, int v, unsigned width)
 {
     /* Read the retail atlas directly. Its UVs have no GPU texture window. */
@@ -178,6 +193,7 @@ uint32_t gpu_glyph_row(unsigned page, unsigned clut, int u, int v, unsigned widt
     }
     return row;
 }
+#endif
 
 /* ---- primitives -------------------------------------------------------- */
 
@@ -657,7 +673,9 @@ static unsigned fifo_len, fifo_want;
 /* CPU-to-VRAM transfer in progress. */
 static int  xfer_x, xfer_y, xfer_w, xfer_h, xfer_col, xfer_row;
 static bool xfer_in, xfer_out;
+#ifndef SHIP_MR_RASTER
 static uint32_t read_latch;
+#endif
 
 static inline int16_t coord(uint32_t word)
 {
@@ -1017,7 +1035,11 @@ static void run_command(void)
     }
 }
 
+#ifdef SHIP_MR_RASTER
+static inline void mr_word(uint32_t word)
+#else
 void gpu_gp0(uint32_t word)
+#endif
 {
     if (xfer_in) {
         /* Two texels per word, left to right, wrapping at the rectangle. */
@@ -1051,6 +1073,7 @@ void gpu_gp0(uint32_t word)
     }
 }
 
+#ifndef SHIP_MR_RASTER
 void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;
@@ -1267,6 +1290,7 @@ bool gpu_display_rgb24(void)
 {
     return scan_valid ? scan_rgb24 : disp_24bit;
 }
+#endif
 
 /* The displayed rectangle as 8-bit RGB rows.  The hardware fetches VRAM four
  * pixels at a time, so columns past the rounded fetch width stay black. */
@@ -1315,6 +1339,29 @@ static void compose_display(uint8_t *rgb, int stride, int x, int y)
     else compose_rows(&rows, 0, disp_h);
 }
 
+#ifdef SHIP_MR_RASTER
+void mr_raster_begin(uint16_t *pixels, ColourMode mode)
+{
+    vram = pixels;
+    colour_mode = mode;
+    batching = gpu_parallel_rows != NULL;
+}
+
+void mr_raster_words(const uint32_t *words, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) mr_word(words[i]);
+}
+
+void mr_raster_rgb(uint8_t *out, int pitch, int x, int y, int width, int height)
+{
+    flush_draws();
+    batching = false;
+    disp_w = width;
+    disp_h = height;
+    compose_display(out, pitch, x, y);
+    vram = NULL;
+}
+#else
 void gpu_discard_scanout(void) { scan_valid = false; }
 
 const uint8_t *gpu_scanout_at(int x, int y)
@@ -1364,3 +1411,4 @@ bool gpu_write_ppm(const char *path)
     fclose(f);
     return true;
 }
+#endif

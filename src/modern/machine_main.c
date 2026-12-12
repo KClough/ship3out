@@ -1252,7 +1252,7 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
             }
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
-        game.frame.skip_scene_ui = skip_scene_draw;
+        game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_native;
         game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
         race_steps_requested = ask.race_steps;
         if (race_steps_requested > LINK_RACE_MAX_STEPS) abort();
@@ -1478,7 +1478,8 @@ int machine_m_main(int argc, char **argv, const MachineLink *link)
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
         frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :
-                        reply.skipped_draw ? LINK_PICTURE_NONE : ask.scene_picture;
+                        reply.skipped_draw || (reply.field.head.flags & SCENE_FIELD_NATIVE) ? LINK_PICTURE_NONE :
+                        ship_scene_native ? LINK_PICTURE_RGB : ask.scene_picture;
         if (frame.picture == LINK_PICTURE_NONE) gpu_discard_scanout();
         else if (!(rgb = gpu_scanout())) {
             frame.picture = LINK_PICTURE_NONE;

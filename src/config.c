@@ -366,17 +366,17 @@ void config_defaults(Config *cfg)
     const char *home = getenv("HOME");
     if (home)
         snprintf(cfg->bios, sizeof cfg->bios, "%s/.config/goosestation/bios", home);
-    cfg->dither = COLOUR_DITHER;
-    cfg->color_auto = true;
+    cfg->classic_color = COLOUR_DITHER;
+    cfg->r_color = COLOUR_TRUE;
     cfg->scale = SCALE_DEFAULT;
     cfg->aspect = ASPECT_OFF;
     cfg->view = (ViewList){ .machines = { MACHINE_M }, .count = 1, .cells = { { 0, true } }, .cell_count = 1 };
     cfg->r_draw_distance = SCENE_DRAW_ALL;
     cfg->r_resolution = 0;
     cfg->r_box = 0;
-    cfg->r_fps = R_FPS_DISPLAY;
+    cfg->timing[TIMING_R] = (RaceTiming){R_FPS_DISPLAY, 1};
     cfg->r_vsync = true;
-    cfg->r_sim_steps = 1;
+    cfg->timing[TIMING_M] = (RaceTiming){R_FPS_PAL, 0};
     cfg->input_lag_original = false;
     cfg->fullscreen = false;
     cfg->music = true;
@@ -665,15 +665,17 @@ bool config_set(Config *cfg, const char *key, const char *value)
         set_path(cfg->core, sizeof cfg->core, value);
         return *value != '\0';
     }
-    if (!strcmp(key, "color") || !strcmp(key, "colour") || !strcmp(key, "dither")) {
+    if (!strcmp(key, "m-color") || !strcmp(key, "r-color") ||
+        !strcmp(key, "color") || !strcmp(key, "colour") || !strcmp(key, "dither")) {
         const bool automatic = !strcmp(value, "auto");
-        if (!strcmp(value, "16bit") || !strcmp(value, "off")) cfg->dither = COLOUR_TRUNCATE;
-        else if (automatic || !strcmp(value, "16bit-dithered") || !strcmp(value, "on"))
-            cfg->dither = COLOUR_DITHER;
-        else if (!strcmp(value, "32bit") || !strcmp(value, "truecolour") || !strcmp(value, "truecolor"))
-            cfg->dither = COLOUR_TRUE;
+        ColourMode mode;
+        if (!strcmp(value, "16bit") || !strcmp(value, "off")) mode = COLOUR_TRUNCATE;
+        else if (automatic || !strcmp(value, "16bit-dithered") || !strcmp(value, "on")) mode = COLOUR_DITHER;
+        else if (!strcmp(value, "32bit") || !strcmp(value, "truecolour") || !strcmp(value, "truecolor")) mode = COLOUR_TRUE;
         else return false;
-        cfg->color_auto = automatic;
+        /* Old config files have one color for both renderers. */
+        if (strcmp(key, "r-color")) cfg->classic_color = mode;
+        if (strcmp(key, "m-color")) cfg->r_color = automatic ? COLOUR_TRUE : mode;
         return true;
     }
     if (!strcmp(key, "scale")) {
@@ -732,10 +734,10 @@ bool config_set(Config *cfg, const char *key, const char *value)
         *scale = (unsigned)n;
         return true;
     }
-    if (!strcmp(key, "r-fps")) {
+    if (!strcmp(key, "r-fps") || !strcmp(key, "m-fps")) {
         for (unsigned i = 0; i < R_FPS_COUNT; i++) {
             if (strcmp(value, r_fps_names[i])) continue;
-            cfg->r_fps = (RFpsMode)i;
+            cfg->timing[*key == 'm' ? TIMING_M : TIMING_R].fps = (RFpsMode)i;
             return true;
         }
         return false;
@@ -746,11 +748,11 @@ bool config_set(Config *cfg, const char *key, const char *value)
         cfg->r_vsync = R_VSYNC_REQUIRED || enabled;
         return true;
     }
-    if (!strcmp(key, "r-sim-steps")) {
+    if (!strcmp(key, "r-sim-steps") || !strcmp(key, "m-sim-steps")) {
         char *end;
         const long steps = strtol(value, &end, 10);
         if (end == value || *end || steps < 0 || steps > LINK_RACE_MAX_STEPS) return false;
-        cfg->r_sim_steps = (unsigned)steps;
+        cfg->timing[*key == 'm' ? TIMING_M : TIMING_R].steps = (unsigned)steps;
         return true;
     }
     if (!strcmp(key, "input-lag")) {
@@ -1019,6 +1021,7 @@ static bool saved_key(const char *line, const SavedSetting *settings, size_t cou
     const size_t len = strcspn(key, " \t\v\f\r\n=#");
     const char *end = key + len;
     if (!len || end[strspn(end, " \t\v\f\r")] != '=') return false;
+    if (len == 5 && !strncmp(key, "color", len)) return true;
     if (len == 6 && (!strncmp(key, "colour", len) || !strncmp(key, "dither", len))) return true;
     if (len == sizeof "auto-record" - 1 && !strncmp(key, "auto-record", len)) return true;
     /* Written only when set, so an unset adapter removes an older selection. */
@@ -1151,16 +1154,18 @@ static bool write_config(const Config *cfg, const SavedSetting *settings, size_t
 
 bool config_save(const Config *cfg)
 {
-    const char *color = cfg->color_auto ? "auto" : cfg->dither == COLOUR_TRUE ? "32bit" :
-                        cfg->dither == COLOUR_DITHER ? "16bit-dithered" : "16bit";
+    static const char *const colors[] = {
+        [COLOUR_TRUNCATE] = "16bit", [COLOUR_DITHER] = "16bit-dithered", [COLOUR_TRUE] = "32bit"
+    };
     const char *aspect = cfg->aspect == ASPECT_4_3 ? "4:3" : cfg->aspect == ASPECT_16_9 ? "16:9" : "auto";
     char resolution[16] = "auto", box[16] = "off";
     if (cfg->r_resolution) snprintf(resolution, sizeof resolution, "%ux", cfg->r_resolution);
     if (cfg->r_box) snprintf(box, sizeof box, "%ux", cfg->r_box);
     const char *distance = cfg->r_draw_distance == SCENE_DRAW_ORIGINAL ? "original" : "full";
-    char scale[16], steps[16], language[16] = "ask", adapter[16];
+    char scale[16], steps[16], m_steps[16], language[16] = "ask", adapter[16];
     snprintf(scale, sizeof scale, "%d", cfg->scale);
-    snprintf(steps, sizeof steps, "%u", cfg->r_sim_steps);
+    snprintf(steps, sizeof steps, "%u", cfg->timing[TIMING_R].steps);
+    snprintf(m_steps, sizeof m_steps, "%u", cfg->timing[TIMING_M].steps);
     if (cfg->language) snprintf(language, sizeof language, "%u", cfg->language);
     const char *const off_on[] = {"off", "on"};
     char last_check[24];
@@ -1169,11 +1174,13 @@ bool config_save(const Config *cfg)
     const char *const touch_policies[] = {"auto", "on", "off"};
     const SavedSetting base_settings[] = {
         {"presentation", cfg->view.cells[0].r ? "remastered" : "original"},
-        {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale}, {"aspect", aspect}, {"color", color},
+        {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale}, {"aspect", aspect},
+        {"m-color", colors[cfg->classic_color]}, {"r-color", colors[cfg->r_color]},
         {"music", off_on[cfg->music]}, {"skip-movies", off_on[cfg->skip_movies]},
         {"overlay", osd_modes[cfg->osd_mode]}, {"r-draw-distance", distance},
         {"touch-overlay", touch_policies[cfg->touch_overlay]}, {"touch-steering", cfg->touch_digital ? "digital" : "analog"},
-        {"r-resolution", resolution}, {"r-box", box}, {"r-fps", r_fps_names[cfg->r_fps]},
+        {"r-resolution", resolution}, {"r-box", box}, {"r-fps", r_fps_names[cfg->timing[TIMING_R].fps]},
+        {"m-fps", r_fps_names[cfg->timing[TIMING_M].fps]}, {"m-sim-steps", m_steps},
         {"r-vsync", off_on[cfg->r_vsync]}, {"r-sim-steps", steps},
         {"input-lag", cfg->input_lag_original ? "original" : "reduced"},
         {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :

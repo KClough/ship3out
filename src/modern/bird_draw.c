@@ -9,6 +9,7 @@
 void ship_bird_draw(ShipGameRenderer *game, ShipModelQueue *queue, const BirdEntry *bird,
                     const ShipBirdFrames *frames, unsigned slot, bool record_scene)
 {
+    if (!queue && ship_scene_native) return;
     const ShipBirdRecord *record = (const ShipBirdRecord *)bird->state;
     ObjectHeader *model = record->model;
     if (record->seed < 0 || record->seed > 31)

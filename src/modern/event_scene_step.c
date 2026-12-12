@@ -176,7 +176,7 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
         ShipModelLater later;
         const bool fades = record && ramp_later(script, (unsigned)i, frame, &later);
         if (actual != expected) {
-            if (record) {
+            if (record && !ship_scene_native) {
                 const MATRIX *pose = (const MATRIX *)transform;
                 SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
                     .translation = { pose->t[0], pose->t[1], pose->t[2] } };

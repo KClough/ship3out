@@ -113,6 +113,13 @@ typedef struct {
     unsigned    cell_count;
 } ViewList;
 
+typedef struct { RFpsMode fps; unsigned steps; } RaceTiming;
+enum { TIMING_M, TIMING_R };
+static inline unsigned timing_profile(const ViewList *view)
+{
+    return view->cell_count == 1 && view->machines[0] == MACHINE_M && !view->cells[0].r ? TIMING_M : TIMING_R;
+}
+
 /* A libretro core option.  The key is the core's own name (goosestation_*);
  * ship3out does not interpret the value, it passes both through to E. */
 #define CONFIG_CORE_OPTIONS_MAX 32
@@ -129,17 +136,15 @@ typedef struct {
     char       core[1024];       /* the GooseStation libretro core */
     ConfigCoreOption core_options[CONFIG_CORE_OPTIONS_MAX];
     unsigned   core_option_count;
-    ColourMode dither;
-    bool       color_auto;      /* 32-bit R output; classic uses retail dithering */
+    ColourMode classic_color, r_color;
     int        scale;          /* 1..SCALE_MAX times 512x384 at window creation or on change */
     AspectMode aspect;
     ViewList   view;           /* --view e,m: what runs, first is the oracle */
     unsigned   r_draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
     unsigned   r_resolution;   /* 0 auto, or render scale relative to 512x384 */
     unsigned   r_box;          /* 0 off, or box-filtered output scale */
-    RFpsMode   r_fps;
+    RaceTiming timing[2];
     bool       r_vsync;
-    unsigned   r_sim_steps;    /* 0 stock PAL; otherwise detached player steps per PAL update */
     bool       input_lag_original; /* live solo R uses retail pad and flip timing */
     bool       fullscreen;
     bool       music;

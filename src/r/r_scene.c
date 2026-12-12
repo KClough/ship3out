@@ -1,5 +1,6 @@
 /* Decode the scene stream before letting the GPU consume it. */
 #include "r_scene.h"
+#include "wipe/model_record.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,23 +16,89 @@ static void *reserve(void *array, size_t *capacity, size_t want, size_t stride)
     return out;
 }
 
+static bool read_native_run(RScene *s, SceneHeader h, const uint8_t *src)
+{
+    const unsigned bucket=h.flags&2047, stage=h.flags>>11;
+    if (bucket>=SCENE_NATIVE_BUCKETS || stage>SCENE_NATIVE_FINAL || h.bytes<=sizeof h) return false;
+    const size_t first=s->packet_bytes;
+    size_t last=first;
+    for (size_t at=sizeof h; at<h.bytes;) {
+        uint32_t count;
+        memcpy(&count,src+at,4);
+        at+=4;
+        if (!count || count>255 || count>(h.bytes-at)/4) return false;
+        const size_t n=count*4, align=sizeof(uintptr_t);
+        const size_t bytes=sizeof(RNativeTag)+((n+align-1)&~(align-1));
+        uint8_t *buf=reserve(s->native_packets,&s->packet_cap,s->packet_bytes+bytes,1);
+        if (!buf) return false;
+        s->native_packets=buf;
+        last=s->packet_bytes;
+        RNativeTag *tag=(void *)(buf+last);
+        s->packet_bytes+=bytes;
+        *tag=(RNativeTag){s->packet_bytes,count};
+        memcpy(tag+1,src+at,n);
+        at+=n;
+    }
+    RNativeRun *runs=reserve(s->native_runs,&s->run_cap,s->run_count+1,sizeof *runs);
+    if (!runs) return false;
+    s->native_runs=runs;
+    runs[s->run_count++]=(RNativeRun){first,last,s->native_bytes,bucket,stage};
+    return true;
+}
+
 static bool read_model(RScene *scene, const SceneHeader *head, const uint8_t *data)
 {
     if (head->bytes < sizeof(SceneModel)) return false;
     SceneModel mesh;
     memcpy(&mesh, data, sizeof mesh);
     if (mesh.id != scene->model_count || !mesh.vertices || mesh.vertices > SCENE_MODEL_VERTICES) return false;
-    const size_t bytes = mesh.vertices * sizeof *scene->points;
+    const bool packed = head->type == SCENE_NATIVE_MODEL;
+    const size_t vertices = mesh.vertices + (packed && (mesh.vertices & 1));
+    const size_t bytes = vertices * sizeof *scene->points;
     if (head->bytes != sizeof mesh + ((bytes + 3) & ~(size_t)3)) return false;
     RModel *models = reserve(scene->models, &scene->model_cap, scene->model_count + 1, sizeof *models);
     if (!models) return false;
     scene->models = models;
-    void *points = reserve(scene->points, &scene->point_cap, scene->point_count + mesh.vertices, sizeof *scene->points);
+    void *points = reserve(scene->points, &scene->point_cap, scene->point_count + vertices, sizeof *scene->points);
     if (!points) return false;
     scene->points = points;
-    scene->models[scene->model_count++] = (RModel){ scene->point_count, mesh.vertices };
+    scene->models[scene->model_count++] = (RModel){ scene->point_count, mesh.vertices, packed };
     memcpy(scene->points + scene->point_count, data + sizeof mesh, bytes);
-    scene->point_count += mesh.vertices;
+    scene->point_count += vertices;
+    return true;
+}
+
+static bool read_native_instance(RScene *scene, const SceneHeader *head, const uint8_t *data)
+{
+    if (head->bytes < sizeof(SceneNativeInstance)) return false;
+    SceneNativeInstance inst;
+    memcpy(&inst, data, sizeof inst);
+    if (!inst.primitives || inst.tinted > 1 || inst.has_world > 1 || inst.inline_vertices > SCENE_MODEL_VERTICES ||
+        inst.pose.mode > SCENE_MODEL_ORIENTED || (inst.pose.owner && inst.pose.owner < SCENE_OWNER_TRACK) ||
+        inst.pose.owner >= SCENE_OWNER_SHIP_EFFECT + SCENE_SHIP_COUNT * 2) return false;
+    unsigned vertices = inst.inline_vertices;
+    if (vertices) {
+        if (inst.pose.mesh != UINT32_MAX) return false;
+    } else {
+        if (inst.pose.mesh >= scene->model_count || !scene->models[inst.pose.mesh].packed) return false;
+        vertices = scene->models[inst.pose.mesh].count;
+    }
+    size_t at = sizeof inst + inst.has_world*sizeof(SceneNativeBasis) + ((inst.inline_vertices+1)/2)*12;
+    for (unsigned i=0; i<inst.primitives; ++i) {
+        if (at >= head->bytes) return false;
+        const unsigned kind = data[at];
+        if (!kind || kind > 8 || ship_model_stride[kind] > head->bytes-at) return false;
+        const unsigned n = kind == 3 || kind == 4 || kind >= 7 ? 4 : 3;
+        for (unsigned j=0; j<n; ++j)
+            if (data[at+ship_model_indices[kind]+j] >= vertices) return false;
+        at += ship_model_stride[kind];
+    }
+    if (at != head->bytes) return false;
+    uint8_t *p = reserve(scene->native_instances,&scene->native_cap,scene->native_bytes+at,1);
+    if (!p) return false;
+    memcpy(p+scene->native_bytes,data,at);
+    scene->native_instances=p;
+    scene->native_bytes+=at;
     return true;
 }
 
@@ -42,7 +109,8 @@ static bool read_instance(RScene *scene, const SceneHeader *head, const uint8_t 
     memcpy(&instance, data, sizeof instance);
     const size_t bytes = head->bytes - sizeof instance;
     if (bytes % sizeof(SceneModelFace) || instance.mesh >= scene->model_count || instance.mode > SCENE_MODEL_ORIENTED
-        || instance.owner < SCENE_OWNER_TRACK || instance.owner >= SCENE_OWNER_SHIP_EFFECT + SCENE_SHIP_COUNT * 2)
+        || scene->models[instance.mesh].packed || instance.owner < SCENE_OWNER_TRACK ||
+           instance.owner >= SCENE_OWNER_SHIP_EFFECT + SCENE_SHIP_COUNT * 2)
         return false;
     for (size_t at = sizeof instance; at < head->bytes; at += sizeof(SceneModelFace)) {
         SceneModelFace face;
@@ -201,10 +269,12 @@ static bool remember_poses(RScene *scene)
         const RView *view = &scene->views[v];
         scene->previous_views[v] = *view;
         scene->pose_end[v] = count;
-        for (size_t at = view->instances_first; at < view->instances_end;) {
-            const SceneInstance *pose = (const void *)(scene->instances + at);
+        const bool native = view->native_end != view->native_first;
+        const uint8_t *instances = native ? scene->native_instances : scene->instances;
+        for (size_t at = native ? view->native_first : view->instances_first,
+                    end = native ? view->native_end : view->instances_end; at < end;) {
+            const SceneInstance *pose = (const void *)(instances + at);
             at += pose->head.bytes;
-            /* Static track models have no local motion. */
             if (pose->owner < SCENE_OWNER_SHIP) continue;
             SceneInstance *poses = reserve(scene->previous_poses, &scene->pose_cap, count + 1, sizeof *poses);
             if (!poses) return false;
@@ -346,7 +416,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     memcpy(&field, section, sizeof field);
     head = field.head;
     const bool ui = head.flags & SCENE_FIELD_UI;
-    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI))
+    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_NATIVE))
         || (field.serial ? !field.generation || !field.views || field.views > R_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;
@@ -390,11 +460,14 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         scene->draw_count = 0;
         scene->sky_vertices = scene->world_semis = 0;
         scene->instance_bytes = scene->model_faces = 0;
+        scene->native_bytes = 0;
+        scene->packet_bytes=scene->run_count=0;
         scene->model_instances = scene->model_semis = 0;
         scene->screen_faces = false;
         scene->effect_count = scene->effect_faces = scene->effect_camera_count = 0;
         scene->overlay_count = scene->overlay_quads = 0;
         if (field.generation != scene->generation) {
+            scene->sky_generation=0;
             scene->model_count = scene->point_count = 0;
             memset(scene->bank_present, 0, sizeof scene->bank_present);
             scene->track_bank_version++;
@@ -413,7 +486,8 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     for (at = sizeof field; at < bytes; at += head.bytes) {
         if (bytes - at < sizeof head) goto invalid;
         memcpy(&head, section + at, sizeof head);
-        if (head.flags || head.bytes < sizeof head || head.bytes % 4 || head.bytes > bytes - at) goto invalid;
+        if ((head.flags && head.type!=SCENE_NATIVE_RUN) || head.bytes < sizeof head ||
+            head.bytes % 4 || head.bytes > bytes - at) goto invalid;
         if (head.type == SCENE_TEXTURE) {
             if (scene_started || !read_texture(scene, &head, section + at, reset)) goto invalid;
             reset = false;
@@ -492,16 +566,25 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             break;
         }
         case SCENE_TRACK_BANK: {
-            SceneTrackBank bank;
-            if (head.bytes != sizeof bank || view.has_sky) goto invalid;
-            memcpy(&bank, section + at, sizeof bank);
-            if (bank.bank >= SCENE_TRACK_BANKS || scene->bank_present[bank.bank]) goto invalid;
+            uint32_t bank;
+            const bool native = head.bytes == sizeof(SceneNativeTrackBank);
+            if ((!native && head.bytes != sizeof(SceneTrackBank)) || view.has_sky) goto invalid;
+            memcpy(&bank, section + at + offsetof(SceneTrackBank, bank), sizeof bank);
+            if (bank >= SCENE_TRACK_BANKS || scene->bank_present[bank]) goto invalid;
             if (!scene->track_banks) {
                 scene->track_banks = malloc(sizeof(*scene->track_banks) * SCENE_TRACK_BANKS);
                 if (!scene->track_banks) goto invalid;
             }
-            memcpy(scene->track_banks[bank.bank], bank.tile, sizeof bank.tile);
-            scene->bank_present[bank.bank] = true;
+            memcpy(scene->track_banks[bank], section + at + offsetof(SceneTrackBank, tile), sizeof *scene->track_banks);
+            if (native) {
+                if (!scene->track_coarse) {
+                    scene->track_coarse = malloc(sizeof(*scene->track_coarse) * SCENE_TRACK_BANKS);
+                    if (!scene->track_coarse) goto invalid;
+                }
+                memcpy(scene->track_coarse[bank], section + at + offsetof(SceneNativeTrackBank, coarse),
+                       sizeof *scene->track_coarse);
+            }
+            scene->bank_present[bank] = true;
             scene->track_bank_version++;
             break;
         }
@@ -513,8 +596,10 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
                 || scene->meshes[draw.mesh].generation != field.generation
                 || draw.corners != (draw.mesh >= SCENE_MESH_BATCH && draw.mesh < SCENE_MESH_SKY ? 3 : 4)
                 || (draw.mesh < SCENE_MESH_BATCH &&
-                    (draw.bank >= SCENE_TRACK_BANKS || !scene->bank_present[draw.bank] ||
+                    (draw.strip_selector > 7 ||
+                     draw.bank >= SCENE_TRACK_BANKS || !scene->bank_present[draw.bank] ||
                      (draw.flags & ~SCENE_DRAW_FLOOR) != SCENE_DRAW_TEXTURED))
+                || (draw.mesh >= SCENE_MESH_BATCH && draw.mesh < SCENE_MESH_SKY && draw.batch_selector > 7)
                 || (draw.mesh >= SCENE_MESH_BATCH &&
                     (draw.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_CULL)))) goto invalid;
             if (scene->draw_count == scene->draw_cap) {
@@ -530,6 +615,13 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             if (draw.flags & SCENE_DRAW_SEMI) scene->world_semis++;
             break;
         }
+        case SCENE_NATIVE_RUN:
+            if (ui || !read_native_run(scene,head,section+at)) goto invalid;
+            break;
+        case SCENE_NATIVE_INSTANCE:
+            if (view.has_sky || !read_native_instance(scene,&head,section+at)) goto invalid;
+            break;
+        case SCENE_NATIVE_MODEL:
         case SCENE_MODEL:
             if (view.has_sky || !read_model(scene, &head, section + at)) goto invalid;
             break;
@@ -598,12 +690,22 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         case SCENE_HUD_DIGITS:
             if (head.bytes != sizeof(SceneHudDigits) || !read_hud_digits(scene, section + at)) goto invalid;
             break;
+        case SCENE_NATIVE_SKY_BANK:
+            if (head.bytes!=sizeof *scene->sky_bank || scene->sky_generation==field.generation || view.has_sky) goto invalid;
+            if (!scene->sky_bank && !(scene->sky_bank=malloc(sizeof *scene->sky_bank))) goto invalid;
+            memcpy(scene->sky_bank,section+at,head.bytes);
+            scene->sky_generation=field.generation;
+            break;
         case SCENE_SKY:
             if (head.bytes != sizeof view.sky || view.has_sky) goto invalid;
             memcpy(&view.sky, section + at, sizeof view.sky);
             if (!view.sky.screen || (unsigned)view.sky.cell >= 64) goto invalid;
             view.has_sky = true;
             view.sky_first = scene->draw_count;
+            break;
+        case SCENE_NATIVE_FRUSTUM:
+            if (head.bytes != sizeof view.native || ui || view.native.head.type) goto invalid;
+            memcpy(&view.native, section + at, sizeof view.native);
             break;
         case SCENE_VIEW:
             if (head.bytes != sizeof view.view) goto invalid;
@@ -612,11 +714,15 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
                 (ui ? view.view.screen != 0 : view.view.screen <= 0)) goto invalid;
             view.end = scene->draw_count;
             view.instances_end = scene->instance_bytes;
+            view.native_end = scene->native_bytes;
+            view.runs_end=scene->run_count;
             view.effects_end = scene->effect_count;
             view.overlays_end = scene->overlay_count;
             if (!view.has_sky) view.sky_first = view.end;
             scene->views[scene->view_count++] = view;
             view = (RView){ .first = scene->draw_count, .instances_first = scene->instance_bytes,
+                            .native_first = scene->native_bytes,
+                            .runs_first = scene->run_count,
                             .effects_first = scene->effect_count, .overlays_first = scene->overlay_count };
             effect_camera_first = scene->effect_camera_count;
             break;
@@ -634,10 +740,17 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     }
     if (reset || !scene->vram || (field.serial && (scene->view_count != field.views ||
         (fresh ? (view.first != scene->draw_count || view.instances_first != scene->instance_bytes ||
+                  view.native_first != scene->native_bytes ||
+                  view.runs_first != scene->run_count ||
                   view.effects_first != scene->effect_count || effect_camera_first != scene->effect_camera_count ||
                   view.overlays_first != scene->overlay_count)
                : field.generation != scene->generation)))) goto invalid;
     if (fresh) {
+        for (size_t at=0;at<scene->packet_bytes;) {
+            RNativeTag *tag=(void *)(scene->native_packets+at);
+            at=tag->next;
+            tag->next=(uintptr_t)(scene->native_packets+at);
+        }
         for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
             if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
             /* Don't cross-fade world and effects from two different lenses. */
@@ -698,10 +811,15 @@ void r_scene_free(RScene *scene)
     free(scene->meshes);
     free(scene->track_motion);
     free(scene->track_banks);
+    free(scene->track_coarse);
     free(scene->draws);
     free(scene->models);
     free(scene->points);
     free(scene->instances);
+    free(scene->native_instances);
+    free(scene->sky_bank);
+    free(scene->native_runs);
+    free(scene->native_packets);
     free(scene->previous_poses);
     free(scene->previous_effects);
     free(scene->previous_effect_draws);
