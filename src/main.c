@@ -432,6 +432,7 @@ typedef struct {
 #endif
     SDL_Texture *texture;
     int         tex_w, tex_h;
+    uint32_t    tex_display;   /* nonzero only for a reusable Classic race page */
     uint64_t    hash;          /* computed only for explicit picture verification */
     bool        hash_valid, native_rgb;
     RateRing    frames, physics, classic_pictures;
@@ -1501,30 +1502,27 @@ static void picture_rows(uint8_t *pixels, int pitch, const uint8_t *rgb, int w, 
     }
 }
 
-static void upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int h)
+static bool upload_picture(SDL_Texture *texture, const uint8_t *rgb, int w, int h)
 {
-    if (texture->format != SDL_PIXELFORMAT_BGRA32) {
-        SDL_UpdateTexture(texture, NULL, rgb, w * 3);
-        return;
-    }
+    if (texture->format != SDL_PIXELFORMAT_BGRA32)
+        return SDL_UpdateTexture(texture, NULL, rgb, w * 3);
     void *pixels;
     int pitch;
-    if (!SDL_LockTexture(texture, NULL, &pixels, &pitch)) return;
+    if (!SDL_LockTexture(texture, NULL, &pixels, &pitch)) return false;
     picture_rows(pixels, pitch, rgb, w, h);
     SDL_UnlockTexture(texture);
+    return true;
 }
 
-/* Returns where the picture went. */
-static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
-                      MenuTouchPicture *touch, bool upload)
+static bool draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode aspect,
+                 MenuTouchPicture *touch, bool upload, uint32_t display)
 {
-    cell = fit(cell, aspect);
     int w = (int)m->last.width, h = (int)m->last.height;
-    if (!w || !h || !m->rgb) return cell;
-    if (w != m->tex_w || h != m->tex_h) {
+    if (!w || !h || !m->rgb) return false;
+    if (!m->texture || w != m->tex_w || h != m->tex_h) {
         if (m->texture) SDL_DestroyTexture(m->texture);
         m->texture = SDL_CreateTexture(renderer, picture_format(renderer), SDL_TEXTUREACCESS_STREAMING, w, h);
-        if (!m->texture) return cell;
+        if (!m->texture) return false;
         SDL_SetTextureScaleMode(m->texture, SDL_SCALEMODE_NEAREST);
         /* RGB24's default: the picture replaces what is under it. */
         SDL_SetTextureBlendMode(m->texture, SDL_BLENDMODE_NONE);
@@ -1532,10 +1530,14 @@ static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, Aspect
         m->tex_h = h;
         upload = true;
     }
-    if (upload) upload_picture(m->texture, m->rgb, w, h);
+    if (upload) {
+        m->tex_display = 0;
+        if (!upload_picture(m->texture, m->rgb, w, h)) return false;
+        m->tex_display = display;
+    }
     SDL_FRect source;
-    render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
-                   cell, cell, &m->last, false);
+    if (!render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
+                        cell, cell, &m->last, false)) return false;
     if (tag_of(m) == 'M') {
         SDL_FRect layout = cell;
         layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * cell.w / w;
@@ -1543,7 +1545,7 @@ static SDL_FRect draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, Aspect
         menu_ink_draw(&classic_menu, renderer, m->texture, cell, layout, &m->last, m->menu);
         if (touch) menu_touch_picture(touch, cell, layout, &m->last, m->menu);
     }
-    return cell;
+    return true;
 }
 
 typedef enum { AT_TOP_LEFT, AT_TOP_RIGHT, AT_BOTTOM } TextAt;
@@ -3745,6 +3747,7 @@ int main(int argc, char **argv)
                 r_scene.sample_ns = r_scene.span_ns = 0;
                 r_drawn_frame = 0;
                 m->frames.n = 0;
+                m->tex_display = 0;
                 if (save_presentation) config_save(&cfg);
                 save_presentation = false;
             }
@@ -4465,8 +4468,10 @@ int main(int argc, char **argv)
                     cfg.recording = edit->input_devices & LINK_INPUT_RECORDING_OFF ? RECORD_OFF :
                         edit->flags & LINK_SETTINGS_AUTO_RECORD ? RECORD_AUTOSAVED : RECORD_ENABLED;
                     const unsigned previous_steps = profile->steps;
+                    const ColourMode previous_color = classic->color;
                     const bool want_modern = edit_video(&cfg, &settings, edit);
                     if (profile->steps != previous_steps) event_ns = 0;
+                    if (classic->color != previous_color) machines[i].tex_display = 0;
                     if (want_modern != cfg.view.cells[0].r) {
                         requested_r = want_modern;
                         save_presentation = !config_path;
@@ -5133,10 +5138,18 @@ int main(int argc, char **argv)
                     if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame))
                         write_shot(shot_dir, m, "mr");
                 }
-                const bool upload = !native || mr.dirty;
-                cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
-                                solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload);
-                if (native) mr.dirty = false;
+                /* The race draws into the other page until PutDispEnv. Outside
+                 * that path (notably the startup logo), VRAM can change in place. */
+                const LinkFrame *f = &m->last;
+                const uint32_t page = !native && m->kind == MACHINE_M && f->phase == PHASE_RACE &&
+                    !f->loading && !f->rgb24 && f->display_serial != UINT32_MAX ? f->display_serial : 0;
+                const bool upload = native ? mr.dirty : !page || page != m->tex_display;
+                const AspectMode framing = aspect == ASPECT_OFF ? ASPECT_4_3 : aspect;
+                cells[c] = fit(cell, framing);
+                if (draw(renderer, m, cells[c], framing,
+                         solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload, page)) {
+                    if (native) mr.dirty = false;
+                }
                 continue;
             }
             const bool scene = r_scene.field.serial != 0;
