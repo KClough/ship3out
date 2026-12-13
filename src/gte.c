@@ -21,15 +21,21 @@ static inline int64_t sar(int64_t v, int n) { return v >> n; }
 /* The reciprocal table the division step uses, 257 entries.  The GTE does not
  * divide: it looks one up here and refines it twice, and for some inputs the
  * answer differs from a true quotient.  That difference is the point. */
-static uint8_t unr_table[257];
-
-static void build_unr_table(void)
-{
-    for (int i = 0; i < 257; i++) {
-        int32_t value = (0x40000 / (i + 0x100) + 1) / 2 - 0x101;
-        unr_table[i] = (uint8_t)(value < 0 ? 0 : value);
-    }
-}
+/* MR may be the only GTE user in the host process. The table must not
+ * depend on a machine calling gte_reset, or be rewritten while MR reads it. */
+#define UNR(i) ((0x40000 / (0x100 + (i)) + 1) / 2 - 0x101)
+#define UNR4(i) UNR(i), UNR((i)+1), UNR((i)+2), UNR((i)+3)
+#define UNR16(i) UNR4(i), UNR4((i)+4), UNR4((i)+8), UNR4((i)+12)
+static const uint8_t unr_table[257] = {
+    UNR16(0x00), UNR16(0x10), UNR16(0x20), UNR16(0x30),
+    UNR16(0x40), UNR16(0x50), UNR16(0x60), UNR16(0x70),
+    UNR16(0x80), UNR16(0x90), UNR16(0xa0), UNR16(0xb0),
+    UNR16(0xc0), UNR16(0xd0), UNR16(0xe0), UNR16(0xf0),
+    0 /* UNR(256) saturates at zero */
+};
+#undef UNR16
+#undef UNR4
+#undef UNR
 
 /* Leading bits equal to the sign bit, 1..32.  This is what LZCR holds. */
 static int32_t count_leading_bits(uint32_t value)
@@ -42,7 +48,6 @@ void gte_reset(Gte *g)
 {
     memset(g, 0, sizeof(*g));
     g->lzcr = 32;               /* LZCS of 0 leaves 32 */
-    build_unr_table();
 }
 
 /* ---- register file ----------------------------------------------------- */
