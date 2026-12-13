@@ -536,6 +536,16 @@ check-modern-ship-construction: $(BUILD)/modern/check-ship-construction $(BUILD)
 check-modern-checks: check-modern-ship-construction
 .PHONY: check-modern-ship-construction
 
+SHIP_PHYSICS_LIBS := $(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS) $(BUILD)/modern/sound-reverb.a
+$(BUILD)/modern/check-ship-physics: tests/modern_ship_physics.c $(SHIP_PHYSICS_LIBS) src/spu.c Makefile
+	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/spu.c $(call GROUP_LIBS,$(SHIP_PHYSICS_LIBS)) -lm
+
+.PHONY: check-ship-collisions
+check-ship-collisions: $(BUILD)/modern/check-ship-physics $(BUILD)/modern/check-ship-collisions
+	$(BUILD)/modern/check-ship-physics
+	$(BUILD)/modern/check-ship-collisions
+check-modern-checks: check-ship-collisions
+
 RACE_RESOURCE_LIBS := $(GAME_TEST_LIBS) $(BUILD)/modern/billboards.a
 $(BUILD)/modern/check-race-resources: tests/modern_race_resources.c $(RACE_RESOURCE_LIBS) Makefile
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< -Wl,--start-group $(RACE_RESOURCE_LIBS) -Wl,--end-group $(TEST_ASSETS_LINK) -lm

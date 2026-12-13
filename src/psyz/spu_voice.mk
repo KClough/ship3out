@@ -178,15 +178,16 @@ EVENT_ACTION_HEADERS := src/modern/events.h src/modern/event_data.h src/modern/e
     src/modern/game/quad_texture.h src/modern/game/variable_records.h
 
 
-$(BUILD)/modern/check-sound-voices: tests/psyz_sound_voices.c tests/weapon_records.h $(BUILD)/modern/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(EVENT_ACTION_HEADERS) $(BUILD)/modern/sound-state.a $(BUILD)/modern/sound-reverb.a $(SPU_VOICE_LIBRARY) src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/modern
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(BUILD)/modern/sound-game.a $(BUILD)/modern/camera.a $(BUILD)/modern/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(BUILD)/modern/sound-state.a $(BUILD)/modern/sound-reverb.a $(SPU_VOICE_LIBRARY) -Wl,--end-group src/spu.c -lm
+$(BUILD)/modern/check-ship-collisions: tests/psyz_ship_collisions.c
+$(BUILD)/modern/check-sound-voices: tests/psyz_sound_voices.c tests/weapon_records.h
+$(BUILD)/modern/check-ship-collisions $(BUILD)/modern/check-sound-voices: $(BUILD)/modern/sound-game.a $(BUILD)/modern/camera.a $(BUILD)/modern/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(EVENT_ACTION_HEADERS) $(BUILD)/modern/sound-state.a $(BUILD)/modern/sound-reverb.a $(SPU_VOICE_LIBRARY) src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/modern
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter tests/%.c,$^) -Wl,--start-group $(BUILD)/modern/sound-game.a $(BUILD)/modern/camera.a $(BUILD)/modern/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(BUILD)/modern/sound-state.a $(BUILD)/modern/sound-reverb.a $(SPU_VOICE_LIBRARY) -Wl,--end-group src/spu.c -lm
 
 $(BUILD)/modern/check-sound-voices-sanitize: tests/psyz_sound_voices.c tests/weapon_records.h $(EVENT_ACTION_SOURCES) $(EVENT_ACTION_HEADERS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/modern
 	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
 
-.PHONY: check-ship-collisions
-check-ship-collisions: $(BUILD)/modern/check-sound-voices
-	$< /dev/null --ship-collisions
+$(BUILD)/modern/check-ship-collisions $(BUILD)/modern/check-sound-voices $(BUILD)/modern/check-sound-voices-sanitize: tests/psyz_game_fixture.inc tests/psyz_ship_collisions.inc
+$(BUILD)/modern/check-sound-voices $(BUILD)/modern/check-sound-voices-sanitize: tests/psyz_ship_physics.inc
 
 check-sound-voices: $(BUILD)/modern/check-sound-voices $(BUILD)/modern/check-sound-voices-sanitize
 	$(BUILD)/modern/check-sound-voices $(BUILD)/modern/sound-voices-native.bin
