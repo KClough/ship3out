@@ -58,6 +58,15 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
         ship_physics_step(ship, (ShipDrive){.brakes = idle.brakes}, physics);
     }
     uint32_t held = control->flags;
+    const int direction = held & 4 ? 0 : held & 0x80 ? 1 : held & 0x20 ? -1 : 0;
+    bool reversing = direction * ship->rate[0] < 0;
+    if (motion.count > 1 && physics->track_motion) {
+        /* Retail doubles the entire reversal kick. Don't halve the
+         * remaining shares when yaw crosses zero under a held button. */
+        ShipTrackMotion *state = &physics->track_motion[index];
+        if (!checkpoint && direction && direction == state->countersteer) reversing = true;
+        state->countersteer = reversing ? direction : 0;
+    }
     if (held & 4) {
         if (*in->steering_divisor == 0) *in->steering_divisor = 1;
         const int32_t input = sub(128, control->steer_axis);
@@ -73,14 +82,10 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
         }
         if (motion.count > 1)
             ship->rate[0] = (int16_t)add(rate, ship_motion_delta(motion, sub(ship->rate[0], rate)));
-    } else if (held & 0x80) {
+    } else if (direction) {
         const int32_t gain = mul(ship->steering_response, scale);
-        ship->rate[0] = (int16_t)add(ship->rate[0], ship_motion_delta(motion,
-            ship->rate[0] >= 0 ? sra(gain, shift) : sll(gain, sub(1, shift))));
-    } else if (held & 0x20) {
-        const int32_t gain = mul(ship->steering_response, scale);
-        ship->rate[0] = (int16_t)sub(ship->rate[0], ship_motion_delta(motion,
-            ship->rate[0] <= 0 ? sra(gain, shift) : sll(gain, sub(1, shift))));
+        const int32_t change = reversing ? sll(gain, sub(1, shift)) : sra(gain, shift);
+        ship->rate[0] = (int16_t)add(ship->rate[0], direction * (uint32_t)ship_motion_delta(motion, change));
     } else {
         const int32_t gain = ship_motion_delta(motion, sra(mul(ship->steering_response, scale), shift));
         if (ship->rate[0] > 0) ship->rate[0] = (int16_t)sub(ship->rate[0], gain);

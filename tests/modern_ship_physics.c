@@ -284,6 +284,18 @@ static void track_substep_cases(Gte *gte)
             ship_player_control(ships, 0, &input, &player);
         }
         assert(ships[0].thrust_scalar == 10);
+        ships[0].steering_response = 80;
+        ships[0].yaw_rate_limit = 400;
+        ships[0].rate[0] = 80;
+        for (int dir = -1; dir <= 1; dir += 2) {
+            input.flags = dir < 0 ? 0x20 : 0x80;
+            for (unsigned i = 0; i < n; ++i) {
+                flat.surface.step.phase = i;
+                flat.steering_rate = ships[0].rate[0];
+                ship_player_control(ships, 0, &input, &player);
+            }
+            assert(ships[0].rate[0] == dir * 80);
+        }
     }
 
     enum { FLOOR, PAD, STRONG_PAD, REVERSE_EXIT };

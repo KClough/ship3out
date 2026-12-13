@@ -42,6 +42,7 @@ typedef struct {
     int64_t pad_until, floor_until, jump_until;
     int64_t drive_until;
     ShipDrive drive;
+    int8_t countersteer; /* signed digital reversal still held this update */
 } ShipTrackMotion;
 
 /* Inputs of the physics step 800f04e8. The wall context also supplies the
