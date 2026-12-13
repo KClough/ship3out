@@ -3129,14 +3129,15 @@ int main(int argc, char **argv)
     }
     if (card) setenv("SHIP3OUT_CARD", card, 1);
     uint32_t music_seed = exact_playback ? demo_music_seed(played) : 0;
-    if (game_only && !play_path && !record_legacy) {
+    const bool capture_native = game_only && !play_path && !record_legacy;
+    /* Shuffle music afresh when replaying an autosaved race. */
+    if (capture_native || (game_only && race_demo)) {
         SDL_Time now = 0;
         SDL_GetCurrentTime(&now);
         uint64_t rng = (uint64_t)now ^ SDL_GetPerformanceCounter();
         music_seed = 0x12345678u ^ (SDL_rand_bits_r(&rng) & UINT16_MAX);
     }
     /* Native recordings reproduce the boot card policy as well as the input. */
-    const bool capture_native = game_only && !play_path && !record_legacy;
     if (capture_native || (exact_playback && (card_state & DEMO_CARD_AUTO)))
         setenv("SHIP3OUT_CARD_AUTO", "1", 1);
     if (manual_native) {
