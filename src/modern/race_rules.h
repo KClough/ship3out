@@ -62,6 +62,7 @@ typedef struct {
     int32_t phase;                     /* 80194b90 */
     uint8_t laps;                      /* 801ce98c[(int8_t)race setup byte 8] */
     uint8_t route_option;              /* race setup byte 0x87 */
+    bool bonus_only;                   /* intermediate route entry, not a timer tick */
 } ShipChallengeCheckpoint;
 /* 8010e71c: time warning beeps (ID 19) and expiry while racing, then the
  * first bonus (of 3) on the ship's section route is collected once per lap:

@@ -613,6 +613,22 @@ static double race_bisector(VECTOR at, const Section *a, const Section *b)
     return sum;
 }
 
+static void race_checkpoint(ShipGame *game, unsigned i, bool bonus_only)
+{
+    ShipGameRace *race = &game->race;
+    if (!ship_racer_type_zero(race_racers, (int32_t)i) && !(race_phase == 1 && (int32_t)i == race_replay_target_index))
+        return;
+    if (!(race_ships[race_racers[i].ship_index].flags & 0x40) || (race_ships[i].flags_ec & 0x8004) == 0x8004)
+        return;
+    const ShipChallengeCheckpoint checkpoint = {.racers = race_racers, .ships = race_ships,
+        .countdown = &race_countdown_state, .wrecks = race->wrecks, .flashes = game->hud.standing_flash_timers,
+        .player = (void (*)())ship_player_control, .sound = &game->sound, .spatial = &game->spatial,
+        .phase = race_phase, .laps = race->limits[(int8_t)game->entry.speed_class],
+        .route_option = game->entry.checkpoints_enabled, .bonus_only = bonus_only};
+    const unsigned cls = game->entry.speed_class < 4 ? game->entry.speed_class : 3;
+    ship_challenge_checkpoint(&checkpoint, &race->bonuses[cls * 6], (int32_t)i);
+}
+
 /* PAL 2X-8X: note a forward lap crossing in the step just run, found as
  * timing finds it (the route position falls by more than half a lap) and
  * timed where the step's straight motion meets the plane between the
@@ -634,6 +650,8 @@ static void race_crossings(ShipGame *game, unsigned phase)
         if (!before || !after || before == after || before->route < 0 || after->route < 0 ||
             (size_t)before->route >= timing->position_count || (size_t)after->route >= timing->position_count)
             continue;
+        if (phase && i < race_racer_count && (game->entry.checkpoints_enabled || race_phase == 8))
+            race_checkpoint(game, i, true);
         const int16_t fall = (int16_t)((uint16_t)timing->positions[before->route].pos -
                                        (uint16_t)timing->positions[after->route].pos);
         if (fall <= half) continue;
@@ -1488,12 +1506,6 @@ void ship_game_race_frame_post(ShipGame *game)
     const ShipDroidFrame droid = {.sound = &game->sound, .spatial = &game->spatial,
         .clock = &race->droid_clock, .speed_scale = race->speed_scale, .viewed = race_primary_racer_index,
         .countdown = ship_countdown(countdown->halt, countdown->countdown_phase)};
-    const ShipChallengeCheckpoint checkpoint = {.racers = race_racers, .ships = race_ships,
-        .countdown = countdown, .wrecks = race->wrecks, .flashes = game->hud.standing_flash_timers,
-        .player = (void (*)())ship_player_control, .sound = &game->sound, .spatial = &game->spatial,
-        .phase = race_phase, .laps = race->limits[(int8_t)game->entry.speed_class],
-        .route_option = game->entry.checkpoints_enabled};
-    const unsigned cls = game->entry.speed_class < 4 ? game->entry.speed_class : 3;
     for (unsigned i = 0; i < race_racer_count; ++i) {
         Racer *racer = &race_racers[i];
         if (racer->ship_index >= 15) abort();
@@ -1518,9 +1530,7 @@ void ship_game_race_frame_post(ShipGame *game)
                     race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
                     race->targeted, racer->ship_index);
         }
-        if ((ship_racer_type_zero(race_racers, (int32_t)i) || (race_phase == 1 && (int32_t)i == race_replay_target_index)) &&
-            (ship->flags & 0x40) && (race_ships[i].flags_ec & 0x8004) != 0x8004)
-            ship_challenge_checkpoint(&checkpoint, &race->bonuses[cls * 6], (int32_t)i);
+        race_checkpoint(game, i, false);
         race_wreck_update(game, &physics.weapons, i);
     }
 }

@@ -16,7 +16,7 @@ void ship_challenge_checkpoint(const ShipChallengeCheckpoint *in, const FaceSlot
     if (in->countdown->halt != 0 && in->countdown->run_on == 0) return;
     if (in->countdown->countdown_phase != 0) return;
 
-    if (ship->lap_number >= 0 && ship->lap_number < in->laps + 1) {
+    if (!in->bonus_only && ship->lap_number >= 0 && ship->lap_number < in->laps + 1) {
         const int16_t time = racer->checkpoint_time_remaining;
         if (time > 0) {
             if (time <= 500 && time % 100 == 0 && in->wrecks[index] == -1 &&
