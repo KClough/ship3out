@@ -2,6 +2,7 @@
 #include "host_input.h"
 #include "wipe/demo.h"
 #include "wipe/pad.h"
+#include "wipe/platform.h"
 
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_version.h>
@@ -567,6 +568,22 @@ static void test_config(const char *directory)
 {
     Config cfg;
     config_defaults(&cfg);
+    Config views = cfg;
+    assert(config_set(&views, "view", "m,mr") && views.view.count == 1 && views.view.cell_count == 2);
+    assert(views.view.cells[1].mr && views.view.cells[1].machine == views.view.cells[0].machine);
+    assert(config_set(&views, "view", "MR, m") && views.view.cells[0].mr && !views.view.cells[1].mr);
+    assert(!config_set(&views, "view", "mr,mr"));
+#ifdef SHIP_PROCESSES
+    assert(config_set(&views, "view", "mr,e,r,m") && views.view.count == 2 && views.view.cell_count == 4);
+    assert(views.view.machines[0] == MACHINE_E && views.view.machines[1] == MACHINE_M);
+    assert(views.view.cells[0].machine == 1 && views.view.cells[1].machine == 0 &&
+           views.view.cells[2].machine == 1 && views.view.cells[3].machine == 1);
+    assert(config_set(&views, "view", "e,mr,r") && views.view.count == 2 && views.view.machines[1] == MACHINE_M);
+    assert(config_set(&views, "view", "mr,r,m,e") && views.view.machines[0] == MACHINE_E);
+    assert(views.view.cells[0].machine == 1 && views.view.cells[1].machine == 1 &&
+           views.view.cells[2].machine == 1 && views.view.cells[3].machine == 0);
+    assert(!config_set(&views, "view", "e,m,mr,r,mr"));
+#endif
     const unsigned video_actions[] = {LINK_HOTKEY_BOX, LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP};
     for (unsigned k = 0; k < 3; k++) {
         unsigned matches = 0;

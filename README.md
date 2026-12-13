@@ -29,6 +29,12 @@ You can also select a ZIP containing one CHD or one CUE alongside all its BIN fi
 
 You can view them side by side, e.g. `--view m,r` shows M and R.
 
+`--view m,mr` compares Classic scanout with Classic scene replay on the same simulation. MR defaults to the PAL cap (two fields per race picture) without interpolation on stock PAL. `--turbo` removes the wait. Use `--shot-at 900,1000` for separate `m-` and `mr-` captures.
+
+With both M and MR listed, each new native scene is checked pixel for pixel against M before interpolation, even when one pane is hidden. Shared menu and video frames don't count. A difference returns a nonzero exit status and saves the first mismatching pair plus a white-on-black difference mask under `screenshots/desync` (override with `--desync-dir`). `SHIP3OUT_DECOUPLED_COMPARE=1` disables comparison.
+
+List views once each in any order, e.g. `--view e,m,mr` or `--view mr,r,m,e`. F7 cycles focus. With MR and E, E sets the comparison clock regardless of pane order. Showing R and MR together requires desktop process support and `make machine-m`: their scene formats differ, so a second worker receives the same M inputs. E requires its usual emulator setup.
+
 ## Controls
 
 Player 1 defaults. Remap controls and hotkeys in options->control setup.

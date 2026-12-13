@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "wipe/file_replace.h"
 #include "wipe/config.h"
+#include "wipe/platform.h"
 #include "wipe/link.h"
 #include "wipe/scene.h"
 #include "wipe/pad.h"
@@ -498,8 +499,7 @@ const char *machine_name(MachineKind kind)
     return "unknown";
 }
 
-/* A --view name: a machine, or `r` (*r set). */
-static bool view_name(const char *text, size_t len, MachineKind *out, bool *r)
+static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *cell)
 {
     while (len && isspace((unsigned char)*text)) { text++; len--; }
     while (len && isspace((unsigned char)text[len - 1])) len--;
@@ -507,13 +507,13 @@ static bool view_name(const char *text, size_t len, MachineKind *out, bool *r)
     if (!len || len >= sizeof name) return false;
     for (size_t i = 0; i < len; i++) name[i] = (char)tolower((unsigned char)text[i]);
     name[len] = 0;
-    *r = false;
     if (!strcmp(name, "m")) *out = MACHINE_M;
 #ifndef __EMSCRIPTEN__
     else if (!strcmp(name, "e") || !strcmp(name, "emulator") || !strcmp(name, "goose"))
         *out = MACHINE_E;
 #endif
-    else if (!strcmp(name, "r")) *r = true;
+    else if (!strcmp(name, "r")) cell->r = true;
+    else if (!strcmp(name, "mr")) cell->mr = true;
     else return false;
     return true;
 }
@@ -523,33 +523,46 @@ static bool view_name(const char *text, size_t len, MachineKind *out, bool *r)
 static bool view_from_text(const char *value, ViewList *out)
 {
     ViewList list = { 0 };
-    int r_cell = -1;
+    bool has_r = false, has_mr = false;
     const char *p = value;
     for (;;) {
         const char *comma = strchr(p, ',');
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
-        MachineKind kind;
-        bool r;
-        if (!view_name(p, len, &kind, &r)) return false;
-        if (r) {
-            if (r_cell >= 0) return false;
-            r_cell = (int)list.cell_count;
-            list.cells[list.cell_count++] = (ViewCell){ .r = true };
+        if (list.cell_count == VIEW_CELLS_MAX) return false;
+        ViewCell *cell = &list.cells[list.cell_count++];
+        MachineKind kind = MACHINE_M;
+        if (!view_name(p, len, &kind, cell)) return false;
+        if (cell->r || cell->mr) {
+            if ((cell->r && has_r) || (cell->mr && has_mr)) return false;
+            has_r |= cell->r;
+            has_mr |= cell->mr;
         } else {
             for (unsigned i = 0; i < list.count; i++)
                 if (list.machines[i] == kind) return false;
             if (list.count == VIEW_MACHINES_MAX) return false;
-            list.cells[list.cell_count++] = (ViewCell){ .machine = list.count };
+            cell->machine = list.count;
             list.machines[list.count++] = kind;
         }
         if (!comma) break;
         p = comma + 1;
     }
-    if (r_cell >= 0) {
+#ifndef SHIP_PROCESSES
+    if (has_r && has_mr) return false;
+#endif
+    /* Only M can be parked at the start line. For MR comparisons, keep
+     * E as the clock reference regardless of where its pane is drawn. */
+    if (has_mr && list.count == 2 && list.machines[0] == MACHINE_M) {
+        list.machines[0] = MACHINE_E;
+        list.machines[1] = MACHINE_M;
+        for (unsigned c = 0; c < list.cell_count; c++)
+            list.cells[c].machine = 1 - list.cells[c].machine;
+    }
+    if (has_r || has_mr) {
         unsigned m = 0;
         while (m < list.count && list.machines[m] != MACHINE_M) m++;
         if (m == list.count) list.machines[list.count++] = MACHINE_M;
-        list.cells[r_cell].machine = m;
+        for (unsigned c = 0; c < list.cell_count; c++)
+            if (list.cells[c].r || list.cells[c].mr) list.cells[c].machine = m;
     }
     *out = list;
     return list.count != 0;
@@ -802,7 +815,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
         const bool remastered = !strcmp(value, "remastered");
         if (!remastered && strcmp(value, "original")) return false;
         if (cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_M)
-            cfg->view.cells[0].r = remastered;
+            cfg->view.cells[0] = (ViewCell){.r = remastered};
         return true;
     }
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);

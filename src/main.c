@@ -1,8 +1,8 @@
 /* ship3out: the game in an SDL3 window.  It runs machines: e, the GooseStation
  * emulator reference, in a process of its own, and m, the standalone native
  * machine, in a thread of this process (or, with --m-process or beside e, a
- * process).  --view names the machines to run; the first is the oracle and
- * the rest are held against it at the menu and at the line, then run frame
+ * process). The reference machine sets the clock. The others wait for it
+ * at the menu and at the line, then run frame
  * for frame and compared with it. */
 
 #define _GNU_SOURCE
@@ -1227,9 +1227,9 @@ static void usage(void)
 #ifndef SHIP_PROCESSES
             "  --view m|r|m,r        Classic, Modern, or both side by side\n"
 #else
-            "  --view e[,m][,r]      what to show, in order: machines (e, m), the first the\n"
-            "                        oracle, and r, M drawn by R (runs M when not listed)\n"
+            "  --view e[,m][,mr][,r]  emulator and native views in display order; E leads MR comparisons\n"
 #endif
+            "  --view m,mr[,r]       compare Classic scanout and scene replay; list views once in any order\n"
             "  --presentation original|remastered   solo native view (default remastered)\n"
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
@@ -1383,7 +1383,7 @@ static const Machine *slowest_other(const Machine *machines, int count, int self
 
 static const char *cell_name(const ViewList *view, const Machine *machines, int cell)
 {
-    return view->cells[cell].r ? "r" : machines[view->cells[cell].machine].name;
+    return view->cells[cell].r ? "r" : view->cells[cell].mr ? "mr" : machines[view->cells[cell].machine].name;
 }
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
@@ -1613,10 +1613,10 @@ static bool write_ppm(const char *path, const Machine *m)
     return fclose(f) == 0 && ok;
 }
 
-static bool write_shot(const char *dir, const Machine *m)
+static bool write_shot(const char *dir, const Machine *m, const char *name)
 {
     char path[1024];
-    snprintf(path, sizeof path, "%s/%s-%u.png", dir, m->name, m->last.frame);
+    snprintf(path, sizeof path, "%s/%s-%u.png", dir, name, m->last.frame);
     if (SDL_CreateDirectory(dir) &&
         ((tag_of(m) == 'M' && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
          ((m->last.picture == LINK_PICTURE_RGB || m->native_rgb) &&
@@ -1640,7 +1640,8 @@ static bool write_r_shot(RGpu *r, const char *dir, uint32_t frame)
 static bool picture_on_view(const ViewList *view, int focus, int index)
 {
     for (unsigned c = 0; c < view->cell_count; c++)
-        if ((focus < 0 || focus == (int)c) && !view->cells[c].r && (int)view->cells[c].machine == index)
+        if ((focus < 0 || focus == (int)c) && !view->cells[c].r && !view->cells[c].mr &&
+            (int)view->cells[c].machine == index)
             return true;
     return false;
 }
@@ -1663,6 +1664,73 @@ static void desync_shoot(const char *dir, unsigned n, const Machine *ref, const 
     if (!f) return;
     fprintf(f, "e%03u race %u frames %u %u\n", n, race, ref->last.frame, port->last.frame);
     fclose(f);
+}
+
+typedef struct {
+    MrPresent *renderer;
+    uint64_t motion, texture, epoch;
+    uint32_t serial, width, height;
+    double blend;
+    ColourMode color;
+    bool dirty;
+} MrCache;
+
+/* A comparison can render the endpoint before the window needs it. Keep
+ * the RGB result and texture upload state separate, including across F7. */
+static bool render_mr(MrCache *cache, Machine *out, const RScene *scene, double blend, ColourMode color)
+{
+    const uint32_t w = out->last.width, h = out->last.height;
+    if (cache->serial == scene->held && cache->epoch == scene->resource_epoch &&
+        cache->motion == scene->motion_version && cache->texture == scene->texture_version &&
+        cache->blend == blend && cache->color == color && cache->width == w && cache->height == h)
+        return true;
+    const size_t bytes = (size_t)w * h * 3;
+    if (out->rgb_cap < bytes) {
+        uint8_t *rgb = realloc(out->rgb, bytes);
+        if (!rgb) return false;
+        out->rgb = rgb;
+        out->rgb_cap = bytes;
+    }
+    if (!mr_present_picture(&cache->renderer, scene, blend, color, out->rgb, w, h)) return false;
+    *cache = (MrCache){.renderer = cache->renderer, .serial = scene->held, .epoch = scene->resource_epoch,
+                       .motion = scene->motion_version, .texture = scene->texture_version,
+                       .blend = blend, .color = color, .width = w, .height = h, .dirty = true};
+    return true;
+}
+
+typedef struct {
+    unsigned compared, different;
+    uint64_t pixels;
+} MrComparison;
+
+static void compare_mr(MrComparison *stats, const Machine *m, const Machine *mr, const char *dir)
+{
+    const unsigned w = m->last.width, h = m->last.height;
+    const size_t bytes = (size_t)w * h * 3;
+    stats->compared++;
+    if (!memcmp(m->rgb, mr->rgb, bytes)) return;
+    const bool first = stats->different++ == 0;
+    uint8_t *diff = first ? malloc(bytes) : NULL;
+    unsigned pixels = 0;
+    for (size_t i = 0; i < bytes; i += 3) {
+        const bool changed = memcmp(m->rgb + i, mr->rgb + i, 3) != 0;
+        pixels += changed;
+        if (diff) memset(diff + i, changed ? 255 : 0, 3);
+    }
+    stats->pixels += pixels;
+    if (!first) return;
+    log_printf(stderr, LOG_DIFFERENCE, "M vs MR: first difference at M frame %u, differing pixels: %u\n",
+               m->last.frame, pixels);
+    const char *names[] = {"m", "mr", "diff"};
+    const uint8_t *images[] = {m->rgb, mr->rgb, diff};
+    for (unsigned i = 0; i < 3; i++) {
+        char path[1024];
+        if (snprintf(path, sizeof path, "%s/mr-%u-%s.png", dir, m->last.frame, names[i]) >= (int)sizeof path ||
+            !images[i] || !ship_shot_png(path, w, h, 3, images[i]))
+            log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
+        else printf("wrote %s\n", path);
+    }
+    free(diff);
 }
 
 /* Replace the previous run's capture pairs without touching other files. */
@@ -1995,6 +2063,7 @@ static bool dev_until_begin(Dev *dev, const char *args, const Machine *machines,
 
 /* Signals and FIFO commands, between turns. */
 static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Semantic **semantic,
+                     const ViewList *view, const Machine *mr_picture,
                      bool *semantic_any, const char *shot_dir, RGpu *r_gpu, uint32_t r_drawn_frame,
                      const uint32_t *different, bool *requested_r, bool *paused, bool *step, bool *running)
 {
@@ -2090,9 +2159,12 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
         } else if (!strcmp(word, "shot")) {
             const char *dir = n == 2 ? arg : shot_dir;
             for (int i = 0; i < count; i++)
-                if (machines[i].last.width && (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].native_rgb) &&
-                    write_shot(dir, &machines[i]))
+                if (picture_on_view(view, -1, i) && machines[i].last.width &&
+                    (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].native_rgb) &&
+                    write_shot(dir, &machines[i], machines[i].name))
                     dev_say("wrote %s/%s-%u.png\n", dir, machines[i].name, machines[i].last.frame);
+            if (mr_picture && mr_picture->last.width && write_shot(dir, mr_picture, "mr"))
+                dev_say("wrote %s/mr-%u.png\n", dir, mr_picture->last.frame);
             if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
                 dev_say("wrote %s/r-%u.png\n", dir, r_drawn_frame);
         } else if (!strcmp(word, "save") && n == 2) {
@@ -2680,6 +2752,7 @@ int main(int argc, char **argv)
     VideoProfile *const classic = &cfg.video[TIMING_M], *const modern = &cfg.video[TIMING_R];
     VideoProfile named[] = {*classic, *modern};
     bool fps_option = false, vsync_option = false;
+    bool classic_fps_option = false;
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
@@ -2709,6 +2782,7 @@ int main(int argc, char **argv)
             }
         } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
             const char *value = argv[++i];
+            if (!strcmp(arg, "--m-fps")) classic_fps_option = true;
             if (!strcmp(arg, "--r-fps")) fps_option = true;
             if (!strcmp(arg, "--r-vsync")) vsync_option = true;
             if (!strcmp(arg, "--config")) continue;
@@ -2772,8 +2846,11 @@ int main(int argc, char **argv)
     }
     /* Unqualified overrides follow --view regardless of argument order. */
     bool shown_profile[2] = {false};
-    for (unsigned i = 0; i < cfg.view.cell_count; i++)
+    int mr_cell = -1;
+    for (unsigned i = 0; i < cfg.view.cell_count; i++) {
+        if (cfg.view.cells[i].mr) mr_cell = (int)i;
         shown_profile[cfg.view.cells[i].r ? TIMING_R : TIMING_M] = true;
+    }
     for (unsigned id = 0; id < 2; ++id) {
         if (shown_profile[id]) continue;
         cfg.video[id].color = named[id].color;
@@ -2784,6 +2861,7 @@ int main(int argc, char **argv)
     /* The original --r-* timing switches address the selected presentation. */
     if (profile == classic) {
         if (fps_option) classic->fps = modern->fps;
+        else if (mr_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
         if (clock_option) classic->steps = modern->steps;
         if (vsync_option) classic->vsync = modern->vsync;
         modern->fps = named[TIMING_R].fps;
@@ -2870,9 +2948,8 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN); /* a machine process's socket may close first */
 #endif
     enum { REF = 0, MAX_MACHINES = MACHINE_COUNT };
-    /* --view names the machines to run, in display order: the first is the
-     * oracle and every machine after it is compared against the first. */
-    Machine machines[MAX_MACHINES] = { 0 };
+    /* The parser maps each display cell to its machine. Machine 0 leads. */
+    Machine machines[MAX_MACHINES + 1] = { 0 };
     int count = (int)cfg.view.count;
     int e_machine = -1;
     for (int i = 0; i < count; i++) {
@@ -2926,6 +3003,11 @@ int main(int argc, char **argv)
     int r_machine = -1;
     for (unsigned c = 0; c < cfg.view.cell_count; c++)
         if (cfg.view.cells[c].r) r_machine = (int)cfg.view.cells[c].machine;
+    /* R and MR use incompatible track banks. Only that combination needs a
+     * second producer. It mirrors requests, never input cursors or audio. */
+    const bool dual_scene = r_machine >= 0 && mr_cell >= 0;
+    Machine *mr_output = &machines[count];
+    const Machine *mr_picture = NULL;
     /* The M whose race clock paces the window. */
     int sim_machine = -1;
     for (int i = 0; i < count && sim_machine < 0; i++)
@@ -2933,12 +3015,12 @@ int main(int argc, char **argv)
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     RScene r_scene = { 0 };
-    MrPresent *mr = NULL;
+    const bool check_mr = mr_cell >= 0 && picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
+    MrComparison mr_stats = {0};
+    MrCache mr = {0};
+    RScene *mr_scene = dual_scene ? calloc(1, sizeof *mr_scene) : &r_scene;
+    if (!mr_scene) return 1;
     uint32_t mr_frame = UINT32_MAX;
-    uint64_t mr_motion = 0, mr_texture = 0, mr_epoch = 0;
-    uint32_t mr_serial = 0;
-    double mr_blend = -1;
-    ColourMode mr_color = COLOUR_DITHER;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
@@ -3122,6 +3204,12 @@ int main(int argc, char **argv)
     for (int i = 0; i < count; i++)
         if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison[i], m_thread && machines[i].kind == MACHINE_M))
             return 1;
+    if (dual_scene) {
+        mr_output->name = machine_name(MACHINE_M);
+        mr_output->kind = MACHINE_M;
+        if (!start_machine(mr_output, exe, &cfg, true, "none", false)) return 1;
+    }
+    mr_output->name = "mr";
     music = cfg.music;
 
 #ifdef __ANDROID__
@@ -3265,7 +3353,7 @@ int main(int argc, char **argv)
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
     }
-    const int scene_machine = solo_native ? REF : r_machine;
+    const int scene_machine = solo_native || mr_cell >= 0 ? sim_machine : r_machine;
     SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
     unsigned r_clamped_request = 0;
     int race_source_w = 512, race_source_h = 256;
@@ -3350,7 +3438,7 @@ int main(int argc, char **argv)
     phase_on = phases && *phases && strcmp(phases, "0");
 
     char default_desync_dir[1024];
-    if (pair) {
+    if (pair || check_mr) {
         if (!desync_dir) {
             if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
                 (int)sizeof default_desync_dir - 32) {
@@ -3359,7 +3447,7 @@ int main(int argc, char **argv)
             }
             desync_dir = default_desync_dir;
         }
-        wipe_shots(desync_dir);
+        if (pair) wipe_shots(desync_dir);
         if (!SDL_CreateDirectory(desync_dir))
             log_printf(stderr, LOG_DIFFERENCE, "cannot create %s: %s\n", desync_dir, SDL_GetError());
     }
@@ -3597,9 +3685,11 @@ int main(int argc, char **argv)
         if (hotkey[LINK_HOTKEY_SCREENSHOT]) {
             for (int i = 0; i < count; i++) {
                 const Machine *m = &machines[i];
-                if (m->last.width && picture_on_view(&cfg.view, focus, i) && write_shot(shot_dir, m))
+                if (m->last.width && picture_on_view(&cfg.view, focus, i) && write_shot(shot_dir, m, m->name))
                     printf("wrote %s/%s-%u.png\n", shot_dir, m->name, m->last.frame);
             }
+            if (mr_picture && (focus < 0 || focus == mr_cell) && write_shot(shot_dir, mr_picture, "mr"))
+                printf("wrote %s/mr-%u.png\n", shot_dir, mr_picture->last.frame);
             if (r_gpu && (focus < 0 || cfg.view.cells[focus].r)
                 && write_r_shot(r_gpu, shot_dir, machines[r_machine].last.frame))
                 printf("wrote %s/r-%u.png\n", shot_dir, machines[r_machine].last.frame);
@@ -3660,7 +3750,8 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
-        const bool use_mr = solo_native && !use_r && !requested_r && (profile->steps || profile->fps != R_FPS_PAL);
+        const bool use_mr = solo_native ? !use_r && !requested_r &&
+                            (mr_cell >= 0 || profile->steps || profile->fps != R_FPS_PAL) : mr_cell >= 0;
         const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
@@ -3686,7 +3777,8 @@ int main(int argc, char **argv)
         const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
         if (dev.on) /* dev: */
-            dev_turn(&dev, machines, count, recording, semantic, &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame,
+            dev_turn(&dev, machines, count, recording, semantic, &cfg.view, mr_picture, /* dev: */
+                     &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame, /* dev: */
                      different, switchable ? &requested_r : NULL, &paused, &step, &running); /* dev: */
         if (!running) break;
         Machine *const replay_host = &machines[REF];
@@ -3874,7 +3966,7 @@ int main(int argc, char **argv)
         Machine *ref = &machines[REF];
         const Machine *sim = &machines[sim_machine >= 0 ? sim_machine : REF];
         const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
-        const bool was_menu = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
+        const bool was_menu = (live_solo_r || use_mr) && r_menu_picture(&machines[scene_machine].last);
         bool menu_picture = was_menu, menu_changed = false;
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
@@ -4212,7 +4304,7 @@ int main(int argc, char **argv)
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
                                 .scene_distance = scene_capture && i == scene_machine ?
-                                    (use_mr ? SCENE_DRAW_NATIVE : modern->draw_distance) : 0,
+                                    (use_mr && !dual_scene ? SCENE_DRAW_NATIVE : modern->draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4244,12 +4336,22 @@ int main(int argc, char **argv)
                 memcpy(ask.text, playing ? m->cursor.text : text, sizeof ask.text);
                 const bool enter = (ask.race_demo & LINK_RACE_ENTER) != 0;
                 const LinkRaceSetup *setup = watched ? demo_race_setup(watched) : race_setup;
-                if (!io_full(m, &ask, sizeof ask, true) ||
-                    (enter && (!io_full(m, (void *)setup, sizeof *setup, true) ||
-                     !io_full(m, (void *)demo_race_ghost(watched ? watched : played), setup->ghost_bytes, true)))) {
-                    log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
-                    running = false;
-                    failed = true;
+                const bool mirror = dual_scene && i == sim_machine;
+                for (unsigned copy = 0; copy <= (unsigned)mirror; copy++) {
+                    Machine *target = copy ? mr_output : m;
+                    if (copy) {
+                        ask.scene_distance = SCENE_DRAW_NATIVE;
+                        ask.scene_picture = LINK_PICTURE_NONE;
+                        ask.spu_state = 0;
+                    }
+                    if (!io_full(target, &ask, sizeof ask, true) ||
+                        (enter && (!io_full(target, (void *)setup, sizeof *setup, true) ||
+                         !io_full(target, (void *)demo_race_ghost(watched ? watched : played), setup->ghost_bytes, true)))) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[%s] the machine went away\n", target->name);
+                        running = false;
+                        failed = true;
+                        break;
+                    }
                 }
             }
             for (int i = 0; running && i < count; i++) {
@@ -4258,6 +4360,19 @@ int main(int argc, char **argv)
                     running = false;
                     failed = true;
                     continue;
+                }
+                if (dual_scene && i == sim_machine) {
+                    const LinkFrame *a = &machines[i].last, *b = &mr_output->last;
+                    char error[160] = "worker reply or clock mismatch";
+                    if (!receive(mr_output, ROUTE_MUTE, playback, false) ||
+                        a->frame != b->frame || a->race_clock != b->race_clock ||
+                        a->instructions_lo != b->instructions_lo || a->instructions_hi != b->instructions_hi ||
+                        !r_scene_read(mr_scene, mr_output->scene, b->scene_bytes, sample_ns, error, sizeof error)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[MR] %s at M frame %u\n", error, a->frame);
+                        failed = true;
+                        running = false;
+                        break;
+                    }
                 }
                 if ((race_demo || watched) && machines[i].last.phase == PHASE_LINE) machines[i].entered = true;
                 if (perf.file && &machines[i] == sim) perf_replies++;
@@ -4513,6 +4628,27 @@ int main(int argc, char **argv)
             osd_add(&osd, PERF_MACHINE, now - perf_mark - decode_ns);
             perf_mark = now;
         }
+        /* Compare each new native picture at its PAL endpoint, not
+         * interpolated presents, repeated fields or shared RGB menus. */
+        if (check_mr && sim->asked && (mr_scene->field.head.flags & SCENE_FIELD_NATIVE) &&
+            (mr.serial != mr_scene->held || mr.epoch != mr_scene->resource_epoch)) {
+            const LinkFrame *f = &sim->last;
+            if (!dual_scene) mr_output->last = *f;
+            const uint64_t start = profiling ? SDL_GetTicksNS() : 0;
+            if (f->picture != LINK_PICTURE_RGB || !f->width || !f->height ||
+                f->width != mr_output->last.width || f->height != mr_output->last.height ||
+                !render_mr(&mr, mr_output, mr_scene, 1, classic->color)) {
+                log_printf(stderr, LOG_DIFFERENCE, "cannot compare M and MR at M frame %u\n", f->frame);
+                failed = true;
+                break;
+            }
+            if (profiling) {
+                const uint64_t elapsed = SDL_GetTicksNS() - start;
+                osd_add(&osd, PERF_COMPOSE, elapsed);
+                perf_mark += elapsed;
+            }
+            compare_mr(&mr_stats, sim, mr_output, desync_dir);
+        }
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             if (!m->asked) continue;
@@ -4580,10 +4716,11 @@ int main(int argc, char **argv)
         phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
             const Machine *m = &machines[i];
-            if ((use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) || !m->asked || !picture_on_view(&cfg.view, focus, i)
+            if ((solo_native && use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) ||
+                !m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
-            write_shot(shot_dir, m);
+            write_shot(shot_dir, m, m->name);
         }
 
         phase_split(PHASE_DBG_COMPARE);
@@ -4821,7 +4958,7 @@ int main(int argc, char **argv)
             if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
             continue;
         }
-        menu_picture = (live_solo_r || use_mr) && r_menu_picture(&ref->last);
+        menu_picture = (live_solo_r || use_mr) && r_menu_picture(&machines[scene_machine].last);
         menu_changed = menu_picture && (!was_menu || previous_scene != r_scene.field.serial ||
                                         previous_offset[0] != ref->last.screen_offset[0] ||
                                         previous_offset[1] != ref->last.screen_offset[1]);
@@ -4897,8 +5034,8 @@ int main(int argc, char **argv)
             if (!display_paced && !present_period && (paused || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)))
                 present_period = refresh;
             const uint64_t now = SDL_GetTicksNS();
-            const bool capture = shot_frame_n && r_machine >= 0 && advance && !race_sample &&
-                machines[r_machine].asked && in_frames(shot_frames, shot_frame_n, machines[r_machine].last.frame);
+            const bool capture = shot_frame_n && scene_machine >= 0 && advance && !race_sample &&
+                machines[scene_machine].asked && in_frames(shot_frames, shot_frame_n, machines[scene_machine].last.frame);
             const bool final_frame = advance && !race_sample && frames + 1 == frames_wanted;
 #ifdef __SWITCH__
             if (!present_ready && !force_present && !capture && !final_frame) goto next_turn;
@@ -4939,6 +5076,7 @@ int main(int argc, char **argv)
         const uint32_t previous_menu_view = menu_touch.picture.view;
         menu_touch.picture.view = 0;
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
+        mr_picture = NULL;
         double blend = 1;
         if (independent) {
             r_scene.hud_clock_ms = 0;
@@ -4968,33 +5106,37 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
-                bool upload = true;
-                if (use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) {
-                    const size_t bytes = (size_t)m->last.width * m->last.height * 3;
-                    if (m->rgb_cap < bytes) {
-                        uint8_t *rgb = realloc(m->rgb, bytes);
-                        if (rgb) { m->rgb = rgb; m->rgb_cap = bytes; }
+                const bool replay = use_mr && (solo_native || c == mr_cell);
+                if (replay && dual_scene) m = mr_output;
+                const bool native = replay && (mr_scene->field.head.flags & SCENE_FIELD_NATIVE);
+                if (native) {
+                    if (!solo_native && !dual_scene) {
+                        mr_output->last = m->last;
+                        m = mr_output;
                     }
-                    upload = mr_frame == UINT32_MAX || mr_serial != r_scene.held || mr_epoch != r_scene.resource_epoch ||
-                             mr_motion != r_scene.motion_version || mr_texture != r_scene.texture_version ||
-                             mr_blend != blend || mr_color != classic->color ||
-                             m->tex_w != (int)m->last.width || m->tex_h != (int)m->last.height;
-                    if (m->rgb_cap < bytes || (upload && !mr_present_picture(&mr,&r_scene,blend,classic->color,
-                                                                            m->rgb,m->last.width,m->last.height))) {
+                    if (!render_mr(&mr, m, mr_scene, blend, classic->color)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
-                                   r_scene.held,m->last.frame,m->last.width,m->last.height);
+                                   mr_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
                     }
                     m->native_rgb = true;
-                    if (shot_frame_n && mr_frame != m->last.frame && in_frames(shot_frames,shot_frame_n,m->last.frame))
-                        write_shot(shot_dir,m);
+                    if (mr_cell < 0 && shot_frame_n && mr_frame != m->last.frame &&
+                        in_frames(shot_frames,shot_frame_n,m->last.frame))
+                        write_shot(shot_dir, m, m->name);
                     mr_frame = m->last.frame;
-                    mr_serial = r_scene.held; mr_epoch = r_scene.resource_epoch;
-                    mr_motion = r_scene.motion_version; mr_texture = r_scene.texture_version;
-                    mr_blend = blend; mr_color = classic->color;
-                } else mr_frame = UINT32_MAX;
+                } else if (replay) {
+                    mr_frame = UINT32_MAX;
+                    mr.serial = 0;
+                }
+                if (replay && c == mr_cell) {
+                    mr_picture = m;
+                    if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame))
+                        write_shot(shot_dir, m, "mr");
+                }
+                const bool upload = !native || mr.dirty;
                 cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
                                 solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload);
+                if (native) mr.dirty = false;
                 continue;
             }
             const bool scene = r_scene.field.serial != 0;
@@ -5320,12 +5462,12 @@ int main(int argc, char **argv)
     phase_report();
     if (shot) {
         const ViewCell *cell = &cfg.view.cells[focus >= 0 ? focus : 0];
+        const Machine *picture = cell->mr && mr_picture ? mr_picture : &machines[cell->machine];
         if (cell->r) {
             if (r_gpu && !r_gpu_shot(r_gpu, shot))
                 log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
-        } else if (!((machines[cell->machine].last.picture == LINK_PICTURE_RGB || machines[cell->machine].native_rgb) &&
-                     ship_shot_png(shot, machines[cell->machine].last.width, machines[cell->machine].last.height,
-                                   3, machines[cell->machine].rgb))) {
+        } else if (!((picture->last.picture == LINK_PICTURE_RGB || picture->native_rgb) &&
+                     ship_shot_png(shot, picture->last.width, picture->last.height, 3, picture->rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
         }
     }
@@ -5351,6 +5493,14 @@ int main(int argc, char **argv)
             log_printf(stdout, LOG_DIFFERENCE,
                        "%s vs %s: %u race frames compared, %u different, the last at race frame %u\n",
                        machines[REF].name, machines[c].name, compared[c], different[c], last_different[c]);
+    }
+    if (check_mr) {
+        if (mr_stats.different)
+            log_printf(stdout, LOG_DIFFERENCE, "M vs MR: %u pictures compared, %u different, total differing pixels: %llu\n",
+                       mr_stats.compared, mr_stats.different, (unsigned long long)mr_stats.pixels);
+        else if (mr_stats.compared)
+            log_printf(stdout, LOG_MATCH, "M vs MR: %u pictures compared, identical throughout\n", mr_stats.compared);
+        else log_printf(stdout, LOG_NEUTRAL, "M vs MR: no native pictures to compare\n");
     }
     bool semantic_ok = true;
     for (int c = 1; c < count; c++)
@@ -5411,10 +5561,10 @@ int main(int argc, char **argv)
 #endif
 
     dev_close(&dev); /* dev: */
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i <= count; i++) {
         if (machines[i].thread) stop_thread(&machines[i], failed);
 #ifdef SHIP_PROCESSES
-        else stop_process(&machines[i], failed);
+        else if (i < count || dual_scene) stop_process(&machines[i], failed);
 #endif
         if (machines[i].texture) SDL_DestroyTexture(machines[i].texture);
         free(machines[i].rgb);
@@ -5436,7 +5586,11 @@ int main(int argc, char **argv)
     }
     r_gpu_destroy(r_gpu);
     r_scene_free(&r_scene);
-    mr_present_free(mr);
+    if (dual_scene) {
+        r_scene_free(mr_scene);
+        free(mr_scene);
+    }
+    mr_present_free(mr.renderer);
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
     r_trace_close(); /* dev: */
@@ -5466,5 +5620,5 @@ int main(int argc, char **argv)
         return ship_update_restart();
     }
 #endif
-    return failed || !replay_ok ? 1 : 0;
+    return failed || !replay_ok || mr_stats.different ? 1 : 0;
 }

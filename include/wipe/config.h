@@ -96,15 +96,14 @@ typedef struct {
 /* One machine the window can run. E is the GooseStation emulator, the
  * reference; M is the standalone native machine. */
 typedef enum { MACHINE_E, MACHINE_M, MACHINE_COUNT } MachineKind;
-/* --view: what to show, in display order: machines, and `r`, M's run drawn
- * by R (docs/r-design.md).  The first machine is the oracle; every machine
- * after it is compared against that one.  R shows M, so a list with `r` and
- * no `m` runs an M it does not show. */
+/* R and MR are presentation cells backed by M. Machine 0 is the oracle;
+ * MR comparisons with E always use E, independent of display order. */
 #define VIEW_MACHINES_MAX MACHINE_COUNT
-#define VIEW_CELLS_MAX (MACHINE_COUNT + 1)
+#define VIEW_CELLS_MAX (MACHINE_COUNT + 2)
 typedef struct {
     unsigned machine; /* index into ViewList.machines */
     bool     r;       /* drawn by R instead of the machine's own picture */
+    bool     mr;      /* replay M's native scene packets */
 } ViewCell;
 typedef struct {
     MachineKind machines[VIEW_MACHINES_MAX];
@@ -132,6 +131,8 @@ VideoPreset video_match(const VideoProfile *profile, unsigned renderer);
 enum { TIMING_M, TIMING_R };
 static inline unsigned timing_profile(const ViewList *view)
 {
+    for (unsigned c = 0; c < view->cell_count; c++)
+        if (view->cells[c].mr) return TIMING_M;
     return view->cell_count == 1 && view->machines[0] == MACHINE_M && !view->cells[0].r ? TIMING_M : TIMING_R;
 }
 
