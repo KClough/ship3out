@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "gte_state.h"
+#include "player_control.h"
 #include "ship_collision.h"
 #include "ship_control.h"
 #include "ship_physics.h"
@@ -256,6 +257,35 @@ static void track_substep_cases(Gte *gte)
     const Ship flying = {.section = track, .last_section = track, .pos = {0,-260,0,0},
                          .dir = {0,0,4096}, .vel = {0,0,20480,0}, .flags = 0x20,
                          .mass = 140, .base_drag_divisor = 500, .ground_response_divisor = 10};
+    faces[0] = faces[1] = (TrackFace){.point = {0,1,1,0}, .normal = {0,-4096,0}, .flags = 1};
+    Ship ships[15] = {0};
+    ShipDamage driver = {.race_flags = damage.race_flags, .ships = ships, .racers = racers,
+                         .wrecks = (int32_t[15]){-1}};
+    ShipPhysics flat = physics;
+    flat.wall.response.damage = &driver;
+    flat.surface.wrecks = driver.wrecks;
+    ShipPickupButtons pickups = {0};
+    ShipPlayerControl player = {.physics = &flat, .damage = &driver, .control = -1, .thrust_multiplier = 1,
+        .view = {.ships = ships, .racers = racers}, .pickups = &pickups};
+    for (unsigned n = 1; n <= 8; ++n) {
+        ships[0] = flying;
+        ships[0].flags |= 0x40;
+        ships[0].base_max_thrust = 1000;
+        ships[0].thrust_scalar = 19;
+        ControlState input = {.flags = 2};
+        for (unsigned i = 0; i < n; ++i) {
+            flat.surface.step = (ShipMotionStep){n,i};
+            ship_player_control(ships, 0, &input, &player);
+        }
+        assert(ships[0].thrust_scalar == 0);
+        input.throttle_axis = 2;
+        for (unsigned i = 0; i < n; ++i) {
+            flat.surface.step.phase = i;
+            ship_player_control(ships, 0, &input, &player);
+        }
+        assert(ships[0].thrust_scalar == 10);
+    }
+
     enum { FLOOR, PAD, STRONG_PAD, REVERSE_EXIT };
     for (int event = FLOOR; event <= REVERSE_EXIT; ++event) {
         Ship start = flying;

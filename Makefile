@@ -536,7 +536,7 @@ check-modern-ship-construction: $(BUILD)/modern/check-ship-construction $(BUILD)
 check-modern-checks: check-modern-ship-construction
 .PHONY: check-modern-ship-construction
 
-SHIP_PHYSICS_LIBS := $(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS) $(BUILD)/modern/sound-reverb.a
+SHIP_PHYSICS_LIBS := $(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS) $(BUILD)/modern/sound-reverb.a $(BUILD)/modern/camera.a
 $(BUILD)/modern/check-ship-physics: tests/modern_ship_physics.c $(SHIP_PHYSICS_LIBS) src/spu.c Makefile
 	$(CC) $(MODERN_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< src/spu.c $(call GROUP_LIBS,$(SHIP_PHYSICS_LIBS)) -lm
 

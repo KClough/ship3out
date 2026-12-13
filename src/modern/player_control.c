@@ -130,7 +130,13 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
             int32_t target = mul(maximum, input) / 200;
             const int32_t limit = mul(maximum, in->thrust_multiplier);
             if (limit < target) target = limit;
-            if (input > 0) {
+            if (motion.count > 1) {
+                /* Split the slew limit, not the remaining error. Testing
+                 * against 19 each phase stranded a released throttle at 17. */
+                const int32_t ramp = ship_motion_delta(motion, 19);
+                const int32_t gap = target - thrust;
+                ship->thrust_scalar = thrust + (gap > ramp ? ramp : gap < -ramp ? -ramp : gap);
+            } else if (input > 0) {
                 if (target >= ship->thrust_scalar) {
                     const int32_t gap = sub(target, ship->thrust_scalar);
                     ship->thrust_scalar = (int16_t)add(ship->thrust_scalar, gap < 19 ? gap : 19);
@@ -140,8 +146,6 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
             } else if (ship->thrust_scalar >= 19) {
                 ship->thrust_scalar = (int16_t)sub(ship->thrust_scalar, 19);
             }
-            if (motion.count > 1)
-                ship->thrust_scalar = (int16_t)add(thrust, ship_motion_delta(motion, sub(ship->thrust_scalar, thrust)));
         } else if (held & 0x4000) {
             const int32_t limit = mul(maximum, in->thrust_multiplier);
             ship->thrust_scalar = (int16_t)add(ship->thrust_scalar, ship_motion_delta(motion, step));
