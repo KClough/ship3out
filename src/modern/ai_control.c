@@ -83,7 +83,8 @@ static void steer(Ship *ship, const ShipAiMotion *motion, const ShipAiControl *i
      * autopilot handover): the rates at its start, not a substep's. */
     int16_t yaw = -ratan2(dir[0],dir[2]) - ship->angle[0];
     yaw += ship->yaw_bias;
-    if (!step.phase) ship->yaw_bias -= ship->yaw_bias >> 3;
+    /* All shares of this turn see the disturbance before its PAL decay. */
+    if (step.phase + 1 >= step.count) ship->yaw_bias -= ship->yaw_bias >> 3;
     if (yaw > 2048) yaw -= 4096;
     else if (yaw < -2048) yaw += 4096;
     yaw = sra(mul(yaw,gain),add(shift,6));
