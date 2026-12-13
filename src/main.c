@@ -298,7 +298,6 @@ typedef enum { ROUTE_MUTE, ROUTE_STEREO, ROUTE_LEFT, ROUTE_RIGHT } Route;
 /* Frames with the pad let go once the menu is up, so the picture parked on
  * is the menu and not the loading screen still being shown. */
 #define MENU_SETTLE 20
-#define CHECK_EVERY 97
 
 /* Arrival times of the last few seconds' events, for a rate measured between
  * events rather than counted over a window. */
@@ -4691,6 +4690,8 @@ int main(int argc, char **argv)
                 m->start_clock = m->last.race_clock;
                 m->start_sounds = m->last.sound_updates;
                 m->start_updates = m->last.updates;
+                if (record_legacy && i == REF && !m->line_clock)
+                    demo_record_first(recording, m->start_clock);
             }
             Demo *const early_out = record_legacy && i == REF ? recording : NULL;
             const Demo *const early_in = play_path && !exact_playback ? played : NULL;
@@ -4819,7 +4820,7 @@ int main(int argc, char **argv)
             demo_record(recording, ref->sent_phase, ref->sent_screen, legacy_pad, legacy_controllers);
             /* Checks name the frame by race frame, which a field-early first
              * update puts one past the machine's own frame count. */
-            if (ref_racing && ref->last.frame % CHECK_EVERY == 0) {
+            if (ref_racing && ref->last.frame % DEMO_CHECK_EVERY == 0) {
                 if (!verification_hash(ref)) { failed = true; break; }
                 demo_record_check(recording, ref->line_frame + 1 + ref->race_k, ref->hash);
             }
@@ -4830,7 +4831,7 @@ int main(int argc, char **argv)
                 : ref->sent_race_actions
                     ? demo_record_race_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text)
                 : demo_record_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text);
-            if (ref->last.finishes != finishes || (ref_racing && word % CHECK_EVERY == 0)) {
+            if (ref->last.finishes != finishes || (ref_racing && word % DEMO_CHECK_EVERY == 0)) {
                 if (!verification_hash(ref)) { failed = true; break; }
                 demo_record_check(recording, word, ref->hash);
             }

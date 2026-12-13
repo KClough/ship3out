@@ -14,6 +14,8 @@
  *                            it reached the line on FRAME, the race clock at
  *                            CLOCK; START is how E entered the race: its
  *                            clock ticks, then LinkStart's words
+ *   first CLOCK             race clock one field after a zero-clock line;
+ *                            4 means one update, 8 means two already ran
  *   early [next] [restart R] E's third update in the race since the last
  *                            `sync race`, or since in-race restart R (as
  *                            LinkFrame counts them), started the field after
@@ -44,9 +46,9 @@
  * each other any number of times.  Frames spent loading take no input: a
  * machine keeps holding what the input either side of them has in common.
  * Loading may take any time, so START is a record of E's entry, not a target;
- * G takes only its display page parity, whether CLOCK is 0 (E's first
- * update came the field after its line), `early` and `second late`, which
- * follow E's CPU and GPU time on the first pictures after the line or a
+ * G takes only its display page parity and the opening update
+ * timings (`first`, `early` and `second late`), which follow E's CPU
+ * and GPU time on the first pictures after the line or a
  * restart (wipe/link.h). */
 /* Native session recordings (--record) instead play one exact worker input
  * per request to G, including boot, with no E compensation or menu/race
@@ -77,6 +79,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+/* Legacy checks are scheduled by machine field, labelled by race frame. */
+#define DEMO_CHECK_EVERY 97
 
 typedef enum { DEMO_BOOT, DEMO_MENU, DEMO_RACE } DemoPart;
 
@@ -169,6 +174,7 @@ void  demo_close(Demo *d);
 
 /* `start`: how I entered this race, or NULL. */
 void demo_record_part(Demo *d, DemoPart part, uint32_t frame, uint32_t clock, const LinkStart *start);
+void demo_record_first(Demo *d, uint32_t clock);
 /* Written once, before any input, when a second controller is plugged in. */
 void demo_record_pads(Demo *d, unsigned pads);
 /* A frame's input, with where the machine was when it read it. */
@@ -203,8 +209,7 @@ bool     demo_skip(const Demo *d, DemoCursor *c);
 bool     demo_check(const Demo *d, const DemoCursor *c, uint32_t k, uint64_t *hash);
 /* How E entered the recording's race `n`; zero when it does not say. */
 LinkStart demo_race_start(const Demo *d, uint32_t n);
-/* Whether race `n`'s line turn had no update yet (CLOCK 0): its first update
- * came the field after its line. */
+/* Whether G needs an extra field before the first update's work. */
 bool      demo_race_late(const Demo *d, uint32_t n);
 /* Whether race `n`'s start (8012324c) and first update sample came the field
  * before its line turn. */

@@ -121,6 +121,7 @@ Demo *demo_create(const char *path)
     fputs("# ship3out recorded input: hold PAD FRAMES; sync menu FRAME; screen ID; sync race FRAME CLOCK [START];\n"
           "# hold may append the two ports' packed stick samples (hex; 0 for digital).\n"
           "# pads 2 (a second controller is plugged in; PAD's upper half is its buttons);\n"
+          "# first CLOCK (race clock one field after a zero-clock line);\n"
           "# early [next] [restart R] (that race's, or restart R's, third update started the field after its second;\n"
           "#   next: the second drew the field after the first);\n"
           "# second late [sample] [restart R] (its second update came a field late; sample: before its sample);\n"
@@ -422,6 +423,11 @@ void demo_record_check(Demo *d, uint32_t frame, uint64_t hash)
 }
 
 /* Written when learnt, ahead of the hold still open, which stays one run. */
+void demo_record_first(Demo *d, uint32_t clock)
+{
+    fprintf(d->out, "first %u\n", clock);
+}
+
 void demo_record_early(Demo *d, uint32_t restart, uint32_t early)
 {
     const char *next = early == LINK_EARLY_NEXT ? " next" : "";
@@ -876,6 +882,7 @@ Demo *demo_load(const char *path, char *err, size_t len)
     uint32_t screen = NO_SCREEN, line = 0, words = 0;
     uint32_t idle = 0, kept = 0, dev = 0;
     bool has_idle = false, missed = false;
+    bool infer_first = false;
     uint8_t keys[LINK_TEXT_KEYS] = {0};
     bool has_keys = false;
     uint32_t resume = 0;
@@ -965,15 +972,26 @@ Demo *demo_load(const char *path, char *err, size_t len)
             ok = add_part(d, DEMO_RACE);
             int used = 0;
             if (ok && sscanf(text, "sync race %*u %u", &b) == 1) d->parts[d->part_n - 1].late = b == 0;
+            infer_first = false;
             if (ok && sscanf(text, "sync race %*u %*u %llu%n", &h, &used) == 1) {
                 LinkStart start = { (uint32_t)h, (uint32_t)(h >> 32), { 0 } };
                 unsigned i = 0;
                 for (int more; i < LINK_START_WORDS && sscanf(text + used, "%u%n", &b, &more) == 1; used += more)
                     start.word[i++] = b;
-                if (i == LINK_START_WORDS) d->parts[d->part_n - 1].start = start;
+                if (i == LINK_START_WORDS) {
+                    Part *race = &d->parts[d->part_n - 1];
+                    race->start = start;
+                    infer_first = race->late;
+                }
             }
             line = a;
             has_idle = false;
+        } else if (sscanf(text, "first %u", &a) == 1 && part->kind == DEMO_RACE) {
+            /* Zero at the line can be a sample between clearing the clock
+             * and advancing it. If the next field already saw update two,
+             * delaying G would make it skip an input the recording used. */
+            part->late = part->late && a < 8;
+            infer_first = false;
         } else if (sscanf(text, "screen %x", &a) == 1) {
             screen = a;
         } else if (sscanf(text, "idle %x", &a) == 1) {
@@ -1042,6 +1060,14 @@ Demo *demo_load(const char *path, char *err, size_t len)
             ok = grow((void **)&d->checks, &d->check_cap, d->check_n + 1, sizeof *d->checks);
             if (!ok) break;
             uint32_t k = d->session.flags ? a : a - line - 1;
+            /* Older E tapes lack `first`. A skipped word puts the label
+             * one past the scheduled field. Use only the first check, in
+             * the opening interval, before restart setup can shift it. */
+            if (infer_first) {
+                if (k >= 1 && k <= DEMO_CHECK_EVERY && k == part->frames && a % DEMO_CHECK_EVERY == 0)
+                    part->late = false;
+                infer_first = false;
+            }
             if (d->session.flags && (a != words || (d->check_n && k <= d->checks[d->check_n - 1].k))) {
                 ok = false;
                 break;
@@ -1059,8 +1085,10 @@ Demo *demo_load(const char *path, char *err, size_t len)
             if (ok) r->second = strncmp(text, "second late sample", 18) ? LINK_SECOND_CLOCK : LINK_SECOND_SAMPLE;
         } else if (!strcmp(text, "early\n") && part->kind == DEMO_RACE) {
             part->early = LINK_EARLY_SAME;
+            part->late = false; /* `early` already implies two updates by race frame 0. */
         } else if (!strcmp(text, "early next\n") && part->kind == DEMO_RACE) {
             part->early = LINK_EARLY_NEXT;
+            part->late = false;
         } else if (!strcmp(text, "second late\n") && part->kind == DEMO_RACE) {
             part->second = LINK_SECOND_CLOCK;
         } else if (!strcmp(text, "second late sample\n") && part->kind == DEMO_RACE) {

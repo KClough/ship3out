@@ -130,6 +130,38 @@ int main(void)
     assert(!memcmp(&cursor.controllers, &neutral, sizeof neutral));
     demo_close(d);
 
+    /* A zero line clock does not imply a delayed first draw. Old E tapes
+     * label the first periodic check one field later if a word was skipped. */
+    file = fopen(path, "w");
+    assert(file);
+    fputs("sync race 50 0 500 600 1 2 3 0 0 1 0\nhold 0 46\ncheck 97 1234\n"
+          "sync race 150 0 1500 2600 1 2 3 0 0 1 0\nhold 0 44\ncheck 195 5678\n"
+          "sync race 250 0 2500 4600 1 2 3 0 0 1 0\nhold 0 2\n"
+          "sync race 350 4\nhold 0 2\n"
+          "sync race 450 0\nearly\nhold 0 2\n"
+          "sync race 550 0\nearly next\nhold 0 2\n", file);
+    assert(fclose(file) == 0);
+    d = demo_load(path, error, sizeof error);
+    assert(d && !demo_race_late(d, 0) && demo_race_late(d, 1));
+    assert(demo_race_late(d, 2) && !demo_race_late(d, 3));
+    assert(!demo_race_late(d, 4) && !demo_race_late(d, 5));
+    demo_close(d);
+
+    d = demo_create(path);
+    assert(d);
+    const LinkStart start = {.instructions_lo = 500, .word = {600}};
+    demo_record_part(d, DEMO_RACE, 50, 0, &start);
+    demo_record_first(d, 4);
+    for (unsigned i = 0; i < 46; ++i) demo_record(d, PHASE_RACE, 0, 0, neutral);
+    demo_record_check(d, 97, 0x1234);
+    demo_record_part(d, DEMO_RACE, 150, 0, &start);
+    demo_record_first(d, 8);
+    demo_record(d, PHASE_RACE, 0, PAD_CROSS, neutral);
+    demo_close(d);
+    d = demo_load(path, error, sizeof error);
+    assert(d && demo_race_late(d, 0) && !demo_race_late(d, 1));
+    demo_close(d);
+
     /* Both demo formats must keep reading after the retail ghost's mode
      * table would fill, including independent controller types per port. */
     const LinkControllers mixed[] = {
