@@ -479,6 +479,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
     if (same_target && r->serial == serial && r->factor == factor && r->color == color &&
         r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->hud_clock_ms &&
         r->texture_version == scene->texture_version && r->motion_version == scene->motion_version) {
+        profile->value.cache_reused = true;
         if (profile->value.enabled) {
             RProfile *p = &profile->value;
             p->output_w = r->w;
@@ -489,7 +490,6 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
             p->tile_h = r->tile_h;
             p->tiles = (unsigned)((p->raster_w + r->tile_w - 1) / r->tile_w) *
                        (unsigned)((p->raster_h + r->tile_h - 1) / r->tile_h);
-            profile->value.cache_reused = true;
             r_profile_cpu(profile, R_CPU_PREPARE, prepared);
             r_profile_finish(profile);
         }
@@ -588,8 +588,8 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
     r_profile_frame(profile, SDL_GetGPUDeviceDriver(r->device));
     const uint64_t prepared = r_profile_clock(profile);
     if (r->shown && !r->serial && r->video_version == version) {
+        profile->value.cache_reused = true;
         if (profile->value.enabled) {
-            profile->value.cache_reused = true;
             profile->value.output_w = profile->value.raster_w = profile->value.tile_w = width;
             profile->value.output_h = profile->value.raster_h = profile->value.tile_h = height;
             profile->value.tiles = 1;

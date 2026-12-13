@@ -108,9 +108,9 @@ void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *o
     const unsigned rows = mode == OSD_FULL ? SDL_min(info->row_count, OSD_ROWS) : 0;
     const unsigned columns = mode == OSD_FULL && cell.h < 600 && rows > 18 ? 2 : 1;
     const unsigned body_rows = (rows + columns - 1) / columns;
-    const float width = mode == OSD_FPS ? (info->physics_hz < 0 ? 104 : 280) : columns == 2 ? 512 : 304;
+    const float width = mode == OSD_FPS ? (info->physics_hz < 0 ? 104 : 304) : columns == 2 ? 512 : 320;
     const float column_width = width / columns;
-    const float body_y = columns == 2 ? 119 : 147;
+    const float body_y = (columns == 2 ? 119 : 147) + (info->physics_hz >= 0 ? 13 : 0);
     const unsigned wrap = (unsigned)(width - 20) / 8;
     const unsigned status_chars = info->gpu_status ? (unsigned)strlen(info->gpu_status) : 0;
     const unsigned status_lines = (status_chars + wrap - 1) / wrap;
@@ -132,29 +132,32 @@ void osd_draw(SDL_Renderer *renderer, SDL_FRect cell, OsdMode mode, const Osd *o
     SDL_SetRenderDrawColor(renderer, 12, 16, 20, 208);
     SDL_RenderFillRect(renderer, &(SDL_FRect){x, y, width, height});
     char text[96];
-    osd_rate_text(text, sizeof text, info->fps, info->physics_hz);
+    osd_rate_text(text, sizeof text, info->fps, mode == OSD_FULL ? -1 : info->physics_hz);
     ink(renderer, OSD_NEUTRAL, 255);
     SDL_RenderDebugText(renderer, x + (mode == OSD_FPS ? 10 : 34), y + 10, text);
     if (mode != OSD_FPS) {
         ink(renderer, OSD_GPU, 255);
-        snprintf(text, sizeof text, "%c", info->tag);
-        SDL_RenderDebugText(renderer, x + 10, y + 10, text);
+        SDL_RenderDebugText(renderer, x + 10, y + 10, info->tag);
         SDL_SetRenderDrawColor(renderer, 155, 167, 178, 220);
         snprintf(text, sizeof text, "Present %5.2f ms  peak %6.2f ms", osd->frame_ms, osd->peak_ms);
         SDL_RenderDebugText(renderer, x + 10, y + 29, text);
         graph(renderer, osd, x + 10, y + 45, width - 20, columns == 2 ? 28 : 56, info->budget_ms);
         if (mode == OSD_FULL) {
-            float row_y = y + body_y - 31;
+            float row_y = y + body_y - 31 - (info->physics_hz >= 0 ? 13 : 0);
             if (columns == 2) {
                 ink(renderer, OSD_NEUTRAL, 160);
                 SDL_RenderDebugText(renderer, x + width - 74, y + 10, "Rows: ms");
             }
             ink(renderer, OSD_NEUTRAL, 230);
-            snprintf(text, sizeof text, "%s  %s  %.1f presents/s", info->turbo ? "TURBO" : "PACED",
-                     info->vsync ? "VSYNC" : "UNSYNC", osd->fps);
+            snprintf(text, sizeof text, "%7.1f presents/s      %s %s", osd->fps,
+                     info->turbo ? "TURBO" : "PACED", info->vsync ? "VSYNC" : "UNSYNC");
             SDL_RenderDebugText(renderer, x + 10, row_y, text);
-            snprintf(text, sizeof text, "Frame %u  %.1f PAL fields/s", info->frame, info->fields);
+            snprintf(text, sizeof text, "%7.1f PAL fields/s    Frame %u", info->fields, info->frame);
             SDL_RenderDebugText(renderer, x + 10, row_y + 13, text);
+            if (info->physics_hz >= 0) {
+                snprintf(text, sizeof text, "%7.1f physics steps/s", info->physics_hz);
+                SDL_RenderDebugText(renderer, x + 10, row_y + 26, text);
+            }
             for (unsigned i = 0; i < rows; ++i) {
                 const OsdRow *row = &info->rows[i];
                 const float row_x = x + (i / body_rows) * column_width;

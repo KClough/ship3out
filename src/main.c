@@ -435,7 +435,7 @@ typedef struct {
     uint32_t    tex_display;   /* nonzero only for a reusable Classic race page */
     uint64_t    hash;          /* computed only for explicit picture verification */
     bool        hash_valid, native_rgb;
-    RateRing    frames, physics, classic_pictures;
+    RateRing    frames, physics;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
     LinkSpuWrite *spu_writes;  /* the frame's SPU writes, last.spu_writes long */
@@ -1146,7 +1146,6 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
 {
     const uint32_t last_width = m->last.width, last_height = m->last.height;
     const uint32_t previous_frame = m->last.frame;
-    const uint32_t previous_display = m->last.display_serial;
     if (!io_full(m, &m->last, sizeof m->last, false)) {
         log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
         return false;
@@ -1155,10 +1154,8 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
         m->last.picture > LINK_PICTURE_NONE) return false;
     m->hash_valid = false;
     m->native_rgb = false;
-    const bool flipped = m->last.display_serial != previous_display && m->last.display_serial != UINT32_MAX;
-    if (flipped || m->last.frame != previous_frame || m->last.physics_steps) {
+    if (m->last.frame != previous_frame || m->last.physics_steps) {
         const uint64_t now = SDL_GetTicksNS();
-        if (flipped) rate_push(&m->classic_pictures, now);
         if (m->last.frame != previous_frame) rate_push(&m->frames, now);
         for (uint32_t step = 0; step < m->last.physics_steps; ++step) rate_push(&m->physics, now);
     }
@@ -1571,7 +1568,7 @@ static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row,
     SDL_SetRenderScale(renderer, 1.0f, 1.0f);
 }
 
-/* Top left: Classic display flips or R presents, and measured native physics steps per second.
+/* Top left: new pictures and measured native physics steps per second.
  * Top right: machine and its frame, counted from the line once reached.
  * Bottom: pause/hold and desync diagnostics. */
 static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, double fps,
@@ -1887,7 +1884,7 @@ static void dev_restore_machine(Machine *m, const Machine *saved)
     m->hash_valid = false;
     m->frames = now.frames;
     m->physics = now.physics;
-    m->classic_pictures = now.classic_pictures;
+    m->tex_display = 0;
     m->semantic = now.semantic;
     memcpy(m->pcm, now.pcm, sizeof m->pcm);
     m->spu_writes = now.spu_writes;
@@ -3406,6 +3403,9 @@ int main(int argc, char **argv)
     bool running = true, failed = false, paused = false, step = false;
     OsdMode osd_mode = cfg.osd_mode;
     Osd osd = {0};
+    /* A split view can present different pictures from the same machine. */
+    RateRing pictures[VIEW_CELLS_MAX] = {0};
+    uint32_t displayed[VIEW_CELLS_MAX] = {0};
     uint64_t profiled_gpu_frame = 0;
 
     uint32_t compared[MAX_MACHINES] = { 0 }, different[MAX_MACHINES] = { 0 }, last_different[MAX_MACHINES] = { 0 };
@@ -3747,6 +3747,7 @@ int main(int argc, char **argv)
                 r_scene.sample_ns = r_scene.span_ns = 0;
                 r_drawn_frame = 0;
                 m->frames.n = 0;
+                pictures[0].n = 0;
                 m->tex_display = 0;
                 if (save_presentation) config_save(&cfg);
                 save_presentation = false;
@@ -5076,6 +5077,7 @@ int main(int argc, char **argv)
         const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : responsive ? modern->aspect : classic->aspect;
         SDL_FRect panes[VIEW_CELLS_MAX], cells[VIEW_CELLS_MAX];
         bool shown[VIEW_CELLS_MAX] = { false };
+        bool fresh[VIEW_CELLS_MAX] = { false };
         bool r_drawn = false;
         classic_menu.picture = remastered_menu.picture = NULL;
         const uint32_t previous_menu_view = menu_touch.picture.view;
@@ -5148,6 +5150,8 @@ int main(int argc, char **argv)
                 cells[c] = fit(cell, framing);
                 if (draw(renderer, m, cells[c], framing,
                          solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload, page)) {
+                    fresh[c] = native ? mr.dirty : f->display_serial != displayed[c];
+                    displayed[c] = f->display_serial;
                     if (native) mr.dirty = false;
                 }
                 continue;
@@ -5243,6 +5247,7 @@ int main(int argc, char **argv)
             r_drawn_frame = m->last.frame;
             r_drawn |= render_picture(renderer, picture, cropped ? &source : NULL, cells[c],
                                       cells[c], &m->last, responsive && world);
+            fresh[c] = r_drawn && !r_gpu_profile(r_gpu)->cache_reused;
             if (scene && (m->last.menu_glyphs || m->last.menu_view)) {
                 SDL_FRect layout = responsive && world ? fit(cells[c], ASPECT_4_3) : cells[c];
                 layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * (responsive && world ? 4 * cells[c].h / 3 : cells[c].w) / source_w;
@@ -5276,6 +5281,8 @@ int main(int argc, char **argv)
                 const int i = (int)cfg.view.cells[c].machine;
                 const int info = i > REF ? i : (focus >= 0 && count > 1 ? 1 : -1);
                 const char *state = info > 0 ? state_line[info] : NULL;
+                const double fps = machines[i].last.display_serial == UINT32_MAX ? -1 :
+                                   rate_hz(&pictures[c], SDL_GetTicksNS());
                 if (cfg.view.cells[c].r) {
                     if (r_scene.field.serial)
                         snprintf(note, sizeof note, "R - SCENE %u, %u VIEW%s", r_scene.held,
@@ -5283,13 +5290,11 @@ int main(int argc, char **argv)
                     else
                         snprintf(note, sizeof note, "R - %s", machines[i].last.video ? "VIDEO" : "BLANK");
                     const char *lines[] = { note, state };
-                    if (r_drawn) overlay(renderer, cells[c], &machines[i], osd.fps, 'R', lines, 2);
+                    if (r_drawn) overlay(renderer, cells[c], &machines[i], fps, 'R', lines, 2);
                     continue;
                 }
                 cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
                 const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
-                const double fps = use_mr ? osd.fps : machines[i].last.display_serial == UINT32_MAX ? -1 :
-                                   rate_hz(&machines[i].classic_pictures, SDL_GetTicksNS());
                 overlay(renderer, panes[c], &machines[i], fps, tag_of(&machines[i]), lines, 3);
             }
         }
@@ -5362,9 +5367,9 @@ int main(int argc, char **argv)
                     snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Modern");
                 }
                 const OsdInfo info = {
-                    .tag = remastered ? 'R' : tag_of(m),
+                    .tag = {remastered ? 'R' : tag_of(m), use_mr && (solo_native || c == mr_cell) ? 'R' : 0},
                     .frame = m->last.frame,
-                    .fps = remastered || use_mr ? osd.fps : m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&m->classic_pictures, now),
+                    .fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&pictures[c], now),
                     .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,
                     .fields = osd_mode == OSD_FULL ? rate_hz(&m->frames, now) : 0,
                     .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
@@ -5389,6 +5394,8 @@ int main(int argc, char **argv)
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
         if (presented) {
             const uint64_t now = SDL_GetTicksNS();
+            for (int c = 0; c < cell_count; ++c)
+                if (fresh[c]) rate_push(&pictures[c], now);
             if (perf.file && !perf_capture_sample(&perf, &osd, now, present_period, &sim->last,
                                                   perf_replies, race_steps, fast, r_vsync,
                                                   r_drawn ? r_gpu_profile(r_gpu) : NULL)) {

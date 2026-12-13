@@ -109,13 +109,13 @@ static void gpu_result(RProfiler *p, const RVkResult *result)
 void r_profile_frame(RProfiler *p, const char *driver)
 {
     p->value.frame = ++next_frame;
+    p->value.cache_reused = false;
     /* OPAQUE DIAGNOSTIC BEGIN */
     p->gpu_opaque = R_OPAQUE_OFF;
     /* OPAQUE DIAGNOSTIC END */
     if (!p->value.enabled) return;
     p->started = SDL_GetTicksNS();
     RProfile *value = &p->value;
-    value->cache_reused = false;
     value->render_passes = value->depth_copies = 0;
     memset(value->cpu_ms, 0, sizeof value->cpu_ms);
     value->cpu_total_ms = 0;

@@ -68,7 +68,7 @@ These are defaults that can be remapped:
 - **F7**: switch between Classic and Modern with their last settings.
 - **F8**: switch replay camera.
 - **F9**: toggle race HUD.
-- **F1**: cycle the frame overlay (off, FPS, graph, detailed).
+- **F1**: cycle the frame overlay (off, FPS, graph, detailed). FPS counts new pictures, including interpolated ones. Presenting the same picture again doesn't count. Detailed mode lists window presents, PAL fields and physics steps per second separately.
 - **F11**: fullscreen.
 - **F12**: save a screenshot to `screenshots/`.
 
