@@ -3406,6 +3406,8 @@ int main(int argc, char **argv)
     /* A split view can present different pictures from the same machine. */
     RateRing pictures[VIEW_CELLS_MAX] = {0};
     uint32_t displayed[VIEW_CELLS_MAX] = {0};
+    uint64_t last_race_present = 0;
+    OsdMode presented_osd = OSD_OFF;
     uint64_t profiled_gpu_frame = 0;
 
     uint32_t compared[MAX_MACHINES] = { 0 }, different[MAX_MACHINES] = { 0 }, last_different[MAX_MACHINES] = { 0 };
@@ -3521,6 +3523,8 @@ int main(int argc, char **argv)
                 if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) watch_pressed |= PAD_SQUARE;
                 if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) watch_pressed |= PAD_START;
             }
+            if (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST)
+                last_race_present = 0;
             if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE &&
                 !ev.key.repeat && blocked_key != SDL_SCANCODE_ESCAPE && !capture.target.op)
                 escape_pressed = true;
@@ -3745,6 +3749,7 @@ int main(int argc, char **argv)
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
+                last_race_present = 0;
                 r_drawn_frame = 0;
                 m->frames.n = 0;
                 pictures[0].n = 0;
@@ -4471,6 +4476,7 @@ int main(int argc, char **argv)
                     const unsigned previous_steps = profile->steps;
                     const ColourMode previous_color = classic->color;
                     const bool want_modern = edit_video(&cfg, &settings, edit);
+                    last_race_present = 0;
                     if (profile->steps != previous_steps) event_ns = 0;
                     if (classic->color != previous_color) machines[i].tex_display = 0;
                     if (want_modern != cfg.view.cells[0].r) {
@@ -5070,8 +5076,25 @@ int main(int argc, char **argv)
 #endif
         int ow, oh;
         SDL_GetRenderOutputSize(renderer, &ow, &oh);
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-        SDL_RenderClear(renderer);
+        /* Only a single, unobscured race picture can stand in for the whole
+         * window. Keep a heartbeat for diagnostics and don't busy-loop when
+         * an uncapped renderer relies on Present for pacing. */
+        const LinkFrame *visible = &sim->last;
+        bool race_window = solo_native && visible->phase == PHASE_RACE && !visible->loading &&
+            !visible->halt && !visible->rgb24 && !visible->menu_view && !visible->menu_glyphs &&
+            visible->screen_offset[0] == previous_offset[0] && visible->screen_offset[1] == previous_offset[1] &&
+            !menu_picture && !menu_changed && !paused && !force_present && !shot_frame_n &&
+            osd_mode != OSD_CURRENT && (!paced || present_period) &&
+            (!use_r || (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_UI)));
+#ifdef SHIP_TOUCH_PAD
+        if (!playing) race_window = false;
+#endif
+        const bool defer_clear = race_window && last_race_present && presented_osd == osd_mode &&
+            SDL_GetTicksNS() - last_race_present < 100 * SDL_NS_PER_MS;
+        if (!defer_clear) {
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+        }
         const int cell_count = (int)cfg.view.cell_count;
         const bool responsive = solo_native && cfg.view.cells[0].r;
         const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : responsive ? modern->aspect : classic->aspect;
@@ -5148,6 +5171,11 @@ int main(int argc, char **argv)
                 const bool upload = native ? mr.dirty : !page || page != m->tex_display;
                 const AspectMode framing = aspect == ASPECT_OFF ? ASPECT_4_3 : aspect;
                 cells[c] = fit(cell, framing);
+                if (defer_clear) {
+                    if (!upload) goto next_turn;
+                    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                    SDL_RenderClear(renderer);
+                }
                 if (draw(renderer, m, cells[c], framing,
                          solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload, page)) {
                     fresh[c] = native ? mr.dirty : f->display_serial != displayed[c];
@@ -5243,6 +5271,11 @@ int main(int argc, char **argv)
                 running = false;
                 failed = true;
                 continue;
+            }
+            if (defer_clear) {
+                if (r_gpu_profile(r_gpu)->cache_reused) goto next_turn;
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+                SDL_RenderClear(renderer);
             }
             r_drawn_frame = m->last.frame;
             r_drawn |= render_picture(renderer, picture, cropped ? &source : NULL, cells[c],
@@ -5386,6 +5419,7 @@ int main(int argc, char **argv)
         const uint64_t present_start = SDL_GetTicksNS();
 #endif
         const bool presented = SDL_RenderPresent(renderer);
+        last_race_present = 0;
 #ifdef __ANDROID__
         hint_wait += SDL_GetTicksNS() - present_start;
 #endif
@@ -5394,6 +5428,8 @@ int main(int argc, char **argv)
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
         if (presented) {
             const uint64_t now = SDL_GetTicksNS();
+            if (race_window) last_race_present = now;
+            presented_osd = osd_mode;
             for (int c = 0; c < cell_count; ++c)
                 if (fresh[c]) rate_push(&pictures[c], now);
             if (perf.file && !perf_capture_sample(&perf, &osd, now, present_period, &sim->last,
