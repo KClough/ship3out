@@ -4941,15 +4941,20 @@ static void wall_substep_cases(void)
                           .levels = levels, .gte = geometry_gte, .impacts = impacts};
     Ship *ship = game->ships;
     for (unsigned n = 2; n <= 8; ++n) {
-        /* A slide on the last substep. The next frame begins too soon
-         * for another kick, but must still keep the hull out of the wall. */
+        /* Separate on the last substep, but pay the side kick only at
+         * the PAL boundary. The other ship has no accumulated travel. */
+        memset(impacts, 0, sizeof impacts);
         const ShipMotionStep end = {n, n - 1};
         in.now = ship_motion_time(10 * n, end);
         ship->vel = (VECTOR){-800,0,3200,0};
+        ship->pos = probe[0];
         assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
-        assert(ship->vel.vx == 0 && ship->vel.vz == 3200);
+        assert(ship->pos.vx == 106 && ship->vel.vx == -800 && ship->vel.vz == 3200);
+        in.now = ship_motion_time(10 * n + 1, (ShipMotionStep){n, 0});
+        assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
+        assert(ship->vel.vx == 3296 && ship->vel.vz == 3200);
         ship->vel.vx = -800;
-        for (unsigned step = 0; step < n - 1; ++step) {
+        for (unsigned step = 1; step < n; ++step) {
             in.now = ship_motion_time(10 * n + 1, (ShipMotionStep){n, step});
             ship->pos = probe[0];
             assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
@@ -4958,40 +4963,67 @@ static void wall_substep_cases(void)
         }
         ship->ship_index = 1;
         assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
-        assert(ship->vel.vx == 0);
+        assert(ship->vel.vx == -800);
         ship->ship_index = 0;
         ship->vel.vx = -800;
-        in.now = ship_motion_time(10 * n + 1, end);
+        in.now = ship_motion_time(10 * n + 2, (ShipMotionStep){n, 0});
+        ship->pos = probe[0];
         assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1);
-        assert(ship->vel.vx == 0);
+        const int depth = 5 + 6 * (n + 1);
+        assert(ship->vel.vx == -800 + (depth > 40 ? 4096 * depth / 120 : 4096));
+        assert(ship->pos.vx == 106 && ship->pos.vz == 500);
     }
 
     /* Crossing a seam must not rearm the first face. */
     const Section other = {.face = 15, .face_count = 3, .pos = {0, 0, -1000}};
     game->faces[15].flags = 0;
     game->faces[16].flags = 1;
+    memset(impacts, 0, sizeof impacts);
+    ship->vel.vx = -9000;
+    assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1 && ship->vel.vx == 0);
     in.now += SHIP_MOTION_UNITS / 8;
-    ship->vel.vx = -800;
+    ship->vel.vx = -9000;
     assert(ship_wall_contact(ship, probe, &other, 1, &in) == 1 && ship->vel.vx == 0);
     in.now += SHIP_MOTION_UNITS / 8;
-    ship->vel.vx = -800;
-    assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1 && ship->vel.vx == -800);
+    ship->vel.vx = -9000;
+    assert(ship_wall_contact(ship, probe, &section, 1, &in) == 1 && ship->vel.vx == -9000);
 
-    /* Eight real 10-unit contacts during the next 40 ms give the same
-     * second kick as one 80-unit scrape, without an 80-unit correction. */
     const VECTOR nose[] = {{100,500,500,0}, {-10,500,500,0}, {15,500,500,0}, {25,500,500,0}};
     w.debris = (DebrisRing){.mask = 127, .records = game->missile_debris};
     in.response.first = &input->cameras[0];
     in.response.debris = &w.debris;
     in.response.random = &w.random;
     in.response.mode = 2;
+    /* Projected nose crossing during a slide: the side still touches,
+     * but the nose is clear and the normal kick can arrest the drift. */
+    const VECTOR grazing[] = {{100,500,500,0}, {3,500,500,0}, {-5,500,500,0}, {100,500,500,0}};
+    memset(impacts, 0, sizeof impacts);
+    in.now = 90 * SHIP_MOTION_UNITS;
+    ship->vel.vx = -800;
+    assert(ship_wall_contact(ship, grazing, &section, 1, &in) == 1);
+    in.now += SHIP_MOTION_UNITS;
+    ship->vel.vx = -4096;
+    assert(ship_wall_contact(ship, grazing, &section, 1, &in) == 1);
+    assert(ship->vel.vx == 0 && w.debris.index == 0);
+    const VECTOR clear[] = {{110,500,500,0}, {13,500,500,0}, {5,500,500,0}, {110,500,500,0}};
+    in.now += SHIP_MOTION_UNITS;
+    ship->vel.vx = -5000;
+    assert(ship_wall_contact(ship, clear, &section, 1, &in) == 0);
+    assert(ship->vel.vx == -5000 && w.debris.index == 0);
+    in.now += SHIP_MOTION_UNITS;
+    assert(ship_wall_contact(ship, grazing, &section, 1, &in) == 1);
+    assert(ship->vel.vx == -904 && w.debris.index == 0);
+    memset(impacts, 0, sizeof impacts);
+    /* Eight real 10-unit contacts during the next 40 ms give the same
+     * second kick as one 80-unit scrape, without an 80-unit correction.
+     * One velocity unit above the 128-unit boundary uses immediate hits. */
     for (unsigned step = 0; step <= 8; ++step) {
         in.now = ship_motion_time(100 + step / 8, (ShipMotionStep){8, step % 8});
         ship->pos = nose[0];
-        ship->vel = (VECTOR){-8192,0,0,0};
+        ship->vel = (VECTOR){-8193,0,0,0};
         assert(ship_wall_contact(ship, nose, &section, 1, &in) == 1);
         assert(ship->pos.vx == 111);
-        assert(ship->vel.vx == (step == 0 ? -2112 : step == 8 ? 0 : -8192));
+        assert(ship->vel.vx == (step == 0 ? -2112 : step == 8 ? 0 : -8193));
         assert(w.debris.index == (step == 8 ? 16 : 8));
     }
 
@@ -5034,7 +5066,7 @@ static void wall_substep_cases(void)
     ship->pos.vx = 1000;
     ship_physics_step(ship, (ShipDrive){0}, &physics);
     in.now = ship_motion_time(118, (ShipMotionStep){4, 2});
-    ship->vel.vx = -8192;
+    ship->vel.vx = -8193;
     assert(ship_wall_contact(ship, nose, &track, 1, &in) == 1);
     assert(ship->vel.vx == -2112);
 }

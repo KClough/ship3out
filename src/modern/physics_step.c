@@ -422,8 +422,13 @@ void ship_physics_step(Ship *ship, ShipDrive drive, const ShipPhysics *in)
                 length = impact->speed;
                 fixed_speed = true;
             }
-        } else ship_wall_collision(ship, ground->point, &in->wall);
+        } else {
+            if (in->wall.impacts) in->wall.impacts[ship->ship_index].separation = (VECTOR){0};
+            ship_wall_collision(ship, ground->point, &in->wall);
+        }
         if (!(ship->flags & 0x20)) ++ground;
+    } else if (impact) {
+        impact->separation = (VECTOR){0};
     }
     if (impact && !impact->touching) impact->blocked = 0;
     const Section *own = ship->section;

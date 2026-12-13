@@ -57,6 +57,7 @@ typedef struct {
     const TrackFace *face;
     int64_t time;
     int32_t speed;                  /* incoming alignment target */
+    VECTOR separation;              /* travel removed from the hull, not from the PAL probes */
     int16_t blocked;                /* nose travel stopped by intervening probes */
     bool nose;
     bool touching;                  /* nose still on this face in this step */

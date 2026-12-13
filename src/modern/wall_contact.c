@@ -7,6 +7,10 @@
 #include "track_geometry.h"
 #include <math.h>
 
+/* Velocity is in 1/64 race units per PAL update, normals in 1/4096.
+ * A shallow retail side kick can stop 64 units of inward travel. */
+enum { SIDE_KICK = 64 * 64 * 4096, FAST_IMPACT = 2 * SIDE_KICK };
+
 /* A side probe can touch a substep before the nose. Check whether the
  * incoming motion would take the nose through this face in one PAL update,
  * before the soft response removes the velocity into it. Test the crossing,
@@ -57,9 +61,46 @@ static void record_impact(ShipWallImpact *last, const TrackFace *face, bool nose
     last->blocked = 0;
 }
 
+/* Classify a slide at PAL cadence without letting the visible hull follow
+ * the blocked trajectory. Only current, physical probes can move the ship. */
+static void separate(Ship *ship, VECTOR point, VECTOR probe, Normal normal, VECTOR *travel)
+{
+    const double x = normal.vx, y = normal.vy, z = normal.vz;
+    const double outward = x * ((double)point.vx - probe.vx) +
+                           y * ((double)point.vy - probe.vy) +
+                           z * ((double)point.vz - probe.vz);
+    const double scale = (outward + 4096) / (x * x + y * y + z * z);
+    const int32_t dx = lround(x * scale), dy = lround(y * scale), dz = lround(z * scale);
+    ship->pos.vx = (int32_t)((uint32_t)ship->pos.vx + (uint32_t)dx);
+    ship->pos.vy = (int32_t)((uint32_t)ship->pos.vy + (uint32_t)dy);
+    ship->pos.vz = (int32_t)((uint32_t)ship->pos.vz + (uint32_t)dz);
+    if (travel) {
+        travel->vx = (int32_t)((uint32_t)travel->vx + (uint32_t)dx);
+        travel->vy = (int32_t)((uint32_t)travel->vy + (uint32_t)dy);
+        travel->vz = (int32_t)((uint32_t)travel->vz + (uint32_t)dz);
+    }
+}
+
 int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *section, int32_t mode,
                           const ShipWallContact *in)
 {
+    ShipWallImpact *last = in->impacts ? &in->impacts[ship->ship_index] : NULL;
+    const bool subdivided = in->response.substepped && last;
+    const bool carried = subdivided && (last->separation.vx || last->separation.vy || last->separation.vz);
+    const VECTOR *real = probe;
+    VECTOR projected[4];
+    VECTOR offset = {0};
+    if (carried) {
+        /* Consume the old displacement. Only actual contact below can
+         * carry it forward, including when the section has no wall. */
+        offset = last->separation;
+        last->separation = (VECTOR){0};
+        for (unsigned i = 0; i < 4; ++i)
+            projected[i] = (VECTOR){(int32_t)((uint32_t)probe[i].vx - (uint32_t)offset.vx),
+                                    (int32_t)((uint32_t)probe[i].vy - (uint32_t)offset.vy),
+                                    (int32_t)((uint32_t)probe[i].vz - (uint32_t)offset.vz), 0};
+        probe = projected;
+    }
     const Circuit *circuit = in->circuit;
     const TrackFace *face = &circuit->faces[section->face];
     int16_t count = 0;
@@ -101,7 +142,6 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
     if (result)
         return result;
     Racer *racers = in->response.damage->racers;
-    ShipWallImpact *last = in->impacts ? &in->impacts[ship->ship_index] : NULL;
     face = &circuit->faces[section->face] + start;
     bool scraped = false;
     while (count > 0) {
@@ -110,20 +150,55 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
             ++face;
         }
         const TrackPoint *corner = &circuit->points[face->point[0]];
-        /* Separate on every probe, but respond only once per face per 40 ms. */
-        const bool same = in->response.substepped && last && last->face == face;
+        /* A fresh, fast impact needs the immediate substep response. Keep
+         * the per-face cooldown independent of the sampling clock. */
+        const bool same = subdivided && last->face == face;
         bool repeat = false;
-        if (in->response.substepped && last && in->now - last->time < SHIP_MOTION_UNITS) {
+        if (subdivided && in->now - last->time < SHIP_MOTION_UNITS) {
             repeat = same;
             for (unsigned i = 0; !repeat && i < last->count; ++i)
                 repeat = face == circuit->faces + last->prior[i].face &&
                          in->now - last->time + last->prior[i].age < SHIP_MOTION_UNITS;
         }
         const VECTOR point = {corner->vx, corner->vy, corner->vz, 0};
+        const Normal n = face->normal;
+        const int64_t inward = subdivided ? -((int64_t)n.vx * ship->vel.vx + (int64_t)n.vy * ship->vel.vy +
+                                              (int64_t)n.vz * ship->vel.vz) : 0;
+        const bool sampled = subdivided && (carried || inward <= FAST_IMPACT);
+        if (sampled && in->now % SHIP_MOTION_UNITS) repeat = true;
+        const int32_t real_nose = ship_effect_plane_distance(in->gte, point, real[1], n);
         int32_t deepest = 0;
         unsigned deepest_probe = 1;
-        const int32_t nose_distance = ship_effect_plane_distance(in->gte, point, probe[1], face->normal);
-        if (nose_distance <= 0 &&
+        if (carried) {
+            /* No retained pressure across a gap. A projected probe alone
+             * must never cause a response or a positional correction. */
+            int32_t nearest = real_nose;
+            if (mode != 1 && nearest <= 0 && ship_face_contains(circuit, face, real[1], nearest, 1, in->gte) != 1)
+                nearest = 1;
+            for (unsigned i = 2; i < 4; ++i) {
+                const int32_t d = ship_effect_plane_distance(in->gte, point, real[i], n);
+                if (d <= 0 && d < nearest && ship_face_contains(circuit, face, real[i], d, 1, in->gte) == 1) {
+                    nearest = d;
+                    deepest_probe = i;
+                }
+            }
+            if (nearest > 0) {
+                ++face;
+                count = (int16_t)(count - 1);
+                continue;
+            }
+            /* At a seam the projected side may briefly miss the polygon
+             * while the hull still touches it. Don't lose that travel
+             * between samples; a miss on the PAL tick ends the slide. */
+            if (in->now % SHIP_MOTION_UNITS) last->separation = offset;
+            deepest = nearest;
+        }
+        const int32_t nose_distance = carried ? ship_effect_plane_distance(in->gte, point, probe[1], n) : real_nose;
+        /* During an established slide, don't promote a side touch to
+         * damage if the real nose is clear and a side kick can stop it. */
+        const bool glancing = sampled && real_nose > 0 && inward <= SIDE_KICK && last->face && !last->nose &&
+                              in->now - last->time <= 2 * SHIP_MOTION_UNITS;
+        if (!glancing && nose_distance <= 0 &&
             (mode == 1 || ship_face_contains(circuit, face, probe[1], nose_distance, 1, in->gte) == 1)) {
             /* Continuous contact: the extra probes already stopped part
              * of this interval's inward travel. Count it toward the next
@@ -136,13 +211,13 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                 }
             } else {
                 int32_t distance = nose_distance;
-                if (same && in->now - last->time == SHIP_MOTION_UNITS && distance > -SHIP_WALL_SCRAPE_LIMIT)
+                if (!sampled && same && in->now - last->time == SHIP_MOTION_UNITS && distance > -SHIP_WALL_SCRAPE_LIMIT)
                     distance -= last->blocked;
                 ship_wall_scrape(ship, face, corner, (int32_t)along, distance, &in->response);
             }
             scraped = true;
             result = 1;
-            deepest = nose_distance;
+            if (!carried) deepest = nose_distance;
         }
         for (unsigned i = 2; i < 4; ++i) {
             const int32_t distance = ship_effect_plane_distance(in->gte, point, probe[i], face->normal);
@@ -151,12 +226,12 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
             if (ship_face_contains(circuit, face, probe[i], distance, 1, in->gte) != 1)
                 continue;
             result = 1;
-            if (distance < deepest) {
+            if (!carried && distance < deepest) {
                 deepest = distance;
                 deepest_probe = i;
             }
             if (!repeat) {
-                if (in->response.substepped && !scraped && !(section->flags & 0xc) && nose_distance > 0 &&
+                if (!sampled && in->response.substepped && !scraped && !(section->flags & 0xc) && nose_distance > 0 &&
                     nose_crosses_wall(circuit, face, point, probe[1], nose_distance, ship->vel, in->gte)) {
                     /* Classify the impact, but use actual penetration for both
                      * its response strength and positional correction. */
@@ -165,25 +240,21 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                 }
                 if (scraped && !(section->flags & 0xc))
                     ship_wall_hit(ship, face, (int32_t)along, distance, probe[i], &in->response);
-                else
+                else {
+                    /* Use the retail side impulse, but not its extra
+                     * full-tick movement on deep contacts. */
+                    const VECTOR at = ship->pos;
                     ship_wall_soft(ship, face, distance, racers, in->selected, in->levels,
-                                   in->response.substepped);
+                                   in->response.substepped && !sampled);
+                    if (sampled) ship->pos = at;
+                }
             }
         }
         if (result == 1) {
-            if (in->response.substepped && deepest < 0) {
-                /* Separate along the wall normal, including on repeat
-                 * contacts. Tangential drift belongs to the integrator. */
-                const double x = face->normal.vx, y = face->normal.vy, z = face->normal.vz;
-                const VECTOR p = probe[deepest_probe];
-                const double outward = x * ((double)point.vx - p.vx) +
-                                       y * ((double)point.vy - p.vy) +
-                                       z * ((double)point.vz - p.vz);
-                const double scale = (outward + 4096) / (x * x + y * y + z * z);
-                ship->pos.vx = (int32_t)((uint32_t)ship->pos.vx + (uint32_t)lround(x * scale));
-                ship->pos.vy = (int32_t)((uint32_t)ship->pos.vy + (uint32_t)lround(y * scale));
-                ship->pos.vz = (int32_t)((uint32_t)ship->pos.vz + (uint32_t)lround(z * scale));
-            }
+            VECTOR *travel = sampled && (repeat || !scraped) ? &last->separation : NULL;
+            if (sampled) last->separation = travel ? offset : (VECTOR){0};
+            if (in->response.substepped && deepest < 0)
+                separate(ship, point, real[deepest_probe], n, travel);
             if (last && !repeat)
                 record_impact(last, face, scraped, in);
             break;
