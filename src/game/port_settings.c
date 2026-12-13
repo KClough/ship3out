@@ -336,6 +336,19 @@ static unsigned video_focus(const ShipGame *game, bool paused, unsigned index, i
     }
 }
 
+/* Video uses stable row IDs; the other pages count only visible rows. */
+static unsigned settings_selection(const ShipGame *game, ShipSettingsPage section, bool paused)
+{
+    const ShipPortSettings *page = &game->port_settings;
+    switch (section) {
+    case SHIP_SETTINGS_OPTIONS: return page->option_row;
+    case SHIP_SETTINGS_GAME: return page->game_row;
+    case SHIP_SETTINGS_VIDEO:
+        return page->values.video_preset ? video_focus(game, paused, page->video_row, 0) : page->video_row;
+    default: return page->row;
+    }
+}
+
 static void preset_step(LinkSettings *values, int direction)
 {
     const unsigned custom = values->video_preset & VIDEO_HAS_CUSTOM;
@@ -1340,10 +1353,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     const bool video_v2 = (values->flags & LINK_SETTINGS_VIDEO_V2) != 0;
     const uint8_t *rows = settings_rows(section, values);
     const bool presets = rows == preset_video_rows;
-    const unsigned selection = presets ? video_focus(game, pause != NULL, page->video_row, 0) :
-                               section == SHIP_SETTINGS_OPTIONS ? page->option_row :
-                               section == SHIP_SETTINGS_GAME ? page->game_row :
-                               section == SHIP_SETTINGS_VIDEO ? page->video_row : page->row;
+    const unsigned selection = settings_selection(game, section, pause != NULL);
     const char *const labels[DONE + 1] = {
         [PRESET] = "PRESET", [PRESENTATION] = presets ? "RENDERER" : "PRESENTATION",
         [WINDOW] = presets ? "FULLSCREEN" : "DISPLAY MODE", [SCALE] = "WINDOW SCALE", [ASPECT] = "ASPECT RATIO",
@@ -1613,18 +1623,71 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     }
 }
 
-static bool music_track_selected(const ShipGame *game, bool paused)
+static const char *option_hint(const ShipPortSettings *page, unsigned row)
 {
-    const ShipPortSettings *page = &game->port_settings;
-    if (page->page != SHIP_SETTINGS_AUDIO || page->music_picker.count || !game->playlist.count) return false;
-    const uint8_t *rows = settings_rows(SHIP_SETTINGS_AUDIO, &page->values);
-    unsigned index = 0;
-    for (unsigned i = 0; ; ++i) {
-        const unsigned row = rows[i];
-        if (!row_visible(game, SHIP_SETTINGS_AUDIO, row, paused)) continue;
-        if (index++ == page->row) return row == MUSIC_TRACK && !row_disabled(&page->values, row);
-        if (row == DONE) return false;
-    }
+    /* The side font has no comma glyph. */
+    static const char *const presets[] = {
+        [VIDEO_CLASSIC] = "Original graphics and PAL timing",
+        [VIDEO_IMPROVED] = "Smoother motion / Original physics",
+        [VIDEO_MODERN] = "High resolution / Responsive play",
+        [VIDEO_REMASTERED] = "Full visibility / Original physics",
+        [VIDEO_RIDICULOUS] = "Maximum detail and 8x physics",
+        [VIDEO_CUSTOM] = "Your own combination of settings",
+    };
+    static const char *const hints[CONTROL_FIRST] = {
+        [PRESENTATION] = "Original or enhanced graphics",
+        [ADAPTER] = "GPU used for rendering",
+        [WINDOW] = "Fill the entire display",
+        [RESOLUTION] = "Internal rendering resolution",
+        [BOX] = "Reduce resolution to smooth edges",
+        [ASPECT] = "Width and height of the picture",
+        [DITHER] = "Color depth and dithering",
+        [DISTANCE] = "How far ahead you can see",
+        [FPS] = "Maximum frames per second",
+        [VSYNC] = "Prevent screen tearing",
+        [SIM_RATE] = "How often physics updates",
+        [INPUT_LAG] = "Delay between input and response",
+        [SCALE] = "Size of the game window",
+        [SPLIT_LAYOUT] = "Two-player screen layout",
+
+        [MUSIC_VOLUME] = "Soundtrack volume",
+        [SFX_VOLUME] = "Sound effects volume",
+        [AUDIO_MODE] = "Stereo or mono sound",
+        [MUSIC_TRACK] = "Soundtrack selection",
+        [MUSIC] = "Enable background music",
+        [ADD_MUSIC] = "Import your own soundtrack",
+        [REMOVE_MUSIC] = "Manage imported music",
+
+        [GAME_FIRST + SHIP_GAME_OPTION_VIEW] = "Starting camera position",
+        [GAME_FIRST + SHIP_GAME_OPTION_OPPONENTS] = "Number of ships on the grid",
+        [GAME_FIRST + SHIP_GAME_OPTION_WEAPONS] = "Enable weapons during races",
+        [GAME_FIRST + SHIP_GAME_OPTION_CHECKPOINTS] = "Enable checkpoint time limits",
+        [GAME_FIRST + SHIP_GAME_OPTION_FLIP_TRACKS] = "Mirror the track layout",
+        [NAME_1] = "Default name for player one",
+        [NAME_2] = "Default name for player two",
+
+        [ACTION_PORT_1] = "Configure player one controls",
+        [ACTION_PORT_2] = "Configure player two controls",
+        [MAPPINGS_PAGE] = "Assign buttons to racing actions",
+        [HOTKEYS_PAGE] = "Assign system shortcuts",
+        [MENU_CONTROLS_PAGE] = "Assign menu navigation buttons",
+        [ANALOG_AIRBRAKES] = "Brake strength follows pressure",
+        [ADAPTIVE_AIRBRAKES] = "Resistance on supported triggers",
+        [TOUCH_OVERLAY] = "Touch controls / Triple tap to show",
+        [TOUCH_STEERING] = "Analog or digital steering",
+
+        [RECORDS] = "View your best race times",
+        [LOAD_SAVE] = "Manage memory card data",
+        [OVERLAY] = "Show FPS and performance stats",
+        [AUTO_RECORD] = "How race replays are saved",
+        [SKIP_MOVIES] = "Skip startup movies",
+        [STARTUP_UPDATES] = "Look for new versions at launch",
+        [DONE] = "Confirm to go back",
+    };
+    if (row == PRESET) return presets[page->values.video_preset & ~VIDEO_HAS_CUSTOM];
+    if (row == CONTROLLER_CHOICE)
+        return page->pad_choosing ? "Confirm to assign" : "Left / Right to choose a controller";
+    return row < CONTROL_FIRST && hints[row] ? hints[row] : "Left / Right to change";
 }
 
 /* One menu action's button and what it does: the connected gamepad's glyph or name, else the key's. */
@@ -1647,26 +1710,36 @@ static int hint_button(const ShipGame *game, ShipExtendedTextRenderer *text, Lin
     return x + ship_text_extended_string(text, (const uint8_t *)line, x, y, 8, color, shade);
 }
 
-/* The page's hint row. On the music track it goes on with the track's own buttons and the
- * folder that previous/next step through. */
+/* The focused option's description, plus contextual controls for music. */
 void ship_port_settings_hint(const ShipGame *game, ShipExtendedTextRenderer *text, bool paused, int x, int y, int color)
 {
     const ShipPortSettings *page = &game->port_settings;
-    if (ship_settings_name_editor(page, page->page)) return;
+    const ShipSettingsPage section = page->page;
+    if (ship_settings_name_editor(page, section) || section >= SHIP_SETTINGS_BIND_KEYS_1) return;
     const int shade = game->text_shade;
-    const char *hint = ship_settings_hint(page, page->page);
-    if (page->page == SHIP_SETTINGS_VIDEO && page->values.video_preset) {
-        const unsigned row = preset_video_rows[video_focus(game, paused, page->video_row, 0)];
-        if (row == DONE) hint = "Confirm to go back";
-        else if (page->values.input_devices & LINK_INPUT_SIM_LOCKED)
-            hint = "Preset and simulation rate locked while recording";
-        else if (row == PRESET) hint = "Left / Right changes video and simulation";
-        else if (row == SIM_RATE) hint = "Left / Right changes the physics update rate";
+    const LinkMusicPicker *picker = &page->music_picker;
+    if (section == SHIP_SETTINGS_AUDIO && picker->count) {
+        const char *hint = !picker->choosing ? "Confirm to open / L1 R1 to page" :
+                           !picker->removing ? "Copy the tracks or play them in place" :
+                           picker->removing == LINK_MUSIC_REMOVE_COPY ? "Deletes the copied files" :
+                           "The original files stay in place";
+        ship_text_extended_string(text, (const uint8_t *)hint, x, y, 8, color, shade);
+        return;
     }
-    x += ship_text_extended_string(text, (const uint8_t *)hint, x, y, 8, color, shade);
-    if (!music_track_selected(game, paused)) return;
-    x = hint_button(game, text, LINK_MENU_CONFIRM, " / ", "shuffle folder", x, y, color);
+    const uint8_t *rows = settings_rows(section, &page->values);
+    const unsigned selection = settings_selection(game, section, paused);
+    const unsigned row = rows == preset_video_rows ? rows[selection] : focused_row(rows, game, section, selection, paused);
+    const bool locked = rows == preset_video_rows && row != DONE && (page->values.input_devices & LINK_INPUT_SIM_LOCKED);
+    const char *hint = locked ? "Preset and simulation rate locked while recording" : option_hint(page, row);
+    ship_text_extended_string(text, (const uint8_t *)hint, x, y, 8, color, shade);
+    if (row != MUSIC_TRACK || !game->playlist.count) return;
+
+    /* Remapped button names need their own line, above the pause help at y=236. */
+    y += paused ? 9 : 10;
+    const int start = x;
+    x = hint_button(game, text, LINK_MENU_CONFIRM, "", "shuffle folder", x, y, color);
     const int pair = x;
-    x = hint_button(game, text, LINK_MENU_PREVIOUS, " / ", "", x, y, color);
-    hint_button(game, text, LINK_MENU_NEXT, x == pair ? " / " : " ", "folders", x, y, color);
+    const char *separator = x == start ? "" : " / ";
+    x = hint_button(game, text, LINK_MENU_PREVIOUS, separator, "", x, y, color);
+    hint_button(game, text, LINK_MENU_NEXT, x == pair ? separator : " ", "folders", x, y, color);
 }

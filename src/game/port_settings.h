@@ -75,24 +75,6 @@ static inline bool ship_settings_action_page(ShipSettingsPage page)
     return page >= SHIP_SETTINGS_CONTROLLERS && page <= SHIP_SETTINGS_MENU_CONTROLS;
 }
 
-static inline const char *ship_settings_hint(const ShipPortSettings *settings, ShipSettingsPage page)
-{
-    if (page == SHIP_SETTINGS_AUDIO && settings->music_picker.count) {
-        const LinkMusicPicker *picker = &settings->music_picker;
-        if (!picker->choosing) return "Confirm to open / L1 R1 to page";
-        if (!picker->removing) return "Copy the tracks or play them in place";
-        return picker->removing == LINK_MUSIC_REMOVE_COPY ? "Deletes the copied files" : "The original files stay in place";
-    }
-    if (page >= SHIP_SETTINGS_BIND_KEYS_1 && page <= SHIP_SETTINGS_MENU_CONTROLS) return "";
-    if (page == SHIP_SETTINGS_CONTROLLERS)
-        return settings->values.input_devices & LINK_INPUT_TOUCH ? "Triple tap to show hidden touch controls" : "";
-    if (page == SHIP_SETTINGS_ACTION_PORT_1 || page == SHIP_SETTINGS_ACTION_PORT_2) {
-        if (settings->values.input_devices & LINK_INPUT_MAPPINGS) return "Left / Right to change";
-        return settings->pad_choosing ? "Confirm to assign" : "Left / Right to choose a controller";
-    }
-    return "Left / Right to change";
-}
-
 static inline ShipSettingsPage ship_settings_parent(ShipSettingsPage page)
 {
     switch (page) {
