@@ -4,12 +4,12 @@
  * CD at LINK_RATE, then the movie's XA at its own rate, then the semantic
  * samples the frame took (wipe/semantic.h), then for semantic runs the
  * frame's SPU register writes (LinkSpuWrite), when asked the SPU state the
- * frame started from (spu_state_save), then the R scene section
+ * frame started from (spu_state_save), then the scene section
  * (wipe/scene.h) and new decoded video rows if present. The link uses
  * fixed-width fields so the layout does not depend on pointer width.
  *
  * Before the first frame the machine sends one hello byte: LINK_EMULATOR_HELLO
- * from E, LINK_NATIVE_HELLO from M. Only semantic runs attach probes and send
+ * from E, LINK_GAME_HELLO from G. Only semantic runs attach probes and send
  * semantic samples. Between frames the machine is blocked on the next ask. */
 #ifndef WIPE_LINK_H
 #define WIPE_LINK_H
@@ -20,7 +20,7 @@
 
 #define LINK_FD 3
 #define LINK_RATE 44100
-#define LINK_NATIVE_HELLO 'M'
+#define LINK_GAME_HELLO 'M' /* fixed wire byte */
 #define LINK_EMULATOR_HELLO 'E'
 
 #define LINK_RAM_BYTES    0x200000u
@@ -38,7 +38,7 @@ typedef enum { PHASE_ELSEWHERE, PHASE_MENU, PHASE_RACE, PHASE_LINE } LinkPhase;
 /* What a race session's first start setup (80123060) is entered with: the
  * machine clock and the game state its blank handler keeps (LINK_START_AT).
  * A recording keeps E's.  Loading before it may take any time, so no machine
- * idles to it; native M takes only the display page parity, which every
+ * idles to it; G takes only the display page parity, which every
  * loading-screen flip toggles. */
 #define LINK_START_WORDS 8
 #define LINK_START_AT { \
@@ -66,7 +66,7 @@ enum {
     LINK_SETTINGS_INPUT_LAG = 1u << 7, /* show the row; older demos did not have it */
     LINK_SETTINGS_INPUT_LAG_ORIGINAL = 1u << 8,
     LINK_SETTINGS_CATEGORIES = 1u << 9,
-    LINK_SETTINGS_FAST_MENU = 1u << 10, /* native menu timing, including on exact replay */
+    LINK_SETTINGS_FAST_MENU = 1u << 10, /* fast menu timing, including on exact replay */
     LINK_SETTINGS_VIDEO_V2 = 1u << 11, /* current video rows; keep old exact demo menus intact */
     LINK_SETTINGS_MOVIE_OPTION = 1u << 12, /* keep older exact demo menu rows intact */
     LINK_SETTINGS_SKIP_MOVIES = 1u << 13,
@@ -81,12 +81,12 @@ enum {
     LINK_SETTINGS_NAME_EDITOR = 1u << 23, /* retain older recordings' per-character menu */
     LINK_SETTINGS_LANGUAGE_SHIFT = 24,
     LINK_SETTINGS_LANGUAGE_MASK = 7u << LINK_SETTINGS_LANGUAGE_SHIFT, /* zero asks on boot */
-    LINK_SETTINGS_NATIVE_MENU = 1u << 27, /* main-menu Exit and new controller rows */
+    LINK_SETTINGS_GAME_MENU = 1u << 27, /* main-menu Exit and new controller rows */
     LINK_SETTINGS_ANALOG_AIRBRAKES = 1u << 28,
     LINK_SETTINGS_ADAPTIVE_SHIFT = 29,
     LINK_SETTINGS_ADAPTIVE_MASK = 3u << LINK_SETTINGS_ADAPTIVE_SHIFT,
 };
-/* New cancel/quit behavior is recorded with the other native menu settings. */
+/* New cancel/quit behavior is recorded with the other game menu settings. */
 #define LINK_SETTINGS_MENU_BACK UINT32_C(0x80000000)
 /* With LINK_INPUT_PLAYER_BRAKES, trigger feedback lives in input_devices,
  * freeing its legacy flag bits for the startup-update row and its value. */
@@ -117,7 +117,7 @@ enum {
 #define LINK_INPUT_UNIFIED_BINDINGS (1u << 17)
 #define LINK_INPUT_RETAIL_TRIAL (1u << 18) /* keep stock PAL trial controls replay-compatible */
 #define LINK_INPUT_PAIRED_AXES (1u << 19)
-#define LINK_INPUT_SIM_LOCKED (1u << 20) /* named native recording keeps its startup rate */
+#define LINK_INPUT_SIM_LOCKED (1u << 20) /* a named G recording keeps its startup rate */
 /* The host's screen is the window (Switch): no display-mode or scale rows.
  * Kept here because the settings flags word is full. */
 #define LINK_INPUT_FIXED_DISPLAY (1u << 21)
@@ -311,7 +311,7 @@ typedef struct {
 /* The game's own options, as its Audio, Video and Game Setup rows and the
  * pause menu edit them: retail roster bytes, Flip Tracks, player names and
  * the digital button rows. `present` has a bit per field given. Live solo
- * native play keeps them in ship3out.cfg: the window asks with them, M takes
+ * play keeps them in ship3out.cfg: the window asks with them, G takes
  * the present ones once at startup, and with LINK_ORIGINAL_KEEP it reports
  * them all in the field one changes. */
 enum {
@@ -360,17 +360,17 @@ static inline void link_original_set_music_track(LinkOriginal *o, uint32_t track
 }
 
 enum {
-    LINK_NATIVE_EXIT = 1u << 0,
-    LINK_NATIVE_DRIVING_1 = 1u << 1,
-    LINK_NATIVE_DRIVING_2 = 1u << 2,
-    LINK_NATIVE_MENU_PAD_2 = 1u << 3,
-    LINK_NATIVE_RESULTS_MENU = 1u << 4,
-    LINK_NATIVE_TEXT = 1u << 5, /* a text field is up: the window sends typed keys, not letter buttons */
-    LINK_NATIVE_ACTION_MENU = 1u << 6, /* Controller settings need the host's snapshot */
-    LINK_NATIVE_RECORDING_BROWSER = 1u << 7,
-    LINK_NATIVE_PLAY_RECORDING = 1u << 8, /* a recording basename follows the menu */
-    LINK_NATIVE_WATCHING_RECORDING = 1u << 9,
-    LINK_NATIVE_SAVE_RECORDING = 1u << 10,
+    LINK_GAME_EXIT = 1u << 0,
+    LINK_GAME_DRIVING_1 = 1u << 1,
+    LINK_GAME_DRIVING_2 = 1u << 2,
+    LINK_GAME_MENU_PAD_2 = 1u << 3,
+    LINK_GAME_RESULTS_MENU = 1u << 4,
+    LINK_GAME_TEXT = 1u << 5, /* a text field is up: the window sends typed keys, not letter buttons */
+    LINK_GAME_ACTION_MENU = 1u << 6, /* Controller settings need the host's snapshot */
+    LINK_GAME_RECORDING_BROWSER = 1u << 7,
+    LINK_GAME_PLAY_RECORDING = 1u << 8, /* a recording basename follows the menu */
+    LINK_GAME_WATCHING_RECORDING = 1u << 9,
+    LINK_GAME_SAVE_RECORDING = 1u << 10,
 };
 enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
 
@@ -379,15 +379,15 @@ enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
 enum { LINK_TEXT_KEYS = 8 };
 
 enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE,
-       /* Ask only, never steps: raw Classic RGB or a scene-only LinkFrame. */
+       /* Ask only, never steps: raw Legacy RGB or a scene-only LinkFrame. */
        LINK_PICTURE_FROZEN_RGB, LINK_PICTURE_FROZEN_SCENE, LINK_PICTURE_CHECKPOINT };
 enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
     LINK_SCENE_EARLY_PAUSE = 1u << 1,
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
-    LINK_SCENE_PROFILE = 1u << 4, /* Native CPU phase timings in LinkFrame.cpu_profile. */
-    LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact Classic checkpoints. */
+    LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
+    LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact scanout checkpoints. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 
@@ -440,22 +440,22 @@ typedef struct {
     uint32_t second_restart;  /* the same for its next in-race restart */
     uint32_t spu_state;       /* send the SPU state this frame starts from */
     uint32_t dev;             /* dev: DEV_* bits (wipe/dev.h) */
-    uint32_t hold;            /* parked at PHASE_LINE: spend this field there (native M only) */
+    uint32_t hold;            /* parked at PHASE_LINE: spend this field there (G only) */
     uint32_t e_digital;       /* live DualShock analog button: bit per port in digital mode */
     uint32_t scene_distance;  /* SCENE_DRAW_* or a legacy radius; 0 disables recording */
-    uint32_t scene_picture;   /* classic LINK_PICTURE_* request, independent of R presentation */
+    uint32_t scene_picture;   /* scanout LINK_PICTURE_* request, independent of scene presentation */
     uint32_t scene_flags;     /* LINK_SCENE_* options */
-    uint32_t race_steps;      /* live solo play: 0 classic, 1 independent PAL, >1 subdivided */
-    uint32_t music_seed;     /* native boot's playlist RNG state; 0 uses the PAL counter */
+    uint32_t race_steps;      /* live solo play: 0 field-paced, 1 independent PAL, >1 subdivided */
+    uint32_t music_seed;     /* G's boot playlist RNG state; 0 uses the PAL counter */
     uint32_t music_sources;  /* LINK_MUSIC_* in the low byte; source revision in the upper bits */
     uint32_t menu_tap;        /* presented menu view << 8 | one-based target */
     uint32_t race_demo;       /* LINK_RACE_* request bits */
     int32_t update;           /* live startup only, never part of a recording */
     LinkRaceResume resume;
     uint8_t  text[LINK_TEXT_KEYS]; /* keys typed into a text field; live solo play only */
-    LinkSettings settings;    /* live native port settings; flags 0 when unavailable */
+    LinkSettings settings;    /* live game settings; flags 0 when unavailable */
     LinkKeyLabel key_label;   /* display name of the selected keyboard binding */
-    LinkOriginal original;    /* options M takes at startup, or present 0 */
+    LinkOriginal original;    /* options G takes at startup, or present 0 */
     LinkAdapters adapters;    /* the window's live GPU adapter list */
     LinkInputMenu input_menu;
     LinkMusicPicker music_picker;
@@ -500,14 +500,14 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
                   : view ? offsetof(LinkMenu, shapes) : 0;
 }
 
-/* Native M's exclusive, additive active-service elapsed nanoseconds per ask.
+/* G's exclusive, additive active-service elapsed nanoseconds per ask.
  * These are not CPU utilization or GPU execution times. Transport waits and
  * all time suspended between game-stack resumes are excluded. `samples` is
  * 1 for a profiled normal reply, 0 when unrequested, frozen or from E.
  * Each duration saturates at UINT32_MAX rather than wrapping on a slow load.
  * game: other game/SDK work; physics: race simulation/rules/effects;
  * graphics: game-side draw preparation/presentation; raster: execution of
- * Classic GP0 lists, regardless of which phase dispatched them;
+ * GP0 lists, regardless of which phase dispatched them;
  * scene: measured recorder work and motion snapshots; audio: SPU/CD mixing
  * and reply audio extraction; reply: ask setup, autosave, scanout/hash/packing.
  * Non-draw SDK callbacks outside a draw scope remain in game. */
@@ -525,27 +525,27 @@ typedef struct {
     uint32_t width, height;
     uint32_t rgb24;           /* 24-bit PSX scanout, used for FMV framing */
     uint32_t picture;         /* LINK_PICTURE_* carried; width and height are always valid */
-    uint32_t hash_lo, hash_hi; /* classic pixel hash when picture == LINK_PICTURE_HASH */
+    uint32_t hash_lo, hash_hi; /* scanout pixel hash when picture == LINK_PICTURE_HASH */
     uint32_t spu_frames, cd_frames, xa_frames, xa_rate, xa_serial;
-    uint32_t instructions_lo, instructions_hi; /* native M: its own PAL clock ticks */
+    uint32_t instructions_lo, instructions_hi; /* G: its own PAL clock ticks */
     uint32_t sp;              /* the guest's $sp */
     uint32_t semantic_bytes;  /* the frame's semantic samples (wipe/semantic.h), sent after the sound */
     uint32_t starts;          /* race sessions started so far */
     LinkStart start;          /* what the last one started with */
-    uint32_t start_frame;     /* the frame its first start (8012324c) ran in; 0 from native M */
+    uint32_t start_frame;     /* the frame its first start (8012324c) ran in; 0 from G */
     uint32_t restarts;        /* in-race restarts whose race has begun */
     uint32_t halt;            /* countdown 801d1b3e: nonzero while a race menu (pause, quit, ...) holds the race */
-    uint32_t pause_picture;   /* the displayed Classic picture or published R scene came from the pause menu */
+    uint32_t pause_picture;   /* the scanout or published scene came from the pause menu */
     uint32_t race_tick;       /* 0: PAL field; 1: checkpoint; >1: player substep */
-    uint32_t physics_steps;   /* M: completed race physics steps in this reply, not presentation samples */
-    uint32_t display_serial;  /* Classic PutDispEnv generation; UINT32_MAX if E cannot observe it */
+    uint32_t physics_steps;   /* G: completed race physics steps in this reply, not presentation samples */
+    uint32_t display_serial;  /* PutDispEnv generation; UINT32_MAX if E cannot observe it */
     uint32_t next_event_ticks; /* virtual CPU clocks until the next R/SDK event, or 0 for PAL pacing */
-    uint32_t finishes;        /* completed native races, not quits or restarts */
+    uint32_t finishes;        /* G: completed races, not quits or restarts */
     uint16_t motors[2];       /* small motor low byte (on/off), large motor high byte (level) */
     uint32_t loading;         /* nonzero while the picture on display was queued by the loading screen */
-    uint32_t sound_updates;   /* E: sound updates (8012115c) run this frame; 0 from native M */
-    uint32_t updates;         /* E: race update samples (80123250) run this frame; 0 from native M */
-    int16_t  screen_offset[2]; /* native screen position relative to the retail default */
+    uint32_t sound_updates;   /* E: sound updates (8012115c) run this frame; 0 from G */
+    uint32_t updates;         /* E: race update samples (80123250) run this frame; 0 from G */
+    int16_t  screen_offset[2]; /* screen position relative to the retail default */
     uint32_t spu_writes;      /* LinkSpuWrite records sent after the semantic samples */
     uint32_t spu_uploads;     /* DMA transfers into sound RAM this frame */
     uint32_t spu_state_bytes; /* the asked SPU state, sent after the writes, or 0 */
@@ -556,7 +556,7 @@ typedef struct {
     uint32_t menu_view;       /* nonzero also carries the menu packet without glyphs */
     uint32_t video;           /* LINK_VIDEO_*: independently decoded R picture */
     uint32_t video_pitch;     /* bytes per RGB row for LINK_VIDEO_NEW, sent after the scene */
-    uint32_t native_flags;
+    uint32_t game_flags;
     uint32_t race_setup;      /* 1: a LinkRaceSetup and its optional ghost follow the menu */
     LinkRaceResume resumed;
     LinkSettings settings;    /* a menu edit this field, or all zero */

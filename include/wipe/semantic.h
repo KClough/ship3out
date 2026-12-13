@@ -24,12 +24,12 @@
  * separates the return timer from the orientation row. Registry 41 replaces
  * the packed race setup observations with named roster fields, skipping the retired retail bytes and retaining
  * all four card fields and the boot-roll policy. Registry 40 drops the racer
- * grid-reset fields M no longer
+ * grid-reset fields G no longer
  * stores: racer[].unknown_d4, unknown_dc, unknown_e0 and unknown_104 go, and
  * unknown_ec and unknown_370 narrow to their first two members (the dropped
  * unknown_f4 and unknown_374..37a only ever take the grid reset's constants).
  * ag3-oracle's retired-span table watches the dropped retail bytes.
- * Registry 39 drops the racer, camera and sound bytes M no
+ * Registry 39 drops the racer, camera and sound bytes G no
  * longer stores: racer[].unknown_5a/7a/9a/ba and unknown_33d go, unknown_d8
  * and unknown_37c narrow to unknown_dc and unknown_380, camera[].unknown_0e
  * goes and camera[].tail narrows to flag_1c, sound.voice[].unknown_20 and
@@ -168,11 +168,11 @@ typedef enum { SEM_REQUIRED, SEM_DIAGNOSTIC, SEM_EXCLUDED } SemPolicy;
 typedef enum { SEM_MEANING_ESTABLISHED, SEM_MEANING_PROVISIONAL } SemMeaning;
 
 typedef enum {
-    SEM_PROFILE_E_M,     /* GooseStation E, standalone native M */
+    SEM_PROFILE_E_G,     /* GooseStation emulator E, game machine G */
     SEM_PROFILE_COUNT
 } SemProfile;
 
-typedef enum { SEM_MACHINE_E, SEM_MACHINE_M, SEM_MACHINE_COUNT } SemMachine;
+typedef enum { SEM_MACHINE_E, SEM_MACHINE_G, SEM_MACHINE_COUNT } SemMachine;
 
 typedef struct {
     const char *source;     /* owner/member/accessor, or original address and offsets */

@@ -167,7 +167,7 @@ typedef struct {
 /* User-approved relative comparator (registry 29) for race.poll_time and
  * race.pulse_clock. ship_controller_install zeroes the poll clock at boot and
  * front-end open, so at a start it counts menu and loading fields, and its
- * step into update 1 also spans start setup, which M runs in one host turn.
+ * step into update 1 also spans start setup, which G runs in one host turn.
  * poll_time compares its gain over each update from update 1 on and is absent
  * before. pulse_clock compares its age, poll_time - pulse_clock, once either
  * side's stamp has moved since the start, and is absent before. The age is 0
@@ -183,7 +183,7 @@ typedef struct {
 /* User-approved voice-end gate (registry 31) for sound.voice[].state,
  * sound.slot[].header and sound.slot[].in_use. ship_sound_update (8012115c)
  * frees a playing voice and its slot when SpuGetKeyStatus reads the sample's
- * end. Where in the field that read lands is CPU and SPU timing (M does its
+ * end. Where in the field that read lands is CPU and SPU timing (G does its
  * work in almost no time, E's SPU is frame-locked), so a sample ending near it
  * is freed one update apart. The free writes no SPU register; sound.effects
  * compares every write. At an update sample where one side has just freed
@@ -591,7 +591,7 @@ static void compare(Semantic *s, const SemKey *key, FILE *out)
                 if (capture_only && !def->source[s->machine[side]].implemented) {
                     if (status == SEM_OK) {
                         char why[160];
-                        snprintf(why, sizeof why, "unexpected native value for %s, entity %u at %s",
+                        snprintf(why, sizeof why, "unexpected G value for %s, entity %u at %s",
                                  def->name, e, where);
                         fail_stream(s, side, out, why);
                         return;
@@ -1070,7 +1070,7 @@ static SpuEvent *spu_events(const SpuSide *sd, const uint16_t *line_regs, size_t
      * User-approved (registry 37): so do those of the frame before, back to
      * the voice's last key on or off, when the key on's frame has none. E's
      * sound commit can straddle a blank, leaving a voice's setup in one field
-     * and its key on in the next; M's commit lands whole in one field.
+     * and its key on in the next; G's commit lands whole in one field.
      * Updates are two fields apart in a race, so the frame before holds no
      * write of the previous update. */
     uint32_t kon_frame[PRE_LINE_NOTES], kon_note[PRE_LINE_NOTES];

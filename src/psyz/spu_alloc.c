@@ -1,6 +1,6 @@
-/* M-only retail libspu allocation frontend: 801655f0, 80165680,
+/* G-only retail libspu allocation frontend: 801655f0, 80165680,
  * 80166160, 80166430, 80166620 and 8016be20. Recovered from ag3-decomp
- * revision 8cbb764f69a57a520f19d758fb93ccba88a0ca74; src/modern/UPSTREAM_NOTICE.
+ * revision 8cbb764f69a57a520f19d758fb93ccba88a0ca74; src/game/UPSTREAM_NOTICE.
  * Host pointers address caller-owned, naturally aligned native records.
  * Record addresses/sizes are fixed-width SPU RAM offsets, never pointers.
  * Each body retires its own SCES_028.45 instruction path. Only taken branches

@@ -16,10 +16,10 @@ static void *reserve(void *array, size_t *capacity, size_t want, size_t stride)
     return out;
 }
 
-static bool read_native_run(RScene *s, SceneHeader h, const uint8_t *src)
+static bool read_classic_run(RScene *s, SceneHeader h, const uint8_t *src)
 {
     const unsigned bucket=h.flags&2047, stage=h.flags>>11;
-    if (bucket>=SCENE_NATIVE_BUCKETS || stage>SCENE_NATIVE_FINAL || h.bytes<=sizeof h) return false;
+    if (bucket>=SCENE_CLASSIC_BUCKETS || stage>SCENE_CLASSIC_FINAL || h.bytes<=sizeof h) return false;
     const size_t first=s->packet_bytes;
     size_t last=first;
     for (size_t at=sizeof h; at<h.bytes;) {
@@ -28,21 +28,21 @@ static bool read_native_run(RScene *s, SceneHeader h, const uint8_t *src)
         at+=4;
         if (!count || count>255 || count>(h.bytes-at)/4) return false;
         const size_t n=count*4, align=sizeof(uintptr_t);
-        const size_t bytes=sizeof(RNativeTag)+((n+align-1)&~(align-1));
-        uint8_t *buf=reserve(s->native_packets,&s->packet_cap,s->packet_bytes+bytes,1);
+        const size_t bytes=sizeof(RClassicTag)+((n+align-1)&~(align-1));
+        uint8_t *buf=reserve(s->classic_packets,&s->packet_cap,s->packet_bytes+bytes,1);
         if (!buf) return false;
-        s->native_packets=buf;
+        s->classic_packets=buf;
         last=s->packet_bytes;
-        RNativeTag *tag=(void *)(buf+last);
+        RClassicTag *tag=(void *)(buf+last);
         s->packet_bytes+=bytes;
-        *tag=(RNativeTag){s->packet_bytes,count};
+        *tag=(RClassicTag){s->packet_bytes,count};
         memcpy(tag+1,src+at,n);
         at+=n;
     }
-    RNativeRun *runs=reserve(s->native_runs,&s->run_cap,s->run_count+1,sizeof *runs);
+    RClassicRun *runs=reserve(s->classic_runs,&s->run_cap,s->run_count+1,sizeof *runs);
     if (!runs) return false;
-    s->native_runs=runs;
-    runs[s->run_count++]=(RNativeRun){first,last,s->native_bytes,bucket,stage};
+    s->classic_runs=runs;
+    runs[s->run_count++]=(RClassicRun){first,last,s->classic_bytes,bucket,stage};
     return true;
 }
 
@@ -52,7 +52,7 @@ static bool read_model(RScene *scene, const SceneHeader *head, const uint8_t *da
     SceneModel mesh;
     memcpy(&mesh, data, sizeof mesh);
     if (mesh.id != scene->model_count || !mesh.vertices || mesh.vertices > SCENE_MODEL_VERTICES) return false;
-    const bool packed = head->type == SCENE_NATIVE_MODEL;
+    const bool packed = head->type == SCENE_CLASSIC_MODEL;
     const size_t vertices = mesh.vertices + (packed && (mesh.vertices & 1));
     const size_t bytes = vertices * sizeof *scene->points;
     if (head->bytes != sizeof mesh + ((bytes + 3) & ~(size_t)3)) return false;
@@ -68,10 +68,10 @@ static bool read_model(RScene *scene, const SceneHeader *head, const uint8_t *da
     return true;
 }
 
-static bool read_native_instance(RScene *scene, const SceneHeader *head, const uint8_t *data)
+static bool read_classic_instance(RScene *scene, const SceneHeader *head, const uint8_t *data)
 {
-    if (head->bytes < sizeof(SceneNativeInstance)) return false;
-    SceneNativeInstance inst;
+    if (head->bytes < sizeof(SceneClassicInstance)) return false;
+    SceneClassicInstance inst;
     memcpy(&inst, data, sizeof inst);
     if (!inst.primitives || inst.tinted > 1 || inst.has_world > 1 || inst.inline_vertices > SCENE_MODEL_VERTICES ||
         inst.pose.mode > SCENE_MODEL_ORIENTED || (inst.pose.owner && inst.pose.owner < SCENE_OWNER_TRACK) ||
@@ -83,7 +83,7 @@ static bool read_native_instance(RScene *scene, const SceneHeader *head, const u
         if (inst.pose.mesh >= scene->model_count || !scene->models[inst.pose.mesh].packed) return false;
         vertices = scene->models[inst.pose.mesh].count;
     }
-    size_t at = sizeof inst + inst.has_world*sizeof(SceneNativeBasis) + ((inst.inline_vertices+1)/2)*12;
+    size_t at = sizeof inst + inst.has_world*sizeof(SceneClassicBasis) + ((inst.inline_vertices+1)/2)*12;
     for (unsigned i=0; i<inst.primitives; ++i) {
         if (at >= head->bytes) return false;
         const unsigned kind = data[at];
@@ -94,11 +94,11 @@ static bool read_native_instance(RScene *scene, const SceneHeader *head, const u
         at += ship_model_stride[kind];
     }
     if (at != head->bytes) return false;
-    uint8_t *p = reserve(scene->native_instances,&scene->native_cap,scene->native_bytes+at,1);
+    uint8_t *p = reserve(scene->classic_instances,&scene->classic_cap,scene->classic_bytes+at,1);
     if (!p) return false;
-    memcpy(p+scene->native_bytes,data,at);
-    scene->native_instances=p;
-    scene->native_bytes+=at;
+    memcpy(p+scene->classic_bytes,data,at);
+    scene->classic_instances=p;
+    scene->classic_bytes+=at;
     return true;
 }
 
@@ -271,10 +271,10 @@ static bool remember_poses(RScene *scene)
         const RView *view = &scene->views[v];
         scene->previous_views[v] = *view;
         scene->pose_end[v] = count;
-        const bool native = view->native_end != view->native_first;
-        const uint8_t *instances = native ? scene->native_instances : scene->instances;
-        for (size_t at = native ? view->native_first : view->instances_first,
-                    end = native ? view->native_end : view->instances_end; at < end;) {
+        const bool classic = view->classic_end != view->classic_first;
+        const uint8_t *instances = classic ? scene->classic_instances : scene->instances;
+        for (size_t at = classic ? view->classic_first : view->instances_first,
+                    end = classic ? view->classic_end : view->instances_end; at < end;) {
             const SceneInstance *pose = (const void *)(instances + at);
             at += pose->head.bytes;
             if (pose->owner < SCENE_OWNER_SHIP) continue;
@@ -418,7 +418,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     memcpy(&field, section, sizeof field);
     head = field.head;
     const bool ui = head.flags & SCENE_FIELD_UI;
-    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_NATIVE))
+    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC))
         || (field.serial ? !field.generation || !field.views || field.views > R_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;
@@ -462,7 +462,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         scene->draw_count = 0;
         scene->sky_vertices = scene->world_semis = 0;
         scene->instance_bytes = scene->model_faces = 0;
-        scene->native_bytes = 0;
+        scene->classic_bytes = 0;
         scene->packet_bytes=scene->run_count=0;
         scene->model_instances = scene->model_semis = 0;
         scene->screen_faces = false;
@@ -488,7 +488,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     for (at = sizeof field; at < bytes; at += head.bytes) {
         if (bytes - at < sizeof head) goto invalid;
         memcpy(&head, section + at, sizeof head);
-        if ((head.flags && head.type!=SCENE_NATIVE_RUN) || head.bytes < sizeof head ||
+        if ((head.flags && head.type!=SCENE_CLASSIC_RUN) || head.bytes < sizeof head ||
             head.bytes % 4 || head.bytes > bytes - at) goto invalid;
         if (head.type == SCENE_TEXTURE) {
             if (scene_started || !read_texture(scene, &head, section + at, reset)) goto invalid;
@@ -569,8 +569,8 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         }
         case SCENE_TRACK_BANK: {
             uint32_t bank;
-            const bool native = head.bytes == sizeof(SceneNativeTrackBank);
-            if ((!native && head.bytes != sizeof(SceneTrackBank)) || view.has_sky) goto invalid;
+            const bool classic = head.bytes == sizeof(SceneClassicTrackBank);
+            if ((!classic && head.bytes != sizeof(SceneTrackBank)) || view.has_sky) goto invalid;
             memcpy(&bank, section + at + offsetof(SceneTrackBank, bank), sizeof bank);
             if (bank >= SCENE_TRACK_BANKS || scene->bank_present[bank]) goto invalid;
             if (!scene->track_banks) {
@@ -578,12 +578,12 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
                 if (!scene->track_banks) goto invalid;
             }
             memcpy(scene->track_banks[bank], section + at + offsetof(SceneTrackBank, tile), sizeof *scene->track_banks);
-            if (native) {
+            if (classic) {
                 if (!scene->track_coarse) {
                     scene->track_coarse = malloc(sizeof(*scene->track_coarse) * SCENE_TRACK_BANKS);
                     if (!scene->track_coarse) goto invalid;
                 }
-                memcpy(scene->track_coarse[bank], section + at + offsetof(SceneNativeTrackBank, coarse),
+                memcpy(scene->track_coarse[bank], section + at + offsetof(SceneClassicTrackBank, coarse),
                        sizeof *scene->track_coarse);
             }
             scene->bank_present[bank] = true;
@@ -617,13 +617,13 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             if (draw.flags & SCENE_DRAW_SEMI) scene->world_semis++;
             break;
         }
-        case SCENE_NATIVE_RUN:
-            if (ui || !read_native_run(scene,head,section+at)) goto invalid;
+        case SCENE_CLASSIC_RUN:
+            if (ui || !read_classic_run(scene,head,section+at)) goto invalid;
             break;
-        case SCENE_NATIVE_INSTANCE:
-            if (view.has_sky || !read_native_instance(scene,&head,section+at)) goto invalid;
+        case SCENE_CLASSIC_INSTANCE:
+            if (view.has_sky || !read_classic_instance(scene,&head,section+at)) goto invalid;
             break;
-        case SCENE_NATIVE_MODEL:
+        case SCENE_CLASSIC_MODEL:
         case SCENE_MODEL:
             if (view.has_sky || !read_model(scene, &head, section + at)) goto invalid;
             break;
@@ -692,7 +692,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         case SCENE_HUD_DIGITS:
             if (head.bytes != sizeof(SceneHudDigits) || !read_hud_digits(scene, section + at)) goto invalid;
             break;
-        case SCENE_NATIVE_SKY_BANK:
+        case SCENE_CLASSIC_SKY_BANK:
             if (head.bytes!=sizeof *scene->sky_bank || scene->sky_generation==field.generation || view.has_sky) goto invalid;
             if (!scene->sky_bank && !(scene->sky_bank=malloc(sizeof *scene->sky_bank))) goto invalid;
             memcpy(scene->sky_bank,section+at,head.bytes);
@@ -705,9 +705,9 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             view.has_sky = true;
             view.sky_first = scene->draw_count;
             break;
-        case SCENE_NATIVE_FRUSTUM:
-            if (head.bytes != sizeof view.native || ui || view.native.head.type) goto invalid;
-            memcpy(&view.native, section + at, sizeof view.native);
+        case SCENE_CLASSIC_FRUSTUM:
+            if (head.bytes != sizeof view.classic || ui || view.classic.head.type) goto invalid;
+            memcpy(&view.classic, section + at, sizeof view.classic);
             break;
         case SCENE_VIEW:
             if (head.bytes != sizeof view.view) goto invalid;
@@ -716,14 +716,14 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
                 (ui ? view.view.screen != 0 : view.view.screen <= 0)) goto invalid;
             view.end = scene->draw_count;
             view.instances_end = scene->instance_bytes;
-            view.native_end = scene->native_bytes;
+            view.classic_end = scene->classic_bytes;
             view.runs_end=scene->run_count;
             view.effects_end = scene->effect_count;
             view.overlays_end = scene->overlay_count;
             if (!view.has_sky) view.sky_first = view.end;
             scene->views[scene->view_count++] = view;
             view = (RView){ .first = scene->draw_count, .instances_first = scene->instance_bytes,
-                            .native_first = scene->native_bytes,
+                            .classic_first = scene->classic_bytes,
                             .runs_first = scene->run_count,
                             .effects_first = scene->effect_count, .overlays_first = scene->overlay_count };
             effect_camera_first = scene->effect_camera_count;
@@ -742,16 +742,16 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     }
     if (reset || !scene->vram || (field.serial && (scene->view_count != field.views ||
         (fresh ? (view.first != scene->draw_count || view.instances_first != scene->instance_bytes ||
-                  view.native_first != scene->native_bytes ||
+                  view.classic_first != scene->classic_bytes ||
                   view.runs_first != scene->run_count ||
                   view.effects_first != scene->effect_count || effect_camera_first != scene->effect_camera_count ||
                   view.overlays_first != scene->overlay_count)
                : field.generation != scene->generation)))) goto invalid;
     if (fresh) {
         for (size_t at=0;at<scene->packet_bytes;) {
-            RNativeTag *tag=(void *)(scene->native_packets+at);
+            RClassicTag *tag=(void *)(scene->classic_packets+at);
             at=tag->next;
-            tag->next=(uintptr_t)(scene->native_packets+at);
+            tag->next=(uintptr_t)(scene->classic_packets+at);
         }
         for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
             if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
@@ -818,10 +818,10 @@ void r_scene_free(RScene *scene)
     free(scene->models);
     free(scene->points);
     free(scene->instances);
-    free(scene->native_instances);
+    free(scene->classic_instances);
     free(scene->sky_bank);
-    free(scene->native_runs);
-    free(scene->native_packets);
+    free(scene->classic_runs);
+    free(scene->classic_packets);
     free(scene->previous_poses);
     free(scene->previous_effects);
     free(scene->previous_effect_draws);

@@ -15,8 +15,8 @@ assets=$work/assets
 [ -d "$assets/files" ]
 [ ! -e "$assets/active-disc" ]
 for stage in boot startup assets framepresent movies music; do
-    "$build/modern/check-game-boot" "$stage" "$work/extracted" --assets "$assets"
-    "$build/modern/check-game-boot" "$stage" "$work/direct" --image "$image"
+    "$build/game/check-game-boot" "$stage" "$work/extracted" --assets "$assets"
+    "$build/game/check-game-boot" "$stage" "$work/direct" --image "$image"
     if ! cmp "$work/extracted" "$work/direct"; then
         echo "disc image parity failed: $stage ($image)" >&2
         exit 1

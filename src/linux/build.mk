@@ -64,7 +64,7 @@ $(LINUXDEPLOY) $(APPIMAGE_RUNTIME):
 	echo "$(SHA)  $@.tmp" | sha256sum -c -
 	chmod +x $@.tmp && mv $@.tmp $@
 
-APPIMAGE_BINS := $(BUILD)/ship3out $(E_MACHINE) $(BUILD)/ship3out-machine-m
+APPIMAGE_BINS := $(BUILD)/ship3out $(E_MACHINE) $(BUILD)/ship3out-machine-g
 # Every hicolor size and the SVG go in usr/share/icons. linuxdeploy links the
 # SVG into the AppDir root, but .DirIcon, which file managers and AppImage
 # integration show, takes a root PNG when there is one: give it 256 px.

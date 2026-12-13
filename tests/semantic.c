@@ -41,7 +41,7 @@ static void layouts_tiled(void)
 {
     static const Span ship[] = {{SEM_GUEST_SHIP_INDEX, 1}};
     tiled(SEM_OWNER_SHIP, SEM_GUEST_SHIP_BYTES, SPANS(ship));
-    /* Retired bytes M does not store; ag3-oracle's retired-span table traps
+    /* Retired bytes G does not store; ag3-oracle's retired-span table traps
      * any retail access to them. */
     static const Span racer[] = {
         {0x200, 4}, {0x2ec, 4}, {0x338, 4}, {0x340, 4},
@@ -242,7 +242,7 @@ static void sample(Stream *s, const Variation *v, SemBoundary b, unsigned u, Sem
                 else value[0] = playing ? 900 - (int32_t)u : 0, value[1] = 1024;
             }
             SemStatus st = v->no_values || (v->all_absent && d->scope == SEM_SCOPE_SHIP) ? SEM_ABSENT : SEM_OK;
-            if ((obs == SEM_WEAPON_UNKNOWN_48 || obs == SEM_WEAPON_UNKNOWN_55) && machine == SEM_MACHINE_M &&
+            if ((obs == SEM_WEAPON_UNKNOWN_48 || obs == SEM_WEAPON_UNKNOWN_55) && machine == SEM_MACHINE_G &&
                 !(v->unexpected_weapon_bytes && obs == v->weapon_change && at == 1 && k == 29))
                 st = SEM_UNAVAILABLE;
             if (obs == v->clock_field && b == v->clock_boundary && (b != SEM_AT_UPDATE || at == 1)) {
@@ -331,9 +331,9 @@ static bool run_outputs(SemProfile profile, const Variation *ref, const Variatio
 {
     static Stream a, b;
     scenario(&a, ref, SEM_MACHINE_E);
-    scenario(&b, cand, SEM_MACHINE_M);
-    const SemMachine machines[2] = { SEM_MACHINE_E, SEM_MACHINE_M };
-    const char *const names[2] = { "E", "M" };
+    scenario(&b, cand, SEM_MACHINE_G);
+    const SemMachine machines[2] = { SEM_MACHINE_E, SEM_MACHINE_G };
+    const char *const names[2] = { "E", "G" };
     FILE *out = fopen("/dev/null", "w");
     assert(out);
     Semantic *s = semantic_new(profile, machines, names, "test");
@@ -366,7 +366,7 @@ static bool run(SemProfile profile, const Variation *ref, const Variation *cand,
 
 static bool run_out(const Outputs *o)
 {
-    return run_outputs(SEM_PROFILE_E_M, &SAME, &SAME, 0, o);
+    return run_outputs(SEM_PROFILE_E_G, &SAME, &SAME, 0, o);
 }
 
 static void registry(void)
@@ -462,35 +462,35 @@ int main(int argc, char **argv)
     }
     registry();
     layouts_tiled();
-    assert(run(SEM_PROFILE_E_M, &SAME, &SAME, 0));
+    assert(run(SEM_PROFILE_E_G, &SAME, &SAME, 0));
     /* Identical samples in different frame chunks still agree. */
-    assert(run(SEM_PROFILE_E_M, &SAME, &SAME, 1));
-    assert(run(SEM_PROFILE_E_M, &SAME, &SAME, 3));
+    assert(run(SEM_PROFILE_E_G, &SAME, &SAME, 1));
+    assert(run(SEM_PROFILE_E_G, &SAME, &SAME, 3));
 
     Variation weapon = SAME;
     for (unsigned i = 0; i < 2; ++i) {
         weapon.weapon_change = i ? SEM_WEAPON_UNKNOWN_55 : SEM_WEAPON_UNKNOWN_48;
-        assert(run(SEM_PROFILE_E_M, &weapon, &SAME, 0));
+        assert(run(SEM_PROFILE_E_G, &weapon, &SAME, 0));
         weapon.unexpected_weapon_bytes = true;
-        assert(!run(SEM_PROFILE_E_M, &SAME, &weapon, 0));
+        assert(!run(SEM_PROFILE_E_G, &SAME, &weapon, 0));
         weapon.unexpected_weapon_bytes = false;
     }
     weapon.weapon_change = SEM_WEAPON_LAUNCH_HEADING;
-    assert(!run(SEM_PROFILE_E_M, &weapon, &SAME, 0));
+    assert(!run(SEM_PROFILE_E_G, &weapon, &SAME, 0));
     weapon.weapon_change = SEM_WEAPON_TYPE;
-    assert(!run(SEM_PROFILE_E_M, &SAME, &weapon, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &weapon, 0));
     weapon.weapon_change = SEM_WEAPON_CALLBACK;
-    assert(!run(SEM_PROFILE_E_M, &SAME, &weapon, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &weapon, 0));
     weapon.weapon_change = SEM_WEAPON_NOTIFY;
-    assert(!run(SEM_PROFILE_E_M, &SAME, &weapon, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &weapon, 0));
 
     Variation v = SAME;
     v.perturb_update = v.perturb_until = 4;   /* one value, recovered next update */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     v = SAME;
     v.perturb_update = 7;                     /* the last update only */
     v.perturb_until = 7;
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     /* User-approved race menu gate: updates where either side's halt byte is
      * set, and the one closing the menu, are not compared. */
     v = SAME;
@@ -498,39 +498,39 @@ int main(int argc, char **argv)
     v.halt_until = 4;
     v.perturb_update = 3;
     v.perturb_until = 5;                      /* under the menu and its closing update */
-    assert(run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(run(SEM_PROFILE_E_G, &SAME, &v, 0));
     Variation halted = SAME;
     halted.halt_from = 3;
     halted.halt_until = 4;
     v = SAME;
     v.perturb_update = v.perturb_until = 4;   /* the reference's menu covers the candidate */
-    assert(run(SEM_PROFILE_E_M, &halted, &v, 0));
+    assert(run(SEM_PROFILE_E_G, &halted, &v, 0));
     v = halted;
     v.perturb_update = v.perturb_until = 2;   /* before the menu */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     v = halted;
     v.perturb_update = v.perturb_until = 6;   /* after the closing update */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     v = SAME;
     v.drop_ship = 14;                         /* a missing required item */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
-    assert(!run(SEM_PROFILE_E_M, &v, &SAME, 0));
-    assert(!run(SEM_PROFILE_E_M, &v, &v, 0));  /* missing on both sides is not valid absence */
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &v, &SAME, 0));
+    assert(!run(SEM_PROFILE_E_G, &v, &v, 0));  /* missing on both sides is not valid absence */
     for (SemStatus st = SEM_ABSENT; st < SEM_STATUS_COUNT; st++) {
         v = SAME;
         v.ship_status = st;                   /* absent on one side, unavailable or invalid */
-        assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
-        assert(st == SEM_ABSENT ? run(SEM_PROFILE_E_M, &v, &v, 0)
-                                : !run(SEM_PROFILE_E_M, &v, &v, 0));
+        assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
+        assert(st == SEM_ABSENT ? run(SEM_PROFILE_E_G, &v, &v, 0)
+                                : !run(SEM_PROFILE_E_G, &v, &v, 0));
     }
     v = SAME;
     v.updates = 9;                            /* one more update: lifecycles part */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     v = SAME;
     v.start_field = 126;                      /* a loading offset alone does not fail parity */
-    assert(run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(run(SEM_PROFILE_E_G, &SAME, &v, 0));
     v.update_fields = 3;                      /* post-start timing must still agree */
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     /* The only clock exception: previous_time's sole reader tests zero.
      * A one-update sentinel disagreement must fail even if it recovers. */
     const int32_t previous_values[] = {0, 1, -1, 424, 222, INT32_MIN, INT32_MAX};
@@ -595,9 +595,9 @@ int main(int argc, char **argv)
         ref.clock_value = 424;
         v = ref;
         v.clock_value = 222;
-        assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == (bird_counts[i] == SEM_BIRD_UNUSED_COUNT));
+        assert(run(SEM_PROFILE_E_G, &ref, &v, 0) == (bird_counts[i] == SEM_BIRD_UNUSED_COUNT));
         v.clock_status = SEM_UNAVAILABLE;
-        assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == (bird_counts[i] == SEM_BIRD_UNUSED_COUNT));
+        assert(run(SEM_PROFILE_E_G, &ref, &v, 0) == (bird_counts[i] == SEM_BIRD_UNUSED_COUNT));
     }
     /* The boot roll is capture-only; compared setup fields, including the
      * retained card settings, must still detect mismatches. */
@@ -608,7 +608,7 @@ int main(int argc, char **argv)
         ref.clock_value = 14;
         v = ref;
         v.clock_value = 5;
-        assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == (setup_rows[i] == SEM_RACE_SETUP_BOOT_ROLL));
+        assert(run(SEM_PROFILE_E_G, &ref, &v, 0) == (setup_rows[i] == SEM_RACE_SETUP_BOOT_ROLL));
     }
     /* Reset-ring A: only never-written bytes are excluded; the written payload,
      * index and flag stay exact (every slot is written in SAME). */
@@ -621,7 +621,7 @@ int main(int argc, char **argv)
         const bool residue = obs == SEM_RESET_A_DIRECTION_PAD || obs == SEM_RESET_A_AXIS_B_PAD ||
                              obs == SEM_RESET_A_AXIS_A_PAD || obs == SEM_RESET_A_CENTER_PAD ||
                              obs == SEM_RESET_A_CODE || obs == SEM_RESET_A_FLAG_TAIL;
-        assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == residue);
+        assert(run(SEM_PROFILE_E_G, &ref, &v, 0) == residue);
     }
     /* A slot's payload is absent on each side until that side inserts into it. */
     Variation ring = SAME;
@@ -631,14 +631,14 @@ int main(int argc, char **argv)
     ring.ring_bump = -1;
     v = ring;
     v.ring_residue = 222;
-    assert(run(SEM_PROFILE_E_M, &ring, &v, 0));   /* different residue, same insertions */
+    assert(run(SEM_PROFILE_E_G, &ring, &v, 0));   /* different residue, same insertions */
     v.ring_bump = 4;
-    assert(!run(SEM_PROFILE_E_M, &ring, &v, 0));  /* the written slot still compares */
+    assert(!run(SEM_PROFILE_E_G, &ring, &v, 0));  /* the written slot still compares */
     v.ring_bump = -1;
     v.ring_insert = -1;
-    assert(!run(SEM_PROFILE_E_M, &ring, &v, 0));  /* one side never inserts */
+    assert(!run(SEM_PROFILE_E_G, &ring, &v, 0));  /* one side never inserts */
     v.ring_insert = 3;
-    assert(!run(SEM_PROFILE_E_M, &ring, &v, 0));  /* inserted an update later */
+    assert(!run(SEM_PROFILE_E_G, &ring, &v, 0));  /* inserted an update later */
     /* Bird, particle, debris and backdrop pads are excluded; written neighbours stay exact. */
     static const SemObs bird_pads[] = {
         SEM_BIRD_PAD_07, SEM_BIRD_PAD_0B, SEM_BIRD_PAD_0E, SEM_BIRD_PAD_2C, SEM_BIRD_PAD_3C,
@@ -664,7 +664,7 @@ int main(int argc, char **argv)
         ref.clock_value = 424;
         v = ref;
         v.clock_value = 222;
-        assert(run(SEM_PROFILE_E_M, &ref, &v, 0) == pad);
+        assert(run(SEM_PROFILE_E_G, &ref, &v, 0) == pad);
     }
     /* shown is absent before the first bird update; depth_class and heading
      * until either side activates the bird, heading only on a writer. */
@@ -675,36 +675,36 @@ int main(int argc, char **argv)
     bird.bird_bump = -1;
     v = bird;
     v.bird_residue = 0;
-    assert(run(SEM_PROFILE_E_M, &bird, &v, 0));   /* different residue, same activation */
+    assert(run(SEM_PROFILE_E_G, &bird, &v, 0));   /* different residue, same activation */
     v.bird_bump = 5;
-    assert(!run(SEM_PROFILE_E_M, &bird, &v, 0));  /* the activated bird still compares */
+    assert(!run(SEM_PROFILE_E_G, &bird, &v, 0));  /* the activated bird still compares */
     v.bird_bump = -1;
     v.bird_activate = -1;
-    assert(!run(SEM_PROFILE_E_M, &bird, &v, 0));  /* one side never activates */
-    assert(!run(SEM_PROFILE_E_M, &v, &bird, 0));
+    assert(!run(SEM_PROFILE_E_G, &bird, &v, 0));  /* one side never activates */
+    assert(!run(SEM_PROFILE_E_G, &v, &bird, 0));
     v.bird_activate = 4;
-    assert(!run(SEM_PROFILE_E_M, &bird, &v, 0));  /* activated an update later */
+    assert(!run(SEM_PROFILE_E_G, &bird, &v, 0));  /* activated an update later */
     bird.bird_follower = true;
     v = bird;
     v.bird_residue = 0;
-    assert(run(SEM_PROFILE_E_M, &bird, &v, 0));   /* a follower's heading stays residue */
+    assert(run(SEM_PROFILE_E_G, &bird, &v, 0));   /* a follower's heading stays residue */
     v.bird_bump = 5;
-    assert(!run(SEM_PROFILE_E_M, &bird, &v, 0));  /* its depth_class still compares */
+    assert(!run(SEM_PROFILE_E_G, &bird, &v, 0));  /* its depth_class still compares */
     /* Particle life compares only while kind is 3 or 4, its only readers. */
     Variation life = SAME;
     life.clock_field = SEM_PARTICLE_LIFE;
     life.clock_value = 7;
     v = life;
     v.clock_value = 15;
-    assert(run(SEM_PROFILE_E_M, &life, &v, 0));    /* spawned kinds: residue */
+    assert(run(SEM_PROFILE_E_G, &life, &v, 0));    /* spawned kinds: residue */
     life.particle_kind = v.particle_kind = 5;
-    assert(run(SEM_PROFILE_E_M, &life, &v, 0));    /* undrawn kind */
+    assert(run(SEM_PROFILE_E_G, &life, &v, 0));    /* undrawn kind */
     life.particle_kind = v.particle_kind = 3;
-    assert(!run(SEM_PROFILE_E_M, &life, &v, 0));   /* sequence kinds compare */
+    assert(!run(SEM_PROFILE_E_G, &life, &v, 0));   /* sequence kinds compare */
     life.particle_kind = v.particle_kind = 4;
-    assert(!run(SEM_PROFILE_E_M, &life, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &life, &v, 0));
     v.particle_kind = 1;
-    assert(!run(SEM_PROFILE_E_M, &life, &v, 0));   /* kind disagreement still fails */
+    assert(!run(SEM_PROFILE_E_G, &life, &v, 0));   /* kind disagreement still fails */
     /* Backdrop fade compares once either side's group flag has risen this session. */
     Variation backdrop = SAME;
     backdrop.backdrop = true;
@@ -714,16 +714,16 @@ int main(int argc, char **argv)
     backdrop.backdrop_down = -1;
     v = backdrop;
     v.backdrop_residue = 0;
-    assert(run(SEM_PROFILE_E_M, &backdrop, &v, 0));   /* different residue, same live update */
+    assert(run(SEM_PROFILE_E_G, &backdrop, &v, 0));   /* different residue, same live update */
     v.backdrop_bump = 5;
-    assert(!run(SEM_PROFILE_E_M, &backdrop, &v, 0));  /* the live group still compares */
+    assert(!run(SEM_PROFILE_E_G, &backdrop, &v, 0));  /* the live group still compares */
     backdrop.backdrop_down = v.backdrop_down = 4;
-    assert(!run(SEM_PROFILE_E_M, &backdrop, &v, 0));  /* ... after its flag falls again */
+    assert(!run(SEM_PROFILE_E_G, &backdrop, &v, 0));  /* ... after its flag falls again */
     v = backdrop;
     v.backdrop_residue = 0;
     v.backdrop_live = -1;
-    assert(!run(SEM_PROFILE_E_M, &backdrop, &v, 0));  /* one side never goes live */
-    assert(!run(SEM_PROFILE_E_M, &v, &backdrop, 0));
+    assert(!run(SEM_PROFILE_E_G, &backdrop, &v, 0));  /* one side never goes live */
+    assert(!run(SEM_PROFILE_E_G, &v, &backdrop, 0));
     /* A voice end one update apart passes for that one sample only. */
     Variation voice = SAME;
     voice.voice = true;
@@ -731,16 +731,16 @@ int main(int argc, char **argv)
     voice.slot_flags = 1;
     v = voice;
     v.voice_end = 4;
-    assert(run(SEM_PROFILE_E_M, &voice, &v, 0));    /* candidate frees an update early */
-    assert(run(SEM_PROFILE_E_M, &v, &voice, 0));    /* ... or late */
+    assert(run(SEM_PROFILE_E_G, &voice, &v, 0));    /* candidate frees an update early */
+    assert(run(SEM_PROFILE_E_G, &v, &voice, 0));    /* ... or late */
     v.voice_end = 3;
-    assert(!run(SEM_PROFILE_E_M, &voice, &v, 0));   /* two updates apart */
+    assert(!run(SEM_PROFILE_E_G, &voice, &v, 0));   /* two updates apart */
     v.voice_end = -1;
-    assert(!run(SEM_PROFILE_E_M, &voice, &v, 0));   /* never freed */
+    assert(!run(SEM_PROFILE_E_G, &voice, &v, 0));   /* never freed */
     voice.slot_flags = 3;
     v = voice;
     v.voice_end = 4;
-    assert(!run(SEM_PROFILE_E_M, &voice, &v, 0));   /* a completion-callback slot */
+    assert(!run(SEM_PROFILE_E_G, &voice, &v, 0));   /* a completion-callback slot */
     Variation clocks = SAME;
     clocks.clocks = true;
     clocks.clock_base = 804;
@@ -751,25 +751,25 @@ int main(int argc, char **argv)
     v.clock_base = 192;
     v.clock_gap = 2;
     v.pulse_base = 12688;
-    assert(run(SEM_PROFILE_E_M, &clocks, &v, 0));    /* front-end, loading, start setup, inherited stamp */
+    assert(run(SEM_PROFILE_E_G, &clocks, &v, 0));    /* front-end, loading, start setup, inherited stamp */
     v.clock_base = INT32_MAX - 8;
-    assert(run(SEM_PROFILE_E_M, &clocks, &v, 0));    /* the gain wraps */
+    assert(run(SEM_PROFILE_E_G, &clocks, &v, 0));    /* the gain wraps */
     v.clock_skip = 4;
-    assert(!run(SEM_PROFILE_E_M, &clocks, &v, 0));   /* one update gains more */
+    assert(!run(SEM_PROFILE_E_G, &clocks, &v, 0));   /* one update gains more */
     v = clocks;
     v.pulse_first = 2;
-    assert(!run(SEM_PROFILE_E_M, &clocks, &v, 0));   /* the first stamp moves an update later */
+    assert(!run(SEM_PROFILE_E_G, &clocks, &v, 0));   /* the first stamp moves an update later */
     v.pulse_first = -1;
-    assert(!run(SEM_PROFILE_E_M, &clocks, &v, 0));   /* one side never stamps */
-    assert(!run(SEM_PROFILE_E_M, &v, &clocks, 0));
+    assert(!run(SEM_PROFILE_E_G, &clocks, &v, 0));   /* one side never stamps */
+    assert(!run(SEM_PROFILE_E_G, &v, &clocks, 0));
     clocks.pulse_first = -1;
     v.pulse_base = 12688;
-    assert(run(SEM_PROFILE_E_M, &clocks, &v, 0));    /* neither stamps: only gains compare */
+    assert(run(SEM_PROFILE_E_G, &clocks, &v, 0));    /* neither stamps: only gains compare */
     v = SAME;
     v.all_absent = true;                      /* valid absence: coverage only, not a requirement */
-    assert(run(SEM_PROFILE_E_M, &v, &v, 0));
-    assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0)); /* presence differs even with no paired ship values */
-    assert(!run(SEM_PROFILE_E_M, &v, &SAME, 0));
+    assert(run(SEM_PROFILE_E_G, &v, &v, 0));
+    assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0)); /* presence differs even with no paired ship values */
+    assert(!run(SEM_PROFILE_E_G, &v, &SAME, 0));
 
     /* Corruption at/above the old entity mask width, including the last row,
      * must fail even after the next update recovers. */
@@ -777,7 +777,7 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof lap_entities / sizeof *lap_entities; i++) {
         v = SAME;
         v.lap_entity = lap_entities[i];
-        assert(!run(SEM_PROFILE_E_M, &SAME, &v, 0));
+        assert(!run(SEM_PROFILE_E_G, &SAME, &v, 0));
     }
 
     /* Outputs: identical sound in any chunking agrees; every actual departure fails. */
@@ -806,22 +806,22 @@ int main(int argc, char **argv)
     assert(run_out(&o));
     v = SAME;
     v.no_values = true;
-    assert(run_outputs(SEM_PROFILE_E_M, &v, &v, 0, &PLAIN)); /* outputs alone validate comparisons */
-    assert(!run_outputs(SEM_PROFILE_E_M, &v, &v, 0, &o));   /* absolutely nothing compared: not a pass */
+    assert(run_outputs(SEM_PROFILE_E_G, &v, &v, 0, &PLAIN)); /* outputs alone validate comparisons */
+    assert(!run_outputs(SEM_PROFILE_E_G, &v, &v, 0, &o));   /* absolutely nothing compared: not a pass */
     o = PLAIN;
     o.extra_frames = -PART_FRAMES;                      /* one side emits no sound: duration mismatch */
     assert(!run_out(&o));
 
     /* Malformed streams fail, and an unfinished run is not a pass. */
-    const SemMachine machines[2] = { SEM_MACHINE_E, SEM_MACHINE_M };
-    const char *const names[2] = { "E", "M" };
+    const SemMachine machines[2] = { SEM_MACHINE_E, SEM_MACHINE_G };
+    const char *const names[2] = { "E", "G" };
     FILE *out = fopen("/dev/null", "w");
     static Stream a, b;
     scenario(&a, &SAME, SEM_MACHINE_E);
-    scenario(&b, &SAME, SEM_MACHINE_M);
+    scenario(&b, &SAME, SEM_MACHINE_G);
     const uint8_t overflow[4] = { 0x58, 0x4d, 0x45, 0x53 };
     for (int c = 0; c < 4; c++) {
-        Semantic *s = semantic_new(SEM_PROFILE_E_M, machines, names, "test");
+        Semantic *s = semantic_new(SEM_PROFILE_E_G, machines, names, "test");
         outputs(s, &PLAIN, out);
         semantic_feed(s, 0, a.bytes, a.n, out);
         if (c == 0) {

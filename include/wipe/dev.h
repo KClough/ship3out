@@ -55,7 +55,7 @@
  * Autopilot is a state write, not input: the demo records it as `dev BITS`
  * lines, applied by both machines at the top of the race update (E: 80123250,
  * after the semantic sample there) while the bit is set.  The bits reach E
- * and M on the same turn: unlike the pad, M is not given them a field late,
+ * and G on the same turn: unlike the pad, G is not given them a field late,
  * since nothing polls them.  The Circle pulses are ordinary recorded input.
  * `warp` is the same kind of write while its autopilot runs: the ship's
  * position and section move on and its velocity is zeroed; nothing else is
@@ -69,16 +69,16 @@
  * carries the ship back as a fall would.
  * `unplug` is input, not a write: E sets the core's port to no controller,
  * so retail's own pad driver writes the record (status 0xff, id 0), and
- * M's PSY-Z endpoint writes the same two bytes. 80120988 then releases the
+ * G's PSY-Z endpoint writes the same two bytes. 80120988 then releases the
  * record, so the control hold (racer +0x30 == 0) opens the controller page:
  * in a race it pauses after the hold count runs out; in the pause menu it
- * replaces the page until the pad is back. Unlike the other bits, M is
+ * replaces the page until the pad is back. Unlike the other bits, G is
  * given it a field late, as it is the pad. E's pad driver notices an empty
- * port some updates after M does, so an unplug while racing pauses the two
+ * port some updates after G does, so an unplug while racing pauses the two
  * at different updates; unplug.dmo unplugs inside a START pause, where the
  * race is still.
  *
- * Snapshots: E saves its core (retro_serialize) and its own state; M forks,
+ * Snapshots: E saves its core (retro_serialize) and its own state; G forks,
  * the child staying parked as the snapshot; the window keeps its machine
  * state and the recording's place.  `save` also writes the recording so far
  * to NAME.dmo, which a later run plays with `--dev` to come back to NAME.  A

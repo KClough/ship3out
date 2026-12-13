@@ -1,4 +1,4 @@
-/* Retail buffered StCdInterrupt (80162cc8); src/modern/UPSTREAM_NOTICE. */
+/* Retail buffered StCdInterrupt (80162cc8); src/game/UPSTREAM_NOTICE. */
 #include "cd_stream.h"
 #include <string.h>
 

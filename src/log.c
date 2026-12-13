@@ -47,7 +47,7 @@ static const char COLORS[][6] = { "\033[37m", "\033[32m", "\033[31m", "\033[33m"
 static const char RESET[] = "\033[0m";
 
 /* streams[0] is stdout; its lines carry the mark of the thread that writes
- * them, so M can print from a thread of the window's process. */
+ * them, so G can print from a thread of the window's process. */
 typedef struct {
     FILE *file;
     int fd;

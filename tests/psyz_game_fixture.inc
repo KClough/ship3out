@@ -74,7 +74,7 @@ static void sample_words(unsigned i, uint32_t words[5])
     words[3] = s->size2; words[4] = (uint32_t)s->base_pitch;
 }
 /* The reference fixture seeds retail channel +0x20 with 0x76543210+i and slot
- * +0x1d..+0x1f with 91 a2 b3. M stores neither and retail never writes them,
+ * +0x1d..+0x1f with 91 a2 b3. G stores neither and retail never writes them,
  * so the captures carry the seeds. */
 static void channel_words(unsigned i, uint32_t words[9])
 {

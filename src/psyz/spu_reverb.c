@@ -1,5 +1,5 @@
 /* Retail reverb frontend: 801656e0 and 80166480.
- * Game-code notice: src/modern/UPSTREAM_NOTICE.
+ * Game-code notice: src/game/UPSTREAM_NOTICE.
  * The unchanged PSY-Z parameter tables retain decomp/LICENSE. */
 #include <stdbool.h>
 #include <stdint.h>

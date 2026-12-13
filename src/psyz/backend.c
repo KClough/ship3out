@@ -25,7 +25,7 @@ short Psyz_GteNormalOverflow(int index)
      * reachable exceptions for three s16 components are zero, the isolated
      * sum c0000000, and sums 80000000..bfffffff. No guest-address map or
      * native out-of-bounds access is needed. Data provenance: ag3-decomp
-     * 8cbb764; see src/modern/UPSTREAM_NOTICE. */
+     * 8cbb764; see src/game/UPSTREAM_NOTICE. */
     if (index == -64) return 0x10f0; /* DPCR address literal's low halfword. */
     if (index == -320) return 0x01ee; /* ratan2_table[970], immutable scalar. */
     assert(index >= -192 && index <= -129);
@@ -72,7 +72,7 @@ void psyz_log(unsigned int level, const char *file, unsigned int line,
               const char *function, const char *format, ...)
 {
     static const char *const levels[] = {"debug", "info", "warning", "error"};
-    fprintf(stderr, "[M] PSY-Z %s %s:%u %s: ",
+    fprintf(stderr, "[G] PSY-Z %s %s:%u %s: ",
             level < sizeof levels / sizeof levels[0] ? levels[level] : "unknown",
             file, line, function);
     va_list arguments;

@@ -11,7 +11,7 @@ static int profile_clock_gettime(clockid_t clock, struct timespec *out)
     return 0;
 }
 #define clock_gettime profile_clock_gettime
-#include "modern/cpu_profile.h"
+#include "game/cpu_profile.h"
 #undef clock_gettime
 
 ShipCpuProfile ship_cpu_profile;

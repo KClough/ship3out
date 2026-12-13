@@ -1,6 +1,6 @@
 /* The sound processor: twenty-four ADPCM voices under gaussian interpolation,
  * counter-based envelopes and volume sweeps, pitch modulation, noise, and the
- * Mednafen reverb network. spu_run supplies silent CD input; M can also
+ * Mednafen reverb network. spu_run supplies silent CD input; G can also
  * supply decoded CD audio explicitly. */
 
 #include "wipe/spu.h"

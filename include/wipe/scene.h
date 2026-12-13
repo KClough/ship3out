@@ -1,4 +1,4 @@
-/* The scene section of the link (docs/r-design.md): what M's draw calls were
+/* The scene section of the link (docs/r-design.md): what G's draw calls were
  * given, for R to draw in the window.  A section is one FIELD, any TEXTURE
  * updates, then the track, model, effect, sky and view records of a new scene.
  *
@@ -21,18 +21,18 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_MODEL, SCENE_INSTANCE, SCENE_EFFECT_CAMERA, SCENE_EFFECT,
        SCENE_OVERLAY, SCENE_ANCHORED_OVERLAY, SCENE_TRACK_BANK, SCENE_SHIP_WALL, SCENE_SHADOW,
        SCENE_RACE_MOTION, SCENE_HUD_DIGITS, SCENE_STEP_VIEW, SCENE_SHIP_FLOOR, SCENE_CONTACT,
-       SCENE_NATIVE_FRUSTUM, SCENE_NATIVE_MODEL, SCENE_NATIVE_INSTANCE, SCENE_NATIVE_SKY_BANK,
-       SCENE_NATIVE_RUN };
+       SCENE_CLASSIC_FRUSTUM, SCENE_CLASSIC_MODEL, SCENE_CLASSIC_INSTANCE, SCENE_CLASSIC_SKY_BANK,
+       SCENE_CLASSIC_RUN };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
  * A RUN's flags are stage:5 | bucket:11. Payload repeats (word count, words). */
-enum { SCENE_NATIVE_EARLY, SCENE_NATIVE_MIDDLE, SCENE_NATIVE_FINAL, SCENE_NATIVE_BUCKETS = 1074 };
+enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL, SCENE_CLASSIC_BUCKETS = 1074 };
 enum { SCENE_VRAM_W = 1024, SCENE_VRAM_H = 512 };
-/* The GTE distance H alone does not determine the native clipping planes. */
+/* The GTE distance H alone does not determine the Classic clipping planes. */
 typedef struct {
     SceneHeader head;
     int32_t screen, horizontal, vertical, near, width, height;
     int16_t zsf3, zsf4;
-} SceneNativeFrustum;
+} SceneClassicFrustum;
 enum { SCENE_SKY_ROWS = 25, SCENE_SKY_COLUMNS = 8, SCENE_SKY_SECTORS = 64 };
 enum {
     SCENE_MESH_STRIP = 0, SCENE_MESH_BATCH = 65536, SCENE_MESH_SKY = 98304,
@@ -43,8 +43,8 @@ enum { SCENE_TRACK_BANKS = 2 * 256, SCENE_TRACK_TILES = 16 };
  * ALL skips the radius cutoff and submits the full track. */
 enum { SCENE_DRAW_ALL = INT32_MAX };
 #define SCENE_DRAW_ORIGINAL (UINT32_C(1) << 31)
-/* Internal capture: retail visibility, with all native track texture levels. */
-#define SCENE_DRAW_NATIVE (SCENE_DRAW_ORIGINAL | UINT32_C(1))
+/* Internal capture: retail visibility, with all Classic track texture levels. */
+#define SCENE_DRAW_CLASSIC (SCENE_DRAW_ORIGINAL | UINT32_C(1))
 enum {
     SCENE_DRAW_TEXTURED = 1, SCENE_DRAW_SEMI = 2, SCENE_DRAW_CULL = 4,
     SCENE_DRAW_FLOOR = 8, /* strip surface may receive projected shadows */
@@ -63,7 +63,7 @@ enum {
 };
 
 /* RESET drops retained resources; UI identifies a camera-free field. */
-enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_NATIVE = 1u << 2 };
+enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSIC = 1u << 2 };
 
 enum { SCENE_HUD_PRECISE = 1, SCENE_HUD_RACE_RUNNING = 2, SCENE_HUD_CHECK_RUNNING = 4 };
 /* Detached 1X still advances the game's clocks by four hundredths per tick. */
@@ -118,13 +118,13 @@ typedef struct {
     SceneHeader head;
     uint32_t mesh;
     union { uint16_t tpage, bank; }; /* bank for strip faces */
-    union { uint16_t clut, strip_selector; }; /* strip: native visibility-list subdivision selector */
+    union { uint16_t clut, strip_selector; }; /* strip: Classic visibility-list subdivision selector */
     uint16_t uv[4];
     uint8_t color[4][4]; /* RGB, 0 */
     uint8_t corners, flags;
     union {
         uint16_t pad_pulse; /* strip: palette and turn phase, or SCENE_PULSE_GLOW */
-        struct { uint8_t batch_flags, batch_selector; }; /* native circuit triangles */
+        struct { uint8_t batch_flags, batch_selector; }; /* Classic circuit triangles */
     };
 } SceneDraw;
 enum { SCENE_PULSE_GLOW = 1u << 14 };
@@ -143,7 +143,7 @@ enum { SCENE_TRACK_COARSE_TILES = 5 }; /* one whole face and four quarters */
 typedef struct {
     SceneTrackBank fine;
     SceneTextureTile coarse[SCENE_TRACK_COARSE_TILES];
-} SceneNativeTrackBank;
+} SceneClassicTrackBank;
 
 /* SKY starts the sky draws of this view. The scale/translation are the
  * resolved sky transform; the normal VIEW still owns the raster rectangle. */
@@ -160,7 +160,7 @@ typedef struct {
     int16_t vertices[SCENE_SKY_ROWS+1][10][4];
     uint32_t colors[SCENE_SKY_SECTORS][8];
     struct { uint32_t shade; SceneTextureTile tile; } rim[SCENE_SKY_SECTORS];
-} SceneNativeSkyBank;
+} SceneClassicSkyBank;
 
 /* Indexed model geometry: XYZ triples of signed halfwords, then a zero
  * halfword if odd. Assigned in order within the displayed race generation. */
@@ -248,7 +248,7 @@ typedef struct {
 } SceneRaceMotion;
 
 /* PAL 2X-8X: after the scene's views and before SCENE_RACE_MOTION, one per
- * world view; the EFFECT_CAMERA and EFFECT records M drew for that view at
+ * world view; the EFFECT_CAMERA and EFFECT records G drew for that view at
  * the motion's substep follow. They replace the view's SCENE_EFFECT_STEPPED
  * effects at that phase and are relative to the PAL view, as those are. */
 typedef struct {
@@ -283,8 +283,8 @@ typedef struct {
     int32_t travel[3];          /* world displacement over the next PAL interval */
 } SceneInstance;
 
-/* Native model: SceneModel followed by the original packed vertex pairs.
- * Native instance: pose, current draw settings, then fixed-stride asset
+/* Classic model: SceneModel followed by the original packed vertex pairs.
+ * Classic instance: pose, current draw settings, then fixed-stride asset
  * records. No conversion to R triangles or back to PS1 primitives. */
 typedef struct {
     SceneInstance pose;
@@ -292,9 +292,9 @@ typedef struct {
     uint16_t primitives;
     uint8_t depth_bias, tinted;
     uint16_t inline_vertices; /* transient mesh: packed pairs directly precede primitives */
-    uint16_t has_world;       /* SceneNativeBasis follows header when a substep can move this owner */
-} SceneNativeInstance;
-typedef struct { int16_t rotation[9], pad; int32_t position[3]; } SceneNativeBasis;
+    uint16_t has_world;       /* SceneClassicBasis follows header when a substep can move this owner */
+} SceneClassicInstance;
+typedef struct { int16_t rotation[9], pad; int32_t position[3]; } SceneClassicBasis;
 
 typedef struct SceneModelFace {
     uint8_t indices[4], corners, flags;
@@ -312,7 +312,7 @@ typedef struct SceneModelFace {
     uint16_t spare;
 } SceneModelFace;
 
-/* A run of effects shares the resolved projection inputs of its native draw
+/* A run of effects shares the resolved projection inputs of its original draw
  * calls. Translation is in the same units as the input to the projection. */
 typedef struct {
     SceneHeader head;
@@ -386,7 +386,7 @@ typedef struct {
     uint32_t motion_key; /* zero means no interpolation history */
     /* Serialized only with SCENE_EFFECT_WALL or SCENE_EFFECT_PARTICLE. */
     SceneWallPlane wall;
-    /* The depth beyond which a particle's native size stops shrinking (its
+    /* The depth beyond which a particle's original size stops shrinking (its
      * floor), or 0 if it never does. */
     int32_t shrink_depth;
 } SceneEffect;

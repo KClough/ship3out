@@ -1,6 +1,6 @@
-/* M's sound frontend against recorded retail captures. The reference fixture
+/* G's sound frontend against recorded retail captures. The reference fixture
  * invoked the retail DMA handler at the blocking completion entry because its
- * DMA model did not deliver IRQs. M uses its real kernel/IRQ/event path. These
+ * DMA model did not deliver IRQs. G uses its real kernel/IRQ/event path. These
  * captures prove effects and ownership, not reference IRQ or whole-call timing.
  * The frontends share spu.c's DSP; this is not independent hardware evidence. */
 #include <assert.h>

@@ -80,7 +80,7 @@ You will need:
 | Target | Output | Notes |
 |---|---|---|
 | `make` | `build/ship3out`, `build/ship3out-machine-e` | Default goal. Builds E on desktop. |
-| `make machines` | both machine binaries | Adds the M worker. |
+| `make machines` | both machine binaries | Adds the game worker (`build/ship3out-machine-g`). |
 | `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers, the patched SDL and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
 | `make windows` | `build/windows/ship3out.exe` | Static, console subsystem. |
@@ -118,18 +118,33 @@ WMA, and WebM audio through a trimmed, LGPL-only FFmpeg build. The same
 `MUSIC_CODECS=0` switch omits FFmpeg and leaves WAV playback and extraction.
 The FFmpeg release and relink recipe are pinned in `src/web/music_av.mk`.
 
-## Process model and E
+## Process model: emulator (E) and game (G)
 
 `make` builds E as `build/ship3out-machine-e`. E loads a GooseStation
 libretro core at run time. This repository does not build that core. Pass it
 with `--core FILE` and its BIOS with `--bios`. The BIOS defaults to
 `~/.config/goosestation/bios`.
 
-M runs in-process unless `--m-process` is given or E is in the view. E always
-runs as a separate process. Windows, Android, and Switch builds define no
-process support, so M runs as a thread and E is absent.
+G runs in-process unless `--g-process` is given or E is in the view. E always
+runs as a separate process. Run `make machines` to build both workers.
+Windows, Android, Switch and web builds run G as a thread without E.
 
-Run `make check-modern` after changes to the modern code. Run `make check-log`
+`--view` selects pictures, not workers. G provides Legacy framebuffer scanout
+(`l`), Classic replay (`c`) and Remastered rendering (`r`). For example:
+
+- `--view l,c` compares each new Classic race picture with Legacy before
+  interpolation. A mismatch returns a nonzero status and saves the first pair
+  and a difference mask under `screenshots/desync` (override with `--desync-dir`).
+- `--view e,l,c` also compares game state between E and G. E sets the clock
+  whenever E and Classic are both present, regardless of pane order.
+- `--view c,r` shows both renderers. Their scene formats differ, so this
+  combination requires desktop process support and a second G worker.
+
+List each view once in any order. F7 cycles focus in a multi-view run.
+`--shot-at 900,1000` saves captures by view. Set `SHIP3OUT_DECOUPLED_COMPARE=1`
+to show the panes without comparing them.
+
+Run `make check-game` after changes to the game code. Run `make check-log`
 after changes to logging.
 
 ## Web build

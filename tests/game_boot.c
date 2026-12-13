@@ -3,9 +3,9 @@
  * RAM/registers, GTE control, display/draw environments and boot-owned game
  * state; timing, counter-1 seeds and native-width heap layout are reported,
  * not compared. SPU RAM 0x000-0xfff is the CD/voice capture ring the mixer
- * rewrites every sample, so the capture omits it. The retail snapshot and M
+ * rewrites every sample, so the capture omits it. The retail snapshot and G
  * intentionally differ on external attributes: retail used stack residue for
- * external volume/reverb/mix; M passes zero.
+ * external volume/reverb/mix; G passes zero.
  * startup: the post-movie tail of main, captured at the first frontend call
  * (801179b8). The retail capture ran the loading-screen callback a variable
  * number of times during CD waits. Skip its transient display buffers (VRAM
@@ -67,7 +67,7 @@ static const char *capture_path;
 static bool view_effects_rgb_untouched;
 static void bytes(const void *data, size_t count) { assert(fwrite(data, count, 1, out) == 1); }
 static void word(uint32_t value) { bytes(&value, 4); }
-/* Retail bytes M no longer stores. Retail only clears them (ag3-oracle's
+/* Retail bytes G no longer stores. Retail only clears them (ag3-oracle's
  * retired-span table traps any other access), so the capture reports zeros. */
 static void retired(size_t count)
 {
@@ -1034,7 +1034,7 @@ int main(int argc, char **argv)
         game.port_settings.values.flags = LINK_SETTINGS_FAST_MENU | (3u << LINK_SETTINGS_LANGUAGE_SHIFT);
         game.port_settings.values.input_devices = LINK_INPUT_MAPPINGS;
         if (!split_legacy) {
-            game.port_settings.values.flags |= LINK_SETTINGS_ENABLED | LINK_SETTINGS_NATIVE_MENU | LINK_SETTINGS_MENU_BACK;
+            game.port_settings.values.flags |= LINK_SETTINGS_ENABLED | LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_MENU_BACK;
             game.port_settings.values.input_devices |= LINK_INPUT_PLAYER_MENU;
         }
     }
@@ -1063,7 +1063,7 @@ int main(int argc, char **argv)
             }
             s->update = 0;
             s->values.flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 |
-                              LINK_SETTINGS_NATIVE_MENU | LINK_SETTINGS_UPDATE_OPTION;
+                              LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_UPDATE_OPTION;
             s->values.input_devices = LINK_INPUT_PLAYER_BRAKES;
             game.frontend.screen = 11;
             s->page = SHIP_SETTINGS_MISC;

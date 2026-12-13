@@ -543,11 +543,11 @@ static void test_video_presets(void)
 {
     for (VideoPreset preset = VIDEO_CLASSIC; preset < VIDEO_CUSTOM; preset++) {
         VideoProfile p = video_preset(preset);
-        const unsigned renderer = preset < VIDEO_MODERN ? TIMING_M : TIMING_R;
+        const unsigned renderer = preset < VIDEO_MODERN ? TIMING_C : TIMING_R;
         assert(video_match(&p, renderer) == preset);
-        assert(video_match(&p, renderer == TIMING_M ? TIMING_R : TIMING_M) == VIDEO_CUSTOM);
+        assert(video_match(&p, renderer == TIMING_C ? TIMING_R : TIMING_C) == VIDEO_CUSTOM);
         p.box = 1;
-        assert(video_match(&p, renderer) == (renderer == TIMING_M ? preset : VIDEO_CUSTOM));
+        assert(video_match(&p, renderer) == (renderer == TIMING_C ? preset : VIDEO_CUSTOM));
         p.box = 0;
         p.input_lag_original = !p.input_lag_original;
         assert(video_match(&p, renderer) == VIDEO_CUSTOM);
@@ -569,22 +569,23 @@ static void test_config(const char *directory)
     Config cfg;
     config_defaults(&cfg);
     ViewList views;
-    assert(!config_set(&cfg, "view", "m") && cfg.view.cells[0].r);
-    assert(view_from_text("m", &views) && !views.cells[0].mr && !views.cells[0].r);
-    assert(view_from_text("m,mr", &views) && views.count == 1 && views.cell_count == 2);
-    assert(views.cells[1].mr && views.cells[1].machine == views.cells[0].machine);
-    assert(view_from_text("MR, m", &views) && views.cells[0].mr && !views.cells[1].mr);
-    assert(!view_from_text("mr,mr", &views));
+    assert(!config_set(&cfg, "view", "l") && cfg.view.cells[0].r);
+    assert(view_from_text("l", &views) && !views.cells[0].classic && !views.cells[0].r);
+    assert(!strcmp(machine_name(views.machines[0]), "g"));
+    assert(view_from_text("l,c", &views) && views.count == 1 && views.cell_count == 2);
+    assert(views.cells[1].classic && views.cells[1].machine == views.cells[0].machine);
+    assert(view_from_text("C, l", &views) && views.cells[0].classic && !views.cells[1].classic);
+    assert(!view_from_text("c,c", &views));
 #ifdef SHIP_PROCESSES
-    assert(view_from_text("mr,e,r,m", &views) && views.count == 2 && views.cell_count == 4);
-    assert(views.machines[0] == MACHINE_E && views.machines[1] == MACHINE_M);
+    assert(view_from_text("c,e,r,l", &views) && views.count == 2 && views.cell_count == 4);
+    assert(views.machines[0] == MACHINE_E && views.machines[1] == MACHINE_G);
     assert(views.cells[0].machine == 1 && views.cells[1].machine == 0 &&
            views.cells[2].machine == 1 && views.cells[3].machine == 1);
-    assert(view_from_text("e,mr,r", &views) && views.count == 2 && views.machines[1] == MACHINE_M);
-    assert(view_from_text("mr,r,m,e", &views) && views.machines[0] == MACHINE_E);
+    assert(view_from_text("e,c,r", &views) && views.count == 2 && views.machines[1] == MACHINE_G);
+    assert(view_from_text("c,r,l,e", &views) && views.machines[0] == MACHINE_E);
     assert(views.cells[0].machine == 1 && views.cells[1].machine == 1 &&
            views.cells[2].machine == 1 && views.cells[3].machine == 0);
-    assert(!view_from_text("e,m,mr,r,mr", &views));
+    assert(!view_from_text("e,l,c,r,c", &views));
 #endif
     const unsigned video_actions[] = {LINK_HOTKEY_BOX, LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP};
     for (unsigned k = 0; k < 3; k++) {
@@ -617,17 +618,17 @@ static void test_config(const char *directory)
     char folder[256];
     snprintf(folder, sizeof folder, "%s/ship3out", directory);
     assert(mkdir(folder, 0700) == 0);
-    assert(video_match(&cfg.video[TIMING_M], TIMING_M) == VIDEO_CLASSIC);
+    assert(video_match(&cfg.video[TIMING_C], TIMING_C) == VIDEO_CLASSIC);
     assert(video_match(&cfg.video[TIMING_R], TIMING_R) == VIDEO_REMASTERED);
     FILE *profile = fopen(config_default_path(), "w");
     assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
-    assert(cfg.video[TIMING_M].color == COLOUR_TRUNCATE && cfg.video[TIMING_R].color == COLOUR_TRUNCATE);
+    assert(cfg.video[TIMING_C].color == COLOUR_TRUNCATE && cfg.video[TIMING_R].color == COLOUR_TRUNCATE);
     assert(config_set(&cfg, "r-color", "auto") && cfg.video[TIMING_R].color == COLOUR_TRUE &&
-           cfg.video[TIMING_M].color == COLOUR_TRUNCATE);
-    assert(config_set(&cfg, "m-color", "32bit") && cfg.video[TIMING_M].color == COLOUR_TRUE);
-    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.video[TIMING_M].color == COLOUR_TRUE);
+           cfg.video[TIMING_C].color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "c-color", "32bit") && cfg.video[TIMING_C].color == COLOUR_TRUE);
+    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.video[TIMING_C].color == COLOUR_TRUE);
     assert(cfg.analog_airbrakes[0] && cfg.analog_airbrakes[1]);
     assert(cfg.trigger_feedback[0] == 2 && cfg.trigger_feedback[1] == 2);
     assert(config_set(&cfg, "port-2-analog-airbrakes", "off"));
@@ -711,13 +712,13 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "music-track", "65538"));
     assert(!config_set(&cfg, "music-track", "4294967296"));
     assert(config_set(&cfg, "aspect", "16:9") && config_set(&cfg, "r-aspect", "4:3"));
-    assert(config_set(&cfg, "input-lag", "original") && config_set(&cfg, "m-input-lag", "reduced"));
-    assert(config_set(&cfg, "m-vsync", "off") && config_set(&cfg, "r-vsync", "on"));
-    assert(config_set(&cfg, "m-fps", "uncapped") && config_set(&cfg, "m-sim-steps", "8"));
+    assert(config_set(&cfg, "input-lag", "original") && config_set(&cfg, "c-input-lag", "reduced"));
+    assert(config_set(&cfg, "c-vsync", "off") && config_set(&cfg, "r-vsync", "on"));
+    assert(config_set(&cfg, "c-fps", "uncapped") && config_set(&cfg, "c-sim-steps", "8"));
     assert(config_set(&cfg, "r-fps", "120") && config_set(&cfg, "r-sim-steps", "2"));
-    assert(!config_set(&cfg, "m-custom-resolution", "2x") && !cfg.has_custom[TIMING_M]);
+    assert(!config_set(&cfg, "c-custom-resolution", "2x") && !cfg.has_custom[TIMING_C]);
     assert(!config_set(&cfg, "r-custom-sim-steps", "9") && !cfg.has_custom[TIMING_R]);
-    assert(config_set(&cfg, "m-custom-fps", "60") && config_set(&cfg, "m-custom-sim-steps", "3"));
+    assert(config_set(&cfg, "c-custom-fps", "60") && config_set(&cfg, "c-custom-sim-steps", "3"));
     assert(config_set(&cfg, "r-custom-resolution", "12x") && config_set(&cfg, "r-custom-box", "3x"));
     assert(config_set(&cfg, "r-custom-draw-distance", "original") && config_set(&cfg, "r-custom-vsync", "off"));
     assert(config_set(&cfg, "presentation", "original"));
@@ -727,17 +728,17 @@ static void test_config(const char *directory)
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
-    assert(loaded.has_custom[TIMING_M] && loaded.has_custom[TIMING_R]);
+    assert(loaded.has_custom[TIMING_C] && loaded.has_custom[TIMING_R]);
     const VideoProfile *custom = &loaded.custom[TIMING_R];
     assert(custom->resolution == 12 && custom->box == 3 && custom->vsync == R_VSYNC_REQUIRED);
     assert(custom->draw_distance == video_preset(VIDEO_MODERN).draw_distance);
-    assert(loaded.custom[TIMING_M].steps == 3 && loaded.custom[TIMING_M].fps == R_FPS_60);
-    assert(loaded.view.cells[0].mr && !loaded.view.cells[0].r);
+    assert(loaded.custom[TIMING_C].steps == 3 && loaded.custom[TIMING_C].fps == R_FPS_60);
+    assert(loaded.view.cells[0].classic && !loaded.view.cells[0].r);
     const VideoProfile *t = &loaded.video[timing_profile(&loaded.view)];
     assert(t->fps == R_FPS_UNCAPPED && t->steps == 8 && t->color == COLOUR_TRUE);
     assert(t->aspect == ASPECT_16_9 && !t->input_lag_original && t->vsync == R_VSYNC_REQUIRED);
     assert(config_set(&loaded, "presentation", "remastered"));
-    assert(loaded.view.cells[0].r && !loaded.view.cells[0].mr);
+    assert(loaded.view.cells[0].r && !loaded.view.cells[0].classic);
     t = &loaded.video[timing_profile(&loaded.view)];
     assert(t->fps == R_FPS_120 && t->steps == 2 && t->color == COLOUR_DITHER);
     assert(t->aspect == ASPECT_4_3 && t->input_lag_original && t->vsync && !t->box && !t->resolution);
@@ -772,11 +773,11 @@ static void test_config(const char *directory)
     }
     assert(fclose(profile) == 0);
     /* A later save without a custom slot must not resurrect it on reload. */
-    cfg.has_custom[TIMING_M] = false;
+    cfg.has_custom[TIMING_C] = false;
     assert(config_save(&cfg));
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
-    assert(!loaded.has_custom[TIMING_M] && loaded.has_custom[TIMING_R]);
+    assert(!loaded.has_custom[TIMING_C] && loaded.has_custom[TIMING_R]);
     assert(unlink(config_default_path()) == 0);
 }
 

@@ -10,7 +10,7 @@
 #include <emscripten/threading.h>
 
 /* The browser's main thread may not block: the window waits for the next
- * change in the browser's event loop, where M's calls to the page run. */
+ * change in the browser's event loop, where G's calls to the page run. */
 EM_ASYNC_JS(void, wait_change, (int *changes, int seen), {
     const waiting = Atomics.waitAsync(HEAP32, changes >> 2, seen);
     if (waiting.async) await waiting.value;
@@ -18,7 +18,7 @@ EM_ASYNC_JS(void, wait_change, (int *changes, int seen), {
 #endif
 
 /* Asks are small; a reply's usual picture, sound and scene records fit whole,
- * so M rarely waits for the window to read. Larger replies stream through. */
+ * so G rarely waits for the window to read. Larger replies stream through. */
 enum { TO_MACHINE_BYTES = 64 << 10, TO_WINDOW_BYTES = 4 << 20 };
 
 typedef struct {

@@ -14,7 +14,7 @@
  * acquire native exporters, except the constant bird category, the sound
  * driver bytes that no instruction ever addresses, the user-approved
  * never-read roster boot roll, and the user-approved reset-ring, bird,
- * particle, debris and backdrop bytes no writer touches. All are excluded from E-M; no
+ * particle, debris and backdrop bytes no writer touches. All are excluded from E-G; no
  * native padding/zero values are invented, and raw values stay in the samples. */
 #define SOUND_RETAINED_DEAD(id) \
     (SEM_##id == SEM_SOUND_RETAINED_6C || SEM_##id == SEM_SOUND_RETAINED_6E || \
@@ -48,15 +48,15 @@
      SEM_##id == SEM_BACKDROP_OBJECT_PAD_0C || SEM_##id == SEM_BACKDROP_OBJECT_PAD_1C || \
      SEM_##id == SEM_BACKDROP_OBJECT_PAD_2C || SEM_##id == SEM_BACKDROP_OBJECT_PAD_3C || \
      SEM_##id == SEM_BACKDROP_OBJECT_PAD_4C)
-#define EXCLUDED_E_M(id) \
+#define EXCLUDED_E_G(id) \
     (SEM_##id == SEM_BIRD_UNUSED_COUNT || SOUND_RETAINED_DEAD(id) || SEM_##id == SEM_RACE_SETUP_BOOT_ROLL || \
      RESET_RESIDUE(id) || BIRD_RESIDUE(id) || EFFECT_RESIDUE(id) || TRAIL_RESIDUE(id) || BACKDROP_RESIDUE(id))
 #define VOICE_END(id) (SEM_##id == SEM_VOICE_STATE || SEM_##id == SEM_SLOT_HEADER || SEM_##id == SEM_SLOT_IN_USE)
 #define RETAIL_WEAPON_ONLY(id) (SEM_##id == SEM_WEAPON_UNKNOWN_48 || SEM_##id == SEM_WEAPON_UNKNOWN_55)
-#define M_IMPLEMENTED(id) (SEM_##id != SEM_SOUND_RETAINED_6C && SEM_##id != SEM_SOUND_RETAINED_6E && \
+#define G_IMPLEMENTED(id) (SEM_##id != SEM_SOUND_RETAINED_6C && SEM_##id != SEM_SOUND_RETAINED_6E && \
                            SEM_##id != SEM_SOUND_RETAINED_73 && SEM_##id != SEM_SOUND_CURSOR_RETAINED && \
                            SEM_##id != SEM_BIRD_UNUSED_COUNT && !RETAIL_WEAPON_ONLY(id))
-#define CLASSIC_REQUIRED { [SEM_PROFILE_E_M] = SEM_REQUIRED }
+#define E_G_REQUIRED { [SEM_PROFILE_E_G] = SEM_REQUIRED }
 #define RACE1 "race1.dmo: race entry, flyby/countdown, racing, finish"
 /* Rows compare only in the race: at each (re)start and update. Session entry
  * (before loading) and exit (after the race) are seams, not compared
@@ -71,7 +71,7 @@
     (SEM_##id == SEM_RACE_POLL_TIME || SEM_##id == SEM_RACE_PULSE_CLOCK \
          ? "user-approved relative comparator (registry 29): ship_controller_install zeroes the poll " \
            "clock at boot and front-end open, so its value at a start counts menu and loading fields " \
-           "M does not match; in-race gain and pulse age are compared exactly. The absolute " \
+           "G does not match; in-race gain and pulse age are compared exactly. The absolute " \
            "(poll_time & 63) cursor phase is not compared; pictures stay required" \
          : SEM_##id == SEM_RACE_SCORES \
          ? "user-approved boundary exception: exact at race start, updates and exit; 8017c484 is " \
@@ -88,11 +88,11 @@
          ? "diagnostic: burst values are unwritten stack residue; the only reader passes it " \
            "through DPCS into the FT4 colour word, which setcode then overwrites. RGB stays required" \
          : SEM_##id == SEM_WEAPON_UNKNOWN_48 \
-         ? "retail-only diagnostic at +0x48..+0x4b: no access in the audited weapon paths; M does not store " \
+         ? "retail-only diagnostic at +0x48..+0x4b: no access in the audited weapon paths; G does not store " \
            "this word. The retail oracle watches for unexpected accesses; launch heading XYZ stays required" \
          : SEM_##id == SEM_WEAPON_UNKNOWN_55 \
          ? "retail-only diagnostic at +0x55..+0x57: no access in the audited weapon paths; " \
-           "M does not store these bytes. The retail oracle watches for unexpected accesses; kind and hooks stay required" \
+           "G does not store these bytes. The retail oracle watches for unexpected accesses; kind and hooks stay required" \
          : SEM_##id == SEM_BIRD_UNUSED_COUNT \
          ? "excluded: constructor writes zero before its only allocation-guard/size reads; " \
            "there are no nonzero writers, and native64 omits the constant category; " \
@@ -206,12 +206,12 @@
     "uses faces +0x10, count +0x04, stride 0x18; both reject misalignment and invalid array extents; CODE "     \
     "must be zero (absent) or a KSEG0 code address, resolved to its original role (identical " \
     "8015bc90/8015bc98/8015b444 no-ops share 8015bc90; identical 801599c4/8015b188 model draws share " \
-    "8015b188); M maps actual native hooks to the same roles. REFERENCE must be null (absent) or an exact " \
+    "8015b188); G maps actual native hooks to the same roles. REFERENCE must be null (absent) or an exact " \
     "registered owner row, canonicalized to owner ID * SEM_ENTITY_MAX + row index (first owner if aliased). " \
     "BIRD_MODEL uses the first matching model slot: gulls 1..17, bbirds 18..33"
 
 /* Camera and HUD state is presentation, the sound driver's records are the
- * sound output's behaviour, the rest is game logic. Classic presentation is
+ * sound output's behaviour, the rest is game logic. Legacy scanout is
  * strict. previous_time requires zero/nonzero equivalence. poll_time and
  * pulse_clock are exact-required from actual race start through exit because
  * their phase/age affect cursors and HUD smoothing. Pre-start duration is not
@@ -230,7 +230,7 @@
  * Demonstrated unread stack bytes and the omitted constant category are inapplicable. */
 #define N64_DEAD(id) (SEM_##id == SEM_DEBRIS_CODE || SEM_##id == SEM_PARTICLE_CODE)
 #define N64_INFO(id, mean, xf) { \
-    N64_DEAD(id) || EXCLUDED_E_M(id) || RETAIL_WEAPON_ONLY(id) ? SEM_N64_NO : \
+    N64_DEAD(id) || EXCLUDED_E_G(id) || RETAIL_WEAPON_ONLY(id) ? SEM_N64_NO : \
     SEM_XFORM_##xf != SEM_XFORM_NONE ? SEM_N64_CANONICAL : \
     SEM_MEANING_##mean == SEM_MEANING_ESTABLISHED ? SEM_N64_YES : SEM_N64_AUDIT, \
     SEM_##id == SEM_BIRD_UNUSED_COUNT ? "Original constructor writes zero before its only allocation guard/size reads; no nonzero writers. Native64 omits this constant category, not a live bird count (bird_init.c; birds.h)." : \
@@ -265,13 +265,13 @@
                   : SEM_##id == SEM_RACE_POLL_TIME ? "exact gain over each update from update 1 on" \
                   : SEM_##id == SEM_RACE_PULSE_CLOCK ? "exact age poll_time - pulse_clock once either side's stamp " \
                                                        "has moved since the start" : "exact", \
-    .policy = { [SEM_PROFILE_E_M] = EXCLUDED_E_M(id) ? SEM_EXCLUDED : FIELD_POLICY(id) }, \
+    .policy = { [SEM_PROFILE_E_G] = EXCLUDED_E_G(id) ? SEM_EXCLUDED : FIELD_POLICY(id) }, \
     .policy_reason = POLICY_REASON(id, mean), .meaning = SEM_MEANING_##mean,        \
     .native64 = N64_INFO(id, mean, xf), \
     .scenarios = RACE1
 
 /* A field of a guest owner: `where` names the owner for E's source, `native`
- * the M owner that would hold it. */
+ * the G owner that would hold it. */
 #define OWNED_ENTRY(id, nm, member, ...) OWNED_ENTRY_WITH_GUEST(member, id, nm, member, __VA_ARGS__)
 #define OWNED_ENTRY_WITH_GUEST(guest_member, id, nm, member, off, ty, ar, xf, sub, mean, comps, un, desc, ev,   \
                                owner, sc, n, ident, valid, where, native, shared)                              \
@@ -280,9 +280,9 @@
         .scope = sc, .entities = n, .entity_identity = ident, \
         .boundaries = RACE_BOUNDARIES,                                                                         \
         .source = { [SEM_MACHINE_E] = { where " +" #off " (" #guest_member ")", true },                         \
-                    [SEM_MACHINE_M] = { RETAIL_WEAPON_ONLY(id) ? "not stored in native CallbackRecord" : \
+                    [SEM_MACHINE_G] = { RETAIL_WEAPON_ONLY(id) ? "not stored in native CallbackRecord" : \
                                        (owner) == SEM_OWNER_WEAPON ? "semantic_native.c: CallbackRecord" : \
-                                       "semantic_native.c: " native #member, M_IMPLEMENTED(id) } },           \
+                                       "semantic_native.c: " native #member, G_IMPLEMENTED(id) } },           \
         .guest = { owner, off, SEM_XFORM_##xf }, .layout_sharing = shared,                                      \
         .validity = valid TRANSFORM_VALIDITY,                                                                   \
     },
@@ -301,7 +301,7 @@
 #define WEAPON_SHARED "retail weapon layout offsets checked against the guest extraction"
 #define SOUND_VALIDITY "sampled at every start and update, every record whether in use or not"
 #define SOUND_SHARED                                                             \
-    "retail voice layout offsets checked against the guest extraction; M's " \
+    "retail voice layout offsets checked against the guest extraction; G's " \
     "sound_state.h records copy in and out of these rows at matching offsets"
 
 #define SHIP_ENTRY(...)                                                                                      \
@@ -345,14 +345,14 @@ SEM_POOL_OWNERS(POOL_IDENTITY)
                 "null pools, unused backdrop groups, gated particle/debris records, disabled or gated trail pairs, unreachable trail slots 62/63 and lap entries beyond race.route_count absent; " \
                 "lap count must fit the 640-entry capacity and current circuit section count; " \
                 "out-of-RAM ranges or bad counts invalid", \
-                "guest pool " #owner, "M's " #owner " member ", GLOBAL_SHARED)
+                "guest pool " #owner, "G's " #owner " member ", GLOBAL_SHARED)
 #define GLOBAL_ENTRY(id, nm, member, off, ty, ar, xf, sub, mean, comps, un, desc, ev)                \
     [SEM_##id] = {                                                                                   \
         FIELD_COMMON(id, nm, off, ty, ar, xf, sub, mean, comps, un, desc, ev),                        \
         .scope = SEM_SCOPE_GLOBAL, .entities = 1, .entity_identity = "the race",                         \
         .boundaries = RACE_BOUNDARIES,                                                                   \
         .source = { [SEM_MACHINE_E] = { "guest RAM " #off, true },                                    \
-                    [SEM_MACHINE_M] = { "semantic_native.c: native owner of " #off, M_IMPLEMENTED(id) } }, \
+                    [SEM_MACHINE_G] = { "semantic_native.c: native owner of " #off, G_IMPLEMENTED(id) } }, \
         .guest = { SEM_OWNER_GLOBAL, off, SEM_XFORM_##xf }, .layout_sharing = GLOBAL_SHARED,          \
         .validity = "sampled at every race start/update" TRANSFORM_VALIDITY,                           \
     },
@@ -368,7 +368,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .units = "PAL fields, 0 at the session entry boundary",
         .source = {
             [SEM_MACHINE_E] = { "emulated vertical blank count at the boundary minus that at 8012268c entry", true },
-            [SEM_MACHINE_M] = { "ShipPsyzClock.fields minus the native session-entry field", true },
+            [SEM_MACHINE_G] = { "ShipPsyzClock.fields minus G's session-entry field", true },
         },
         .layout_sharing = "a clock count, not a layout",
         .evidence = "8012268c is the race session; main 80116128 calls it",
@@ -376,7 +376,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .boundaries = RACE_BOUNDARIES,
         .role = SEM_ROLE_DIAGNOSTIC, .modality = SEM_MODALITY_STATE, .influence = SEM_INFLUENCE_UNRESOLVED,
         .time = SEM_TIME_FIELD, .comparator = "exact",
-        .policy = { [SEM_PROFILE_E_M] = SEM_DIAGNOSTIC },
+        .policy = { [SEM_PROFILE_E_G] = SEM_DIAGNOSTIC },
         .policy_reason = "initial loading/setup duration is diagnostic-only; a faster load leaves a constant "
                          "offset without changing race cadence. lifecycle.field_since_start and gameplay "
                          "clocks still gate post-start timing",
@@ -392,7 +392,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .units = "PAL fields, 0 at the start boundary",
         .source = {
             [SEM_MACHINE_E] = { "emulated vertical blank count minus that at the first 8012324c after the last 80123060 setup", true },
-            [SEM_MACHINE_M] = { "ShipPsyzClock.fields minus the first native update-loop entry after restart", true },
+            [SEM_MACHINE_G] = { "ShipPsyzClock.fields minus G's first update-loop entry after restart", true },
         },
         .layout_sharing = "a clock count, not a layout",
         .evidence = "80123060 arms a start before per-start setup; its first 8012324c entry, after the "
@@ -403,12 +403,12 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .boundaries = SEM_AT_BIT(SEM_AT_START) | SEM_AT_BIT(SEM_AT_UPDATE),
         .role = SEM_ROLE_LOGIC, .modality = SEM_MODALITY_STATE, .influence = SEM_INFLUENCE_DIRECT,
         .time = SEM_TIME_FIELD, .comparator = "exact",
-        .policy = CLASSIC_REQUIRED,
+        .policy = E_G_REQUIRED,
         .policy_reason = "elapsed fields since each start enforce update cadence independently of initial "
                          "loading duration. User-approved boundary exception (registry 30): not sampled at "
                          "session exit, which follows race_exit's exit loading screen and music fade",
         .meaning = SEM_MEANING_ESTABLISHED, .scenarios = RACE1 " (one start; no restart yet)",
-        .native64 = {SEM_N64_YES, "Relative PAL fields enforce native update cadence without comparing absolute boot clocks."},
+        .native64 = {SEM_N64_YES, "Relative PAL fields enforce G's update cadence without comparing absolute boot clocks."},
     },
     [SEM_RNG_BIOS_STATE] = {
         .name = "rng.bios_state",
@@ -418,7 +418,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .units = "LCG state: state * 1103515245 + 12345 per draw, draw = (state >> 16) & 0x7fff",
         .source = {
             [SEM_MACHINE_E] = { "tapped BIOS A0:2F/30 state (retro_goose_bios_rand)", true },
-            [SEM_MACHINE_M] = { "ShipBiosRandom.state (bios_libc.h)", true },
+            [SEM_MACHINE_G] = { "ShipBiosRandom.state (bios_libc.h)", true },
         },
         .layout_sharing = "the HLE BIOS's own state, outside guest RAM",
         .evidence = "main 80116128 seeds srand from root counter F2000001 (80162c80) at boot, before the "
@@ -427,7 +427,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .boundaries = RACE_BOUNDARIES,
         .role = SEM_ROLE_DIAGNOSTIC, .modality = SEM_MODALITY_STATE, .influence = SEM_INFLUENCE_UNRESOLVED,
         .time = SEM_TIME_EVENT, .comparator = "exact",
-        .policy = { [SEM_PROFILE_E_M] = SEM_DIAGNOSTIC },
+        .policy = { [SEM_PROFILE_E_G] = SEM_DIAGNOSTIC },
         .policy_reason = "the seed comes from boot timing; until the session draws, nothing consumes it. "
                          "rng.session_draws gates every draw the session makes",
         .meaning = SEM_MEANING_ESTABLISHED, .scenarios = RACE1,
@@ -443,7 +443,7 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .units = "draws since the session entry boundary; LCG state, 0 while the session has drawn nothing",
         .source = {
             [SEM_MACHINE_E] = { "tapped BIOS A0:2F draw count and state (retro_goose_bios_rand)", true },
-            [SEM_MACHINE_M] = { "ShipBiosRandom.draws and state (bios_libc.h)", true },
+            [SEM_MACHINE_G] = { "ShipBiosRandom.draws and state (bios_libc.h)", true },
         },
         .layout_sharing = "the HLE BIOS's own state, outside guest RAM",
         .evidence = "BIOS A0:2F is the game's rand; native rand calls go through the guest stub 80162cb8",
@@ -451,8 +451,8 @@ const SemDef SEM_REGISTRY[SEM_OBS_COUNT] = {
         .boundaries = RACE_BOUNDARIES,
         .role = SEM_ROLE_LOGIC, .modality = SEM_MODALITY_STATE, .influence = SEM_INFLUENCE_DIRECT,
         .time = SEM_TIME_EVENT, .comparator = "exact",
-        .policy = CLASSIC_REQUIRED, .policy_reason = "random draws decide gameplay",
-        .native64 = {SEM_N64_YES, "Draw count and resulting RNG state affect future native gameplay."},
+        .policy = E_G_REQUIRED, .policy_reason = "random draws decide gameplay",
+        .native64 = {SEM_N64_YES, "Draw count and resulting RNG state affect future gameplay."},
         .meaning = SEM_MEANING_ESTABLISHED, .scenarios = RACE1 " (no draws in the race)",
     },
     SEM_SHIP_FIELDS(SHIP_ENTRY)
@@ -532,8 +532,8 @@ const SemAuditEntry SEM_AUDIT[] = {
         "allocation source inventory is independent of replay reachability; constructors, aliases, reclamation and indirect/overlay allocation need dispositions"),
 };
 
-#define OUT_REQUIRED CLASSIC_REQUIRED
-#define OUT_EXCLUDED { [SEM_PROFILE_E_M] = SEM_EXCLUDED }
+#define OUT_REQUIRED E_G_REQUIRED
+#define OUT_EXCLUDED { [SEM_PROFILE_E_G] = SEM_EXCLUDED }
 #define LINE_COVERAGE "every race part from the line (the first frame the race clock runs) to its end, paired " \
                       "by race frame; race-entry loading before the line is not paired; its duration difference " \
                       "is diagnostic-only (lifecycle.field_since_session)"
@@ -549,8 +549,8 @@ const SemOutputDef SEM_OUTPUTS[SEM_OUT_COUNT] = {
         .evidence = "the window's lockstep pairs both machines' race frame k of the same race part",
         .coverage = LINE_COVERAGE,
         .policy = OUT_REQUIRED,
-        .policy_reason = "classic M pictures must be the original's",
-        .native64 = {SEM_N64_YES, "Classic-port scanout pixels are observable independently of host pointer width."},
+        .policy_reason = "G's Legacy scanout must match the original's",
+        .native64 = {SEM_N64_YES, "Scanout pixels are observable independently of host pointer width."},
     },
     [SEM_OUT_EFFECTS] = {
         .name = "sound.effects",
@@ -592,7 +592,7 @@ const SemOutputDef SEM_OUTPUTS[SEM_OUT_COUNT] = {
                     "audio and XA leave on their own streams, so this stream holds no music. --music off only "
                     "mutes the window's CD and XA streams",
         .coverage = LINE_COVERAGE,
-        .policy = { [SEM_PROFILE_E_M] = SEM_EXCLUDED },
+        .policy = { [SEM_PROFILE_E_G] = SEM_EXCLUDED },
         .policy_reason = "a register write's place within the frame moves its sound by samples; "
                          "sound.effects bounds that",
         .native64 = {SEM_N64_YES, "PCM is observable on native64 too; its current profile exclusion concerns sub-frame timing, not applicability."},
@@ -626,7 +626,7 @@ const char *sem_status_name(SemStatus s)
 
 const char *sem_profile_name(SemProfile p)
 {
-    static const char *const names[SEM_PROFILE_COUNT] = { "E-M classic" };
+    static const char *const names[SEM_PROFILE_COUNT] = { "E-G" };
     return p < SEM_PROFILE_COUNT ? names[p] : "?";
 }
 
@@ -641,7 +641,7 @@ const char *sem_subsystem_name(SemSubsystem s)
 
 const char *sem_machine_name(SemMachine m)
 {
-    static const char *const names[SEM_MACHINE_COUNT] = { "E", "M" };
+    static const char *const names[SEM_MACHINE_COUNT] = { "E", "G" };
     return m < SEM_MACHINE_COUNT ? names[m] : "?";
 }
 
@@ -735,12 +735,12 @@ void sem_catalogue(FILE *out)
           "policy and results: yes, canonicalize, no, or needs audit. It never changes comparison policy.\n\n", out);
     fprintf(out, "## Observations\n\n| Name | Subsystem | Scope | Type | %s | Native64 applicability |\n"
                  "| --- | --- | --- | --- | --- | --- |\n",
-            sem_profile_name(SEM_PROFILE_E_M));
+            sem_profile_name(SEM_PROFILE_E_G));
     for (int i = 0; i < SEM_OBS_COUNT; i++) {
         const SemDef *d = &SEM_REGISTRY[i];
         fprintf(out, "| `%s` | %s | %s x%u | %s[%u] | %s | %s |\n", d->name, sem_subsystem_name(d->subsystem),
                 scope_name(d->scope), d->entities, type_name(d->type), d->arity,
-                sem_policy_name(d->policy[SEM_PROFILE_E_M]),
+                sem_policy_name(d->policy[SEM_PROFILE_E_G]),
                 sem_native64_name(d->native64.status));
     }
     for (int i = 0; i < SEM_OBS_COUNT; i++) {
@@ -786,10 +786,10 @@ void sem_catalogue(FILE *out)
         fprintf(out, "- Scenarios: %s\n", d->scenarios);
     }
     fprintf(out, "\n## Outputs\n\n| Name | %s | Native64 applicability |\n| --- | --- | --- |\n",
-            sem_profile_name(SEM_PROFILE_E_M));
+            sem_profile_name(SEM_PROFILE_E_G));
     for (int i = 0; i < SEM_OUT_COUNT; i++) {
         const SemOutputDef *d = &SEM_OUTPUTS[i];
-        fprintf(out, "| `%s` | %s | %s |\n", d->name, sem_policy_name(d->policy[SEM_PROFILE_E_M]),
+        fprintf(out, "| `%s` | %s | %s |\n", d->name, sem_policy_name(d->policy[SEM_PROFILE_E_G]),
                 sem_native64_name(d->native64.status));
     }
     for (int i = 0; i < SEM_OUT_COUNT; i++) {

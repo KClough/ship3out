@@ -1,13 +1,13 @@
 # Ship3out: Recovered Edition
 
-Ship3out runs a racing game from a disc you own. Its game code is a reconstruction of the original, shown in its classic look or through a modern renderer.
+Ship3out runs a racing game from a disc you own. It uses reconstructed game code and lets you choose between Classic and Remastered graphics.
 
 You must supply your own legally obtained copy of the game. Ship3out distributes no disc data, assets, or game executables.
 
 ## Features
 
  - Cross-platform - Linux, Windows, macOS, Android, Switch versions are compiled (although only Linux is thoroughly tested)
- - Classic and Modern renderers - classic PlayStation look vs modern hi-res with ultra-wide support and no draw distance limit
+ - Classic and Remastered renderers
  - Parity with the original - at original PAL rate, the behavior is very close to the original (verified against GooseStation core)
  - Configurable simulation rate - simulate the world at a higher rate. Better latency and precision, at the cost of no longer matching the original
  - Support for various controllers, with flexible mapping of game actions and hotkeys
@@ -21,19 +21,11 @@ Run the game by launching its executable.
 Select a CUE or CHD file. You can use one of two modes: "Extract and play" and "Play from image". You can switch the modes later in options.
 You can also select a ZIP containing one CHD or one CUE alongside all its BIN files. ZIPs are unpacked for import only; the game keeps the extracted assets, not a link to the ZIP. On Android, selecting a ZIP needs no folder permission. Add Music also accepts a ZIP and copies its supported tracks with their folder structure.
 
-## Views
+## Renderers
 
-- **Modern (R)**: high-resolution rendering. Starts with the Remastered preset.
-- **Classic (M)**: the original look, circa 1999.
-- **Emulator (E)**: the original, run by a GooseStation libretro core you supply (`--core FILE`) with your BIOS (`--bios`). This has only been tested on Linux, and mainly used for development.
+**Classic** reproduces the original PlayStation look. **Remastered** supports higher resolutions, ultrawide displays and extended draw distance.
 
-You can view them side by side, e.g. `--view m,r` shows M and R.
-
-`--view m,mr` compares Classic scanout with Classic scene replay on the same simulation. MR defaults to the PAL cap (two fields per race picture) without interpolation on stock PAL. `--turbo` removes the wait. Use `--shot-at 900,1000` for separate `m-` and `mr-` captures.
-
-With both M and MR listed, each new native scene is checked pixel for pixel against M before interpolation, even when one pane is hidden. Shared menu and video frames don't count. A difference returns a nonzero exit status and saves the first mismatching pair plus a white-on-black difference mask under `screenshots/desync` (override with `--desync-dir`). `SHIP3OUT_DECOUPLED_COMPARE=1` disables comparison.
-
-List views once each in any order, e.g. `--view e,m,mr` or `--view mr,r,m,e`. F7 cycles focus. With MR and E, E sets the comparison clock regardless of pane order. Showing R and MR together requires desktop process support and `make machine-m`: their scene formats differ, so a second worker receives the same M inputs. E requires its usual emulator setup.
+Choose a renderer in **Video Options** or press **F7** to switch without leaving the race.
 
 ## Controls
 
@@ -63,12 +55,12 @@ These are defaults that can be remapped:
 
 - **P**: pause (toggle). **N**: advance one frame while paused; hold to repeat.
 - **Space**: turbo, as fast as the host allows (toggle). **Tab**: fast-forward while held.
-- **F4**: cycle the Modern renderer's Downsample To setting.
-- **F5 / F6**: decrease / increase Modern rendering resolution.
-- **F7**: switch between Classic and Modern with their last settings.
+- **F4**: cycle the Remastered renderer's Downsample To setting.
+- **F5 / F6**: decrease / increase Remastered rendering resolution.
+- **F7**: switch between Classic and Remastered with their last settings.
 - **F8**: switch replay camera.
 - **F9**: toggle race HUD.
-- **F1**: cycle the frame overlay (off, FPS, graph, detailed). FPS counts new pictures, including interpolated ones. Presenting the same picture again doesn't count. Detailed mode lists window presents, PAL fields and physics steps per second separately.
+- **F1**: cycle the frame overlay (off, FPS, graph, detailed). FPS includes interpolated pictures but not repeated frames.
 - **F11**: fullscreen.
 - **F12**: save a screenshot to `screenshots/`.
 

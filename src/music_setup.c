@@ -1,8 +1,8 @@
 #include "music_setup.h"
 #include "disc_setup.h"
 #include "disc_import.h"
-#include "modern/music_decode.h"
-#include "modern/music_source.h"
+#include "game/music_decode.h"
+#include "game/music_source.h"
 #include "wipe/log.h"
 #ifdef __ANDROID__
 #include <jni.h>
@@ -641,7 +641,7 @@ uint32_t music_setup_state(MusicSetup *setup)
     } else if (setup->worker && result == LINK_MUSIC_REMOVING) {
         SDL_WaitThread(setup->worker, NULL);
         setup->worker = NULL;
-        /* A removal, not the first listing: M reloads its playlist. */
+        /* A removal, not the first listing: G reloads its playlist. */
         const bool removed = setup->picker.removing;
         if (removed) {
             setup->removed = true;

@@ -119,7 +119,7 @@ async function createSession() {
         chooseMusic: openMusicDialog,
         touchScale: () => canvasBox?.width && canvasBox.height
             ? Math.max(canvas.width / canvasBox.width, canvas.height / canvasBox.height) : 1,
-        // M's thread waits on this (library.js).
+        // G's thread waits on this (library.js).
         assetIO: (path, offset, size) => assets.io(module.FS, path, offset, size),
     });
     return {module, files: mountSaveFiles(module, reportSaveError), started: false};

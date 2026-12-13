@@ -1,4 +1,4 @@
-/* M's SDK uses the classic rasterizer, without a CPU or MMIO. */
+/* G's SDK uses the classic rasterizer, without a CPU or MMIO. */
 #include <psyz.h>
 #include <libgpu.h>
 #include "wipe/gpu.h"

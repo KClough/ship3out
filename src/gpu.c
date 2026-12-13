@@ -10,11 +10,11 @@
 #include <arm_neon.h>
 #endif
 
-#ifdef SHIP_MR_RASTER
-#include "mr_raster.h"
+#ifdef SHIP_CLASSIC_RASTER
+#include "classic_raster.h"
 static uint16_t *vram;
-static void (*const mr_texture_hook)(const uint16_t *, int, int, int, int) = NULL;
-#define gpu_texture_hook mr_texture_hook
+static void (*const classic_texture_hook)(const uint16_t *, int, int, int, int) = NULL;
+#define gpu_texture_hook classic_texture_hook
 #else
 static uint16_t vram[VRAM_W * VRAM_H];
 void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
@@ -26,7 +26,7 @@ void (*gpu_list_profile)(bool entering);
 static uint8_t    vram_hi[VRAM_W * VRAM_H * 3];
 static ColourMode colour_mode = COLOUR_TRUNCATE;
 
-#ifndef SHIP_MR_RASTER
+#ifndef SHIP_CLASSIC_RASTER
 void gpu_set_colour(ColourMode mode) { colour_mode = mode; }
 
 void gpu_copy_vram(uint16_t *out) { memcpy(out, vram, sizeof vram); }
@@ -53,7 +53,7 @@ static bool mask_set, mask_check;
 /* Environment words as sent, for GP1(0x10) read-back. */
 static uint32_t env_texwindow, env_area_tl, env_area_br, env_offset;
 
-#ifndef SHIP_MR_RASTER
+#ifndef SHIP_CLASSIC_RASTER
 /* Display state, set by GP1. */
 static int  disp_x, disp_y, disp_w = 320, disp_h = 240;
 /* Height comes from the GP1(0x07) vertical range, not the mode word. */
@@ -184,7 +184,7 @@ static ALWAYS_INLINE void put_rgb(Store st, int i, int x, int y, Rgb c, bool dit
 
 /* ---- texture ----------------------------------------------------------- */
 
-#ifndef SHIP_MR_RASTER
+#ifndef SHIP_CLASSIC_RASTER
 uint32_t gpu_glyph_row(unsigned page, unsigned clut, int u, int v, unsigned width)
 {
     /* Read the retail atlas directly. Its UVs have no GPU texture window. */
@@ -830,7 +830,7 @@ static unsigned fifo_len, fifo_want;
 /* CPU-to-VRAM transfer in progress. */
 static int  xfer_x, xfer_y, xfer_w, xfer_h, xfer_col, xfer_row;
 static bool xfer_in, xfer_out;
-#ifndef SHIP_MR_RASTER
+#ifndef SHIP_CLASSIC_RASTER
 static uint32_t read_latch;
 #endif
 
@@ -1217,8 +1217,8 @@ static void run_command(void)
     }
 }
 
-#ifdef SHIP_MR_RASTER
-static inline void mr_word(uint32_t word)
+#ifdef SHIP_CLASSIC_RASTER
+static inline void classic_word(uint32_t word)
 #else
 void gpu_gp0(uint32_t word)
 #endif
@@ -1255,7 +1255,7 @@ void gpu_gp0(uint32_t word)
     }
 }
 
-#ifndef SHIP_MR_RASTER
+#ifndef SHIP_CLASSIC_RASTER
 void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;
@@ -1547,20 +1547,20 @@ static void compose_display(uint8_t *rgb, int stride, int x, int y)
     else compose_rows(&rows, 0, disp_h);
 }
 
-#ifdef SHIP_MR_RASTER
-void mr_raster_begin(uint16_t *pixels, ColourMode mode)
+#ifdef SHIP_CLASSIC_RASTER
+void classic_raster_begin(uint16_t *pixels, ColourMode mode)
 {
     vram = pixels;
     colour_mode = mode;
     batching = gpu_parallel_rows != NULL;
 }
 
-void mr_raster_words(const uint32_t *words, unsigned count)
+void classic_raster_words(const uint32_t *words, unsigned count)
 {
-    for (unsigned i = 0; i < count; ++i) mr_word(words[i]);
+    for (unsigned i = 0; i < count; ++i) classic_word(words[i]);
 }
 
-void mr_raster_rgb(uint8_t *out, int pitch, int x, int y, int width, int height)
+void classic_raster_rgb(uint8_t *out, int pitch, int x, int y, int width, int height)
 {
     flush_draws();
     batching = false;

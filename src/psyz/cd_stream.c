@@ -1,6 +1,6 @@
 /* libcd ring ownership over native buffers.
  * Ring routines use PSY-Z sources with native pointer owners; BCD arithmetic
- * follows retail 801649c4/80164ac8 (src/modern/UPSTREAM_NOTICE). */
+ * follows retail 801649c4/80164ac8 (src/game/UPSTREAM_NOTICE). */
 #include <stdint.h>
 #include <libcd.h>
 #include "cd_stream.h"

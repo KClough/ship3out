@@ -67,7 +67,7 @@ struct Demo {
     uint32_t dev;              /* dev: the DEV_* bits last written */
     uint32_t words;            /* native sessions: fields recorded from boot */
     LinkRaceResume resume;     /* race demos: pause exit for the next recorded field */
-    LinkRaceSetup race;       /* direct entry, independent of M's in-memory state */
+    LinkRaceSetup race;       /* direct entry, independent of G's in-memory state */
     uint8_t *ghost;
     size_t ghost_cap;
 
@@ -175,7 +175,7 @@ bool demo_record_session(Demo *d, const LinkSettings *s, const LinkOriginal *ori
 {
     /* Exact sessions use the card's autoload and autosave. */
     unsigned state = DEMO_CARD_AUTO | (directory ? 1 : 0);
-    uint8_t card[NATIVE_CARD_GAME_BYTES];
+    uint8_t card[CARD_GAME_BYTES];
     size_t bytes = 0;
     if (directory) {
         struct stat st;
@@ -183,7 +183,7 @@ bool demo_record_session(Demo *d, const LinkSettings *s, const LinkOriginal *ori
             uint8_t image[MC_SIZE];
             CardImageFile game;
             if (!mc_read(directory, image)) return false;
-            if (mc_find(image, NATIVE_CARD_GAME_FILE, &game)) {
+            if (mc_find(image, CARD_GAME_FILE, &game)) {
                 state = DEMO_CARD_AUTO | 2;
                 bytes = game.size < sizeof card ? game.size : sizeof card;
                 for (size_t i = 0; i < bytes; i += MC_BLOCK)
@@ -192,7 +192,7 @@ bool demo_record_session(Demo *d, const LinkSettings *s, const LinkOriginal *ori
             }
         } else {
             char path[1100];
-            if (snprintf(path, sizeof path, "%s/%s", directory, NATIVE_CARD_GAME_FILE) >= (int)sizeof path)
+            if (snprintf(path, sizeof path, "%s/%s", directory, CARD_GAME_FILE) >= (int)sizeof path)
                 return false;
             FILE *in = fopen(path, "rb");
             if (in) {
@@ -661,9 +661,9 @@ static bool read_card_line(Demo *d, const char *hex)
 {
     const size_t chars = strcspn(hex, "\r\n");
     if ((d->card_state & DEMO_CARD_MASK) != 2 || chars == 0 || chars % 2 ||
-        d->card_bytes + chars / 2 > NATIVE_CARD_GAME_BYTES)
+        d->card_bytes + chars / 2 > CARD_GAME_BYTES)
         return false;
-    if (!d->card && !(d->card = malloc(NATIVE_CARD_GAME_BYTES))) return false;
+    if (!d->card && !(d->card = malloc(CARD_GAME_BYTES))) return false;
     for (size_t i = 0; i < chars; i += 2) {
         unsigned byte = 0;
         for (unsigned n = 0; n < 2; ++n) {

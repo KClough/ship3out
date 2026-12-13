@@ -36,6 +36,6 @@ $(WASM_BUILD)/ffmpeg.LICENSE: $(WEB_AV_SRC)/configure
 	cp $(WEB_AV_SRC)/COPYING.LGPLv2.1 $@
 
 ifneq ($(findstring emcc,$(CC)),)
-$(BUILD)/modern/game-main/music_decode.o: GAME_UNIT_CFLAGS += -I$(WEB_AV_SRC) -I$(WEB_AV_BUILD)
-$(BUILD)/modern/game-main/music_decode.o: $(WEB_AV_CONFIG)
+$(BUILD)/game/game-main/music_decode.o: GAME_UNIT_CFLAGS += -I$(WEB_AV_SRC) -I$(WEB_AV_BUILD)
+$(BUILD)/game/game-main/music_decode.o: $(WEB_AV_CONFIG)
 endif

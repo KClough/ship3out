@@ -1,9 +1,9 @@
-/* ship3out: the game in an SDL3 window.  It runs machines: e, the GooseStation
- * emulator reference, in a process of its own, and m, the standalone native
- * machine, in a thread of this process (or, with --m-process or beside e, a
- * process). The reference machine sets the clock. The others wait for it
- * at the menu and at the line, then run frame
- * for frame and compared with it. */
+/* Ship3out runs the game (G) in a thread or, with --g-process or beside
+ * the emulator (E), in a separate process. E always runs in its own process.
+ * The reference machine sets the clock. The other waits for it at the menu
+ * and at the line, then runs frame for frame for comparison.
+ * Legacy (L), Classic (C) and Remastered (R) are views of G, not separate
+ * simulations to compare against each other. */
 
 #define _GNU_SOURCE
 #include "host_input.h"
@@ -21,7 +21,7 @@
 #include "wipe/link.h"
 #include "link_pipe.h"
 #include "wipe/log.h"
-#include "wipe/machine_m.h"
+#include "wipe/machine_g.h"
 #include "wipe/pad.h"
 #include "wipe/pal.h"
 #include "wipe/platform.h"
@@ -29,7 +29,7 @@
 #include "r/r_gpu.h"
 #include "r/r_profile.h"
 #include "r/r_scene.h"
-#include "mr_present.h"
+#include "classic_present.h"
 #include "r/r_shader.h"
 #include "r/r_trace.h"
 
@@ -47,7 +47,7 @@
 #include <switch/services/applet.h>
 #endif
 
-/* SDL drains independently of M's PAL replies and the window's present waits.
+/* SDL drains independently of G's PAL replies and the window's present waits.
  * On Switch allow two fields plus one 10 ms device request before submission. */
 #ifdef __SWITCH__
 #define SHIP_AUDIO_QUEUE_MS 50
@@ -161,7 +161,7 @@ static bool android_set_frame_rate(float rate)
 #endif
 
 #ifdef _WIN32
-/* The C runtime's environment, which M's getenv reads. */
+/* The C runtime's environment, which G's getenv reads. */
 static int setenv(const char *name, const char *value, int overwrite)
 {
     return !overwrite && getenv(name) ? 0 : _putenv_s(name, value);
@@ -386,7 +386,7 @@ typedef struct {
     MachineKind kind;
     pid_t       pid;
     int         fd;
-    MachineThread *thread;     /* M in this process, instead of pid and fd */
+    MachineThread *thread;     /* G in this process, instead of pid and fd */
     LinkFrame   last;
     uint8_t    *rgb;
     size_t      rgb_cap;
@@ -434,14 +434,14 @@ typedef struct {
     int         tex_w, tex_h;
     uint32_t    tex_display;   /* nonzero only for a reusable Classic race page */
     uint64_t    hash;          /* computed only for explicit picture verification */
-    bool        hash_valid, native_rgb;
+    bool        hash_valid, classic_rgb;
     RateRing    frames, physics;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
     LinkSpuWrite *spu_writes;  /* the frame's SPU writes, last.spu_writes long */
     uint8_t    *spu_state;     /* last.spu_state_bytes long */
     uint8_t    *scene;         /* last.scene_bytes long */
-    LinkMenu    *menu;          /* output-resolution binding rows, native only */
+    LinkMenu    *menu;          /* output-resolution binding rows, game only */
     LinkRaceSetup race_setup;  /* last.race_setup, at the line of a live race */
     uint8_t    *race_ghost;
     char recording_name[LINK_RECORDING_NAME];
@@ -453,17 +453,17 @@ typedef struct {
 
 enum {
     PERF_INPUT, PERF_MACHINE, PERF_DECODE, PERF_ANALYSIS, PERF_RENDER, PERF_COMPOSE, PERF_PRESENT, PERF_PACE,
-    PERF_NATIVE = 8, PERF_R = 24, PERF_GPU = 40
+    PERF_GAME = 8, PERF_R = 24, PERF_GPU = 40
 };
 
-enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_NATIVE_COUNT = 7 };
+enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_GAME_COUNT = 7 };
 typedef struct {
     uint64_t elapsed, frame_time, budget, ticks, r_frame, gpu_frame, submitted, gpu_dropped, replies;
     uint32_t field, race_clock;
     unsigned steps, tiles, passes, depth_copies;
     int raster_w, raster_h, output_w, output_h, tile_w, tile_h;
     bool racing, turbo, vsync, cached;
-    uint64_t host[PERF_HOST_COUNT], native[PERF_NATIVE_COUNT];
+    uint64_t host[PERF_HOST_COUNT], game[PERF_GAME_COUNT];
     uint64_t cpu[R_CPU_STAGES + 1], gpu[R_GPU_STAGES + 1];
 } PerfSample;
 
@@ -516,7 +516,7 @@ static bool perf_capture_sample(PerfCapture *capture, const Osd *osd, uint64_t n
         .racing = f->phase == PHASE_RACE && f->race_clock && !f->halt && !f->loading,
     };
     memcpy(s->host, osd->pending, sizeof s->host);
-    memcpy(s->native, osd->pending + PERF_NATIVE, sizeof s->native);
+    memcpy(s->game, osd->pending + PERF_GAME, sizeof s->game);
     if (r) {
         s->r_frame = r->frame;
         s->submitted = r->submissions;
@@ -547,7 +547,7 @@ static bool perf_capture_close(PerfCapture *capture)
           "r_frame,r_cached,r_submissions,gpu_frame,gpu_dropped,raster_w,raster_h,output_w,output_h,tile_w,tile_h,"
           "tiles,passes,depth_copies,"
           "input_ms,machine_roundtrip_ms,decode_ms,analysis_ms,render_ms,compose_ms,present_ms,pace_ms,"
-          "m_game_ms,m_physics_ms,m_draw_ms,m_raster_ms,m_scene_ms,m_audio_ms,m_reply_ms,"
+          "g_game_ms,g_physics_ms,g_draw_ms,g_raster_ms,g_scene_ms,g_audio_ms,g_reply_ms,"
           "r_prepare_ms,r_track_models_ms,r_effects_ms,r_upload_ms,r_encode_ms,r_resolve_encode_ms,r_submit_ms,r_cpu_ms,"
           "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms", out);
     /* OPAQUE DIAGNOSTIC BEGIN */
@@ -576,7 +576,7 @@ static bool perf_capture_close(PerfCapture *capture)
                     (unsigned long long)s->gpu_frame, (unsigned long long)s->gpu_dropped, s->raster_w, s->raster_h,
                     s->output_w, s->output_h, s->tile_w, s->tile_h, s->tiles, s->passes, s->depth_copies);
             for (unsigned n = 0; n < PERF_HOST_COUNT; n++) fprintf(out, ",%.6f", s->host[n] / 1e6);
-            for (unsigned n = 0; n < PERF_NATIVE_COUNT; n++) fprintf(out, ",%.6f", s->native[n] / 1e6);
+            for (unsigned n = 0; n < PERF_GAME_COUNT; n++) fprintf(out, ",%.6f", s->game[n] / 1e6);
             for (unsigned n = 0; n <= R_CPU_STAGES; n++) fprintf(out, ",%.6f", s->cpu[n] / 1e6);
             for (unsigned n = 0; n <= R_GPU_STAGES; n++) {
                 if (s->gpu_frame) fprintf(out, ",%.6f", s->gpu[n] / 1e6);
@@ -613,7 +613,7 @@ static bool perf_capture_close(PerfCapture *capture)
 
 static MenuInk classic_menu, remastered_menu;
 
-/* SHIP3OUT_DECOUPLED_COMPARE: a live pad stamped with M's clock (CPU ticks). */
+/* SHIP3OUT_DECOUPLED_COMPARE: a live pad stamped with G's clock (CPU ticks). */
 typedef struct {
     uint64_t ticks;
     uint32_t pad, unplug;
@@ -630,7 +630,7 @@ static char tag_of(const Machine *m)
 
 /* The race clock counts 4 an update. From the turn a race began on, its
  * second update started on the next turn and its third on the one after,
- * not two later: native M cannot time that (machine_main.c), so it is
+ * not two later: G cannot time that (machine_main.c), so it is
  * recorded. */
 static bool third_update_early(uint32_t begin, uint32_t next, uint32_t after)
 {
@@ -646,7 +646,7 @@ static bool second_update_late(uint32_t begin, uint32_t next, uint32_t after)
 
 /* An early race or restart: whether E's second update committed its sound
  * with the first's, `sounds` being E's sound updates on race frame 0 (or the
- * frame after a restart). Recorded for M, checked against a recording. */
+ * frame after a restart). Recorded for G, checked against a recording. */
 static void race_early(const Machine *m, Demo *recording, const Demo *played, uint32_t restart, uint32_t sounds)
 {
     static const char *const names[] = { "none", "same field", "next field" };
@@ -674,7 +674,7 @@ static void race_second(const Machine *m, Demo *recording, const Demo *played, u
                    tag_of(m), names[recorded], names[second]);
 }
 
-/* M as a thread of this process; the window owns this and frees it. */
+/* G as a thread of this process; the window owns this and frees it. */
 struct MachineThread {
     SDL_Thread *handle;
     LinkPipe *pipe;
@@ -689,7 +689,7 @@ static bool io_full(Machine *m, void *buf, size_t len, bool writing)
 {
     if (m->thread) return link_pipe_transfer(m->thread->pipe, false, buf, len, writing);
 #ifndef SHIP_PROCESSES
-    return false; /* the browser and Windows run M only as a thread */
+    return false; /* the browser and Windows run G only as a thread */
 #else
     uint8_t *p = buf;
     while (len) {
@@ -712,7 +712,7 @@ static int machine_thread(void *data)
 {
     MachineThread *t = data;
 #ifdef __SWITCH__
-    /* libnx starts every thread on core 0, the window's: M takes core 1. */
+    /* libnx starts every thread on core 0, the window's: G takes core 1. */
     svcSetThreadCoreMask(CUR_THREAD_HANDLE, 1, 1u << 1);
 #endif
     if (t->quiet) log_quiet();
@@ -720,26 +720,26 @@ static int machine_thread(void *data)
     ship_hint_join();
 #endif
     const MachineLink link = { t->pipe, thread_transfer };
-    t->status = machine_m_main(6, t->argv, &link);
+    t->status = machine_g_main(6, t->argv, &link);
 #ifdef __ANDROID__
     ship_hint_leave();
 #endif
     link_pipe_close(t->pipe); /* the window then reads what is left and stops */
     SDL_SetAtomicInt(&t->finished, 1);
 #ifdef __EMSCRIPTEN__
-    /* M's fibers unwound this thread's entry, so returning would not end it. */
+    /* G's fibers unwound this thread's entry, so returning would not end it. */
     pthread_exit(NULL);
 #endif
     return t->status;
 }
 
-/* M's host side; the game runs on a stack M allocates. */
+/* G's host side; the game runs on a stack G allocates. */
 static bool start_thread(Machine *m, char **argv, bool quiet)
 {
     MachineThread *t = calloc(1, sizeof *t);
     if (!t || !(t->pipe = link_pipe_create())) {
         free(t);
-        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot create the link: %s\n", SDL_GetError());
+        log_printf(stderr, LOG_DIFFERENCE, "[G] cannot create the link: %s\n", SDL_GetError());
         return false;
     }
     snprintf(t->exe, sizeof t->exe, "%s", argv[0]);
@@ -759,7 +759,7 @@ static bool start_thread(Machine *m, char **argv, bool quiet)
         m->thread = t;
         return true;
     }
-    log_printf(stderr, LOG_DIFFERENCE, "[M] cannot start the machine thread: %s\n", SDL_GetError());
+    log_printf(stderr, LOG_DIFFERENCE, "[G] cannot start the machine thread: %s\n", SDL_GetError());
     link_pipe_destroy(t->pipe);
     free(t);
     return false;
@@ -770,7 +770,7 @@ static void stop_thread(Machine *m, bool failed)
     MachineThread *t = m->thread;
     link_pipe_close(t->pipe);
 #ifdef __EMSCRIPTEN__
-    /* M may be waiting on the page, which needs the browser's event loop. */
+    /* G may be waiting on the page, which needs the browser's event loop. */
     while (!SDL_GetAtomicInt(&t->finished)) emscripten_sleep(1);
 #endif
     SDL_WaitThread(t->handle, NULL);
@@ -825,8 +825,8 @@ static bool spawn_machine(Machine *m, const char *exe, char **argv, bool quiet)
     close(child);
     if (err) {
         log_printf(stderr, LOG_DIFFERENCE, "cannot start %s: %s\n", exe, strerror(err));
-        if (err == ENOENT && m->kind == MACHINE_M)
-            log_printf(stderr, LOG_DIFFERENCE, "Build the optional M worker with 'make machine-m'.\n");
+        if (err == ENOENT && m->kind == MACHINE_G)
+            log_printf(stderr, LOG_DIFFERENCE, "Build the optional G worker with 'make machine-g'.\n");
         close(sv[0]);
         return false;
     }
@@ -868,13 +868,13 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
     if (n < 0 || (size_t)n >= sizeof path) return false;
     exe = path;
     char dither[8];
-    snprintf(dither, sizeof dither, "%d", (int)cfg->video[TIMING_M].color);
+    snprintf(dither, sizeof dither, "%d", (int)cfg->video[TIMING_C].color);
     char *argv[] = {
         (char *)exe, (char *)cfg->assets, dither, (char *)m->name, (char *)comparison,
-        m->kind == MACHINE_M ? (cfg->music ? "on" : "off") : NULL, NULL
+        m->kind == MACHINE_G ? (cfg->music ? "on" : "off") : NULL, NULL
     };
 #ifndef SHIP_PROCESSES
-    (void)thread; /* M runs only as a thread here */
+    (void)thread; /* G runs only as a thread here */
     if (!start_thread(m, argv, quiet)) return false;
 #else
     if (!(thread ? start_thread(m, argv, quiet) : spawn_machine(m, exe, argv, quiet))) return false;
@@ -883,9 +883,9 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
 
     char byte;
     const bool got = io_full(m, &byte, 1, false);
-    if (m->kind == MACHINE_M) {
-        if (got && byte == LINK_NATIVE_HELLO) return true;
-        log_printf(stderr, LOG_DIFFERENCE, "[M] native machine did not start\n");
+    if (m->kind == MACHINE_G) {
+        if (got && byte == LINK_GAME_HELLO) return true;
+        log_printf(stderr, LOG_DIFFERENCE, "[G] game did not start\n");
         return false;
     }
     if (got && byte == LINK_EMULATOR_HELLO) return true;
@@ -950,7 +950,7 @@ static void submit_buffered_sound(Machine *m, int src, int rate, const int16_t *
     SDL_SetAudioStreamFrequencyRatio(stream, 1.0f + m->audio.correction);
 
     /* Align new/restarted side streams with the SPU packet from this reply.
-     * CD-DA is already in the native SPU mix; XA arrives at its own rate. */
+     * CD-DA is already in the game SPU mix; XA arrives at its own rate. */
     const int target_us = src == SRC_SPU ? AUDIO_LEAD_US : m->audio.lead_us;
     int lead_us = queued_us;
     if (!primed && queued_us < target_us) {
@@ -1153,7 +1153,7 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
     m->hash_valid = false;
-    m->native_rgb = false;
+    m->classic_rgb = false;
     if (m->last.frame != previous_frame || m->last.physics_steps) {
         const uint64_t now = SDL_GetTicksNS();
         if (m->last.frame != previous_frame) rate_push(&m->frames, now);
@@ -1193,7 +1193,7 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
                 g->x > LINK_MAX_W || g->y > LINK_MAX_H) return false;
         }
     }
-    if (m->last.native_flags & LINK_NATIVE_PLAY_RECORDING &&
+    if (m->last.game_flags & LINK_GAME_PLAY_RECORDING &&
         (!io_full(m, m->recording_name, sizeof m->recording_name, false) ||
          !memchr(m->recording_name, 0, sizeof m->recording_name))) return false;
     if (!m->last.race_setup) return true;
@@ -1218,28 +1218,28 @@ static void usage(void)
             "  ASSETS                the extracted game folder\n"
 #ifndef __EMSCRIPTEN__
             "  --import DISC         extract a CUE/BIN, CHD or ZIP containing either into ASSETS, then exit\n"
-            "  --play-image FILE     play M/R directly from a CUE or CHD for this session\n"
+            "  --play-image FILE     play directly from a CUE or CHD for this session\n"
             "  --os-file-picker      use the system folder picker for Add Music\n"
 #endif
             "  --config FILE         settings file (default %s)\n"
 #ifndef SHIP_PROCESSES
-            "  --view m|mr|r         reference scanout, Classic, or Modern (M may be combined with either)\n"
+            "  --view l|c|r          Legacy scanout, Classic or Remastered; combine l with either\n"
 #else
-            "  --view e[,m][,mr][,r]  emulator and native views in display order; E leads MR comparisons\n"
+            "  --view e,l,c,r        emulator, Legacy scanout, Classic, Remastered; any subset or order\n"
 #endif
-            "  --view m,mr           compare reference scanout and Classic replay; list views once in any order\n"
-            "  --presentation original|remastered   Classic or Modern (default Modern)\n"
+            "  --view l,c            compare Legacy and Classic pixels before interpolation\n"
+            "  --presentation original|remastered   Classic or Remastered (default Remastered)\n"
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
-            "  --r-fps display|pal|60|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
+            "  --c-fps, --r-fps display|pal|60|120|144|240|uncapped  cap (Classic: pal; R: display)\n"
             "  --r-vsync on|off             display synchronization (default on)\n"
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
             "  --r-sim-clock                shortcut for Detached 1X\n"
             "  --r-sim-steps N              0 stock (default), 1..%u detached steps per PAL update\n"
             "  --r-palx4                    shortcut for --r-sim-steps %u\n"
-            "  --input-lag original|reduced Input timing in live solo play (Classic: original; Modern: reduced)\n"
+            "  --input-lag original|reduced Input timing in live solo play (Classic: original; Remastered: reduced)\n"
             "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
             "  --no-checkpoints             skip picture verification with --play\n"
 #ifdef SHIP_PROCESSES
@@ -1247,21 +1247,21 @@ static void usage(void)
             "  --bios DIR|FILE       E's BIOS directory or BIOS file (config `bios`)\n"
             "  --exe FILE            E's boot executable (config `exe`; default extracted)\n"
             "  --core FILE           GooseStation debug libretro core (config `core`)\n"
-            "  --m-process           run M as its own process, as it always is beside E;\n"
+            "  --g-process           run G as its own process, as it always is beside E;\n"
             "                        the harness's save/load need it\n"
 #endif
             "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
-            "  --m-color MODE, --r-color MODE   set Classic or Modern color independently\n"
+            "  --c-color MODE, --r-color MODE   set Classic or Remastered color independently\n"
             "  --scale 1..%d         window size in multiples of 512x384\n"
             "  --aspect 4:3|16:9|auto\n"
             "  --fullscreen on|off\n"
             "  --music on|off        CD music and movie sound\n"
-            "  --skip-movies on|off  skip native movies and the Sony presents screen (default off)\n"
-            "  --port-N-analog-airbrakes on|off           proportional native airbrakes\n"
+            "  --skip-movies on|off  skip movies and the Sony presents screen (default off)\n"
+            "  --port-N-analog-airbrakes on|off           proportional airbrakes\n"
             "  --port-N-trigger-feedback off|light|strong  DualSense trigger resistance\n"
             "  --overlay off|fps|graph|detailed  frame diagnostics (on is an alias for fps)\n"
             "  --pads 1|2            emulated ports for E, comparisons and legacy runs;\n"
-            "                        playback uses the recorded count; live solo M/R reserves both\n"
+            "                        playback uses the recorded count; live solo play reserves both\n"
             "                        (choose 1 PLAYER or 2 PLAYERS in the menu)\n"
             "  --port-N-map-ACTION-K \"DEV INPUT\"  mapping K (1-3); DEV key|pad|pad-1|pad-2|device-N,\n"
             "                                      e.g. --port-1-map-fire-2 \"pad-1 b\"\n"
@@ -1269,8 +1269,8 @@ static void usage(void)
             "  --menu-NAME-K \"DEV INPUT\"           e.g. --menu-confirm-2 \"pad a\"\n"
             "  --video-driver NAME   SDL video backend, e.g. dummy (default: SDL's choice)\n"
             "  --audio-driver NAME   SDL audio backend, e.g. dummy (default: SDL's choice)\n"
-            "  --record FILE         write the input (native in live solo M/R)\n"
-            "  --record-legacy FILE  record Stock PAL input for E, M or R playback\n"
+            "  --record FILE         record inputs and settings in live solo play\n"
+            "  --record-legacy FILE  record Stock PAL input for playback in any view\n"
             "  --play FILE           replay recorded input, then stop\n"
             "  --dev FIFO            take harness commands from FIFO (see include/wipe/dev.h)\n"
             "  --frames N            stop after N frames\n"
@@ -1379,9 +1379,21 @@ static const Machine *slowest_other(const Machine *machines, int count, int self
     return other;
 }
 
+static const char *scanout_name(const Machine *machine)
+{
+    return machine->kind == MACHINE_E ? "e" : "l";
+}
+
 static const char *cell_name(const ViewList *view, const Machine *machines, int cell)
 {
-    return view->cells[cell].r ? "r" : view->cells[cell].mr ? "mr" : machines[view->cells[cell].machine].name;
+    const ViewCell *v = &view->cells[cell];
+    return v->r ? "r" : v->classic ? "c" : scanout_name(&machines[v->machine]);
+}
+
+static char cell_tag(const ViewList *view, const Machine *machines, int cell)
+{
+    const char *name = cell_name(view, machines, cell);
+    return (char)toupper((unsigned char)name[0]);
 }
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
@@ -1535,7 +1547,7 @@ static bool draw(SDL_Renderer *renderer, Machine *m, SDL_FRect cell, AspectMode 
     SDL_FRect source;
     if (!render_picture(renderer, m->texture, movie_crop(&m->last, aspect, &source) ? &source : NULL,
                         cell, cell, &m->last, false)) return false;
-    if (tag_of(m) == 'M') {
+    if (m->kind == MACHINE_G) {
         SDL_FRect layout = cell;
         layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * cell.w / w;
         layout.y += SDL_clamp(m->last.screen_offset[1], -16, 16) * cell.h / h;
@@ -1568,7 +1580,7 @@ static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row,
     SDL_SetRenderScale(renderer, 1.0f, 1.0f);
 }
 
-/* Top left: new pictures and measured native physics steps per second.
+/* Top left: new pictures and measured game physics steps per second.
  * Top right: machine and its frame, counted from the line once reached.
  * Bottom: pause/hold and desync diagnostics. */
 static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, double fps,
@@ -1576,7 +1588,7 @@ static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, do
 {
     uint64_t now = SDL_GetTicksNS();
     char text[64];
-    osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1);
+    osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_G ? rate_hz(&m->physics, now) : -1);
     text_box(renderer, cell, AT_TOP_LEFT, 0, text);
     if (m->part == DEMO_RACE)
         snprintf(text, sizeof text, "%c·%u/%u", tag, m->last.frame - m->line_frame, m->last.frame);
@@ -1617,8 +1629,8 @@ static bool write_shot(const char *dir, const Machine *m, const char *name)
     char path[1024];
     snprintf(path, sizeof path, "%s/%s-%u.png", dir, name, m->last.frame);
     if (SDL_CreateDirectory(dir) &&
-        ((tag_of(m) == 'M' && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
-         ((m->last.picture == LINK_PICTURE_RGB || m->native_rgb) &&
+        ((m->kind == MACHINE_G && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
+         ((m->last.picture == LINK_PICTURE_RGB || m->classic_rgb) &&
           ship_shot_png(path, m->last.width, m->last.height, 3, m->rgb)))) return true;
     log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
     return false;
@@ -1639,7 +1651,7 @@ static bool write_r_shot(RGpu *r, const char *dir, uint32_t frame)
 static bool picture_on_view(const ViewList *view, int focus, int index)
 {
     for (unsigned c = 0; c < view->cell_count; c++)
-        if ((focus < 0 || focus == (int)c) && !view->cells[c].r && !view->cells[c].mr &&
+        if ((focus < 0 || focus == (int)c) && !view->cells[c].r && !view->cells[c].classic &&
             (int)view->cells[c].machine == index)
             return true;
     return false;
@@ -1647,7 +1659,7 @@ static bool picture_on_view(const ViewList *view, int focus, int index)
 
 /* One picture divergence: both machines as they drew the frame it began on,
  * so the pair can be diffed afterwards.  Named by episode, so a run's files
- * sort in the order the desyncs happened: e001-e.ppm, e001-m.ppm. */
+ * sort in the order the desyncs happened: e001-E.ppm, e001-G.ppm. */
 static void desync_shoot(const char *dir, unsigned n, const Machine *ref, const Machine *port, uint32_t race)
 {
     char path[1024];
@@ -1666,17 +1678,17 @@ static void desync_shoot(const char *dir, unsigned n, const Machine *ref, const 
 }
 
 typedef struct {
-    MrPresent *renderer;
+    ClassicPresent *renderer;
     uint64_t motion, texture, epoch;
     uint32_t serial, width, height;
     double blend;
     ColourMode color;
     bool dirty;
-} MrCache;
+} ClassicCache;
 
 /* A comparison can render the endpoint before the window needs it. Keep
  * the RGB result and texture upload state separate, including across F7. */
-static bool render_mr(MrCache *cache, Machine *out, const RScene *scene, double blend, ColourMode color)
+static bool render_classic(ClassicCache *cache, Machine *out, const RScene *scene, double blend, ColourMode color)
 {
     const uint32_t w = out->last.width, h = out->last.height;
     if (cache->serial == scene->held && cache->epoch == scene->resource_epoch &&
@@ -1690,8 +1702,8 @@ static bool render_mr(MrCache *cache, Machine *out, const RScene *scene, double 
         out->rgb = rgb;
         out->rgb_cap = bytes;
     }
-    if (!mr_present_picture(&cache->renderer, scene, blend, color, out->rgb, w, h)) return false;
-    *cache = (MrCache){.renderer = cache->renderer, .serial = scene->held, .epoch = scene->resource_epoch,
+    if (!classic_present_picture(&cache->renderer, scene, blend, color, out->rgb, w, h)) return false;
+    *cache = (ClassicCache){.renderer = cache->renderer, .serial = scene->held, .epoch = scene->resource_epoch,
                        .motion = scene->motion_version, .texture = scene->texture_version,
                        .blend = blend, .color = color, .width = w, .height = h, .dirty = true};
     return true;
@@ -1700,31 +1712,31 @@ static bool render_mr(MrCache *cache, Machine *out, const RScene *scene, double 
 typedef struct {
     unsigned compared, different;
     uint64_t pixels;
-} MrComparison;
+} ClassicComparison;
 
-static void compare_mr(MrComparison *stats, const Machine *m, const Machine *mr, const char *dir)
+static void compare_classic(ClassicComparison *stats, const Machine *m, const Machine *replay, const char *dir)
 {
     const unsigned w = m->last.width, h = m->last.height;
     const size_t bytes = (size_t)w * h * 3;
     stats->compared++;
-    if (!memcmp(m->rgb, mr->rgb, bytes)) return;
+    if (!memcmp(m->rgb, replay->rgb, bytes)) return;
     const bool first = stats->different++ == 0;
     uint8_t *diff = first ? malloc(bytes) : NULL;
     unsigned pixels = 0;
     for (size_t i = 0; i < bytes; i += 3) {
-        const bool changed = memcmp(m->rgb + i, mr->rgb + i, 3) != 0;
+        const bool changed = memcmp(m->rgb + i, replay->rgb + i, 3) != 0;
         pixels += changed;
         if (diff) memset(diff + i, changed ? 255 : 0, 3);
     }
     stats->pixels += pixels;
     if (!first) return;
-    log_printf(stderr, LOG_DIFFERENCE, "M vs MR: first difference at M frame %u, differing pixels: %u\n",
+    log_printf(stderr, LOG_DIFFERENCE, "L vs C: first difference at G frame %u, differing pixels: %u\n",
                m->last.frame, pixels);
-    const char *names[] = {"m", "mr", "diff"};
-    const uint8_t *images[] = {m->rgb, mr->rgb, diff};
+    const char *names[] = {"l", "c", "diff"};
+    const uint8_t *images[] = {m->rgb, replay->rgb, diff};
     for (unsigned i = 0; i < 3; i++) {
         char path[1024];
-        if (snprintf(path, sizeof path, "%s/mr-%u-%s.png", dir, m->last.frame, names[i]) >= (int)sizeof path ||
+        if (snprintf(path, sizeof path, "%s/l-c-%u-%s.png", dir, m->last.frame, names[i]) >= (int)sizeof path ||
             !images[i] || !ship_shot_png(path, w, h, 3, images[i]))
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
         else printf("wrote %s\n", path);
@@ -1828,7 +1840,7 @@ typedef struct {
     char      name[300];
     bool      used, live;
     Machine   machine[DEV_MACHINES];
-    pid_t     snapshot[DEV_MACHINES]; /* M's parked process */
+    pid_t     snapshot[DEV_MACHINES]; /* G's parked process */
     bool      marked;
     DemoMark  mark;
 } DevSlot;
@@ -1894,12 +1906,12 @@ static void dev_restore_machine(Machine *m, const Machine *saved)
     m->race_ghost_cap = now.race_ghost_cap;
 }
 
-/* A snapshot is a fork of M's process, so M needs one of its own. */
+/* A snapshot is a fork of G's process, so G needs one of its own. */
 static bool dev_forks(const Machine *machines, int count)
 {
     for (int i = 0; i < count; i++)
         if (machines[i].thread) {
-            dev_say("fork-based snapshots need --m-process\n");
+            dev_say("fork-based snapshots need --g-process\n");
             return false;
         }
     return true;
@@ -1965,7 +1977,7 @@ static void dev_load(Dev *dev, const char *name, Machine *machines, int count, D
     }
     for (int i = 0; i < count; i++) {
         Machine *m = &machines[i];
-        if (m->kind == MACHINE_M) {
+        if (m->kind == MACHINE_G) {
             /* The live process goes; the snapshot forks the one that
              * takes the next ask. */
             kill(m->pid, SIGKILL);
@@ -2062,7 +2074,7 @@ static bool dev_until_begin(Dev *dev, const char *args, const Machine *machines,
 
 /* Signals and FIFO commands, between turns. */
 static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Semantic **semantic,
-                     const ViewList *view, const Machine *mr_picture,
+                     const ViewList *view, const Machine *classic_picture,
                      bool *semantic_any, const char *shot_dir, RGpu *r_gpu, uint32_t r_drawn_frame,
                      const uint32_t *different, bool *requested_r, bool *paused, bool *step, bool *running)
 {
@@ -2123,9 +2135,9 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
         } else if (!strcmp(word, "rescue") && n == 2) {
             dev->rescue = !strcmp(arg, "on");
             dev_say("rescue %s\n", dev->rescue ? "on" : "off");
-        } else if (!strcmp(word, "view") && n == 2 && (!strcmp(arg, "r") || !strcmp(arg, "m"))) {
+        } else if (!strcmp(word, "view") && n == 2 && (!strcmp(arg, "r") || !strcmp(arg, "c"))) {
             if (requested_r) *requested_r = arg[0] == 'r';
-            dev_say(requested_r ? "view %s\n" : "view: only solo native runs with R switch\n", arg);
+            dev_say(requested_r ? "view %s\n" : "view: only solo game runs with R switch\n", arg);
         } else if (!strcmp(word, "status")) {
             dev_say("%s%s%s%s\n", *paused ? "paused" : "running", dev->live ? ", live" : "",
                     dev->autopilot ? dev->warp ? ", autopilot, warp" : ", autopilot" : dev->pickup ? ", pickup" : "",
@@ -2159,11 +2171,11 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
             const char *dir = n == 2 ? arg : shot_dir;
             for (int i = 0; i < count; i++)
                 if (picture_on_view(view, -1, i) && machines[i].last.width &&
-                    (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].native_rgb) &&
-                    write_shot(dir, &machines[i], machines[i].name))
-                    dev_say("wrote %s/%s-%u.png\n", dir, machines[i].name, machines[i].last.frame);
-            if (mr_picture && mr_picture->last.width && write_shot(dir, mr_picture, "mr"))
-                dev_say("wrote %s/mr-%u.png\n", dir, mr_picture->last.frame);
+                    (machines[i].last.picture == LINK_PICTURE_RGB || machines[i].classic_rgb) &&
+                    write_shot(dir, &machines[i], scanout_name(&machines[i])))
+                    dev_say("wrote %s/%s-%u.png\n", dir, scanout_name(&machines[i]), machines[i].last.frame);
+            if (classic_picture && classic_picture->last.width && write_shot(dir, classic_picture, "c"))
+                dev_say("wrote %s/c-%u.png\n", dir, classic_picture->last.frame);
             if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
                 dev_say("wrote %s/r-%u.png\n", dir, r_drawn_frame);
         } else if (!strcmp(word, "save") && n == 2) {
@@ -2225,7 +2237,7 @@ static void dev_received(Dev *dev, Machine *machines, int count)
         DevSlot *s = &dev->slot[dev->saving[i]];
         s->snapshot[i] = (pid_t)m->last.snapshot;
         dev->saving[i] = -1;
-        if (m->kind == MACHINE_M && !s->snapshot[i]) {
+        if (m->kind == MACHINE_G && !s->snapshot[i]) {
             fprintf(stderr, "[%c] dev: no snapshot came back\n", tag_of(m));
             abort();
         }
@@ -2254,7 +2266,7 @@ static bool prepare_card_image(const char *path)
     return mc_save(path, image);
 }
 
-static char replay_card_file[sizeof replay_card + sizeof NATIVE_CARD_GAME_FILE];
+static char replay_card_file[sizeof replay_card + sizeof CARD_GAME_FILE];
 
 static void remove_replay_card(void)
 {
@@ -2285,8 +2297,8 @@ static bool make_replay_card(char *dir, size_t size)
 
 static bool menu_has_back(const LinkFrame *frame)
 {
-    return frame->phase == PHASE_MENU || (frame->native_flags & LINK_NATIVE_WATCHING_RECORDING) ||
-        (frame->phase == PHASE_RACE && (frame->halt == 1 || (frame->native_flags & LINK_NATIVE_RESULTS_MENU)));
+    return frame->phase == PHASE_MENU || (frame->game_flags & LINK_GAME_WATCHING_RECORDING) ||
+        (frame->phase == PHASE_RACE && (frame->halt == 1 || (frame->game_flags & LINK_GAME_RESULTS_MENU)));
 }
 
 #ifdef SHIP_TOUCH_PAD
@@ -2354,7 +2366,7 @@ static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettin
             *profile = cfg->custom[renderer];
             return renderer == TIMING_R;
         }
-        const unsigned target = preset <= VIDEO_IMPROVED ? TIMING_M : TIMING_R;
+        const unsigned target = preset <= VIDEO_IMPROVED ? TIMING_C : TIMING_R;
         cfg->video[target] = video_preset(preset);
         return target == TIMING_R;
     }
@@ -2374,7 +2386,7 @@ static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettin
                                                     : renderer == TIMING_R;
 }
 
-static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMode osd_mode, bool turbo,
+static LinkSettings game_settings(const Config *cfg, unsigned box_limit, OsdMode osd_mode, bool turbo,
                                     bool fast_menu, bool live, bool presentation, unsigned pad_count)
 {
     uint32_t inputs = LINK_INPUT_ACTION_MENU | LINK_INPUT_CONTROL_SETUP | LINK_INPUT_PLAYER_BRAKES |
@@ -2398,7 +2410,7 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
     const VideoProfile *profile = &cfg->video[renderer];
     LinkSettings settings = {
         .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
-                 LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_NATIVE_MENU |
+                 LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_GAME_MENU |
                  LINK_SETTINGS_MENU_BACK |
                  (cfg->language << LINK_SETTINGS_LANGUAGE_SHIFT) |
                  (presentation ? LINK_SETTINGS_PRESENTATION |
@@ -2745,11 +2757,11 @@ int main(int argc, char **argv)
     FrameRange *shot_frames = NULL;
     size_t shot_frame_n = 0;
     unsigned long frames_wanted = 0;
-    bool verbose = false, m_process = false, list_adapters = false;
+    bool verbose = false, g_process = false, list_adapters = false;
     bool force_legacy = false;
     const char *clock_option = NULL;
-    VideoProfile *const classic = &cfg.video[TIMING_M], *const modern = &cfg.video[TIMING_R];
-    VideoProfile named[] = {*classic, *modern};
+    VideoProfile *const classic = &cfg.video[TIMING_C], *const r_profile = &cfg.video[TIMING_R];
+    VideoProfile named[] = {*classic, *r_profile};
     bool fps_option = false, vsync_option = false;
     bool classic_fps_option = false;
     ViewList cli_view = {0};
@@ -2767,13 +2779,13 @@ int main(int argc, char **argv)
         } else if (!strcmp(arg, "--verbose")) verbose = true;
         else if (!strcmp(arg, "--no-checkpoints")) no_checkpoints = true;
         else if (!strcmp(arg, "--list-gpu-adapters")) list_adapters = true;
-        else if (!strcmp(arg, "--m-process")) m_process = true;
+        else if (!strcmp(arg, "--g-process")) g_process = true;
 #ifndef __EMSCRIPTEN__
         else if (!strcmp(arg, "--os-file-picker")) os_file_picker = true;
 #endif
         else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
             clock_option = arg;
-            modern->steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
+            r_profile->steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
         }
         else if (arg[0] != '-') {
             if (!config_set(&cfg, "assets", arg)) {
@@ -2782,7 +2794,7 @@ int main(int argc, char **argv)
             }
         } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
             const char *value = argv[++i];
-            if (!strcmp(arg, "--m-fps")) classic_fps_option = true;
+            if (!strcmp(arg, "--c-fps")) classic_fps_option = true;
             if (!strcmp(arg, "--r-fps")) fps_option = true;
             if (!strcmp(arg, "--r-vsync")) vsync_option = true;
             if (!strcmp(arg, "--config")) continue;
@@ -2840,8 +2852,8 @@ int main(int argc, char **argv)
                 usage();
                 return 2;
             }
-            else if ((arg[2] == 'm' || arg[2] == 'r') && arg[3] == '-') {
-                const unsigned id = arg[2] == 'm' ? TIMING_M : TIMING_R;
+            else if ((arg[2] == 'c' || arg[2] == 'r') && arg[3] == '-') {
+                const unsigned id = arg[2] == 'c' ? TIMING_C : TIMING_R;
                 if (!strcmp(arg + 4, "color")) named[id].color = cfg.video[id].color;
                 if (!strcmp(arg + 4, "aspect")) named[id].aspect = cfg.video[id].aspect;
                 if (!strcmp(arg + 4, "input-lag")) named[id].input_lag_original = cfg.video[id].input_lag_original;
@@ -2854,10 +2866,10 @@ int main(int argc, char **argv)
     /* Unqualified overrides follow --view regardless of argument order. */
     if (cli_view.cell_count) cfg.view = cli_view;
     bool shown_profile[2] = {false};
-    int mr_cell = -1;
+    int classic_cell = -1;
     for (unsigned i = 0; i < cfg.view.cell_count; i++) {
-        if (cfg.view.cells[i].mr) mr_cell = (int)i;
-        shown_profile[cfg.view.cells[i].r ? TIMING_R : TIMING_M] = true;
+        if (cfg.view.cells[i].classic) classic_cell = (int)i;
+        shown_profile[cfg.view.cells[i].r ? TIMING_R : TIMING_C] = true;
     }
     for (unsigned id = 0; id < 2; ++id) {
         if (shown_profile[id]) continue;
@@ -2868,15 +2880,15 @@ int main(int argc, char **argv)
     VideoProfile *profile = &cfg.video[timing_profile(&cfg.view)];
     /* The original --r-* timing switches address the selected presentation. */
     if (profile == classic) {
-        if (fps_option) classic->fps = modern->fps;
-        else if (cli_view.cell_count && mr_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
-        if (clock_option) classic->steps = modern->steps;
-        if (vsync_option) classic->vsync = modern->vsync;
-        modern->fps = named[TIMING_R].fps;
-        modern->steps = named[TIMING_R].steps;
-        modern->vsync = named[TIMING_R].vsync;
+        if (fps_option) classic->fps = r_profile->fps;
+        else if (cli_view.cell_count && classic_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
+        if (clock_option) classic->steps = r_profile->steps;
+        if (vsync_option) classic->vsync = r_profile->vsync;
+        r_profile->fps = named[TIMING_R].fps;
+        r_profile->steps = named[TIMING_R].steps;
+        r_profile->vsync = named[TIMING_R].vsync;
     }
-    remember_custom(&cfg, TIMING_M);
+    remember_custom(&cfg, TIMING_C);
     remember_custom(&cfg, TIMING_R);
     const unsigned recording_steps = profile->steps;
     if (no_checkpoints && !play_path) {
@@ -2971,30 +2983,30 @@ int main(int argc, char **argv)
     char comparison[MAX_MACHINES][16];
     for (int i = 0; i < count; i++) comparison[i][0] = '\0';
     /* SHIP3OUT_DECOUPLED_COMPARE=1: any view list side by side, uncompared;
-     * live, M runs its detached race at the configured rate. */
+     * live, G runs its detached race at the configured rate. */
     const char *decouple = getenv("SHIP3OUT_DECOUPLED_COMPARE");
     const bool decoupled = decouple && *decouple && strcmp(decouple, "0") && cfg.view.cell_count > 1;
-    /* Every pair the window can still make is E against M, which is compared
+    /* Every pair the window can still make is E against G, which is compared
      * by meaning rather than by the guest's raw bytes. */
     for (int c = 1; c < count; c++) semantic_pair[c] = !decoupled;
     for (int i = 0; i < count; i++)
         snprintf(comparison[i], sizeof comparison[i], "%s", pair && !decoupled ? "semantic" : "none");
     /* A list starts split; one cell has only one view.  Focus is a cell. */
     int focus = cfg.view.cell_count > 1 ? -1 : 0;
-    const bool native = count == 1 && machines[REF].kind == MACHINE_M;
-    const bool solo_native = native && cfg.view.cell_count == 1;
-    const bool manual_native = record_path && !force_legacy && !play_path && solo_native;
+    const bool game_only = count == 1 && machines[REF].kind == MACHINE_G;
+    const bool solo_game = game_only && cfg.view.cell_count == 1;
+    const bool manual_native = record_path && !force_legacy && !play_path && solo_game;
     const bool record_legacy = record_path && !manual_native;
-    /* Live solo native keeps both ports connected for menu mode changes.
+    /* Live solo game keeps both ports connected for menu mode changes.
      * CLI playback and legacy runs keep their recorded or configured ports. */
-    const unsigned pad_count = played ? demo_pads(played) : solo_native && !record_legacy ? 2 : cfg.pads;
+    const unsigned pad_count = played ? demo_pads(played) : solo_game && !record_legacy ? 2 : cfg.pads;
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
     if (force_legacy && profile->steps) {
         log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
         profile->steps = 0;
     }
     if (record_legacy && profile->steps && clock_option) {
-        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m, mr or r)\n",
+        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo game view (--view l, c or r)\n",
                    clock_option);
         demo_close(played);
         return 2;
@@ -3007,46 +3019,46 @@ int main(int argc, char **argv)
         }
         demo_record_pads(recording, pad_count);
     }
-    /* R draws the machine its cell names, which is M. */
+    /* R draws the machine its cell names, which is G. */
     int r_machine = -1;
     for (unsigned c = 0; c < cfg.view.cell_count; c++)
         if (cfg.view.cells[c].r) r_machine = (int)cfg.view.cells[c].machine;
-    /* R and MR use incompatible track banks. Only that combination needs a
+    /* R and C use incompatible track banks. Only that combination needs a
      * second producer. It mirrors requests, never input cursors or audio. */
-    const bool dual_scene = r_machine >= 0 && mr_cell >= 0;
-    Machine *mr_output = &machines[count];
-    const Machine *mr_picture = NULL;
-    /* The M whose race clock paces the window. */
+    const bool dual_scene = r_machine >= 0 && classic_cell >= 0;
+    Machine *classic_output = &machines[count];
+    const Machine *classic_picture = NULL;
+    /* The G whose race clock paces the window. */
     int sim_machine = -1;
     for (int i = 0; i < count && sim_machine < 0; i++)
-        if (machines[i].kind == MACHINE_M) sim_machine = i;
+        if (machines[i].kind == MACHINE_G) sim_machine = i;
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     RScene r_scene = { 0 };
-    const bool check_mr = mr_cell >= 0 && picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
-    MrComparison mr_stats = {0};
-    MrCache mr = {0};
-    RScene *mr_scene = dual_scene ? calloc(1, sizeof *mr_scene) : &r_scene;
-    if (!mr_scene) return 1;
+    const bool check_classic = classic_cell >= 0 && picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
+    ClassicComparison classic_stats = {0};
+    ClassicCache classic_cache = {0};
+    RScene *classic_scene = dual_scene ? calloc(1, sizeof *classic_scene) : &r_scene;
+    if (!classic_scene) return 1;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
-    const bool r_traced = solo_native && r_trace_open(); /* dev: scenes are read without R presenting */
+    const bool r_traced = solo_game && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (clock_option && profile->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
+    if (clock_option && profile->steps && !solo_game && !(decoupled && sim_machine >= 0)) {
         log_printf(stderr, LOG_DIFFERENCE,
-                   "%s needs a solo native view (--view m, mr or r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
+                   "%s needs a solo game view (--view l, c or r), or SHIP3OUT_DECOUPLED_COMPARE=1 with G\n",
                    clock_option);
         return 2;
     }
-    if (solo_native && profile->steps) {
+    if (solo_game && profile->steps) {
         if ((play_path && !exact_playback) || record_legacy)
-            log_printf(stderr, LOG_NEUTRAL, "[M] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
+            log_printf(stderr, LOG_NEUTRAL, "[G] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
         else if (verbose)
-            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", profile->steps,
+            log_printf(stderr, LOG_NEUTRAL, "[G] %u× PAL player clock (%s input lag)\n", profile->steps,
                        profile->input_lag_original ? "Original" : "Reduced");
     }
-    if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
+    if (solo_game) r_machine = REF; /* reserve a single G for either presentation */
     const uint32_t demo_checks = played && !no_checkpoints ? demo_check_count(played) : 0;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
@@ -3068,14 +3080,14 @@ int main(int argc, char **argv)
     unsetenv("SHIP3OUT_CARD_AUTO");
     unsetenv("SHIP3OUT_MEMCARDS");
     unsetenv("SHIP3OUT_E_CARD_WRITE");
-    if (exact_playback && !native) {
-        log_printf(stderr, LOG_DIFFERENCE, "native recordings require --view m or --view r\n");
+    if (exact_playback && !game_only) {
+        log_printf(stderr, LOG_DIFFERENCE, "game recordings cannot play alongside the emulator\n");
         return 2;
     }
     const char *card = NULL;
     char card_dir[1024], card_file[2][1070];
     unsetenv("SHIP3OUT_TRIALS");
-    if (native && !play_path && !record_path) {
+    if (game_only && !play_path && !record_path) {
         char directory[1024];
         config_local_directory(directory, sizeof directory, "timetrials");
         if (!SDL_CreateDirectory(directory) || access(directory, W_OK) != 0) {
@@ -3093,7 +3105,7 @@ int main(int argc, char **argv)
             available = prepare_card_image(card_file[slot]);
         }
         if (available) {
-            if (native) {
+            if (game_only) {
                 card = card_file[0];
                 setenv("SHIP3OUT_CARD_2", card_file[1], 1);
             }
@@ -3106,7 +3118,7 @@ int main(int argc, char **argv)
             return 1;
         }
         card = replay_card;
-        snprintf(replay_card_file, sizeof replay_card_file, "%s/%s", card, NATIVE_CARD_GAME_FILE);
+        snprintf(replay_card_file, sizeof replay_card_file, "%s/%s", card, CARD_GAME_FILE);
         if (atexit(remove_replay_card)) {
             remove_replay_card();
             return 1;
@@ -3118,22 +3130,22 @@ int main(int argc, char **argv)
     }
     if (card) setenv("SHIP3OUT_CARD", card, 1);
     uint32_t music_seed = exact_playback ? demo_music_seed(played) : 0;
-    if (native && !play_path && !record_legacy) {
+    if (game_only && !play_path && !record_legacy) {
         SDL_Time now = 0;
         SDL_GetCurrentTime(&now);
         uint64_t rng = (uint64_t)now ^ SDL_GetPerformanceCounter();
         music_seed = 0x12345678u ^ (SDL_rand_bits_r(&rng) & UINT16_MAX);
     }
     /* Native recordings reproduce the boot card policy as well as the input. */
-    const bool capture_native = native && !play_path && !record_legacy;
+    const bool capture_native = game_only && !play_path && !record_legacy;
     if (capture_native || (exact_playback && (card_state & DEMO_CARD_AUTO)))
         setenv("SHIP3OUT_CARD_AUTO", "1", 1);
     if (manual_native) {
-        LinkSettings settings = native_settings(&cfg, solo_r ? R_SCALE_MAX : 0,
-                                               cfg.osd_mode, turbo, solo_r, solo_native, solo_native, pad_count);
+        LinkSettings settings = game_settings(&cfg, solo_r ? R_SCALE_MAX : 0,
+                                               cfg.osd_mode, turbo, solo_r, solo_game, solo_game, pad_count);
         settings.input_devices |= LINK_INPUT_SIM_LOCKED;
         recording = demo_create(NULL);
-        /* What M is asked to take at startup when the session is live solo. */
+        /* What G is asked to take at startup when the session is live solo. */
         const LinkOriginal original = cfg.view.cell_count == 1 ? cfg.original : (LinkOriginal){0};
         if (!recording || !demo_record_session(recording, &settings, &original, card, music_seed)) {
             log_printf(stderr, LOG_WARNING, "cannot initialize native recording\n");
@@ -3142,7 +3154,7 @@ int main(int argc, char **argv)
         }
         demo_record_pads(recording, pad_count);
     }
-    const bool capture_races = capture_native && solo_native && !manual_native;
+    const bool capture_races = capture_native && solo_game && !manual_native;
     unsetenv("SHIP3OUT_RECORDINGS");
     if (capture_races) setenv("SHIP3OUT_RECORDINGS", recordings, 1);
     Demo *watched = NULL;
@@ -3163,14 +3175,14 @@ int main(int argc, char **argv)
         setenv(cfg.core_options[i].key, cfg.core_options[i].value, 1);
     if (verbose) setenv("SHIP3OUT_VERBOSE", "1", 1);
 #ifndef SHIP_PROCESSES
-    const bool m_thread = true; /* no machine processes here */
-    (void)m_process;
+    const bool g_thread = true; /* no machine processes here */
+    (void)g_process;
 #else
     /* Beside E, the window renders sound for the comparison on the SPU model
-     * M would share as a thread. */
-    bool m_thread = !m_process;
+     * G would share as a thread. */
+    bool g_thread = !g_process;
     for (int i = 0; i < count; i++)
-        if (machines[i].kind == MACHINE_E) m_thread = false;
+        if (machines[i].kind == MACHINE_E) g_thread = false;
 #endif
 #ifndef __EMSCRIPTEN__
     if (import_image) {
@@ -3191,17 +3203,17 @@ int main(int argc, char **argv)
     if (*cfg.video_driver) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, cfg.video_driver);
     if (*cfg.audio_driver) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, cfg.audio_driver);
 #ifndef __EMSCRIPTEN__
-    bool has_native = false;
-    for (int i = 0; i < count; i++) has_native |= machines[i].kind == MACHINE_M;
+    bool has_game = false;
+    for (int i = 0; i < count; i++) has_game |= machines[i].kind == MACHINE_G;
     DiscSession disc = {0};
-    const int disc_start = disc_session_start(&disc, &cfg, has_native, e_machine >= 0, play_image);
+    const int disc_start = disc_session_start(&disc, &cfg, has_game, e_machine >= 0, play_image);
     if (disc_start <= 0) return -disc_start;
-    if (*disc.image ? setenv("SHIP3OUT_NATIVE_IMAGE", disc.image, 1)
-                    : unsetenv("SHIP3OUT_NATIVE_IMAGE")) {
-        log_printf(stderr, LOG_DIFFERENCE, "could not set the native disc image environment\n");
+    if (*disc.image ? setenv("SHIP3OUT_GAME_IMAGE", disc.image, 1)
+                    : unsetenv("SHIP3OUT_GAME_IMAGE")) {
+        log_printf(stderr, LOG_DIFFERENCE, "could not set the game disc image environment\n");
         return 1;
     }
-    if (has_native && setenv("SHIP3OUT_MUSIC_ASSETS", disc.root, 1)) {
+    if (has_game && setenv("SHIP3OUT_MUSIC_ASSETS", disc.root, 1)) {
         log_printf(stderr, LOG_DIFFERENCE, "could not set the music folder environment\n");
         return 1;
     }
@@ -3209,14 +3221,14 @@ int main(int argc, char **argv)
     if (e_machine >= 0 && !played) setenv("SHIP3OUT_E_DUALSHOCK", "1", 1);
     /* The two print the same lines, so only the first is let speak. */
     for (int i = 0; i < count; i++)
-        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison[i], m_thread && machines[i].kind == MACHINE_M))
+        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison[i], g_thread && machines[i].kind == MACHINE_G))
             return 1;
+    classic_output->name = machine_name(MACHINE_G);
+    classic_output->kind = MACHINE_G;
     if (dual_scene) {
-        mr_output->name = machine_name(MACHINE_M);
-        mr_output->kind = MACHINE_M;
-        if (!start_machine(mr_output, exe, &cfg, true, "none", false)) return 1;
+        if (!start_machine(classic_output, exe, &cfg, true, "none", false)) return 1;
     }
-    mr_output->name = "mr";
+
     music = cfg.music;
 
 #ifdef __ANDROID__
@@ -3284,7 +3296,7 @@ int main(int argc, char **argv)
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
     if (window) set_window_icon(window);
 #endif
-    /* Both solo native presentations share the window and the same running M. */
+    /* Both solo game presentations share the window and the same running G. */
     SDL_GPUDevice *gpu = NULL;
     SDL_Renderer *renderer = NULL;
     RGpu *r_gpu = NULL;
@@ -3345,7 +3357,7 @@ int main(int argc, char **argv)
                 config_save(&cfg);
             }
         }
-        if (!r_gpu && solo_native && !solo_r) {
+        if (!r_gpu && solo_game && !solo_r) {
             if (renderer) SDL_DestroyRenderer(renderer);
             renderer = NULL;
             destroy_gpu_adapters(adapters, &adapter_count);
@@ -3360,7 +3372,7 @@ int main(int argc, char **argv)
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
     }
-    const int scene_machine = solo_native || mr_cell >= 0 ? sim_machine : r_machine;
+    const int scene_machine = solo_game || classic_cell >= 0 ? sim_machine : r_machine;
     SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
     unsigned r_clamped_request = 0;
     int race_source_w = 512, race_source_h = 256;
@@ -3371,7 +3383,7 @@ int main(int argc, char **argv)
     HostGamepad gamepads[LINK_PAD_SLOTS] = {0};
 #ifdef SHIP_RELEASE
     StartupUpdate update = {0};
-    const bool update_supported = solo_native && !config_path && !record_path && !play_path && ship_update_supported();
+    const bool update_supported = solo_game && !config_path && !record_path && !play_path && ship_update_supported();
     if (update_supported) update.page = config_update_page(&cfg, time(NULL));
 #endif
     HostRoute route = {0};
@@ -3386,7 +3398,7 @@ int main(int argc, char **argv)
 #endif
 #ifndef __EMSCRIPTEN__
     MusicSetup music_setup = {0};
-    if (has_native) music_setup_init(&music_setup, disc.root, os_file_picker);
+    if (has_game) music_setup_init(&music_setup, disc.root, os_file_picker);
 #endif
     InputRoute menu_route = {.port = 0};
     HostCapture capture = {0};
@@ -3433,7 +3445,7 @@ int main(int argc, char **argv)
     for (int c = 1; c < count; c++) {
         if (!semantic_pair[c]) continue;
         static const SemMachine as_semantic[MACHINE_COUNT] = {
-            [MACHINE_E] = SEM_MACHINE_E, [MACHINE_M] = SEM_MACHINE_M,
+            [MACHINE_E] = SEM_MACHINE_E, [MACHINE_G] = SEM_MACHINE_G,
         };
         const SemMachine kinds[2] = { as_semantic[machines[REF].kind], as_semantic[machines[c].kind] };
         const char *const names[2] = { machines[REF].name, machines[c].name };
@@ -3442,7 +3454,7 @@ int main(int argc, char **argv)
                  "machine %s, assets %s, input %s, music %s, dither %d, disc %s, exe %s, core %s",
                  exe, cfg.assets, play_path ? play_path : "live", cfg.music ? "on" : "off",
                  (int)classic->color, cfg.disc, cfg.exe, cfg.core);
-        if (!(semantic[c] = semantic_new(SEM_PROFILE_E_M, kinds, names, manifest))) return 1;
+        if (!(semantic[c] = semantic_new(SEM_PROFILE_E_G, kinds, names, manifest))) return 1;
         semantic_any = true;
     }
 
@@ -3450,7 +3462,7 @@ int main(int argc, char **argv)
     phase_on = phases && *phases && strcmp(phases, "0");
 
     char default_desync_dir[1024];
-    if (pair || check_mr) {
+    if (pair || check_classic) {
         if (!desync_dir) {
             if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
                 (int)sizeof default_desync_dir - 32) {
@@ -3464,7 +3476,7 @@ int main(int argc, char **argv)
             log_printf(stderr, LOG_DIFFERENCE, "cannot create %s: %s\n", desync_dir, SDL_GetError());
     }
 
-    bool text_mode = false; /* M has a text field up: SDL text input is on */
+    bool text_mode = false; /* G has a text field up: SDL text input is on */
     TypedKeys typed = {0};
     PerfCapture perf = {0};
     uint64_t perf_replies = 0;
@@ -3495,7 +3507,7 @@ int main(int argc, char **argv)
         int present_ready = 1;
         if (r_paced) {
             /* Wait before sampling input, not after encoding a picture with old input.
-             * If M is due first, run it and feed audio without queueing another draw. */
+             * If G is due first, run it and feed audio without queueing another draw. */
             const uint64_t now = SDL_GetTicksNS();
             const uint64_t timeout = paused ? field_period : next_frame_ns > now ? next_frame_ns - now : 0;
             present_ready = ship_switch_wait_present(SDL_GetGPURendererDevice(renderer), window, (Sint64)timeout);
@@ -3509,7 +3521,7 @@ int main(int argc, char **argv)
 #endif
         uint64_t perf_mark = SDL_GetTicksNS(), decode_ns = 0;
 #ifdef SHIP_TOUCH_PAD
-        if (!play_path) layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, native && !record_legacy);
+        if (!play_path) layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, game_only && !record_legacy);
 #endif
         bool escape_pressed = false;
         uint16_t watch_pressed = 0;
@@ -3556,7 +3568,7 @@ int main(int argc, char **argv)
                     overlay = touch_pad_over_control(&touch_pad, &ev.tfinger);
 #endif
                 int w, h;
-                if (solo_native && !record_legacy && SDL_GetRenderOutputSize(renderer, &w, &h) &&
+                if (solo_game && !record_legacy && SDL_GetRenderOutputSize(renderer, &w, &h) &&
                     menu_touch_event(&menu_touch, &ev.tfinger, w, h, overlay)) continue;
 #ifdef SHIP_TOUCH_PAD
                 touch_pad_event(&touch_pad, &ev.tfinger);
@@ -3568,7 +3580,7 @@ int main(int argc, char **argv)
                 if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) clear_sound(machines, count);
             } else if (!play_path && (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
                        ev.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED)) {
-                layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, native && !record_legacy);
+                layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, game_only && !record_legacy);
             }
 #endif
             else if (ev.type == SDL_EVENT_KEY_UP && ev.key.scancode == blocked_key) {
@@ -3668,7 +3680,7 @@ int main(int argc, char **argv)
                 focus = focus + 1 == (int)cfg.view.cell_count ? -1 : focus + 1;
                 set_window_title(window, machines, &cfg.view, focus);
                 clear_sound(machines, count);
-            } else if (solo_native && r_gpu) {
+            } else if (solo_game && r_gpu) {
                 requested_r = !requested_r;
                 save_presentation = !config_path && !play_path && !record_path;
             }
@@ -3699,23 +3711,23 @@ int main(int argc, char **argv)
         if (hotkey[LINK_HOTKEY_SCREENSHOT]) {
             for (int i = 0; i < count; i++) {
                 const Machine *m = &machines[i];
-                if (m->last.width && picture_on_view(&cfg.view, focus, i) && write_shot(shot_dir, m, m->name))
-                    printf("wrote %s/%s-%u.png\n", shot_dir, m->name, m->last.frame);
+                if (m->last.width && picture_on_view(&cfg.view, focus, i) && write_shot(shot_dir, m, scanout_name(m)))
+                    printf("wrote %s/%s-%u.png\n", shot_dir, scanout_name(m), m->last.frame);
             }
-            if (mr_picture && (focus < 0 || focus == mr_cell) && write_shot(shot_dir, mr_picture, "mr"))
-                printf("wrote %s/mr-%u.png\n", shot_dir, mr_picture->last.frame);
+            if (classic_picture && (focus < 0 || focus == classic_cell) && write_shot(shot_dir, classic_picture, "c"))
+                printf("wrote %s/c-%u.png\n", shot_dir, classic_picture->last.frame);
             if (r_gpu && (focus < 0 || cfg.view.cells[focus].r)
                 && write_r_shot(r_gpu, shot_dir, machines[r_machine].last.frame))
                 printf("wrote %s/r-%u.png\n", shot_dir, machines[r_machine].last.frame);
         }
         const bool profiling = perf.file || osd_mode == OSD_FULL;
-        const bool switchable = solo_native && r_gpu;
+        const bool switchable = solo_game && r_gpu;
         if (switchable && cfg.view.cells[0].r != requested_r) {
             Machine *m = &machines[REF];
             if (requested_r && scene_pending) {
                 LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN_SCENE};
                 LinkFrame frozen;
-                char error[160] = "cannot read the frozen Modern picture";
+                char error[160] = "cannot read the frozen Remastered picture";
                 if (!io_full(m, &ask, sizeof ask, true) ||
                     !io_full(m, &frozen, sizeof frozen, false) ||
                     frozen.frame != m->last.frame || frozen.width != m->last.width ||
@@ -3736,9 +3748,9 @@ int main(int argc, char **argv)
                 r_bytes += frozen.scene_bytes;
                 if (frozen.scene_bytes > r_largest) r_largest = frozen.scene_bytes;
             }
-            /* A native packet isn't a Modern scene. Keep the current picture
+            /* A Classic packet isn't a Remastered scene. Keep the current picture
              * until the new scene bank is ready, including across pause. */
-            const bool ready = requested_r ? (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_NATIVE)) || m->last.video
+            const bool ready = requested_r ? (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_CLASSIC)) || m->last.video
                 : m->last.ok && m->last.width && m->last.height &&
                   (m->last.picture == LINK_PICTURE_RGB || paused);
             if (ready) {
@@ -3746,15 +3758,15 @@ int main(int argc, char **argv)
                     LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN_RGB};
                     if (!io_full(m, &ask, sizeof ask, true) ||
                         !receive_rgb(m, (size_t)m->last.width * m->last.height * 3)) {
-                        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot read the frozen Classic picture\n");
+                        log_printf(stderr, LOG_DIFFERENCE, "[G] cannot read the frozen Classic picture\n");
                         failed = true;
                         break;
                     }
                     m->last.picture = LINK_PICTURE_RGB;
                 }
-                cfg.view.cells[0] = (ViewCell){.r = requested_r, .mr = !requested_r};
-                mr_cell = requested_r ? -1 : 0;
-                mr_picture = NULL;
+                cfg.view.cells[0] = (ViewCell){.r = requested_r, .classic = !requested_r};
+                classic_cell = requested_r ? -1 : 0;
+                classic_picture = NULL;
                 profile = &cfg.video[timing_profile(&cfg.view)];
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
@@ -3768,26 +3780,26 @@ int main(int argc, char **argv)
                 save_presentation = false;
             }
         }
-        const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
-        const bool use_mr = mr_cell >= 0 && (!solo_native || !requested_r);
-        const bool independent = use_r || use_mr;
+        const bool use_r = r_gpu && (!solo_game || cfg.view.cells[0].r);
+        const bool use_classic = classic_cell >= 0 && (!solo_game || !requested_r);
+        const bool independent = use_r || use_classic;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
             SDL_FRect viewport = {0};
-            const unsigned limit = r_view_box_limit(renderer, modern->aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
+            const unsigned limit = r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
             if (hotkey[LINK_HOTKEY_BOX]) {
-                modern->box = r_next_box(modern->box, limit);
-                if (modern->box && modern->resolution)
-                    modern->resolution = r_box_raster(modern->resolution, modern->box, limit);
+                r_profile->box = r_next_box(r_profile->box, limit);
+                if (r_profile->box && r_profile->resolution)
+                    r_profile->resolution = r_box_raster(r_profile->resolution, r_profile->box, limit);
             }
             if (resolution_step && viewport.h > 0) {
                 const float horizontal = 4 * viewport.h / (3 * viewport.w);
-                const int grid = r_grid_width(modern->box ? race_source_w : 512, horizontal, r_texture_limit);
-                const int height = modern->box ? race_source_h : 384;
-                const unsigned max = modern->box ? limit : (unsigned)r_raster_limit(grid, height, r_texture_limit);
+                const int grid = r_grid_width(r_profile->box ? race_source_w : 512, horizontal, r_texture_limit);
+                const int height = r_profile->box ? race_source_h : 384;
+                const unsigned max = r_profile->box ? limit : (unsigned)r_raster_limit(grid, height, r_texture_limit);
                 const unsigned automatic = SDL_max(((int)viewport.w + grid - 1) / grid,
                                                    ((int)viewport.h + height - 1) / height);
-                modern->resolution = r_hotkey_resolution(modern->resolution, modern->box, max, automatic, resolution_step);
+                r_profile->resolution = r_hotkey_resolution(r_profile->resolution, r_profile->box, max, automatic, resolution_step);
             }
             remember_custom(&cfg, TIMING_R);
             if (!config_path && !play_path && !record_path) config_save(&cfg);
@@ -3795,14 +3807,14 @@ int main(int argc, char **argv)
         const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
         if (dev.on) /* dev: */
-            dev_turn(&dev, machines, count, recording, semantic, &cfg.view, mr_picture, /* dev: */
+            dev_turn(&dev, machines, count, recording, semantic, &cfg.view, classic_picture, /* dev: */
                      &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame, /* dev: */
                      different, switchable ? &requested_r : NULL, &paused, &step, &running); /* dev: */
         if (!running) break;
         Machine *const replay_host = &machines[REF];
         const LinkFrame *last = &replay_host->last;
-        const bool watch_requested = capture_races && (last->native_flags & LINK_NATIVE_PLAY_RECORDING);
-        if (watched && (last->native_flags & LINK_NATIVE_RECORDING_BROWSER) && !watch_requested) {
+        const bool watch_requested = capture_races && (last->game_flags & LINK_GAME_PLAY_RECORDING);
+        if (watched && (last->game_flags & LINK_GAME_RECORDING_BROWSER) && !watch_requested) {
             demo_close(watched);
             watched = NULL;
             watch_stopping = false;
@@ -3845,15 +3857,15 @@ int main(int argc, char **argv)
             watch_stopping |= cancel_watch || (replay_host->entered && demo_over(watched, &replay_host->cursor));
         }
         if (!watched && last->phase != PHASE_RACE) watch_director = watch_hide_hud = false;
-        const bool race_hotkeys = solo_native && last->phase == PHASE_RACE && !last->halt &&
-            !(last->native_flags & LINK_NATIVE_RESULTS_MENU) && !capture.target.op && !capture_consumed;
+        const bool race_hotkeys = solo_game && last->phase == PHASE_RACE && !last->halt &&
+            !(last->game_flags & LINK_GAME_RESULTS_MENU) && !capture.target.op && !capture_consumed;
         if ((watched && (watch_pressed & PAD_TRIANGLE)) || (race_hotkeys && hotkey[LINK_HOTKEY_REPLAY_CAMERA]))
             watch_director = !watch_director;
         if ((watched && (watch_pressed & PAD_SQUARE)) || (race_hotkeys && hotkey[LINK_HOTKEY_TOGGLE_HUD]))
             watch_hide_hud = !watch_hide_hud;
         const Demo *playback = watched ? watched : dev.live ? NULL : played; /* dev: live after the CLI demo */
         const bool playing = playback != NULL;
-        const bool settings_available = !playing && !record_legacy && solo_native;
+        const bool settings_available = !playing && !record_legacy && solo_game;
 #ifdef SHIP_RELEASE
         update_poll(&update);
         if (update.restart) { running = false; break; }
@@ -3866,7 +3878,7 @@ int main(int argc, char **argv)
                 SDL_strlcpy(adapter_prompt.names[a], adapters[a].name, LINK_ADAPTER_NAME);
         }
         const bool text_was = text_mode;
-        const bool text_next = settings_available && (last->native_flags & LINK_NATIVE_TEXT);
+        const bool text_next = settings_available && (last->game_flags & LINK_GAME_TEXT);
         if (text_next != text_mode) {
             if (text_next) SDL_StartTextInput(window);
             else SDL_StopTextInput(window);
@@ -3874,7 +3886,7 @@ int main(int argc, char **argv)
             inputs.text = text_mode;
             typed.count = 0;
         }
-        const bool action_menu = settings_available && (last->native_flags & LINK_NATIVE_ACTION_MENU);
+        const bool action_menu = settings_available && (last->game_flags & LINK_GAME_ACTION_MENU);
         if (!action_menu) capture = (HostCapture){0};
         const uint64_t capture_now = SDL_GetTicksNS();
         if (capture.target.op && !capture.conflict && capture_now >= capture.deadline) capture = (HostCapture){0};
@@ -3900,14 +3912,14 @@ int main(int argc, char **argv)
 #endif
         const bool menu_back = menu_has_back(last);
         const bool in_menu = menu_back || last->phase == PHASE_ELSEWHERE;
-        const unsigned menu_port = pad_count == 2 && (last->native_flags & LINK_NATIVE_MENU_PAD_2 ||
+        const unsigned menu_port = pad_count == 2 && (last->game_flags & LINK_GAME_MENU_PAD_2 ||
             (machines[REF].kind == MACHINE_E && last->phase == PHASE_MENU && last->screen == 7));
         const bool capturing = capture.target.op && !capture.conflict;
         /* Turbo also runs the harness's and the keyboard's steps while paused. */
         const bool fast = (!paused || step) && (turbo || (!capturing && hotkey_held[LINK_HOTKEY_FAST_FORWARD]));
-        if (native || e_machine >= 0) {
+        if (game_only || e_machine >= 0) {
             const LinkFrame *feedback_frame = e_machine >= 0 ? &machines[e_machine].last : last;
-            const bool active = !watched && !paused && !fast && (native || !play_path) && feedback_frame->phase == PHASE_RACE &&
+            const bool active = !watched && !paused && !fast && (game_only || !play_path) && feedback_frame->phase == PHASE_RACE &&
                 !feedback_frame->halt && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS);
             const uint64_t now = SDL_GetTicksNS();
             for (size_t g = 0; g < gamepad_slots; g++) {
@@ -3917,8 +3929,8 @@ int main(int argc, char **argv)
                 gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p]
                                      ? feedback_frame->motors[p] : 0, now);
                 unsigned triggers = 0;
-                const unsigned feedback = native && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
-                if (active && feedback && (last->native_flags & (LINK_NATIVE_DRIVING_1 << p))) {
+                const unsigned feedback = game_only && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
+                if (active && feedback && (last->game_flags & (LINK_GAME_DRIVING_1 << p))) {
                     for (unsigned b = RACE_BRAKE_LEFT; b <= RACE_BRAKE_RIGHT; b++)
                         for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
                             const InputMapping m = cfg.map[p][b][s];
@@ -3931,8 +3943,8 @@ int main(int argc, char **argv)
             }
         }
         /* Live solo play: no field-indexed demo to keep on stock PAL. */
-        const bool live_solo = solo_native && !playing && !record_legacy;
-        /* Live decoupled play: M's detached race beside the others' PAL fields. */
+        const bool live_solo = solo_game && !playing && !record_legacy;
+        /* Live decoupled play: G's detached race beside the others' PAL fields. */
         const bool live_decoupled = decoupled && sim_machine >= 0 && !playing && !record_path;
         const bool live_solo_r = live_solo && use_r && requested_r;
         /* A native recording's settings hold the rate each request went with;
@@ -3941,7 +3953,7 @@ int main(int argc, char **argv)
         const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : profile->steps)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
-        /* A detached race runs on M's own deadlines in either presentation. */
+        /* A detached race runs on G's own deadlines in either presentation. */
         const bool paced = (independent || race_steps) && !fast;
         const bool race_sync = independent && !fast && profile->vsync;
         if (paced != r_paced || r_fps != profile->fps) {
@@ -3984,7 +3996,7 @@ int main(int argc, char **argv)
         Machine *ref = &machines[REF];
         const Machine *sim = &machines[sim_machine >= 0 ? sim_machine : REF];
         const bool seek_sample = keyboard_step && race_steps && sim->last.next_event_ticks && !sim->last.halt;
-        const bool was_menu = (live_solo_r || use_mr) && r_menu_picture(&machines[scene_machine].last);
+        const bool was_menu = (live_solo_r || use_classic) && r_menu_picture(&machines[scene_machine].last);
         bool menu_picture = was_menu, menu_changed = false;
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
@@ -3997,9 +4009,9 @@ int main(int argc, char **argv)
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
             const unsigned box_limit = use_r
-                ? r_view_box_limit(renderer, modern->aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
-            settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
-                                       live_solo || watched, solo_native && r_gpu, pad_count);
+                ? r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
+            settings = game_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
+                                       live_solo || watched, solo_game && r_gpu, pad_count);
             if (manual_native && profile->steps != recording_steps) {
                 settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) | (recording_steps << LINK_SETTINGS_SIM_SHIFT);
                 settings.video_preset = VIDEO_CUSTOM;
@@ -4022,7 +4034,7 @@ int main(int argc, char **argv)
         LinkControllers controllers = {0};
         uint32_t live = 0, e_digital = 0;
         if (!playing) {
-            const bool native_pad = native && !record_legacy;
+            const bool game_pad = game_only && !record_legacy;
             if (e_machine >= 0) {
                 for (size_t g = 0; g < gamepad_slots; g++)
                     if ((route.pads[0] | (pad_count == 2 ? route.pads[1] : 0)) >> g & 1)
@@ -4074,7 +4086,7 @@ int main(int argc, char **argv)
                 const size_t primary = route.primary[p];
                 const HostGamepad *pad = primary != HOST_NO_PAD ? &gamepads[primary] : NULL;
                 uint16_t brakes;
-                const bool analog = e_machine >= 0 ? !(pad && pad->e_digital) : native_pad || !in_menu;
+                const bool analog = e_machine >= 0 ? !(pad && pad->e_digital) : game_pad || !in_menu;
                 if (pad && pad->e_digital) e_digital |= 1u << p;
                 const uint16_t game = host_player_buttons(&inputs, p, analog,
                     settings_available && cfg.analog_airbrakes[p], &controllers.axes[p], &brakes);
@@ -4083,7 +4095,7 @@ int main(int argc, char **argv)
                     controllers.airbrakes |= (uint32_t)brakes << (p * 16);
                 }
                 if (in_menu && controllers.axes[p]) controllers.axes[p] = 0x80808080;
-                if (native_pad && pad && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle),
+                if (game_pad && pad && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle),
                                                                 SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false))
                     controllers.rumble |= 1u << p;
             }
@@ -4107,7 +4119,7 @@ int main(int argc, char **argv)
         phase_split(PHASE_DBG_INPUT);
         if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
         /* E is the oracle, so its seam is the gate.  A candidate may run at
-         * that seam or behind it, but never ahead: M waits at each seam until
+         * that seam or behind it, but never ahead: G waits at each seam until
          * E has reached it.  (The previous minimum let either machine hold the
          * other back, which made E look as if its input had stopped.) */
         int met = ref->seam;
@@ -4165,13 +4177,13 @@ int main(int argc, char **argv)
                               : (dev.autopilot ? DEV_AUTOPILOT | DEV_WARP_BITS(dev.warp) : DEV_PICKUP_BITS(dev.pickup))
                                 | (dev.rescue ? DEV_RESCUE : 0)
                                 | (m->part == DEMO_RACE ? dev.unplugged * DEV_UNPLUG(0) : 0);
-            /* Live decoupled race: M's pad, stamped with M's clock, is held
-             * back so M's picture answers it when E's does (to be validated).
+            /* Live decoupled race: G's pad, stamped with G's clock, is held
+             * back so G's picture answers it when E's does (to be validated).
              * Measured input-to-picture lag: E averages 120.7 ms across its
              * 40 ms update. Reduced: R 20/9/13/13 ms at 1×/2×/4×/8×, classic
-             * M 20/18/37/29. Original reads once per update, so it holds a
+             * G 20/18/37/29. Original reads once per update, so it holds a
              * field plus whole updates: with the stock field's delay R answers
-             * 70.5 ms before E (held 100, 9.5 late), classic M 40.2 (held 60). */
+             * 70.5 ms before E (held 100, 9.5 late), Classic 40.2 (held 60). */
             const bool held_back = live_decoupled && race_steps && i == sim_machine && phase == PHASE_RACE;
             if (live_decoupled && i == sim_machine) {
                 const uint64_t now = (uint64_t)m->last.instructions_hi << 32 | m->last.instructions_lo;
@@ -4192,17 +4204,17 @@ int main(int argc, char **argv)
                 devices = h->devices;
                 dev_bits = (dev_bits & ~DEV_UNPLUG_MASK) | h->unplug;
             }
-            /* Field-indexed tapes carry the shared input, not M's delayed
+            /* Field-indexed tapes carry the shared input, not G's delayed
              * copy. Playback applies the machine's delay again. */
             if (record_legacy && i == REF) {
                 legacy_pad = pad;
                 legacy_controllers = devices;
                 legacy_dev = dev_bits;
             }
-            /* E reads the shared pad one PAL field later than M. Keep
+            /* E reads the shared pad one PAL field later than G. Keep
              * that alignment for comparisons, legacy demos/recordings and
              * Original race input, but not for live solo R's menus. Native
-             * recordings store the actual fields sent to M, replayed undelayed. */
+             * recordings store the actual fields sent to G, replayed undelayed. */
             if (!held_back && !replay_rate && !m->catch_up &&
                 ((!play_path && !record_legacy) || m->part != DEMO_BOOT) && m->kind != MACHINE_E) {
                 uint32_t delayed = m->input_delay;
@@ -4246,14 +4258,14 @@ int main(int argc, char **argv)
         /* Only a resume word can leave a race tape's blind pause. Keep the
          * worker clock and pad history exact, but don't send those scenes or
          * rasterize Classic for them. Resume requests get the normal picture. */
-        const bool blind_idle = solo_native && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
+        const bool blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
         const bool scene_publish = r_diagnostic || (independent && !blind_idle);
         /* The recording browser doesn't verify CLI picture checks. */
         const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
-            !solo_native || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
+            !solo_game || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;
-        /* Decoupled: the others take a field only on the turn after M's
+        /* Decoupled: the others take a field only on the turn after G's
          * crossed one, so its detached race samples run between their fields. */
         if (live_decoupled && machines[sim_machine].asked && machines[sim_machine].last.race_tick)
             for (int i = 0; i < count; i++)
@@ -4266,7 +4278,7 @@ int main(int argc, char **argv)
         for (int pass = 0; running && pass < 2; pass++) {
             if (pass) {
                 /* E's start (8012324c) runs in its line turn, or in the turn
-                 * before for a recorded `begun` start: M then takes its start
+                 * before for a recorded `begun` start: G then takes its start
                  * and update-0 samples in that turn, with E's, and holds once
                  * more for the line. */
                 const bool ref_start = ref->asked && ref->last.start_frame && ref->last.start_frame == ref->last.frame;
@@ -4322,7 +4334,7 @@ int main(int argc, char **argv)
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
                                 .scene_distance = scene_capture && i == scene_machine ?
-                                    (use_mr && !dual_scene ? SCENE_DRAW_NATIVE : modern->draw_distance) : 0,
+                                    (use_classic && !dual_scene ? SCENE_DRAW_CLASSIC : r_profile->draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4356,9 +4368,9 @@ int main(int argc, char **argv)
                 const LinkRaceSetup *setup = watched ? demo_race_setup(watched) : race_setup;
                 const bool mirror = dual_scene && i == sim_machine;
                 for (unsigned copy = 0; copy <= (unsigned)mirror; copy++) {
-                    Machine *target = copy ? mr_output : m;
+                    Machine *target = copy ? classic_output : m;
                     if (copy) {
-                        ask.scene_distance = SCENE_DRAW_NATIVE;
+                        ask.scene_distance = SCENE_DRAW_CLASSIC;
                         ask.scene_picture = LINK_PICTURE_NONE;
                         ask.spu_state = 0;
                     }
@@ -4380,13 +4392,13 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (dual_scene && i == sim_machine) {
-                    const LinkFrame *a = &machines[i].last, *b = &mr_output->last;
+                    const LinkFrame *a = &machines[i].last, *b = &classic_output->last;
                     char error[160] = "worker reply or clock mismatch";
-                    if (!receive(mr_output, ROUTE_MUTE, playback, false) ||
+                    if (!receive(classic_output, ROUTE_MUTE, playback, false) ||
                         a->frame != b->frame || a->race_clock != b->race_clock ||
                         a->instructions_lo != b->instructions_lo || a->instructions_hi != b->instructions_hi ||
-                        !r_scene_read(mr_scene, mr_output->scene, b->scene_bytes, sample_ns, error, sizeof error)) {
-                        log_printf(stderr, LOG_DIFFERENCE, "[MR] %s at M frame %u\n", error, a->frame);
+                        !r_scene_read(classic_scene, classic_output->scene, b->scene_bytes, sample_ns, error, sizeof error)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[C] %s at G frame %u\n", error, a->frame);
                         failed = true;
                         running = false;
                         break;
@@ -4396,15 +4408,15 @@ int main(int argc, char **argv)
                 if (perf.file && &machines[i] == sim) perf_replies++;
                 if (profiling && machines[i].last.cpu_profile.samples) {
                     const LinkCpuProfile *p = &machines[i].last.cpu_profile;
-                    osd_add(&osd, PERF_NATIVE, p->game_ns);
-                    osd_add(&osd, PERF_NATIVE + 1, p->physics_ns);
-                    osd_add(&osd, PERF_NATIVE + 2, p->graphics_ns);
-                    osd_add(&osd, PERF_NATIVE + 3, p->raster_ns);
-                    osd_add(&osd, PERF_NATIVE + 4, p->scene_ns);
-                    osd_add(&osd, PERF_NATIVE + 5, p->audio_ns);
-                    osd_add(&osd, PERF_NATIVE + 6, p->reply_ns);
+                    osd_add(&osd, PERF_GAME, p->game_ns);
+                    osd_add(&osd, PERF_GAME + 1, p->physics_ns);
+                    osd_add(&osd, PERF_GAME + 2, p->graphics_ns);
+                    osd_add(&osd, PERF_GAME + 3, p->raster_ns);
+                    osd_add(&osd, PERF_GAME + 4, p->scene_ns);
+                    osd_add(&osd, PERF_GAME + 5, p->audio_ns);
+                    osd_add(&osd, PERF_GAME + 6, p->reply_ns);
                 }
-                if (settings_available && (machines[i].last.native_flags & LINK_NATIVE_EXIT)) {
+                if (settings_available && (machines[i].last.game_flags & LINK_GAME_EXIT)) {
                     running = false;
                     break;
                 }
@@ -4484,12 +4496,12 @@ int main(int argc, char **argv)
                         edit->flags & LINK_SETTINGS_AUTO_RECORD ? RECORD_AUTOSAVED : RECORD_ENABLED;
                     const unsigned previous_steps = profile->steps;
                     const ColourMode previous_color = classic->color;
-                    const bool want_modern = edit_video(&cfg, &settings, edit);
+                    const bool want_remastered = edit_video(&cfg, &settings, edit);
                     last_race_present = 0;
                     if (profile->steps != previous_steps) event_ns = 0;
                     if (classic->color != previous_color) machines[i].tex_display = 0;
-                    if (want_modern != cfg.view.cells[0].r) {
-                        requested_r = want_modern;
+                    if (want_remastered != cfg.view.cells[0].r) {
+                        requested_r = want_remastered;
                         save_presentation = !config_path;
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
@@ -4559,7 +4571,7 @@ int main(int argc, char **argv)
                 const uint64_t decode_start = profiling ? SDL_GetTicksNS() : 0;
                 if (!f->scene_bytes ||
                     !r_scene_read(&r_scene, machines[i].scene, f->scene_bytes, scene_ns, error, sizeof error)) {
-                    log_printf(stderr, LOG_DIFFERENCE, "[R] %s at frame %u\n", error, f->frame);
+                    log_printf(stderr, LOG_DIFFERENCE, "[G] scene decode: %s at frame %u\n", error, f->frame);
                     running = false;
                     failed = true;
                     continue;
@@ -4586,9 +4598,9 @@ int main(int argc, char **argv)
             Machine *m = &machines[i];
             if (!m->asked || m->last.starts == m->starts) continue;
             uint32_t n = m->starts++;
-            /* Native M reports only the count: it has no retail start words,
+            /* G reports only the count: it has no retail start words,
              * and takes the recorded page parity at race entry. */
-            if (m->kind == MACHINE_M) continue;
+            if (m->kind == MACHINE_G) continue;
             LinkStart got = m->last.start, want = play_path ? demo_race_start(played, n) : got;
             char text[DEMO_START_TEXT];
             demo_start_text(text, &got);
@@ -4597,8 +4609,8 @@ int main(int argc, char **argv)
                 log_printf(stdout, LOG_WARNING, "[%c] demo: race %u's `sync race` has no start (E's entry): it runs on the machine's own clocks\n",
                            tag_of(m), n);
             } else {
-                /* E has no guest instruction counter to compare with M's
-                 * native work clock; its words and its own recording still
+                /* E has no guest instruction counter to compare with G's
+                 * work clock; its words and its own recording still
                  * have to agree. */
                 if (machines[REF].kind == MACHINE_E) {
                     got.instructions_lo = got.instructions_hi = 0;
@@ -4650,17 +4662,17 @@ int main(int argc, char **argv)
             osd_add(&osd, PERF_MACHINE, now - perf_mark - decode_ns);
             perf_mark = now;
         }
-        /* Compare each new native picture at its PAL endpoint, not
+        /* Compare each new Classic picture at its PAL endpoint, not
          * interpolated presents, repeated fields or shared RGB menus. */
-        if (check_mr && sim->asked && (mr_scene->field.head.flags & SCENE_FIELD_NATIVE) &&
-            (mr.serial != mr_scene->held || mr.epoch != mr_scene->resource_epoch)) {
+        if (check_classic && sim->asked && (classic_scene->field.head.flags & SCENE_FIELD_CLASSIC) &&
+            (classic_cache.serial != classic_scene->held || classic_cache.epoch != classic_scene->resource_epoch)) {
             const LinkFrame *f = &sim->last;
-            if (!dual_scene) mr_output->last = *f;
+            if (!dual_scene) classic_output->last = *f;
             const uint64_t start = profiling ? SDL_GetTicksNS() : 0;
             if (f->picture != LINK_PICTURE_RGB || !f->width || !f->height ||
-                f->width != mr_output->last.width || f->height != mr_output->last.height ||
-                !render_mr(&mr, mr_output, mr_scene, 1, classic->color)) {
-                log_printf(stderr, LOG_DIFFERENCE, "cannot compare M and MR at M frame %u\n", f->frame);
+                f->width != classic_output->last.width || f->height != classic_output->last.height ||
+                !render_classic(&classic_cache, classic_output, classic_scene, 1, classic->color)) {
+                log_printf(stderr, LOG_DIFFERENCE, "cannot compare L and C at G frame %u\n", f->frame);
                 failed = true;
                 break;
             }
@@ -4669,7 +4681,7 @@ int main(int argc, char **argv)
                 osd_add(&osd, PERF_COMPOSE, elapsed);
                 perf_mark += elapsed;
             }
-            compare_mr(&mr_stats, sim, mr_output, desync_dir);
+            compare_classic(&classic_stats, sim, classic_output, desync_dir);
         }
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
@@ -4719,7 +4731,7 @@ int main(int argc, char **argv)
             /* Slowest waits, by race clock: its update count. A reference
              * ahead waits a turn, which leaves its input unmoved, and the
              * candidate runs it as an extra field on its last pad, as after a
-             * restart whose setup time M does not model. A candidate ahead,
+             * restart whose setup time G does not model. A candidate ahead,
              * as when the reference's update 0 comes a field after its line,
              * is parked a turn: it takes that turn's word but runs nothing. */
             const uint32_t clock = m->last.race_clock, ref_clock = ref->last.race_clock;
@@ -4741,7 +4753,7 @@ int main(int argc, char **argv)
             if (!m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
-            write_shot(shot_dir, m, m->name);
+            write_shot(shot_dir, m, scanout_name(m));
         }
 
         phase_split(PHASE_DBG_COMPARE);
@@ -4773,7 +4785,7 @@ int main(int argc, char **argv)
                 bool same = ref->last.width == cand->last.width && ref->last.height == cand->last.height;
                 const char *how = same ? "a different picture" : "a different size";
                 if (same && (!verification_hash(ref) || !verification_hash(cand))) {
-                    log_printf(stderr, LOG_DIFFERENCE, "cannot verify Classic pictures at race frame %u\n", ref_k);
+                    log_printf(stderr, LOG_DIFFERENCE, "cannot verify machine scanouts at race frame %u\n", ref_k);
                     failed = true;
                     break;
                 }
@@ -4851,7 +4863,7 @@ int main(int argc, char **argv)
                 }
             }
             if (completed_race && ((cfg.recording == RECORD_AUTOSAVED && save_status == LINK_RACE_SAVE_READY) ||
-                                   (ref->last.native_flags & LINK_NATIVE_SAVE_RECORDING))) {
+                                   (ref->last.game_flags & LINK_GAME_SAVE_RECORDING))) {
                 char path[1100];
                 if (SDL_CreateDirectory(recordings) && demo_publish(completed_race, recordings, path, sizeof path)) {
                     log_printf(stdout, LOG_MATCH, "recording saved: %s\n", path);
@@ -4979,7 +4991,7 @@ int main(int argc, char **argv)
             if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
             continue;
         }
-        menu_picture = (live_solo_r || use_mr) && r_menu_picture(&machines[scene_machine].last);
+        menu_picture = (live_solo_r || use_classic) && r_menu_picture(&machines[scene_machine].last);
         menu_changed = menu_picture && (!was_menu || previous_scene != r_scene.field.serial ||
                                         previous_offset[0] != ref->last.screen_offset[0] ||
                                         previous_offset[1] != ref->last.screen_offset[1]);
@@ -5089,7 +5101,7 @@ int main(int argc, char **argv)
          * window. Keep a heartbeat for diagnostics and don't busy-loop when
          * an uncapped renderer relies on Present for pacing. */
         const LinkFrame *visible = &sim->last;
-        bool race_window = solo_native && visible->phase == PHASE_RACE && !visible->loading &&
+        bool race_window = solo_game && visible->phase == PHASE_RACE && !visible->loading &&
             !visible->halt && !visible->rgb24 && !visible->menu_view && !visible->menu_glyphs &&
             visible->screen_offset[0] == previous_offset[0] && visible->screen_offset[1] == previous_offset[1] &&
             !menu_picture && !menu_changed && !paused && !force_present && !shot_frame_n &&
@@ -5105,8 +5117,8 @@ int main(int argc, char **argv)
             SDL_RenderClear(renderer);
         }
         const int cell_count = (int)cfg.view.cell_count;
-        const bool responsive = solo_native && cfg.view.cells[0].r;
-        const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : responsive ? modern->aspect : classic->aspect;
+        const bool responsive = solo_game && cfg.view.cells[0].r;
+        const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : responsive ? r_profile->aspect : classic->aspect;
         SDL_FRect panes[VIEW_CELLS_MAX], cells[VIEW_CELLS_MAX];
         bool shown[VIEW_CELLS_MAX] = { false };
         bool fresh[VIEW_CELLS_MAX] = { false };
@@ -5115,7 +5127,7 @@ int main(int argc, char **argv)
         const uint32_t previous_menu_view = menu_touch.picture.view;
         menu_touch.picture.view = 0;
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
-        mr_picture = NULL;
+        classic_picture = NULL;
         double blend = 1;
         if (independent) {
             r_scene.hud_clock_ms = 0;
@@ -5145,34 +5157,34 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
-                const bool replay = c == mr_cell;
-                if (replay && dual_scene) m = mr_output;
-                const bool native = replay && (mr_scene->field.head.flags & SCENE_FIELD_NATIVE);
-                if (native) {
-                    if (!solo_native && !dual_scene) {
-                        mr_output->last = m->last;
-                        m = mr_output;
+                const bool replay = c == classic_cell;
+                if (replay && dual_scene) m = classic_output;
+                const bool classic_scene_ready = replay && (classic_scene->field.head.flags & SCENE_FIELD_CLASSIC);
+                if (classic_scene_ready) {
+                    if (!solo_game && !dual_scene) {
+                        classic_output->last = m->last;
+                        m = classic_output;
                     }
-                    if (!render_mr(&mr, m, mr_scene, blend, classic->color)) {
-                        log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
-                                   mr_scene->held,m->last.frame,m->last.width,m->last.height);
+                    if (!render_classic(&classic_cache, m, classic_scene, blend, classic->color)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "[C] cannot present Classic scene %u at frame %u (%ux%u)\n",
+                                   classic_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
                     }
-                    m->native_rgb = true;
+                    m->classic_rgb = true;
                 } else if (replay) {
-                    mr.serial = 0;
+                    classic_cache.serial = 0;
                 }
                 if (replay) {
-                    mr_picture = m;
+                    classic_picture = m;
                     if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame))
-                        write_shot(shot_dir, m, "mr");
+                        write_shot(shot_dir, m, "c");
                 }
                 /* The race draws into the other page until PutDispEnv. Outside
                  * that path (notably the startup logo), VRAM can change in place. */
                 const LinkFrame *f = &m->last;
-                const uint32_t page = !native && m->kind == MACHINE_M && f->phase == PHASE_RACE &&
+                const uint32_t page = !classic_scene_ready && m->kind == MACHINE_G && f->phase == PHASE_RACE &&
                     !f->loading && !f->rgb24 && f->display_serial != UINT32_MAX ? f->display_serial : 0;
-                const bool upload = native ? mr.dirty : !page || page != m->tex_display;
+                const bool upload = classic_scene_ready ? classic_cache.dirty : !page || page != m->tex_display;
                 const AspectMode framing = aspect == ASPECT_OFF ? ASPECT_4_3 : aspect;
                 cells[c] = fit(cell, framing);
                 if (defer_clear) {
@@ -5181,10 +5193,10 @@ int main(int argc, char **argv)
                     SDL_RenderClear(renderer);
                 }
                 if (draw(renderer, m, cells[c], framing,
-                         solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload, page)) {
-                    fresh[c] = native ? mr.dirty : f->display_serial != displayed[c];
+                         solo_game && !playing && !record_legacy ? &menu_touch.picture : NULL, upload, page)) {
+                    fresh[c] = classic_scene_ready ? classic_cache.dirty : f->display_serial != displayed[c];
                     displayed[c] = f->display_serial;
-                    if (native) mr.dirty = false;
+                    if (classic_scene_ready) classic_cache.dirty = false;
                 }
                 continue;
             }
@@ -5221,12 +5233,12 @@ int main(int argc, char **argv)
             const int source_w = (int)m->last.width, source_h = (int)m->last.height;
             SDL_FRect source;
             const bool cropped = video && movie_crop(&m->last, still_aspect, &source);
-            if (world && source_w && source_h && (modern->resolution || modern->box)) {
-                const int box_w = modern->box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
+            if (world && source_w && source_h && (r_profile->resolution || r_profile->box)) {
+                const int box_w = r_profile->box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
                 const int box_limit = box_w ? SDL_min(R_SCALE_MAX, 2 * r_raster_limit(box_w, source_h, r_texture_limit)) : 0;
-                if (modern->box && modern->box <= (unsigned)box_limit / 2) {
-                    const unsigned output = modern->box;
-                    unsigned raster = modern->resolution;
+                if (r_profile->box && r_profile->box <= (unsigned)box_limit / 2) {
+                    const unsigned output = r_profile->box;
+                    unsigned raster = r_profile->resolution;
                     if (!raster) {
                         raster = SDL_max((w + box_w - 1) / box_w, (h + source_h - 1) / source_h);
                         raster = (raster + output - 1) / output * output;
@@ -5236,24 +5248,24 @@ int main(int argc, char **argv)
                     h = source_h * (int)output;
                     box_unavailable = false;
                 } else {
-                    if (modern->box && !box_unavailable)
+                    if (r_profile->box && !box_unavailable)
                         log_printf(stderr, LOG_WARNING, "[R] Cannot downsample to %ux: needs at least %ux raster, GPU fits %dx\n",
-                                   modern->box, 2 * modern->box, box_limit);
-                    box_unavailable = modern->box != 0;
-                    if (modern->resolution) {
+                                   r_profile->box, 2 * r_profile->box, box_limit);
+                    box_unavailable = r_profile->box != 0;
+                    if (r_profile->resolution) {
                         const int base_w = r_grid_width(512, horizontal, r_texture_limit), base_h = 384;
                         const unsigned limit = r_raster_limit(base_w, base_h, r_texture_limit);
-                        const unsigned raster = SDL_min(modern->resolution, limit);
-                        if (raster < modern->resolution && r_clamped_request != modern->resolution)
+                        const unsigned raster = SDL_min(r_profile->resolution, limit);
+                        if (raster < r_profile->resolution && r_clamped_request != r_profile->resolution)
                             log_printf(stderr, LOG_DIFFERENCE, "[R] %ux raster limited to %ux by GPU texture size\n",
-                                       modern->resolution, limit);
-                        r_clamped_request = raster < modern->resolution ? modern->resolution : 0;
+                                       r_profile->resolution, limit);
+                        r_clamped_request = raster < r_profile->resolution ? r_profile->resolution : 0;
                         w = base_w * (int)raster;
                         h = base_h * (int)raster;
                     }
                 }
             }
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, modern->color,
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, r_profile->color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;
@@ -5290,7 +5302,7 @@ int main(int argc, char **argv)
                 layout.x += SDL_clamp(m->last.screen_offset[0], -16, 16) * (responsive && world ? 4 * cells[c].h / 3 : cells[c].w) / source_w;
                 layout.y += SDL_clamp(m->last.screen_offset[1], -16, 16) * cells[c].h / source_h;
                 menu_ink_draw(&remastered_menu, renderer, picture, cells[c], layout, &m->last, m->menu);
-                if (solo_native && !playing && !record_legacy)
+                if (solo_game && !playing && !record_legacy)
                     menu_touch_picture(&menu_touch.picture, cells[c], layout, &m->last, m->menu);
             }
             if (advance && !race_sample && m->asked && m->last.frame != r_shot_frame && in_frames(shot_frames, shot_frame_n, m->last.frame)) {
@@ -5332,7 +5344,7 @@ int main(int argc, char **argv)
                 }
                 cell_note(note, sizeof note, &machines[i], slowest_other(machines, count, i), paused, turbo);
                 const char *lines[] = { note, state, info > 0 ? picture_line[info] : NULL };
-                overlay(renderer, panes[c], &machines[i], fps, tag_of(&machines[i]), lines, 3);
+                overlay(renderer, panes[c], &machines[i], fps, cell_tag(&cfg.view, machines, c), lines, 3);
             }
         }
         if (osd_mode > OSD_CURRENT && running) {
@@ -5349,16 +5361,16 @@ int main(int argc, char **argv)
                     {"Checks / recording", osd.ms[PERF_ANALYSIS], OSD_CPU, false},
                     {"R render submission", osd.ms[PERF_RENDER], OSD_CPU, false},
                     {"Window / OSD", osd.ms[PERF_COMPOSE], OSD_CPU, false},
-                    {"CPU M (active elapsed)", osd.ms[PERF_NATIVE] + osd.ms[PERF_NATIVE + 1] +
-                        osd.ms[PERF_NATIVE + 2] + osd.ms[PERF_NATIVE + 3] +
-                        osd.ms[PERF_NATIVE + 4] + osd.ms[PERF_NATIVE + 5] + osd.ms[PERF_NATIVE + 6], OSD_CPU, true},
-                    {"Game / SDK", osd.ms[PERF_NATIVE], OSD_CPU, false},
-                    {"Physics", osd.ms[PERF_NATIVE + 1], OSD_CPU, false},
-                    {"Game draw preparation", osd.ms[PERF_NATIVE + 2], OSD_CPU, false},
-                    {"Classic raster", osd.ms[PERF_NATIVE + 3], OSD_CPU, false},
-                    {"Scene recording", osd.ms[PERF_NATIVE + 4], OSD_CPU, false},
-                    {"Audio", osd.ms[PERF_NATIVE + 5], OSD_CPU, false},
-                    {"Reply / autosave", osd.ms[PERF_NATIVE + 6], OSD_CPU, false},
+                    {"CPU game (active elapsed)", osd.ms[PERF_GAME] + osd.ms[PERF_GAME + 1] +
+                        osd.ms[PERF_GAME + 2] + osd.ms[PERF_GAME + 3] +
+                        osd.ms[PERF_GAME + 4] + osd.ms[PERF_GAME + 5] + osd.ms[PERF_GAME + 6], OSD_CPU, true},
+                    {"Game / SDK", osd.ms[PERF_GAME], OSD_CPU, false},
+                    {"Physics", osd.ms[PERF_GAME + 1], OSD_CPU, false},
+                    {"Game draw preparation", osd.ms[PERF_GAME + 2], OSD_CPU, false},
+                    {"Classic raster", osd.ms[PERF_GAME + 3], OSD_CPU, false},
+                    {"Scene recording", osd.ms[PERF_GAME + 4], OSD_CPU, false},
+                    {"Audio", osd.ms[PERF_GAME + 5], OSD_CPU, false},
+                    {"Reply / autosave", osd.ms[PERF_GAME + 6], OSD_CPU, false},
                     {"Host hand-off / idle", -1, OSD_WAIT, true},
                     {"Machine roundtrip", osd.ms[PERF_MACHINE], OSD_WAIT, false},
                     {"Present / GPU queue", osd.ms[PERF_PRESENT], OSD_WAIT, false},
@@ -5394,20 +5406,20 @@ int main(int argc, char **argv)
                                   (unsigned long long)p->gpu_age, (unsigned long long)p->gpu_dropped,
                                   p->cache_reused ? "; cached" : "");
                     char resolution[16] = "Auto", box[16] = "Off";
-                    if (modern->resolution) snprintf(resolution, sizeof resolution, "%ux", modern->resolution);
-                    if (modern->box) snprintf(box, sizeof box, "%ux", modern->box);
+                    if (r_profile->resolution) snprintf(resolution, sizeof resolution, "%ux", r_profile->resolution);
+                    if (r_profile->box) snprintf(box, sizeof box, "%ux", r_profile->box);
                     snprintf(detail, sizeof detail, "Resolution %s  Downsample to %s\n%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
                              resolution, box,
                              p->raster_w, p->raster_h, p->output_w, p->output_h,
                              p->tiles, p->render_passes, p->depth_copies);
                 } else {
-                    snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Modern");
+                    snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Remastered");
                 }
                 const OsdInfo info = {
-                    .tag = {remastered ? 'R' : tag_of(m), c == mr_cell ? 'R' : 0},
+                    .tag = {cell_tag(&cfg.view, machines, c)},
                     .frame = m->last.frame,
                     .fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&pictures[c], now),
-                    .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,
+                    .physics_hz = m->kind == MACHINE_G ? rate_hz(&m->physics, now) : -1,
                     .fields = osd_mode == OSD_FULL ? rate_hz(&m->frames, now) : 0,
                     .budget_ms = present_period / 1e6, .turbo = fast, .vsync = r_vsync,
                     .rows = rows, .row_count = row_count, .detail = detail, .gpu_status = gpu_status,
@@ -5522,11 +5534,11 @@ int main(int argc, char **argv)
     phase_report();
     if (shot) {
         const ViewCell *cell = &cfg.view.cells[focus >= 0 ? focus : 0];
-        const Machine *picture = cell->mr && mr_picture ? mr_picture : &machines[cell->machine];
+        const Machine *picture = cell->classic && classic_picture ? classic_picture : &machines[cell->machine];
         if (cell->r) {
             if (r_gpu && !r_gpu_shot(r_gpu, shot))
                 log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
-        } else if (!((picture->last.picture == LINK_PICTURE_RGB || picture->native_rgb) &&
+        } else if (!((picture->last.picture == LINK_PICTURE_RGB || picture->classic_rgb) &&
                      ship_shot_png(shot, picture->last.width, picture->last.height, 3, picture->rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
         }
@@ -5535,16 +5547,16 @@ int main(int argc, char **argv)
         const LinkFrame *f = &machines[i].last;
         printf("[%c] %u frames, %llu %s\n", tag_of(&machines[i]), f->frame,
                (unsigned long long)f->instructions_lo | (unsigned long long)f->instructions_hi << 32,
-               machines[i].kind == MACHINE_M ? "PAL clock ticks" : "core ticks");
+               machines[i].kind == MACHINE_G ? "PAL clock ticks" : "core ticks");
     }
     if (r_fields[0] || r_fields[1] || r_fields[2]) {
-        printf("[R] %u scene fields, %u video, %u blank; %llu scene bytes, max %u; recorder %.1f ms; draw submission %.1f ms;"
-               " %u scenes dropped; %llu projections checked; %llu classic RGB bytes while recording R\n",
+        printf("[G] %u scene fields, %u video, %u blank; %llu scene bytes, max %u; recorder %.1f ms; R draw submission %.1f ms;"
+               " %u scenes dropped; %llu projections checked; %llu scanout RGB bytes while recording scenes\n",
                r_fields[1], r_fields[2], r_fields[0], (unsigned long long)r_bytes, r_largest, r_record_ns / 1e6, r_draw_ns / 1e6,
                r_dropped, (unsigned long long)r_projection, (unsigned long long)r_scene_rgb_bytes);
     }
-    if (race_samples) printf("[R] %lu independent gameplay ticks\n", race_samples);
-    if (player_substeps) printf("[R] %lu intermediate player physics steps\n", player_substeps);
+    if (race_samples) printf("[G] %lu independent gameplay ticks\n", race_samples);
+    if (player_substeps) printf("[G] %lu intermediate player physics steps\n", player_substeps);
     for (int c = 1; c < count; c++) {
         if (compared[c] && !different[c])
             log_printf(stdout, LOG_MATCH, "%s vs %s: %u race frames compared, identical throughout\n",
@@ -5554,13 +5566,13 @@ int main(int argc, char **argv)
                        "%s vs %s: %u race frames compared, %u different, the last at race frame %u\n",
                        machines[REF].name, machines[c].name, compared[c], different[c], last_different[c]);
     }
-    if (check_mr) {
-        if (mr_stats.different)
-            log_printf(stdout, LOG_DIFFERENCE, "M vs MR: %u pictures compared, %u different, total differing pixels: %llu\n",
-                       mr_stats.compared, mr_stats.different, (unsigned long long)mr_stats.pixels);
-        else if (mr_stats.compared)
-            log_printf(stdout, LOG_MATCH, "M vs MR: %u pictures compared, identical throughout\n", mr_stats.compared);
-        else log_printf(stdout, LOG_NEUTRAL, "M vs MR: no native pictures to compare\n");
+    if (check_classic) {
+        if (classic_stats.different)
+            log_printf(stdout, LOG_DIFFERENCE, "L vs C: %u pictures compared, %u different, total differing pixels: %llu\n",
+                       classic_stats.compared, classic_stats.different, (unsigned long long)classic_stats.pixels);
+        else if (classic_stats.compared)
+            log_printf(stdout, LOG_MATCH, "L vs C: %u pictures compared, identical throughout\n", classic_stats.compared);
+        else log_printf(stdout, LOG_NEUTRAL, "L vs C: no Classic pictures to compare\n");
     }
     bool semantic_ok = true;
     for (int c = 1; c < count; c++)
@@ -5647,10 +5659,10 @@ int main(int argc, char **argv)
     r_gpu_destroy(r_gpu);
     r_scene_free(&r_scene);
     if (dual_scene) {
-        r_scene_free(mr_scene);
-        free(mr_scene);
+        r_scene_free(classic_scene);
+        free(classic_scene);
     }
-    mr_present_free(mr.renderer);
+    classic_present_free(classic_cache.renderer);
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
     r_trace_close(); /* dev: */
@@ -5680,5 +5692,5 @@ int main(int argc, char **argv)
         return ship_update_restart();
     }
 #endif
-    return failed || !replay_ok || mr_stats.different ? 1 : 0;
+    return failed || !replay_ok || classic_stats.different ? 1 : 0;
 }

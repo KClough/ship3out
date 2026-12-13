@@ -1,0 +1,72 @@
+/* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
+#include "frame_internal.h"
+#include <string.h>
+
+static void flip(ShipFrame *frame, int32_t taken)
+{
+    frame->fields=0;frame->enabled=1;
+    frame->shown_loading=frame->queued_loading[taken];
+    frame->shown_pause=frame->queued_pause[taken];
+    if(frame->commands[taken].display){
+        PutDispEnv(frame->commands[taken].display);
+        frame->shown_scene=frame->queued_scene[taken];
+        frame->shown_puts=ship_psyz_display_puts();
+        frame->menu_shown.count = frame->menu_queue[taken].count;
+        frame->menu_shown.menu.view = frame->menu_queue[taken].menu.view;
+        const size_t size = link_menu_bytes(frame->menu_shown.count, frame->menu_shown.menu.view);
+        if (size) memcpy(&frame->menu_shown.menu, &frame->menu_queue[taken].menu, size);
+    }
+    frame->tail=taken;
+    taken=(taken+1)&7;
+    if(taken==frame->head)frame->busy=0;
+    else ship_frame_start(frame,&frame->commands[taken]);
+}
+
+static bool flip_ready(ShipFrame *frame)
+{
+    const int32_t taken=(frame->tail+1)&7;
+    /* DMA must be retired. Only flip a terminal barrier, never dispatch a
+     * pending interrupt or bypass a loading display. */
+    if(frame->busy && taken!=frame->head && ((taken+1)&7)==frame->head &&
+       frame->commands[taken].kind==-1 && frame->commands[taken].display &&
+       !frame->queued_loading[taken]){
+        flip(frame,taken);
+        return true;
+    }
+    return false;
+}
+
+void ship_frame_frontend_boundary(ShipFrame *frame)
+{
+    frame->menu_flipped |= flip_ready(frame);
+}
+
+void ship_frame_flush_race(ShipFrame *frame)
+{
+    /* A live race can take over with an older PAL flip ahead of its new
+     * scene. Drain the ordered queue, not just a terminal display barrier:
+     * leaving the older barrier there blocks the new frame on VBlank. */
+    while (frame->busy) {
+        Psyz_GpuField();
+        if (!frame->busy) break;
+        const int32_t taken = (frame->tail + 1) & 7;
+        assert(taken != frame->head && frame->commands[taken].kind == -1);
+        flip(frame, taken);
+    }
+}
+
+void ship_frame_vblank(void)
+{
+    ShipFrame *frame=ship_frame_current;assert(frame);
+    ship_frame_enter(frame);
+    if(frame->menu_flipped) frame->menu_flipped=false;
+    else {
+        frame->fields=(int32_t)((uint32_t)frame->fields+1);
+        if(frame->busy && frame->fields>=(frame->fast_menu?1:frame->period)){
+            int32_t taken=(frame->tail+1)&7;
+            if(taken!=frame->head && frame->commands[taken].kind==-1)
+                flip(frame,taken);
+        }
+    }
+    ship_frame_leave(frame);
+}

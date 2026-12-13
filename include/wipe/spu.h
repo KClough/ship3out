@@ -18,7 +18,7 @@ uint16_t spu_read_reg(uint32_t phys);
 void     spu_write_reg(uint32_t phys, uint16_t value);
 
 /* Observers of every register and transfer write, called with the caller's
- * arguments before the write is applied, valid or not. M's semantic capture
+ * arguments before the write is applied, valid or not. G's semantic capture
  * installs them; the machine and the window leave them null. This is how a
  * host that has no linker wrapping (macOS ld) sees the same write stream. */
 typedef void (*SpuWriteRegHook)(uint32_t phys, uint16_t value);
@@ -35,7 +35,7 @@ void     spu_transfer_done(uint32_t bytes);
 
 /* Mix `frames` stereo frames into the output ring. */
 void     spu_run(unsigned frames);
-/* M-only caller: CD-ROM-matrix-attenuated 44.1 kHz stereo input. NULL is
+/* G-only caller: CD-ROM-matrix-attenuated 44.1 kHz stereo input. NULL is
  * silent input, exactly spu_run. CD capture precedes input volume; CD enable,
  * reverb routing and master gain use the same live DSP/register state. */
 void     spu_run_cd(const int16_t *cd, unsigned frames);

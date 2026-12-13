@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture E, M and test compile variants from Make's dry run.
+"""Capture E, G and test compile variants from Make's dry run.
 
 No flags are guessed, and no diagnostics are disabled. Multi-source compile/link
 recipes become one entry per translation unit, with the other inputs removed.
@@ -25,7 +25,7 @@ def main():
     plan = subprocess.run(
         # Included .mk fragments are committed inputs and have no remake rules.
         ["make", "--no-print-directory", "-j1", "-B", "-n",
-         "GENERATING_COMPDB=1", "all", "machine-m"],
+         "GENERATING_COMPDB=1", "all", "machine-g"],
         cwd=root, check=True, text=True, stdout=subprocess.PIPE,
     ).stdout.replace("\\\n", " ")
     entries = []
@@ -71,7 +71,7 @@ def main():
     # Keep every alternative.
     def preference(entry):
         source = Path(entry["file"]).relative_to(root).as_posix()
-        native_overlay = source.startswith("src/modern/")
+        native_overlay = source.startswith("src/game/")
         arguments = entry["arguments"]
         return (source, "-c" not in arguments,
                 native_overlay and "-DSHIP_NATIVE" not in arguments)

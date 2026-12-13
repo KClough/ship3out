@@ -159,7 +159,7 @@ int main(void)
         assert(sound.master_volume[0]==75 && sound.master_volume[1]==76 && sound.cd_volume==191);
         int16_t pcm[]={-12800,25600};ship_psyz_cd_mix(pcm,1);
         assert(pcm[0]==(modes[m]==1 ? 4900 : -9900));assert(pcm[1]==(modes[m]==1 ? 4900 : 19800));
-        /* Previously enabled sweep/external inputs must not leak into M. */
+        /* Previously enabled sweep/external inputs must not leak into G. */
         spu_write_reg(0x1f801d80,0x807f);spu_write_reg(0x1f801db4,0x1234);spu_write_reg(0x1f801daa,0xc00f);
         ship_sound_common_volume(&sound,0x14b,-1,191,255,(ShipSoundExternal){0});assert_common(0x2f80);
         assert(sound.master_volume[0]==75 && sound.master_volume[1]==255 && sound.cd_volume==191);

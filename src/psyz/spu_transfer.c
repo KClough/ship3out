@@ -1,4 +1,4 @@
-/* Retail libspu transfer closure. Game-code notice: src/modern/UPSTREAM_NOTICE.
+/* Retail libspu transfer closure. Game-code notice: src/game/UPSTREAM_NOTICE.
  * 80165bc0 is mislabeled SpuRead in the reconstruction: 8016b4e4 selects
  * _spu_t(1), DMA CHCR=01000201, i.e. HOST -> SPU. Expose that contract as
  * the SDK's SpuWrite, never redefine native SpuRead to reverse its direction. */

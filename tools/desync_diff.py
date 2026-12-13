@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Diff every picture desync a run screenshotted, and show where they differ.
 
-A split `ship3out --view e,m` writes one pair of frames per picture divergence episode
-into the `desync` subfolder of the screenshots directory (`e001-E.ppm` and
-`e001-M.ppm`), replacing the previous run's pairs. This writes into `desync/diffs/`:
+A split `ship3out --view e,l` writes one pair of frames per picture divergence episode
+into the `desync` subfolder of the screenshots directory (`e001-e.ppm` and
+`e001-l.ppm`), replacing the previous run's pairs. This writes into `desync/diffs/`:
 
     e001/report.txt      the pixels, in the units the hardware works in
     e001/diff_map.png    the whole frame, dimmed, with the differing pixels lit
@@ -252,7 +252,7 @@ def main():
     if not found:
         sys.exit(f"{args.directory}: no eNNN-*.ppm pairs -- the pictures never diverged")
 
-    # The reference is E when it is there, because that is what M is held
+    # The reference is E when it is there, because that is what G is held
     # against; otherwise the first tag.
     differing = 0
     for n in sorted(found):

@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "disc_source.h"
 #include "disc_setup.h"
-#include "modern/disc.h"
+#include "game/disc.h"
 #include "wipe/file_replace.h"
 #include "wipe/log.h"
 #include <SDL3/SDL.h>
@@ -116,11 +116,11 @@ static bool resolve_extracted(DiscSession *session, Config *cfg)
     return true;
 }
 
-int disc_session_start(DiscSession *session, Config *cfg, bool native, bool emulator, const char *override)
+int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulator, const char *override)
 {
-    if (!native) {
+    if (!game) {
         if (override) {
-            log_printf(stderr, LOG_DIFFERENCE, "--play-image requires an M or R view; use --disc for E\n");
+            log_printf(stderr, LOG_DIFFERENCE, "--play-image requires a game view (l, c or r); use --disc for E\n");
             return -2;
         }
         if (!config_resolve_assets(cfg->assets, cfg->assets, sizeof cfg->assets)) cfg->assets[0] = '\0';

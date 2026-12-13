@@ -153,7 +153,7 @@ export async function importedAssets() {
     }
 }
 
-// Reads M's assets from an imported disc in browser storage, or from the
+// Reads G's assets from an imported disc in browser storage, or from the
 // server's extracted tree (temporary local demo: to remove after test).
 export class HostedAssets {
     constructor(root, base, choose, imported) {

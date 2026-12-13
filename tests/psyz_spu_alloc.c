@@ -1,4 +1,4 @@
-/* Original SDK instructions versus M's native allocator/address frontend and
+/* Original SDK instructions versus G's native allocator/address frontend and
  * CdMix: results, list/register state, elapsed ticks, and for short calls a
  * PAL field placed at every tick (field tick and CD attenuation visibility).
  * The recorded reference ran the original SDK bodies without guest bindings.

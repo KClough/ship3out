@@ -1,8 +1,8 @@
 /* The startup disc browser needs no game assets. */
 #include "disc_setup.h"
 #include "disc_import.h"
-#include "modern/disc.h"
-#include "modern/executable_data.h"
+#include "game/disc.h"
+#include "game/executable_data.h"
 #include "wipe/log.h"
 
 #include <SDL3/SDL.h>

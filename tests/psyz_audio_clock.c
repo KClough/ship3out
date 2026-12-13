@@ -1,4 +1,4 @@
-/* M's SPU sample production against recorded retail-timed captures: the
+/* G's SPU sample production against recorded retail-timed captures: the
  * same timestamped register writes and per-field callback writes must mint
  * identical PCM and leave identical SPU state. Writes land just before and
  * after field and sample boundaries, inside the two-sample key latch, and as

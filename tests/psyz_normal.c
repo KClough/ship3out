@@ -1,4 +1,4 @@
-/* Compare the original MSC02 instructions with M's SDK, including GTE state
+/* Compare the original MSC02 instructions with G's SDK, including GTE state
  * and the retail lookup's observable reads into the live GPU scalar cache.
  * The image has long->long and short->short entries; long->short uses the
  * same original long entry followed by the SDK's documented narrowing. */

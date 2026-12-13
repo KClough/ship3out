@@ -61,7 +61,7 @@ int main(void)
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
     SDL_SetRenderDrawColor(renderer, 23, 45, 67, 89);
     const OsdRow rows[] = {{"CPU host", 3.25, OSD_CPU, true}, {"Input / events", 0.1, OSD_CPU, false}};
-    const OsdInfo info = {.tag = "MR", .fps = 399.9, .fields = 800, .physics_hz = 400, .budget_ms = 16.667,
+    const OsdInfo info = {.tag = "C", .fps = 399.9, .fields = 800, .physics_hz = 400, .budget_ms = 16.667,
                          .rows = rows, .row_count = SDL_arraysize(rows), .vsync = true,
                          .detail = "Resolution Auto  Box 1x\n1018x512 -> 509x256\nTiles 1  Passes 5  Depth 1"};
     for (OsdMode draw = OSD_CURRENT; draw < OSD_MODES; ++draw) {

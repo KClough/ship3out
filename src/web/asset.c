@@ -6,7 +6,7 @@
 #include <sys/stat.h>
 
 enum { ASSET_BUFFER = 256 << 10 };
-/* library.js: the page reads it; M's thread waits. */
+/* library.js: the page reads it; G's thread waits. */
 int ship_web_asset_io(const char *path, int offset, void *buffer, size_t bytes);
 
 typedef struct {

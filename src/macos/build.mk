@@ -8,7 +8,7 @@ LDFLAGS += -Wl,-headerpad_max_install_names
 MACOS_APP := $(BUILD)/Ship3out.app
 app macos-app: $(MACOS_APP)
 
-MACOS_APP_BINS := $(BUILD)/ship3out $(E_MACHINE) $(BUILD)/ship3out-machine-m $(R_PROFILE_LIBRARY)
+MACOS_APP_BINS := $(BUILD)/ship3out $(E_MACHINE) $(BUILD)/ship3out-machine-g $(R_PROFILE_LIBRARY)
 $(MACOS_APP): $(MACOS_APP_BINS) src/macos/Info.plist src/icon/ship3out.icns tools/make_app.py src/macos/build.mk
 	python3 tools/make_app.py $@ src/macos/Info.plist src/icon/ship3out.icns $(MACOS_APP_BINS)
 else

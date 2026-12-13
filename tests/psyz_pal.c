@@ -1,4 +1,4 @@
-/* Compare M's PAL clock against recorded retail timings without spending
+/* Compare G's PAL clock against recorded retail timings without spending
  * millions of emulated instructions waiting for each boundary. The second
  * half exercises real SDK event/IRQ transitions on that logical clock. */
 #include "pal.h"

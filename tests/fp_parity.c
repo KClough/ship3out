@@ -16,7 +16,7 @@
 typedef struct { unsigned count, phase; } FpStep;
 
 #if FP_PARITY_UNIT == 1
-#include "../src/modern/physics_step.c"
+#include "../src/game/physics_step.c"
 void fp_integrate(Ship *ship, const int32_t gained[3], int32_t drag, int32_t response, int32_t scale,
                   int32_t shift, FpStep step)
 {
@@ -42,7 +42,7 @@ void fp_add_pitch(int16_t *angle, double *fraction, double delta, int clamp)
     add_pitch(angle, fraction, delta, clamp);
 }
 #elif FP_PARITY_UNIT == 2
-#include "../src/modern/ai_control.c"
+#include "../src/game/ai_control.c"
 void fp_ai_drift(Ship *ship, int32_t scale, FpStep step, const int32_t kick[3])
 {
     drift(ship, scale, (ShipMotionStep){step.count, step.phase}, kick);
@@ -52,26 +52,26 @@ int16_t fp_held_rate(FpStep step, int16_t rate, double turn)
     return held_rate((ShipMotionStep){step.count, step.phase}, rate, turn);
 }
 #elif FP_PARITY_UNIT == 3
-#include "../src/modern/camera_blend.c"
+#include "../src/game/camera_blend.c"
 void fp_blend_mix(int32_t out[3], const int32_t a[3], const int32_t b[3], int32_t weight, int32_t pull_a,
                   int32_t pull_b)
 {
     blend_mix(out, a, b, weight, pull_a, pull_b, true, NULL);
 }
 #elif FP_PARITY_UNIT == 4
-#include "../src/modern/game_race_physics.c"
+#include "../src/game/game_race_physics.c"
 double fp_race_bisector(VECTOR at, const Section *a, const Section *b)
 {
     return race_bisector(at, a, b);
 }
 #elif FP_PARITY_UNIT == 5
-#include "../src/modern/effect_track_glow.c"
+#include "../src/game/effect_track_glow.c"
 void fp_fan_axis(int16_t out[3], const TrackPoint *end, const TrackPoint *origin)
 {
     fan_axis(out, end, origin);
 }
 #elif FP_PARITY_UNIT == 6
-#include "../src/modern/effect_substep.c"
+#include "../src/game/effect_substep.c"
 int32_t fp_share(FpStep step, double change)
 {
     return share((ShipMotionStep){step.count, step.phase}, change);

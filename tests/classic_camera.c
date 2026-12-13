@@ -1,0 +1,200 @@
+#include "classic_camera.h"
+#include "classic_circuit.h"
+#include "classic_models.h"
+#include "classic_ot.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+/* A moving eye on a flat road strip, with one half-pixel-free screen-space
+ * displacement per world unit. Inspect OT-linked PS1 packets, not submissions. */
+int main(void)
+{
+    static RScene scene;
+    scene.previous = true;
+    SceneView *view = &scene.views[0].view;
+    *view = (SceneView){.aspect=256,.screen=256,.geometry={160,120},.rotation={4096,0,0,0,4096,0,0,0,4096}};
+    scene.previous_views[0].view = *view;
+    view->position[0] = 16;
+    Gte gte;
+    gte_reset(&gte);
+    ShipOrderingTag ot[1074] = {0};
+    POLY_FT4 quad = {0};
+    setPolyFT4(&quad);
+    ShipTrackVertex vertices[15];
+    ShipClipInput clip = {0};
+    ShipRenderer renderer = {.gte=&gte,.ot=ot,.clip=&clip,.track_workspace=vertices,.width=319,.height=239};
+    const ShipTrackPoint points[] = {{0,0,512},{32,0,512},{0,32,512},{32,32,512}};
+    const ShipTrackFace face = {.point={1,3,2,0}};
+    const uint8_t bank[504]={0};
+    scene.motion.steps=8;
+    for (unsigned phase=0; phase<8; ++phase) {
+        scene.motion.phase=phase;
+        classic_world_camera(&renderer,&scene,0,1);
+        renderer.quads=&quad;
+        assert(ship_renderer_track(&renderer,points,&face,0,1,0,bank));
+        assert(renderer.quads==&quad+1 && quad.x0==160+(int)phase && quad.x1==176+(int)phase);
+    }
+    SceneRacePlayer *live=&scene.motion.player[0];
+    live->view=1; live->camera[0]=-12;
+    for (unsigned i=0;i<9;i++) live->camera_rotation[i]=view->rotation[i];
+    classic_world_camera(&renderer,&scene,0,1);
+    renderer.quads=&quad;
+    assert(ship_renderer_track(&renderer,points,&face,0,1,0,bank) && quad.x0==154);
+    live->camera_rotation[0]=live->camera_rotation[8]=-4096;
+    classic_world_camera(&renderer,&scene,0,1);
+    renderer.quads=&quad;
+    assert(ship_renderer_track(&renderer,points,&face,0,1,0,bank) && quad.x0==168);
+    /* A mirrored material with distinct whole, quarter and sixteenth tiles.
+     * Read it through the same link decoder as a displayed race scene. */
+    struct {
+        SceneField field;
+        SceneClassicTrackBank material;
+        SceneMesh mesh;
+        SceneDraw draw;
+        SceneMesh batch_mesh;
+        SceneDraw batch;
+        SceneClassicFrustum frustum;
+        SceneModel model;
+        int16_t pairs[2][6];
+        SceneClassicInstance ship;
+        SceneClassicBasis basis;
+        uint8_t primitive[12];
+        SceneView view;
+    } packet = {
+        .field = {.head = {SCENE_FIELD, 0, sizeof(SceneField)}, .serial = 1,
+                  .views = 1, .display = {0,0,320,240}, .generation = 1},
+        .material.fine = {.head = {SCENE_TRACK_BANK, 0, sizeof(SceneClassicTrackBank)}, .bank = 3},
+        .mesh = {.head = {SCENE_MESH, 0, sizeof(SceneMesh)}, .generation = 1, .revision = 1, .id = 1,
+                 .xyz = {{0,0,512}, {32,0,512}, {0,32,512}, {32,32,512}}},
+        .draw = {.head = {SCENE_TRACK, 0, sizeof(SceneDraw)}, .mesh = 1, .bank = 3,
+                 .flags = SCENE_DRAW_TEXTURED, .corners = 4},
+        .batch_mesh = {.head = {SCENE_MESH, 0, sizeof(SceneMesh)}, .id = SCENE_MESH_BATCH,
+            .generation = 1, .revision = 1, .xyz = {{0,0,4096},{512,0,4096},{0,512,4096}}},
+        .batch = {.head = {SCENE_TRACK, 0, sizeof(SceneDraw)}, .mesh = SCENE_MESH_BATCH,
+            .corners = 3, .color = {{123,45,67}}},
+        .frustum = {.head = {SCENE_CLASSIC_FRUSTUM, 0, sizeof(SceneClassicFrustum)},
+            .screen=256,.horizontal=160,.vertical=120,.near=250,.width=319,.height=239,.zsf3=1365,.zsf4=1024},
+        .model = {.head={SCENE_CLASSIC_MODEL,0,sizeof(SceneModel)+24},.vertices=3},
+        .pairs = {{0,0,0,0,32,0}, {0,32,0,0,0,0}},
+        .ship = {.pose={.head={SCENE_CLASSIC_INSTANCE,0,sizeof(SceneClassicInstance)+sizeof(SceneClassicBasis)+12},
+            .owner=SCENE_OWNER_SHIP,.mode=SCENE_MODEL_RESOLVED,.rotation={4096,0,0,0,4096,0,0,0,4096},
+            .translation={16,0,512}},.has_world=1,.primitives=1,.tinted=1,.tint=0x824921,.depth_bias=5},
+        .basis = {.rotation={4096,0,0,0,4096,0,0,0,4096},.position={0,0,512}},
+        .primitive = {1,0,0,0,0,1,2,0,128,128,128,0},
+        .view = *view,
+    };
+    packet.view.head = (SceneHeader){SCENE_VIEW, 0, sizeof(SceneView)};
+    for (unsigned i = 0; i < SCENE_TRACK_COARSE_TILES; ++i) packet.material.coarse[i].clut = 20+i;
+    for (unsigned i = 0; i < SCENE_TRACK_TILES; ++i) packet.material.fine.tile[i].clut = 60+i;
+    RScene decoded = {0};
+    decoded.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *decoded.vram);
+    char error[160];
+    assert(r_scene_read(&decoded, (void *)&packet, sizeof packet, 0, error, sizeof error));
+    ClassicCircuit *circuit = classic_circuit_create();
+    assert(circuit && classic_circuit_prepare(circuit,&decoded));
+    renderer.quads=&quad;
+    classic_circuit_strips(circuit,&decoded,0,1,&renderer);
+    assert(renderer.quads==&quad+1 && quad.clut==20 && quad.x0==168);
+    ShipTriangleWorkspace triangles = {0};
+    POLY_F3 triangle = {0};
+    renderer.packets = (uint8_t *)&triangle;
+    renderer.triangle_workspace = &triangles;
+    classic_circuit_batches(circuit,&decoded,0,1,&renderer);
+    assert(renderer.packets==(uint8_t *)(&triangle+1) && triangle.r0==123 && triangle.g0==45 &&
+           triangle.b0==67 && triangle.x1>triangle.x0 && triangle.y2>triangle.y0);
+    decoded.motion.steps=8;
+    SceneRacePose *ship=&decoded.motion.opponent[0];
+    ship->ship=1;
+    ship->origin[2]=ship->position[2]=512;
+    ship->rotation[0]=ship->rotation[4]=ship->rotation[8]=4096;
+    for (unsigned i=0;i<8;++i) {
+        decoded.motion.phase=i;
+        ship->position[0]=2*i;
+        renderer.packets=(uint8_t *)&triangle;
+        classic_models_submit(&decoded,0,1,false,&renderer);
+        assert(renderer.packets==(uint8_t *)(&triangle+1) && triangle.x0==168+(int)i &&
+               triangle.x1==triangle.x0+16 && triangle.r0==0x21 && triangle.g0==0x49 && triangle.b0==0x82);
+    }
+    /* The previous height, not the next PAL height, owns phase zero. */
+    ++decoded.held;
+    decoded.previous=true;
+    decoded.previous_views[0].view=decoded.views[0].view;
+    decoded.track_motion[1]=(RTrackMotion){.serial=decoded.held,.delta_y={32,32,32,32}};
+    assert(classic_circuit_prepare(circuit,&decoded));
+    for (unsigned i=0;i<8;++i) {
+        decoded.motion.phase=i;
+        renderer.quads=&quad;
+        classic_circuit_strips(circuit,&decoded,0,1,&renderer);
+        assert(renderer.quads==&quad+1 && quad.y0==136-2*(int)i && quad.y2==quad.y0+16);
+    }
+    decoded.previous=false;
+    classic_circuit_free(circuit);
+    ShipTrackPoint compiled[4];
+    ShipTrackFace surface;
+    static SceneTextureTile materials[SCENE_TRACK_BANKS][21];
+    classic_track_materials(&decoded, materials);
+    assert(classic_strip_count(decoded.draws, decoded.draw_count) == 1);
+    classic_strip_compile(&decoded, decoded.draws, 1, &surface, compiled);
+    classic_world_camera(&renderer,&decoded,0,1);
+    for (unsigned level = 0; level < 3; ++level) {
+        POLY_FT4 patches[16] = {0};
+        for (unsigned i = 0; i < 16; ++i) { setPolyFT4(&patches[i]); }
+        renderer.quads = patches;
+        assert(ship_renderer_track(&renderer,compiled,&surface,0,1,level ? level+1 : 0,(const uint8_t *)materials));
+        const unsigned count = 1u << (2*level);
+        assert(renderer.quads == patches+count);
+        uint32_t tiles = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const unsigned tile = patches[i].clut - (level == 2 ? 60 : level == 1 ? 21 : 20);
+            assert(tile < count);
+            tiles |= 1u << tile;
+        }
+        assert(tiles == (1u << count)-1);
+    }
+    /* Consecutive faces share one projected edge. A new visibility strip
+     * starts from its own trailing edge even when its index is consecutive. */
+    SceneDraw adjacent[] = {packet.draw, packet.draw, packet.draw};
+    adjacent[1].mesh = 2;
+    adjacent[2].mesh = 5;
+    assert(classic_strip_count(adjacent, 3) == 2);
+    decoded.meshes[2] = (SceneMesh){.xyz={{32,0,512},{64,0,512},{32,32,512},{64,32,512}}};
+    ShipTrackPoint strip_points[6];
+    ShipTrackFace strip_faces[2];
+    classic_strip_compile(&decoded, adjacent, 2, strip_faces, strip_points);
+    POLY_FT4 strip_quads[2] = {0};
+    ShipTrackVertex strip_workspace[17];
+    renderer.track_workspace = strip_workspace;
+    renderer.quads = strip_quads;
+    assert(ship_renderer_track(&renderer, strip_points, strip_faces, 0, 2, 0, (const uint8_t *)materials));
+    assert(renderer.quads == strip_quads+2 && strip_quads[0].x1 == strip_quads[1].x0 &&
+           strip_quads[0].y1 == strip_quads[1].y0 && strip_quads[0].x3 == strip_quads[1].x2 &&
+           strip_quads[0].y3 == strip_quads[1].y2 && strip_quads[1].x1 > strip_quads[1].x0);
+    /* Submit the actual FT4 packets, then a front-bucket overlay. Both see
+     * the mirrored texture page. Neither draw can change the simulation GPU. */
+    static uint16_t before[VRAM_W * VRAM_H], after[VRAM_W * VRAM_H];
+    static uint8_t rgb[320 * 240 * 3];
+    gpu_copy_vram(before);
+    for (unsigned i = 0; i < 2; ++i) {
+        setPolyFT4(&strip_quads[i]);
+        strip_quads[i].r0 = strip_quads[i].g0 = strip_quads[i].b0 = 128;
+        strip_quads[i].tpage = 0x108;
+    }
+    decoded.vram[512] = 31;
+    POLY_F4 overlay = {0};
+    setPolyF4(&overlay);
+    setRGB0(&overlay,0,255,0);
+    setXY4(&overlay,170,122,175,122,170,127,175,127);
+    ShipOrderingTag head = { .tag = 0xffffff };
+    ship_renderer_link(&head,&overlay);
+    ship_renderer_link(&head,&strip_quads[0]);
+    ship_renderer_link(&head,&strip_quads[1]);
+    classic_raster_begin(decoded.vram, COLOUR_DITHER);
+    classic_submit_ot(&head);
+    classic_raster_rgb(rgb,320*3,0,0,320,240);
+    assert(rgb[(123*320+169)*3] == 255 && rgb[(123*320+171)*3+1] == 255);
+    gpu_copy_vram(after);
+    assert(memcmp(before,after,sizeof before) == 0);
+    r_scene_free(&decoded);
+    puts("Classic strip: eight distinct substep projections; live eye overrides PAL pair");
+}

@@ -1,7 +1,7 @@
 /* SCES_028.45 PutDispEnv (8015d74c), not the different SDK revision shipped
  * by upstream PSY-Z. Original tables are imported into gpu_footer_data.c.
  * Recovered source: ag3-decomp 8cbb764f69a57a520f19d758fb93ccba88a0ca74;
- * see src/modern/UPSTREAM_NOTICE. */
+ * see src/game/UPSTREAM_NOTICE. */
 #include "libgpu_private.h"
 #include "gpu_packets.h"
 #include "pal.h"

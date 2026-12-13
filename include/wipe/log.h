@@ -1,4 +1,4 @@
-/* A machine runs one machine, E or M, as a process or a thread of the
+/* A machine runs one machine, E or G, as a process or a thread of the
  * window's process, and the two print the same lines; every line a machine
  * logs carries its initial, so a log the two wrote together can be read, and
  * filtered, by machine. */
@@ -30,7 +30,7 @@ void log_tone(FILE *out, LogTone tone);
 void log_printf(FILE *out, LogTone tone, const char *format, ...)
     __attribute__((format(printf, 3, 4)));
 
-/* This thread's "[E] " or "[M] ", empty until log_name has run.  A log line
+/* This thread's "[E] " or "[G] ", empty until log_name has run.  A log line
  * prints this first: fprintf(stderr, "%sno such file %s\n", log_mark, path); */
 extern _Thread_local const char *log_mark;
 

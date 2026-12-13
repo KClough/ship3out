@@ -1,6 +1,6 @@
 /* Native reverb against recorded retail captures. The reference fixture
  * invoked the retail DMA handler before each WaitEvent stub, not through
- * automatic IRQ dispatch. M uses its real DMA4/kernel/event chain. This is
+ * automatic IRQ dispatch. G uses its real DMA4/kernel/event chain. This is
  * not independent automatic-IRQ timing or hardware evidence. */
 #include <assert.h>
 #include <stdbool.h>

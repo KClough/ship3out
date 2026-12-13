@@ -1,7 +1,7 @@
 /* Native reconstruction of SCES_028.45 8015eb90/8015ee40. Behavior checked
  * against retail, including its immediate-vs-copied argument distinction.
  * Original recovered C: ag3-decomp 8cbb764f69a57a520f19d758fb93ccba88a0ca74;
- * see src/modern/UPSTREAM_NOTICE for the reconstructed-code notice. */
+ * see src/game/UPSTREAM_NOTICE for the reconstructed-code notice. */
 #include "libgpu_private.h"
 #include "pal.h"
 #include <libetc.h>

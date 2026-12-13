@@ -1,5 +1,5 @@
 /* Independent SDK frontend oracle: execute retail MIPS, never bind these
- * routines to M. Both frontends use the existing SPU DSP; PCM equality here
+ * routines to G. Both frontends use the existing SPU DSP; PCM equality here
  * is NOT independent DSP or physical PlayStation evidence. */
 #include <assert.h>
 #include <stdbool.h>

@@ -35,7 +35,7 @@ $(BUILD)/libmain.so: $(UPDATE_OBJ)
 ifneq ($(UPDATE_OBJ),)
 ANDROID_UPDATE_LINK := -Wl,--exclude-libs=libcrypto.a
 endif
-$(BUILD)/libmain.so: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(ANDROID_DISC_ENCODER) $(ANDROID_SDL_LIB) src/android/build.mk
+$(BUILD)/libmain.so: $(WINDOW_OBJS) $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(ANDROID_DISC_ENCODER) $(ANDROID_SDL_LIB) src/android/build.mk
 	$(CC) $(CFLAGS) $(LDFLAGS) -shared -Wl,-soname,libmain.so -Wl,--no-undefined -o $@ \
 	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(UPDATE_LIBS) $(ANDROID_UPDATE_LINK) $(ANDROID_SDL_LIB) -llog -lm
 

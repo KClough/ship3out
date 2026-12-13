@@ -58,7 +58,7 @@ static void frontend_music_check(void)
     char folder[24];
     ship_game_music_label(&game, 2, SHIP_MUSIC_FOLDER, folder, sizeof folder);
     assert(!strcmp(folder, "ORIGINAL"));
-    /* The Audio page is shared by the frontend and the modern pause menu. */
+    /* The Audio page is shared by the frontend and the in-race pause menu. */
     Racer pad = {0};
     uint8_t analog = 0;
     const ShipMenuInput input = {.racers = &pad, .selected = &pad, .count = 1, .frontend = 1, .analog = &analog};

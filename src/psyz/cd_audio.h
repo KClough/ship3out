@@ -1,4 +1,4 @@
-/* M CD-ROM audio boundary. */
+/* G CD-ROM audio boundary. */
 #ifndef SHIP_PSYZ_CD_AUDIO_H
 #define SHIP_PSYZ_CD_AUDIO_H
 #include <stddef.h>

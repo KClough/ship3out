@@ -44,12 +44,12 @@
  * each other any number of times.  Frames spent loading take no input: a
  * machine keeps holding what the input either side of them has in common.
  * Loading may take any time, so START is a record of E's entry, not a target;
- * native M takes only its display page parity, whether CLOCK is 0 (E's first
+ * G takes only its display page parity, whether CLOCK is 0 (E's first
  * update came the field after its line), `early` and `second late`, which
  * follow E's CPU and GPU time on the first pictures after the line or a
  * restart (wipe/link.h). */
 /* Native session recordings (--record) instead play one exact worker input
- * per request to M, including boot, with no E compensation or menu/race
+ * per request to G, including boot, with no E compensation or menu/race
  * alignment. Their `session` includes the card and initial settings;
  * `music-seed` preserves the boot playlist state, or is absent for a
  * deterministic PAL-counter seed. `port` changes settings for the next run,
@@ -125,10 +125,10 @@ Demo *demo_create(const char *path);
 /* Native session recordings carry the initial port settings and card.
  * Race demos use the same input words, but carry no card.
  * Card state: -1 legacy demo, else 0 no card, 1 empty card, 2 game file,
- * plus DEMO_CARD_AUTO when M loads the card at boot and saves it on change. */
+ * plus DEMO_CARD_AUTO when G loads the card at boot and saves it on change. */
 enum { DEMO_CARD_MASK = 3, DEMO_CARD_AUTO = 4 };
 int demo_session(const Demo *d);
-/* `original`: the game options M is asked to take at startup; present 0 for none. */
+/* `original`: the game options G is asked to take at startup; present 0 for none. */
 bool demo_record_session(Demo *d, const LinkSettings *settings, const LinkOriginal *original,
                          const char *card_directory, uint32_t music_seed);
 /* The recorded game options, all zero for recordings without them. */

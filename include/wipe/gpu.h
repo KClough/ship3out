@@ -35,7 +35,7 @@ uint32_t gpu_read(void);                  /* GPUREAD, for VRAM read-back */
 uint32_t gpu_status_bits(void);           /* the parts of GPUSTAT it owns */
 bool     gpu_pal(void);                   /* the video standard GP1(0x08) set */
 
-/* Read-only GPU inputs to M's timers; their state and transitions live outside
+/* Read-only GPU inputs to G's timers; their state and transitions live outside
  * the GPU. */
 typedef struct {
     unsigned horizontal_start, horizontal_end, vertical_start, vertical_end;

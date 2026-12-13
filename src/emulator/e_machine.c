@@ -5,7 +5,7 @@
  *
  * The content is the user's disc (SHIP3OUT_DISC) and BIOS directory
  * (SHIP3OUT_BIOS); the core is SHIP3OUT_CORE. Music off mutes CD audio in the
- * core, exactly as M mutes its CD mixer. The core's own SPU stream is sent as
+ * core, exactly as G mutes its CD mixer. The core's own SPU stream is sent as
  * the frame's SPU sound. For semantic runs the core's RAM and BIOS RNG are
  * read at the guest extractor's lifecycle PCs, and the frame's SPU
  * writes and starting device state are sent for the shared renderer.
@@ -45,9 +45,9 @@
 
 /* The retail controller poll copies the two live port records into its
  * history ring.  The core's serial pad transfer updates those records a field
- * or two after the host pad, while the frontend already holds M's shared pad
+ * or two after the host pad, while the frontend already holds G's shared pad
  * one field.  At the poll's entry, after the transfer and before the copy,
- * write the previous field's pad so E and M see the same input phase. */
+ * write the previous field's pad so E and G see the same input phase. */
 #define CONTROLLER_POLL_PC 0x8011ff98u
 #define CONTROLLER_PORT0   0x801d5438u
 #define CONTROLLER_PORT1   0x801d5460u /* PadInitDirect's second buffer, port 0's + 0x28 */
@@ -435,7 +435,7 @@ static LinkPhase phase_of(void)
         menu_clock = clock;
         racing = false;
         /* Screen 1 is a real front-end screen and X advances it.  It is part
-         * of the same sequence on E and M (1, 0, 3, 0x2b, 4, 5, 6); do not
+         * of the same sequence on E and G (1, 0, 3, 0x2b, 4, 5, 6); do not
          * hide it from the demo cursor. */
         return peek(PBP_INDEX) == 0xFFFFFFFFu ? PHASE_MENU : PHASE_ELSEWHERE;
     }
@@ -490,7 +490,7 @@ static void at_start(uint32_t pc)
     for (unsigned i = 0; i < LINK_START_WORDS; i++) last_start.word[i] = peek(at[i]);
 }
 
-/* Align the race's controller record with M's previous-field sample. Menus
+/* Align the race's controller record with G's previous-field sample. Menus
  * use the core's current pad; in a race the recording's stick sample
  * supplies the 0x73 controller ID and four axis bytes. An unplugged port
  * keeps the core's record. */
@@ -511,7 +511,7 @@ static void bridge_controller_record(void)
     }
 }
 
-/* Completed races, as M counts them (machine_main.c's race loop): once the
+/* Completed races, as G counts them (machine_main.c's race loop): once the
  * race is over (801d1b3d == 2) in live play, no type-zero racer (+0x00 == 0)
  * still racing (+0x58 status 0) and one finished (1, 2 or 5). */
 static uint32_t finishes;
@@ -682,7 +682,7 @@ static void at_pc(uint32_t pc, void *context)
     if (pc == QUEUE_PC) queued_loading[peek(QUEUE_HEAD) & 7] = peek(LOADING) != 0;
     if (pc == FLIP_PC) shown_loading = queued_loading[(peek(QUEUE_TAIL) + 1) & 7];
     if (semantic_run) semantic_guest_probe(pc, served_frames);
-    /* dev: after the update's sample, as M grants after its own */
+    /* dev: after the update's sample, as G grants after its own */
     if (pc == SEM_PC_UPDATE && (dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits))) dev_autopilot();
     if (pc == SEM_PC_UPDATE && dev_bits & DEV_RESCUE) dev_rescue();
 }

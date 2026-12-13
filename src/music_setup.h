@@ -3,7 +3,7 @@
 
 #include <SDL3/SDL.h>
 #include "wipe/link.h"
-#include "modern/music_source.h"
+#include "game/music_source.h"
 
 /* A Remove Music row: a copy, a linked folder, a subfolder or a track. Its name is
  * the entry's path[start, end); the path up to `end` is what removing it removes. */
@@ -21,7 +21,7 @@ typedef struct {
     bool copy, os_file_picker, inside, removed; /* inside: browsing a copy or linked folder, not the list of them */
     SDL_AtomicInt result;
     SDL_Thread *worker;
-    LinkMusicPicker picker;  /* the rows M draws; count is 0 while closed */
+    LinkMusicPicker picker;  /* the rows G draws; count is 0 while closed */
     char directory[4096];    /* Add: the browsed folder with a trailing '/', empty after the system picker.
                               * Remove: the browsed path, as `folder` names them */
     char *folder_focus;      /* Add: child to refocus after listing its parent. */

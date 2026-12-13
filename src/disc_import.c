@@ -15,7 +15,7 @@
 #else
 #define MUSIC_EXTENSION ".wav"
 #endif
-#include "modern/disc.h"
+#include "game/disc.h"
 
 #include <SDL3/SDL.h>
 #include <libchdr/cdrom.h>
@@ -1111,7 +1111,7 @@ static bool image_read_extent(void *source, uint32_t lba, size_t bytes, bool str
     DiscImport job = {0};
     uint8_t *dst = out;
     if (extent(img, &img->tracks[0], lba, bytes, stream, to_memory, &dst, &job)) return true;
-    fprintf(stderr, "[M] disc read at sector %u: %s\n", lba, job.error);
+    fprintf(stderr, "[G] disc read at sector %u: %s\n", lba, job.error);
     return false;
 }
 
@@ -1134,7 +1134,7 @@ static size_t image_read_pcm(void *source, unsigned track, uint32_t frame, size_
             DiscImport job = {0};
             const uint8_t *bytes = read_frames(img, t, sector, n, &job);
             if (!bytes) {
-                fprintf(stderr, "[M] disc audio at track %u, sector %u: %s\n", track, sector, job.error);
+                fprintf(stderr, "[G] disc audio at track %u, sector %u: %s\n", track, sector, job.error);
                 break;
             }
             decode_pcm(img->pcm, bytes, (size_t)n * SAMPLES_PER_SECTOR * 2, t->big_endian);

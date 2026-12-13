@@ -35,5 +35,5 @@ $(BUILD)/disc_import.o: CPPFLAGS += $(CHDR_CPPFLAGS) $(MUSIC_CPPFLAGS)
 $(BUILD)/disc_import.o $(BUILD)/disc_zip.o: CPPFLAGS += -I$(CHDR_SRC)/deps/miniz-3.1.1
 $(BUILD)/disc_zip.o: $(CHDR_SRC)/unity.c
 $(BUILD)/disc_import.o $(BUILD)/disc_setup.o $(BUILD)/disc_source.o $(BUILD)/music_setup.o: WARN += $(SDL_CFLAGS)
-$(BUILD)/music_setup.o: src/music_setup.h src/disc_setup.h src/modern/music_source.h
+$(BUILD)/music_setup.o: src/music_setup.h src/disc_setup.h src/game/music_source.h
 endif

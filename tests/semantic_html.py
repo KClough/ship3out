@@ -31,7 +31,7 @@ Position, not velocity.
 - Meaning: established
 - Sources:
   - I: guest source
-  - M: not implemented
+  - G: not implemented
 """
 INVENTORY = """# Inventory
 
@@ -94,7 +94,7 @@ class CatalogueBoundaries(unittest.TestCase):
         _, sections = catalogue.parse_document(source, "registry")
         record = sections[0]["records"][0]
         self.assertEqual(record["native64"], "yes")
-        self.assertIn("M: not implemented", record["contract"])
+        self.assertIn("G: not implemented", record["contract"])
         with self.assertRaisesRegex(ValueError, "invalid Native64 applicability"):
             catalogue.parse_document(source.replace("| yes |", "| probably |"), "registry")
 

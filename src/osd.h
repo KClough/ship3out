@@ -26,7 +26,7 @@ typedef struct {
     bool heading;
 } OsdRow;
 typedef struct {
-    char tag[3];
+    char tag[2];
     uint32_t frame;
     double fps, physics_hz, fields, budget_ms; /* negative rate: machine does not report it */
     bool turbo, vsync;

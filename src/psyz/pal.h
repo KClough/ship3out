@@ -42,9 +42,9 @@ const ShipPsyzClock *ship_psyz_clock(void);
  * shifting the clock, timers, or field number. */
 uint32_t ship_psyz_field_phase(void);
 void ship_psyz_field_phase_set(uint32_t phase);
-/* GP1 changes only supply clock inputs; counter state remains M-owned. */
+/* GP1 changes only supply clock inputs; counter state remains G-owned. */
 void ship_psyz_video_changed(void);
-/* Instantaneous M-owned device value at the current clock. GetRCnt is the
+/* Instantaneous G-owned device value at the current clock. GetRCnt is the
  * timed SDK front end; register-boundary checks use this device interface. */
 uint16_t ship_psyz_counter_read(unsigned index);
 /* CP0 IE equivalent for native game nesting; includes IRQ-handler masking. */

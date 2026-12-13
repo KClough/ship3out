@@ -1,5 +1,5 @@
 /* Reset closure: retail 8016ad68, 8016b760 and 801667a0.
- * Game-code notice: src/modern/UPSTREAM_NOTICE.
+ * Game-code notice: src/game/UPSTREAM_NOTICE.
  * Native DMA is supplied by the kernel, not a mapped PSX DPCR/bus. */
 #include <stdint.h>
 #include <stdio.h>

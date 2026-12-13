@@ -225,7 +225,7 @@
       "unnamed halfword", "not audited") \
     F(RACER_FEEDBACK, "racer[].control.feedback", unknown_34, 0x34, U8, 24, NONE, CONTROL, PROVISIONAL, \
       "bytes 0x34..0x4b", "", "the pad feedback (vibration) state", \
-      "M types these bytes as ShipRacerFeedback (racer_feedback.h); not audited field by field") \
+      "G types these bytes as ShipRacerFeedback (racer_feedback.h); not audited field by field") \
     F(RACER_RACE_DESTROYED, "racer[].race.destroyed", destroyed, 0x58, U8, 1, NONE, RACE, PROVISIONAL, \
       "destroyed", "", "the racer's out-of-race state", \
       "placement counts a racer with destroyed 1 or 5 ahead and skips any nonzero one (race_place.c)") \
@@ -434,7 +434,7 @@
 /* The sound driver's 24 voice channels (SpuChannel, 0x24 bytes at 801d63ec)
  * and 24 effect slots (SfxSlot, 0x20 bytes at 801d674c), sfx_voices.h.
  * Their rows tile both records. */
-#define SND_NOTE "sfx_voices.h/sound_state.h name it; M owns them as ShipSoundChannel/ShipSoundSlot " \
+#define SND_NOTE "sfx_voices.h/sound_state.h name it; G owns them as ShipSoundChannel/ShipSoundSlot " \
                  "(semantic_native.c)"
 #define SEM_SOUND_VOICE_FIELDS(F) \
     F(VOICE_DIRTY, "sound.voice[].dirty", dirty, 0x00, U32, 1, NONE, SOUND, PROVISIONAL, "dirty", "", \
@@ -526,15 +526,15 @@
     F(SOUND_REVERB_RESERVED, "sound.driver.reverb_reserved", _, 0x80175e69, U8, 1, NONE, SOUND, ESTABLISHED, "reserved", "flag byte", "reverb memory reservation state", "sound_reverb.c reserves reverb memory; semantic_native.c maps ShipSoundReverb.reserved") \
     F(SOUND_REVERB_ACTIVE, "sound.driver.reverb_active", _, 0x80175e6a, U8, 1, NONE, SOUND, ESTABLISHED, "active", "flag byte", "reverb activation state", "sound_reverb.c guards activation with reserved and active; semantic_native.c maps ShipSoundReverb.active") \
     F(SOUND_VOICE_CALLBACKS, "sound.driver.voice_callbacks", _, 0x80175e6b, U8, 1, NONE, SOUND, ESTABLISHED, "enabled", "flag byte", "protected voice completion callback gate", "sound_state.c ship_sound_update; semantic_native.c maps voice_callbacks_enabled from DAT_80175e6b") \
-    F(SOUND_RETAINED_6C, "sound.driver.retained_6c", _, 0x80175e6c, U8, 1, NONE, SOUND, PROVISIONAL, "unknown_6c", "", "unnamed driver byte that no retail instruction addresses", "retail symbol sfx_unknown_6c; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-M") \
+    F(SOUND_RETAINED_6C, "sound.driver.retained_6c", _, 0x80175e6c, U8, 1, NONE, SOUND, PROVISIONAL, "unknown_6c", "", "unnamed driver byte that no retail instruction addresses", "retail symbol sfx_unknown_6c; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-G") \
     F(SOUND_READY, "sound.driver.ready", _, 0x80175e6d, U8, 1, NONE, SOUND, ESTABLISHED, "ready", "flag byte", "playback ready gate", "sfx_voices.h SFX_GATE_READY; sound_state.c ship_sound_ready and playback guards") \
-    F(SOUND_RETAINED_6E, "sound.driver.retained_6e", _, 0x80175e6e, U8, 2, NONE, SOUND, PROVISIONAL, "unknown_6e,unknown_6f", "", "unnamed driver byte that no retail instruction addresses", "retail symbols sfx_unknown_6e/sfx_unknown_6f; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-M") \
+    F(SOUND_RETAINED_6E, "sound.driver.retained_6e", _, 0x80175e6e, U8, 2, NONE, SOUND, PROVISIONAL, "unknown_6e,unknown_6f", "", "unnamed driver byte that no retail instruction addresses", "retail symbols sfx_unknown_6e/sfx_unknown_6f; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-G") \
     F(SOUND_CD_VOLUME, "sound.driver.cd_volume", _, 0x80175e70, U8, 1, NONE, SOUND, ESTABLISHED, "level", "0..255", "game-owned CD gain before the SDK scale", "801220ac stores level at DAT_80175e70; sound_init.c and semantic_native.c map cd_volume") \
     F(SOUND_MASTER_VOLUME, "sound.driver.master_volume", _, 0x80175e71, U8, 2, NONE, SOUND, ESTABLISHED, "left,right", "0..255", "per-channel game gain applied to effect slots", "sfx_voices.h SFX_MASTER_VOL0/1; 801220ac stores both; sound_state.c reads master_volume[2]") \
-    F(SOUND_RETAINED_73, "sound.driver.retained_73", _, 0x80175e73, U8, 1, NONE, SOUND, PROVISIONAL, "unknown_73", "", "unnamed driver byte that no retail instruction addresses", "retail symbol sfx_unknown_73; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-M") \
+    F(SOUND_RETAINED_73, "sound.driver.retained_73", _, 0x80175e73, U8, 1, NONE, SOUND, PROVISIONAL, "unknown_73", "", "unnamed driver byte that no retail instruction addresses", "retail symbol sfx_unknown_73; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-G") \
     F(SOUND_UPLOADED_BYTES, "sound.driver.uploaded_bytes", _, 0x80175e74, U32, 1, NONE, SOUND, ESTABLISHED, "bytes", "bytes", "cumulative upload counter", "semantic_native.c maps ShipSoundState.uploaded_bytes") \
     F(SOUND_VOICE_CURSOR, "sound.driver.voice_cursor", _, 0x80175e78, U8, 1, NONE, SOUND, ESTABLISHED, "voice_cursor", "channel index", "round-robin automatic voice allocation cursor", "sound_state.c ship_sound_channel_allocate; semantic_native.c maps voice_cursor from DAT_80175e78") \
-    F(SOUND_CURSOR_RETAINED, "sound.driver.cursor_retained", _, 0x80175e79, U8, 3, NONE, SOUND, PROVISIONAL, "unknown_79,unknown_7a,unknown_7b", "", "unnamed driver byte that no retail instruction addresses", "retail symbols sfx_unknown_79/7a/7b; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-M") \
+    F(SOUND_CURSOR_RETAINED, "sound.driver.cursor_retained", _, 0x80175e79, U8, 3, NONE, SOUND, PROVISIONAL, "unknown_79,unknown_7a,unknown_7b", "", "unnamed driver byte that no retail instruction addresses", "retail symbols sfx_unknown_79/7a/7b; a full-executable scan (ag3-oracle:tools/psx_address_refs.py) finds no displacement, materialised base or computed pointer, so there is no reader or writer to own; excluded from E-G") \
     F(SOUND_RELEASE_MASK, "sound.driver.release_mask", _, 0x80175e9c, U32, 1, NONE, SOUND, ESTABLISHED, "mask", "voice bitmask", "pending voice releases", "semantic_native.c maps ShipSoundState.release_mask") \
     F(SOUND_MUTE_TICKS, "sound.driver.mute_ticks", _, 0x80175ea0, S32, 1, NONE, SOUND, ESTABLISHED, "ticks", "updates", "sound mute countdown", "semantic_native.c maps ShipSoundState.mute_ticks") \
     F(BIRD_COUNT, "world.bird.count", _, 0x80187ce8, S32, 1, NONE, ANIMATION, ESTABLISHED, "count", "", "live ambient bird count", "bird_init.c and bird_project.c") \

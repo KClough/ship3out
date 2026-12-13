@@ -1,4 +1,4 @@
-# Windows: the window with M as its thread, cross-built with mingw-w64.
+# Windows: the window with G as its thread, cross-built with mingw-w64.
 # E and machine processes are desktop-POSIX only.
 WIN_BUILD ?= build/windows
 WIN_CC ?= x86_64-w64-mingw32-gcc
@@ -22,7 +22,7 @@ ifneq ($(findstring mingw32,$(CC)),)
 # Static, so the program runs without the toolchain's DLLs; winpthread
 # provides clock_gettime. A console program, so logs and errors show.
 $(BUILD)/ship3out.exe: $(UPDATE_OBJ)
-$(BUILD)/ship3out.exe: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(WIN_DISC_ENCODER) $(BUILD)/windows/ship3out-res.o src/windows/build.mk
+$(BUILD)/ship3out.exe: $(WINDOW_OBJS) $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(WIN_DISC_ENCODER) $(BUILD)/windows/ship3out-res.o src/windows/build.mk
 	$(CC) $(CFLAGS) $(LDFLAGS) -static -mconsole -o $@ $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(filter-out -mwindows,$(SDL_LIBS)) $(UPDATE_LIBS) -lwinpthread -lm
 
 WINDRES ?= $(patsubst %gcc,%windres,$(CC))

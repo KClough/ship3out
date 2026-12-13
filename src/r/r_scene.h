@@ -1,4 +1,4 @@
-/* The window's copy of M's scene stream (wipe/scene.h, docs/r-design.md). */
+/* The window's copy of G's scene stream (wipe/scene.h, docs/r-design.md). */
 #ifndef WIPE_R_SCENE_H
 #define WIPE_R_SCENE_H
 
@@ -16,7 +16,7 @@ typedef struct { uint64_t version; uint16_t first, end; } RVramWrite;
 typedef struct {
     SceneView view;
     SceneSky sky;
-    SceneNativeFrustum native;
+    SceneClassicFrustum classic;
     SceneWallPlane ship_walls[SCENE_SHIP_COUNT][R_SHIP_WALLS]; /* see SCENE_SHIP_WALL */
     uint8_t ship_wall_count[SCENE_SHIP_COUNT];
     SceneWallPlane wreck_floors[SCENE_SHIP_COUNT];
@@ -26,7 +26,7 @@ typedef struct {
     SceneShadow shadows[SCENE_SHIP_COUNT];
     size_t first, sky_first, end;
     size_t instances_first, instances_end;
-    size_t native_first, native_end;
+    size_t classic_first, classic_end;
     size_t runs_first, runs_end;
     size_t effects_first, effects_end;
     size_t overlays_first, overlays_end;
@@ -43,8 +43,8 @@ typedef struct {
     uint32_t camera;
 } ROverlay;
 typedef struct { uint32_t seen, serial; int32_t delta_y[4]; } RTrackMotion;
-typedef struct { uintptr_t next, words; } RNativeTag;
-typedef struct { uint32_t first, last, model_at; uint16_t bucket, stage; } RNativeRun;
+typedef struct { uintptr_t next, words; } RClassicTag;
+typedef struct { uint32_t first, last, model_at; uint16_t bucket, stage; } RClassicRun;
 typedef struct {
     uint32_t glows, glints[SCENE_ROAD_GLINTS];
     SceneRoadGlow glow[SCENE_SHIP_COUNT];
@@ -72,7 +72,7 @@ typedef struct {
     RTrackMotion *track_motion; /* only strip faces use mutable circuit points */
     uint64_t resource_epoch, track_bank_version;
     SceneTextureTile (*track_banks)[SCENE_TRACK_TILES];
-    SceneTextureTile (*track_coarse)[SCENE_TRACK_COARSE_TILES]; /* native capture only */
+    SceneTextureTile (*track_coarse)[SCENE_TRACK_COARSE_TILES]; /* Classic capture only */
     bool bank_present[SCENE_TRACK_BANKS];
     SceneDraw *draws;
     size_t draw_count, draw_cap;
@@ -84,13 +84,13 @@ typedef struct {
     uint8_t *instances;
     size_t instance_bytes, instance_cap, model_faces;
     size_t model_instances, model_semis;
-    uint8_t *native_instances;
-    size_t native_bytes, native_cap;
-    SceneNativeSkyBank *sky_bank;
+    uint8_t *classic_instances;
+    size_t classic_bytes, classic_cap;
+    SceneClassicSkyBank *sky_bank;
     uint32_t sky_generation;
-    uint8_t *native_packets;
+    uint8_t *classic_packets;
     size_t packet_bytes, packet_cap;
-    RNativeRun *native_runs;
+    RClassicRun *classic_runs;
     size_t run_count, run_cap;
     bool screen_faces;
     SceneEffectCamera *effect_cameras;

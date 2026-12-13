@@ -1,0 +1,100 @@
+#include "../classic_present.h"
+#include "classic_view.h"
+#include <stdlib.h>
+#include <SDL3/SDL_stdinc.h>
+
+struct ClassicPresent {
+    ClassicCircuit *circuit;
+    ClassicSky sky;
+    uint32_t serial, shared[256];
+    uint64_t epoch;
+    size_t nq, nt, bytes;
+    POLY_FT4 *quads;
+    POLY_FT3 *split;
+    uint8_t *packets;
+    /* A GTE OTZ is unsigned 16-bit; the triangle pass divides it by 32,
+     * then adds 20. Entries beyond the original table are not displayed. */
+    ShipOrderingTag ot[(UINT16_MAX>>5)+21];
+    ShipTriangleWorkspace triangles;
+};
+
+static bool prepare(ClassicPresent *p,const RScene *s)
+{
+    if (s->held==p->serial && s->resource_epoch==p->epoch) return true;
+    if (!classic_circuit_prepare(p->circuit,s)) return false;
+    size_t quads=0,split=0,packets=0;
+    for (unsigned v=0;v<s->view_count;++v) {
+        const RView *view=s->views+v;
+        size_t q=0,t=0,faces=0;
+        for (size_t i=view->first;i<view->sky_first;++i) {
+            const SceneDraw *d=s->draws+i;
+            if (d->mesh>=SCENE_MESH_BATCH) { faces+=4; continue; }
+            const unsigned k=d->strip_selector;
+            const unsigned tiles=k==3 ? 16 : k==2 || k==4 || k==5 ? 4 : 1;
+            q+=tiles; faces+=tiles;
+            if (k>=4) t+=k<=5 ? 6 : 3;
+        }
+        for (size_t at=view->classic_first;at<view->classic_end;) {
+            const SceneClassicInstance *inst=(const void *)(s->classic_instances+at);
+            faces+=inst->primitives;
+            at+=inst->pose.head.bytes;
+        }
+        if (q>quads) quads=q;
+        if (t>split) split=t;
+        /* Five clipping planes add at most five vertices to a convex quad.
+         * The Classic clipper emits up to four packets for those nine corners. */
+        size_t worst=faces*4*sizeof(POLY_GT4);
+        if (worst>packets) packets=worst;
+    }
+    if (quads>p->nq) {
+        size_t n=SDL_max(quads,p->nq*2);
+        POLY_FT4 *q=realloc(p->quads,n*sizeof *q); if (!q) return false;
+        p->quads=q;
+        for(size_t i=p->nq;i<n;++i) {setPolyFT4(q+i);}
+        p->nq=n;
+    }
+    if (split>p->nt) {
+        size_t n=SDL_max(split,p->nt*2);
+        POLY_FT3 *t=realloc(p->split,n*sizeof *t); if (!t) return false;
+        p->split=t;
+        for(size_t i=p->nt;i<n;++i) {setPolyFT3(t+i);}
+        p->nt=n;
+    }
+    if (packets>p->bytes) {
+        size_t n=SDL_max(packets,p->bytes*2);
+        uint8_t *buf=realloc(p->packets,n); if (!buf) return false;
+        p->packets=buf; p->bytes=n;
+    }
+    p->serial=s->held; p->epoch=s->resource_epoch;
+    return true;
+}
+
+bool classic_present_picture(ClassicPresent **state,const RScene *s,double blend,ColourMode mode,uint8_t *rgb,int width,int height)
+{
+    if (!*state) {
+        ClassicPresent *p=calloc(1,sizeof *p);
+        if (!p) return false;
+        if (!(p->circuit=classic_circuit_create())) {free(p);return false;}
+        *state=p;
+    }
+    ClassicPresent *p=*state;
+    if (!prepare(p,s)) return false;
+    classic_raster_begin(s->vram,mode);
+    for (unsigned v=0;v<s->view_count;++v) {
+        Gte g={0}; ShipClipInput clip={0};
+        ShipRenderer r={.gte=&g,.ot=p->ot,.shared=p->shared,.clip=&clip,.packets=p->packets,
+            .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles};
+        classic_view_submit(p->circuit,&p->sky,s,v,blend,&r);
+        classic_submit_ot(p->ot+SCENE_CLASSIC_BUCKETS-1);
+    }
+    const int16_t *rect=s->field.display;
+    classic_raster_rgb(rgb,width*3,rect[0],rect[1],width,height);
+    return true;
+}
+
+void classic_present_free(ClassicPresent *p)
+{
+    if (!p) return;
+    classic_circuit_free(p->circuit);
+    free(p->packets); free(p->quads); free(p->split); free(p);
+}

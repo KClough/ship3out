@@ -1,5 +1,5 @@
-// M runs on a thread of the window; the page's asset reader runs on the
-// browser's main thread. M's thread waits while the page reads.
+// G runs on a thread of the window; the page's asset reader runs on the
+// browser's main thread. G's thread waits while the page reads.
 addToLibrary({
     // Reads up to `bytes` at `offset` into `buffer`; at offset -1, the size.
     ship_web_asset_io__deps: ['$UTF8ToString'],

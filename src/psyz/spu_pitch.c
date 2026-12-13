@@ -1,6 +1,6 @@
 /* Retail SDK FUN_8016c410 behavior, recovered from ag3-decomp revision
  * 8cbb764f69a57a520f19d758fb93ccba88a0ca74. Reconstructed game-code notice:
- * src/modern/UPSTREAM_NOTICE; this is not PSY-Z's approximate s_n2p.c.
+ * src/game/UPSTREAM_NOTICE; this is not PSY-Z's approximate s_n2p.c.
  * The tables retain the retail values and addresses in their comments. */
 #include <stdint.h>
 #include "data/spu_semitone_pitch_table.c"

@@ -1,4 +1,4 @@
-/* Exercise the same input-before-draw path as the live native menu. Both
+/* Exercise the same input-before-draw path as the live game menu. Both
  * buttons and keyboard mappings arrive at this boundary as virtual pad bits. */
 static void split_menu_frame(uint32_t pads, uint32_t tap, int screen)
 {

@@ -1,5 +1,5 @@
 /* These retail cases share the PRNG, sound snapshots and ordered byte stream
- * of sound-voices.bin. Independent substep tests live in modern_ship_physics.c. */
+ * of sound-voices.bin. Independent substep tests live in game_ship_physics.c. */
 #include "psyz_ship_collisions.inc"
 
 /* Surface contact 800ec654, appended after the pickup buttons: contacts

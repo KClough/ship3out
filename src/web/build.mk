@@ -42,13 +42,13 @@ ifeq ($(MUSIC_CODECS),1)
 include src/web/music_av.mk
 endif
 
-# M is a thread of the window; the page then needs cross-origin isolation.
+# G is a thread of the window; the page then needs cross-origin isolation.
 wasm-window: $(WEB_SDL_BUILD)/libSDL3.a $(addprefix $(WASM_BUILD)/,$(WEB_WINDOW_FILES))
 	$(MAKE) CC="$(EMCC) -pthread" AR="$(EMAR)" BUILD="$(WASM_BUILD)" SDL_CFLAGS="-I$(WEB_SDL)/include" \
 	    "$(WASM_BUILD)/ship3out.js" "$(WASM_BUILD)/ship3out.wasm"
 
 ifneq ($(findstring emcc,$(CC)),)
-$(BUILD)/ship3out.js $(BUILD)/ship3out.wasm &: $(WINDOW_OBJS) $(BUILD)/web/window.o $(WINDOW_M_OBJS) \
+$(BUILD)/ship3out.js $(BUILD)/ship3out.wasm &: $(WINDOW_OBJS) $(BUILD)/web/window.o $(WINDOW_G_OBJS) \
                                                $(GAME_MAIN_LIBS) $(WEB_SDL_BUILD)/libSDL3.a $(WEB_AV_LIBS) src/web/library.js $(WEB_LINK_FLAGS)
 	$(EMXX) $(WEB_LINK_CFLAGS) $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) -lm --js-library src/web/library.js \
 	    --use-port=emdawnwebgpu -lidbfs.js -pthread -sPTHREAD_POOL_SIZE=2 -sASYNCIFY=1 -sASYNCIFY_STACK_SIZE=65536 \

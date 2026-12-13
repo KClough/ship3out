@@ -55,8 +55,8 @@ VideoProfile video_preset(VideoPreset preset)
 
 VideoPreset video_match(const VideoProfile *profile, unsigned renderer)
 {
-    const VideoPreset first = renderer == TIMING_M ? VIDEO_CLASSIC : VIDEO_MODERN;
-    const VideoPreset end = renderer == TIMING_M ? VIDEO_MODERN : VIDEO_CUSTOM;
+    const VideoPreset first = renderer == TIMING_C ? VIDEO_CLASSIC : VIDEO_MODERN;
+    const VideoPreset end = renderer == TIMING_C ? VIDEO_MODERN : VIDEO_CUSTOM;
     for (VideoPreset preset = first; preset < end; preset++) {
         const VideoProfile *p = &video_presets[preset];
         if (profile->fps != p->fps || profile->steps != p->steps || profile->color != p->color ||
@@ -403,7 +403,7 @@ void config_defaults(Config *cfg)
                  (default_source(candidate) || config_resolve_assets(candidate, resolved, sizeof resolved)))
             strcpy(cfg->assets, candidate);
     }
-    /* Stereo unless the player picks mono. A host default, not M's: M boots
+    /* Stereo unless the player picks mono. A host default, not G's: G boots
      * with retail's mono so legacy playback and comparisons match E. */
     cfg->original = (LinkOriginal){.present = 1u << LINK_ORIGINAL_MONO};
     cfg->disc[0] = cfg->bios[0] = cfg->exe[0] = cfg->core[0] = '\0';
@@ -411,14 +411,14 @@ void config_defaults(Config *cfg)
     const char *home = getenv("HOME");
     if (home)
         snprintf(cfg->bios, sizeof cfg->bios, "%s/.config/goosestation/bios", home);
-    cfg->video[TIMING_M] = video_preset(VIDEO_CLASSIC);
+    cfg->video[TIMING_C] = video_preset(VIDEO_CLASSIC);
     cfg->video[TIMING_R] = video_preset(VIDEO_REMASTERED);
     for (unsigned i = 0; i < SDL_arraysize(cfg->video); i++) {
         cfg->custom[i] = cfg->video[i];
         cfg->has_custom[i] = false;
     }
     cfg->scale = SCALE_DEFAULT;
-    cfg->view = (ViewList){ .machines = { MACHINE_M }, .count = 1, .cells = { { 0, true } }, .cell_count = 1 };
+    cfg->view = (ViewList){ .machines = { MACHINE_G }, .count = 1, .cells = { { .r = true } }, .cell_count = 1 };
     cfg->fullscreen = false;
     cfg->music = true;
     cfg->skip_movies = false;
@@ -493,7 +493,7 @@ const char *machine_name(MachineKind kind)
 {
     switch (kind) {
     case MACHINE_E:     return "e";
-    case MACHINE_M:     return "m";
+    case MACHINE_G:     return "g";
     case MACHINE_COUNT: break;
     }
     return "unknown";
@@ -507,13 +507,13 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
     if (!len || len >= sizeof name) return false;
     for (size_t i = 0; i < len; i++) name[i] = (char)tolower((unsigned char)text[i]);
     name[len] = 0;
-    if (!strcmp(name, "m")) *out = MACHINE_M;
+    if (!strcmp(name, "l")) *out = MACHINE_G;
 #ifndef __EMSCRIPTEN__
     else if (!strcmp(name, "e") || !strcmp(name, "emulator") || !strcmp(name, "goose"))
         *out = MACHINE_E;
 #endif
     else if (!strcmp(name, "r")) cell->r = true;
-    else if (!strcmp(name, "mr")) cell->mr = true;
+    else if (!strcmp(name, "c")) cell->classic = true;
     else return false;
     return true;
 }
@@ -523,19 +523,19 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 bool view_from_text(const char *value, ViewList *out)
 {
     ViewList list = { 0 };
-    bool has_r = false, has_mr = false;
+    bool has_r = false, has_classic = false;
     const char *p = value;
     for (;;) {
         const char *comma = strchr(p, ',');
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
         if (list.cell_count == VIEW_CELLS_MAX) return false;
         ViewCell *cell = &list.cells[list.cell_count++];
-        MachineKind kind = MACHINE_M;
+        MachineKind kind = MACHINE_G;
         if (!view_name(p, len, &kind, cell)) return false;
-        if (cell->r || cell->mr) {
-            if ((cell->r && has_r) || (cell->mr && has_mr)) return false;
+        if (cell->r || cell->classic) {
+            if ((cell->r && has_r) || (cell->classic && has_classic)) return false;
             has_r |= cell->r;
-            has_mr |= cell->mr;
+            has_classic |= cell->classic;
         } else {
             for (unsigned i = 0; i < list.count; i++)
                 if (list.machines[i] == kind) return false;
@@ -547,22 +547,22 @@ bool view_from_text(const char *value, ViewList *out)
         p = comma + 1;
     }
 #ifndef SHIP_PROCESSES
-    if (has_r && has_mr) return false;
+    if (has_r && has_classic) return false;
 #endif
-    /* Only M can be parked at the start line. For MR comparisons, keep
+    /* Only G can be parked at the start line. For Classic comparisons, keep
      * E as the clock reference regardless of where its pane is drawn. */
-    if (has_mr && list.count == 2 && list.machines[0] == MACHINE_M) {
+    if (has_classic && list.count == 2 && list.machines[0] == MACHINE_G) {
         list.machines[0] = MACHINE_E;
-        list.machines[1] = MACHINE_M;
+        list.machines[1] = MACHINE_G;
         for (unsigned c = 0; c < list.cell_count; c++)
             list.cells[c].machine = 1 - list.cells[c].machine;
     }
-    if (has_r || has_mr) {
-        unsigned m = 0;
-        while (m < list.count && list.machines[m] != MACHINE_M) m++;
-        if (m == list.count) list.machines[list.count++] = MACHINE_M;
+    if (has_r || has_classic) {
+        unsigned game = 0;
+        while (game < list.count && list.machines[game] != MACHINE_G) game++;
+        if (game == list.count) list.machines[list.count++] = MACHINE_G;
         for (unsigned c = 0; c < list.cell_count; c++)
-            if (list.cells[c].r || list.cells[c].mr) list.cells[c].machine = m;
+            if (list.cells[c].r || list.cells[c].classic) list.cells[c].machine = game;
     }
     *out = list;
     return list.count != 0;
@@ -699,7 +699,7 @@ static bool core_option_set(Config *cfg, const char *key, const char *value)
 static bool set_video(VideoProfile *profile, unsigned renderer, const char *key, const char *value)
 {
     if (!strcmp(key, "color")) {
-        if (!strcmp(value, "auto")) profile->color = renderer == TIMING_M ? COLOUR_DITHER : COLOUR_TRUE;
+        if (!strcmp(value, "auto")) profile->color = renderer == TIMING_C ? COLOUR_DITHER : COLOUR_TRUE;
         else if (!strcmp(value, "16bit") || !strcmp(value, "off")) profile->color = COLOUR_TRUNCATE;
         else if (!strcmp(value, "16bit-dithered") || !strcmp(value, "on")) profile->color = COLOUR_DITHER;
         else if (!strcmp(value, "32bit") || !strcmp(value, "truecolour") || !strcmp(value, "truecolor"))
@@ -784,8 +784,8 @@ bool config_set(Config *cfg, const char *key, const char *value)
         set_path(cfg->core, sizeof cfg->core, value);
         return *value != '\0';
     }
-    if ((key[0] == 'm' || key[0] == 'r') && key[1] == '-') {
-        const unsigned renderer = key[0] == 'm' ? TIMING_M : TIMING_R;
+    if ((key[0] == 'c' || key[0] == 'r') && key[1] == '-') {
+        const unsigned renderer = key[0] == 'c' ? TIMING_C : TIMING_R;
         key += 2;
         if (strncmp(key, "custom-", 7)) return set_video(&cfg->video[renderer], renderer, key, value);
         if (!set_video(&cfg->custom[renderer], renderer, key + 7, value)) return false;
@@ -794,7 +794,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
     }
     if (!strcmp(key, "colour") || !strcmp(key, "dither")) key = "color";
     if (!strcmp(key, "color") || !strcmp(key, "aspect") || !strcmp(key, "input-lag"))
-        return set_video(&cfg->video[TIMING_M], TIMING_M, key, value) &&
+        return set_video(&cfg->video[TIMING_C], TIMING_C, key, value) &&
                set_video(&cfg->video[TIMING_R], TIMING_R, key, value);
     if (!strcmp(key, "scale")) {
         if (!strcmp(value, "free")) { cfg->scale = SCALE_DEFAULT; return true; }
@@ -808,8 +808,8 @@ bool config_set(Config *cfg, const char *key, const char *value)
     if (!strcmp(key, "presentation")) {
         const bool remastered = !strcmp(value, "remastered");
         if (!remastered && strcmp(value, "original")) return false;
-        if (cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_M)
-            cfg->view.cells[0] = (ViewCell){.r = remastered, .mr = !remastered};
+        if (cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_G)
+            cfg->view.cells[0] = (ViewCell){.r = remastered, .classic = !remastered};
         return true;
     }
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);
@@ -1073,7 +1073,7 @@ static bool saved_key(const char *line, const SavedSetting *settings, size_t cou
     const char *end = key + len;
     if (!len || end[strspn(end, " \t\v\f\r")] != '=') return false;
     if (len == 4 && !strncmp(key, "view", len)) return true;
-    if (len > 2 && (key[0] == 'm' || key[0] == 'r') && key[1] == '-') {
+    if (len > 2 && (key[0] == 'c' || key[0] == 'r') && key[1] == '-') {
         const size_t prefix = len > 9 && !strncmp(key + 2, "custom-", 7) ? 9 : 2;
         static const char *const fields[] = {
             "color", "aspect", "input-lag", "fps", "vsync", "sim-steps", "draw-distance", "resolution", "box",
@@ -1194,9 +1194,9 @@ static bool write_config(const Config *cfg, const SavedSetting *settings, size_t
     for (size_t i = 0; i < count && ok; i++)
         ok = fprintf(f, "%s = %s\n", settings[i].key, settings[i].value) >= 0;
     for (unsigned i = 0; i < SDL_arraysize(cfg->video) && ok; i++) {
-        ok = write_video(f, i == TIMING_M ? "m-" : "r-", &cfg->video[i]);
+        ok = write_video(f, i == TIMING_C ? "c-" : "r-", &cfg->video[i]);
         if (ok && cfg->has_custom[i])
-            ok = write_video(f, i == TIMING_M ? "m-custom-" : "r-custom-", &cfg->custom[i]);
+            ok = write_video(f, i == TIMING_C ? "c-custom-" : "r-custom-", &cfg->custom[i]);
     }
     for (unsigned i = 0; i < CONFIG_MAP_DEVICES && ok; i++) {
         const MapDevice *d = &cfg->map_devices[i];

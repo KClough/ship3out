@@ -57,8 +57,8 @@ static inline unsigned r_hotkey_resolution(unsigned raster, unsigned box, unsign
     return direction < 0 ? (raster > min ? raster - step : min) : (raster < max ? raster + step : max);
 }
 
-#define NATIVE_CARD_GAME_FILE "BESCES-02845Game"
-#define NATIVE_CARD_GAME_BYTES 16384u
+#define CARD_GAME_FILE "BESCES-02845Game"
+#define CARD_GAME_BYTES 16384u
 
 typedef enum { ASPECT_4_3, ASPECT_16_9, ASPECT_OFF } AspectMode;
 
@@ -93,17 +93,16 @@ typedef struct {
     char id[CONFIG_DEVICE_ID];
     char label[LINK_PAD_LABEL];
 } MapDevice;
-/* One machine the window can run. E is the GooseStation emulator, the
- * reference; M is the standalone native machine. */
-typedef enum { MACHINE_E, MACHINE_M, MACHINE_COUNT } MachineKind;
-/* R and MR are presentation cells backed by M. Machine 0 is the oracle;
- * MR comparisons with E always use E, independent of display order. */
+/* E is the GooseStation emulator (the reference); G is the game machine. */
+typedef enum { MACHINE_E, MACHINE_G, MACHINE_COUNT } MachineKind;
+/* Legacy, Classic and Remastered share G. Machine 0 is the oracle;
+ * Classic comparisons with E always use E, independent of display order. */
 #define VIEW_MACHINES_MAX MACHINE_COUNT
 #define VIEW_CELLS_MAX (MACHINE_COUNT + 2)
 typedef struct {
     unsigned machine; /* index into ViewList.machines */
     bool     r;       /* drawn by R instead of the machine's own picture */
-    bool     mr;      /* replay M's native scene packets */
+    bool     classic; /* replay G's scene packets instead of showing Legacy */
 } ViewCell;
 typedef struct {
     MachineKind machines[VIEW_MACHINES_MAX];
@@ -131,12 +130,12 @@ typedef struct {
 VideoProfile video_preset(VideoPreset preset);
 VideoPreset video_match(const VideoProfile *profile, unsigned renderer);
 
-enum { TIMING_M, TIMING_R };
+enum { TIMING_C, TIMING_R };
 static inline unsigned timing_profile(const ViewList *view)
 {
     for (unsigned c = 0; c < view->cell_count; c++)
-        if (view->cells[c].mr) return TIMING_M;
-    return view->cell_count == 1 && view->machines[0] == MACHINE_M && !view->cells[0].r ? TIMING_M : TIMING_R;
+        if (view->cells[c].classic) return TIMING_C;
+    return view->cell_count == 1 && view->machines[0] == MACHINE_G && !view->cells[0].r ? TIMING_C : TIMING_R;
 }
 
 /* A libretro core option.  The key is the core's own name (goosestation_*);
@@ -156,7 +155,7 @@ typedef struct {
     ConfigCoreOption core_options[CONFIG_CORE_OPTIONS_MAX];
     unsigned   core_option_count;
     int        scale;          /* 1..SCALE_MAX times 512x384 at window creation or on change */
-    ViewList   view;           /* --view e,m: what runs, first is the oracle */
+    ViewList   view;           /* --view e,l: what runs, first is the oracle */
     VideoProfile video[2], custom[2]; /* active and last custom values by TIMING_* */
     bool       has_custom[2];
     bool       fullscreen;
@@ -207,7 +206,7 @@ const char *machine_name(MachineKind kind);
 const char *config_default_path(void);
 const char *config_load_path(void);
 void config_local_directory(char *out, size_t size, const char *leaf);
-/* Resolves a completed native import. `out` may be `root`. */
+/* Resolves a completed game asset import. `out` may be `root`. */
 bool config_resolve_assets(const char *root, char *out, size_t size);
 bool config_save(const Config *cfg);
 /* A missing file is not an error; a bad line is reported and skipped.  False

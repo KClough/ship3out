@@ -25,7 +25,7 @@ static void frontend_game_save_check(const char *directory)
 {
     char path[128];
     snprintf(path, sizeof path, "%s/card.mcd", directory);
-    uint8_t raw[MC_SIZE], save[NATIVE_CARD_GAME_BYTES] = {'S', 'C', 0x11, 2};
+    uint8_t raw[MC_SIZE], save[CARD_GAME_BYTES] = {'S', 'C', 0x11, 2};
     PlayerProfile profile = {0};
     ship_asset_put16(save + 0x100, 63);
     ship_asset_put16(save + 0x102, 190);
@@ -46,7 +46,7 @@ static void frontend_game_save_check(const char *directory)
     memset(save + 0x242f, 0x7d, 0x3100 - 0x242f);
     memset(save + 0x3100, 0x8e, sizeof save - 0x3100);
     mc_format(raw);
-    assert(mc_put(raw, NATIVE_CARD_GAME_FILE, save, sizeof save) && mc_save(path, raw));
+    assert(mc_put(raw, CARD_GAME_FILE, save, sizeof save) && mc_save(path, raw));
     assert(ship_psyz_card_insert(0, path));
 
     uint8_t *rewards = ship_executable_at(&game.executable, 0x80175eec, 2);
@@ -80,7 +80,7 @@ static void frontend_game_save_check(const char *directory)
     player_profile.records[0][0][0][0].time = 5000;
     assert(ship_game_autosave(&game));
     CardImageFile file;
-    assert(mc_read(path, raw) && mc_find(raw, NATIVE_CARD_GAME_FILE, &file) &&
+    assert(mc_read(path, raw) && mc_find(raw, CARD_GAME_FILE, &file) &&
            file.count == 2 && file.size == sizeof save);
     const uint8_t *first = raw + file.blocks[0] * MC_BLOCK;
     const uint8_t *second = raw + file.blocks[1] * MC_BLOCK;
@@ -93,7 +93,7 @@ static void frontend_game_save_check(const char *directory)
      * using two physical blocks. A file one byte shorter is incomplete. */
     for (unsigned size = 0x30ff; size <= 0x3100; ++size) {
         mc_format(raw);
-        assert(mc_put(raw, NATIVE_CARD_GAME_FILE, save, size) && mc_save(path, raw));
+        assert(mc_put(raw, CARD_GAME_FILE, save, size) && mc_save(path, raw));
         assert(ship_psyz_card_insert(0, path));
         memcpy(game.entry.local_p1_name, "LIVE", 5);
         ship_game_autoload(&game);

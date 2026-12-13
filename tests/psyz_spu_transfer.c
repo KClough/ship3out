@@ -1,5 +1,5 @@
 /* Native DMA/PIO transfers against recorded SDK results. The reference fixture
- * invoked the SDK DMA callback explicitly; test M's real IRQ delivery
+ * invoked the SDK DMA callback explicitly; test G's real IRQ delivery
  * independently. This does not establish retail IRQ timing or full audio parity. */
 #include <assert.h>
 #include <stdbool.h>

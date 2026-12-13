@@ -21,8 +21,8 @@ static inline int64_t sar(int64_t v, int n) { return v >> n; }
 /* The reciprocal table the division step uses, 257 entries.  The GTE does not
  * divide: it looks one up here and refines it twice, and for some inputs the
  * answer differs from a true quotient.  That difference is the point. */
-/* MR may be the only GTE user in the host process. The table must not
- * depend on a machine calling gte_reset, or be rewritten while MR reads it. */
+/* Classic may be the only GTE user in the host process. The table must not
+ * depend on a machine calling gte_reset, or be rewritten while Classic reads it. */
 #define UNR(i) ((0x40000 / (0x100 + (i)) + 1) / 2 - 0x101)
 #define UNR4(i) UNR(i), UNR((i)+1), UNR((i)+2), UNR((i)+3)
 #define UNR16(i) UNR4(i), UNR4((i)+4), UNR4((i)+8), UNR4((i)+12)

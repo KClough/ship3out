@@ -1,4 +1,4 @@
-# Nintendo Switch homebrew: the window with M as its thread, built with
+# Nintendo Switch homebrew: the window with G as its thread, built with
 # devkitPro's devkitA64 and libnx on sdl3-nx (SDL 3 with SDL_GPU on deko3d).
 # E and machine processes are desktop-POSIX only.
 DEVKITPRO ?= /opt/devkitpro
@@ -33,7 +33,7 @@ switch: $(SWITCH_SDL_LIB) $(UAM)
 
 ifneq ($(findstring aarch64-none-elf,$(CC)),)
 # switch.specs locates the libnx runtime through the environment.
-$(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_M_OBJS) $(GAME_MAIN_LIBS) $(SWITCH_SDL_LIB) src/switch/build.mk
+$(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(SWITCH_SDL_LIB) src/switch/build.mk
 	DEVKITPRO=$(DEVKITPRO) $(CC) -specs=$(DEVKITPRO)/libnx/switch.specs $(CFLAGS) $(LDFLAGS) -Wl,-Map,$@.map -o $@ $(filter %.o,$^) \
 	    $(call GROUP_LIBS,$(filter-out $(SWITCH_SDL_LIB),$(filter %.a,$^))) $(DISC_FLAC_LIBS) $(SDL_LIBS) -L$(DEVKITPRO)/portlibs/switch/lib -L$(DEVKITPRO)/libnx/lib -lnx -lm
 
