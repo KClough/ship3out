@@ -56,8 +56,10 @@ void classic_models_submit(const RScene *scene, unsigned v, double blend, bool t
         const unsigned slot = obj->owner-SCENE_OWNER_SHIP;
         const bool ship = slot < SCENE_SHIP_COUNT*4;
         const unsigned shell = obj->owner-SCENE_OWNER_SHIP_EFFECT;
+        const unsigned trail = obj->owner-SCENE_OWNER_TRAIL;
         const SceneRacePose *live = ship ? r_scene_live_pose(&scene->motion,slot/4) :
-            shell < SCENE_SHIP_COUNT*2 ? r_scene_live_pose(&scene->motion,shell/2) : NULL;
+            shell < SCENE_SHIP_COUNT*2 ? r_scene_live_pose(&scene->motion,shell/2) :
+            trail < SCENE_SHIP_COUNT ? r_scene_live_pose(&scene->motion,trail) : NULL;
         SceneInstance oriented;
         if (inst->has_world && scene->motion.steps > 1 && (live || (obj->owner>>16)==(SCENE_OWNER_WEAPON>>16))) {
             oriented=*obj;

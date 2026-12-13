@@ -60,6 +60,10 @@ int main(void)
         SceneClassicInstance ship;
         SceneClassicBasis basis;
         uint8_t primitive[12];
+        SceneClassicInstance trail;
+        SceneClassicBasis nozzle;
+        int16_t trail_pairs[2][6];
+        uint8_t trail_primitive[12];
         SceneView view;
     } packet = {
         .field = {.head = {SCENE_FIELD, 0, sizeof(SceneField)}, .serial = 1,
@@ -82,6 +86,13 @@ int main(void)
             .translation={16,0,512}},.has_world=1,.primitives=1,.tinted=1,.tint=0x824921,.depth_bias=5},
         .basis = {.rotation={4096,0,0,0,4096,0,0,0,4096},.position={0,0,512}},
         .primitive = {1,0,0,0,0,1,2,0,128,128,128,0},
+        .trail = {.pose={.head={SCENE_CLASSIC_INSTANCE,0,sizeof(SceneClassicInstance)+sizeof(SceneClassicBasis)+36},
+            .owner=SCENE_OWNER_TRAIL,.mesh=UINT32_MAX,.mode=SCENE_MODEL_RESOLVED,
+            .rotation={4096,0,0,0,4096,0,0,0,4096},.translation={48,0,512}},
+            .has_world=1,.primitives=1,.inline_vertices=3},
+        .nozzle = {.rotation={4096,0,0,0,4096,0,0,0,4096},.position={32,0,512}},
+        .trail_pairs = {{0,0,0,0,16,0}, {0,16,0,0,0,0}},
+        .trail_primitive = {1,0,0,0,0,1,2,0,128,128,128,0},
         .view = *view,
     };
     packet.view.head = (SceneHeader){SCENE_VIEW, 0, sizeof(SceneView)};
@@ -108,13 +119,22 @@ int main(void)
     ship->ship=1;
     ship->origin[2]=ship->position[2]=512;
     ship->rotation[0]=ship->rotation[4]=ship->rotation[8]=4096;
+    /* The inline plume starts at hull vertex 1, not the ship pivot. */
+    POLY_F3 models[2];
     for (unsigned i=0;i<8;++i) {
         decoded.motion.phase=i;
         ship->position[0]=2*i;
-        renderer.packets=(uint8_t *)&triangle;
+        if (i==4) {
+            ship->rotation[0]=ship->rotation[4]=0;
+            ship->rotation[1]=-4096;
+            ship->rotation[3]=4096;
+        }
+        renderer.packets=(uint8_t *)models;
         classic_models_submit(&decoded,0,1,false,&renderer);
-        assert(renderer.packets==(uint8_t *)(&triangle+1) && triangle.x0==168+(int)i &&
-               triangle.x1==triangle.x0+16 && triangle.r0==0x21 && triangle.g0==0x49 && triangle.b0==0x82);
+        assert(renderer.packets==(uint8_t *)(models+2) && models[0].x0==168+(int)i &&
+               models[0].r0==0x21 && models[0].g0==0x49 && models[0].b0==0x82);
+        assert(models[0].x1==models[0].x0+(i<4 ? 16 : 0) && models[0].y1==120+(i<4 ? 0 : 16));
+        assert(models[1].x0==models[0].x1 && models[1].y0==models[0].y1);
     }
     /* The previous height, not the next PAL height, owns phase zero. */
     ++decoded.held;

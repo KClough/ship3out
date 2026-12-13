@@ -26,7 +26,8 @@ void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
         ObjectHeader *node=queue->nodes[i];
         const uint32_t owner = ship_scene_on ? queue->scene_owners[i] : 0;
         const bool mover = (owner >> 16) == (SCENE_OWNER_SHIP >> 16) ||
-            (owner >> 16) == (SCENE_OWNER_SHIP_EFFECT >> 16) || (owner >> 16) == (SCENE_OWNER_WEAPON >> 16);
+            (owner >> 16) == (SCENE_OWNER_SHIP_EFFECT >> 16) || (owner >> 16) == (SCENE_OWNER_TRAIL >> 16) ||
+            (owner >> 16) == (SCENE_OWNER_WEAPON >> 16);
         ship_game_model(game, &node->list, (const MATRIX *)node->transform->cached_transform, &settings, owner, NULL,
                         ship_scene_classic && mover ? (const MATRIX *)node->transform : NULL);
     }
