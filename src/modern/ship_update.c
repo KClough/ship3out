@@ -131,11 +131,17 @@ void ship_update(Ship *ships, const ShipUpdate *in)
         const ShipAiMotion *ai = in->controllers->ai ? in->controllers->ai->motion : NULL;
         const uint32_t steps = (in->motion_players & (1u << index)) || (ai && ai[index].active)
             ? in->player_step.count : 1;
-        if (in->phase!=1) ship_collision_scan(ships,index,in->order,*in->count,in->collision);
+        if (in->phase != 1 && in->player_step.count <= 1)
+            ship_collision_scan(ships,index,in->order,*in->count,in->collision);
         const VECTOR motion={(int32_t)(((uint32_t)ship->pos.vx-(uint32_t)x)*steps),
                              (int32_t)(((uint32_t)ship->pos.vy-(uint32_t)y)*steps),
                              (int32_t)(((uint32_t)ship->pos.vz-(uint32_t)z)*steps),0};
         ship->update_displacement=(int16_t)ship_vector_magnitude(motion,in->gte);
     }
+    /* Like phases 1..N-1, test pairs only after both ships have moved.
+     * Retail's interleaved scan is retained for unsplit updates. */
+    if (in->phase != 1 && in->player_step.count > 1)
+        for (int16_t i = 0; i < *in->count; ++i)
+            ship_collision_scan(ships, in->order[i].ship_index, in->order, *in->count, in->collision);
     ship_orientation(ships,in->racers,in->order,*in->count,in->selected,in->phase,in->circuit,in->gte);
 }
