@@ -852,6 +852,22 @@ static void race_pickup_pads(ShipGame *game, ShipMotionStep step)
     ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
 }
 
+static void race_targets(ShipGame *game, unsigned i)
+{
+    ShipGameRace *race = &game->race;
+    const unsigned index = race_racers[i].ship_index;
+    const Ship *ship = &race_ships[index];
+    if (!(ship->flags & 0x40) || (ship->pickup != 7 && ship->pickup != 3) ||
+        !ship_racer_type_zero(race_racers, (int32_t)i)) return;
+    ShipSoundState *sound = race->lock_notified & (1u << i) ? NULL : &game->sound;
+    const bool assigned = ship->pickup == 7
+        ? ship_missile_lock_on_refresh(sound, &game->spatial, race_ships, race->active,
+            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->locks, index)
+        : ship_target_acquire(sound, &game->spatial, race_ships, race->active,
+            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->targeted, index);
+    if (assigned) race->lock_notified |= 1u << i;
+}
+
 bool ship_game_race_substep(ShipGame *game, unsigned phase)
 {
     ShipGameRace *race = &game->race;
@@ -1007,6 +1023,9 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         ship_effect_update(&race->effects, effects);
         race_pit_lane(game, &ai.damage);
     }
+    /* The next fire edge sees the sections reached in this step. */
+    if ((race_countdown_state.halt == 0 && race_countdown_state.countdown_phase == 0) || race_countdown_state.run_on)
+        for (unsigned i = 0; i < race_racer_count; ++i) race_targets(game, i);
     race_crossings(game, phase);
     if (live_actions) {
         for (unsigned port = 0; port < ports; ++port)
@@ -1506,6 +1525,7 @@ void ship_game_race_frame_post(ShipGame *game)
     const ShipDroidFrame droid = {.sound = &game->sound, .spatial = &game->spatial,
         .clock = &race->droid_clock, .speed_scale = race->speed_scale, .viewed = race_primary_racer_index,
         .countdown = ship_countdown(countdown->halt, countdown->countdown_phase)};
+    race->lock_notified = 0;
     for (unsigned i = 0; i < race_racer_count; ++i) {
         Racer *racer = &race_racers[i];
         if (racer->ship_index >= 15) abort();
@@ -1520,16 +1540,7 @@ void ship_game_race_frame_post(ShipGame *game)
         if (ship_racer_type_zero_mode_one(race_racers, (int32_t)i))
             ship_sound_engine_update(&game->sound, &game->spatial, &game->sound_geometry,
                 &game->sound_engine, ship, racer->camera->section, droid.countdown, (ShipSoundPhase){0, 0});
-        if (ship_racer_type_zero(race_racers, (int32_t)i) && (ship->flags & 0x40)) {
-            if (ship->pickup == 7)
-                ship_missile_lock_on_refresh(&game->sound, &game->spatial, race_ships, race->active,
-                    race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
-                    race->locks, racer->ship_index);
-            if (ship->pickup == 3)
-                ship_target_acquire(&game->sound, &game->spatial, race_ships, race->active,
-                    race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
-                    race->targeted, racer->ship_index);
-        }
+        race_targets(game, i);
         race_checkpoint(game, i, false);
         race_wreck_update(game, &physics.weapons, i);
     }

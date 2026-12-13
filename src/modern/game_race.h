@@ -240,6 +240,7 @@ typedef struct {
     VECTOR step_positions[15];
     double crossings[15];
     uint16_t crossings_pending;
+    uint16_t lock_notified;     /* racers that acquired targets this PAL tick */
     uint16_t airbrakes[15];     /* native pressure, per racer: low byte left, high right */
     int64_t next_hyperthrust[2]; /* earliest repeat in simulation time */
     VECTOR ship_tips[2][16];     /* 801e12ac; XYZ only */

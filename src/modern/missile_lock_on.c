@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include "ship_abort.h"
 
-void ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
+bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                                   Ship ships[15], const ShipListEntry *order, int16_t count,
                                   const Racer *racers, const LapSlot *lap_slots, int16_t lap_length,
                                   ShipLockOn locks[15], int32_t index)
@@ -38,6 +38,7 @@ void ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
     int32_t found = -1;
     int32_t current = index;
     int32_t fallback_weight = 12;
+    bool assigned = false;
     for (unsigned slot = 0; slot < 2; ++slot) {
         int32_t target = self->target[slot];
         if (target == -1) {
@@ -70,7 +71,8 @@ void ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
             }
             if (target != -1) {
                 self->target[slot] = (int8_t)target;
-                if (ship_racer_type_zero_mode_one(racers, index))
+                assigned = true;
+                if (sound && ship_racer_type_zero_mode_one(racers, index))
                     ship_sound_effect_play(sound, spatial, 16, 100, 15, 15, 256,
                                            (ShipSoundPhase){0, 0});
             }
@@ -79,4 +81,5 @@ void ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
         }
         fallback_weight += 12;
     }
+    return assigned;
 }

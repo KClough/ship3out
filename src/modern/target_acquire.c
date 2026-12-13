@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include "ship_abort.h"
 
-void ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial, Ship ships[15],
+bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial, Ship ships[15],
                          const ShipListEntry *order, int16_t count, const Racer *racers,
                          const LapSlot *lap_slots, int16_t lap_length,
                          const uint8_t targeted[15], int32_t index)
@@ -29,11 +29,12 @@ void ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
     }
     if (!follows) {
         self->target[0] = -1;
-        return;
+        return false;
     }
     if (targeted[other] || self->target[0] == other)
-        return;
+        return false;
     self->target[0] = (int8_t)other;
-    if (ship_racer_type_zero_mode_one(racers, index))
+    if (sound && ship_racer_type_zero_mode_one(racers, index))
         ship_sound_effect_play(sound, spatial, 16, 100, 15, 15, 256, (ShipSoundPhase){0, 0});
+    return true;
 }

@@ -41,6 +41,8 @@ void ship_weapon_mine_hit(ShipSoundState *sound, const ShipSoundSpatial *spatial
                           CallbackRecord *weapon, CallbackRecord others[30], SceneNodeEntry entries[92],
                           const ViewCamera *first, const ViewCamera *second);
 
+/* Both targeting passes return true on a new assignment. A null sound
+ * refreshes eligibility without repeating the PAL tick's notification. */
 /* 80152e10: ships are the 15 rows of DAT_801d7038 (retail reads them through
  * both its argument and the global; its only caller passes the global).
  * other = ship_neighbor_active(ships, order, count, index) (DAT_801985e0,
@@ -55,7 +57,7 @@ void ship_weapon_mine_hit(ShipSoundState *sound, const ShipSoundSpatial *spatial
  * ship_racer_type_zero_mode_one(racers, index) (DAT_801910e0). lap_slots
  * covers every reached ship's lap_slot. index or a found other outside 0..14
  * aborts: retail reads past the fifteen ships. */
-void ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial, Ship ships[15],
+bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial, Ship ships[15],
                          const ShipListEntry *order, int16_t count, const Racer *racers,
                          const LapSlot *lap_slots, int16_t lap_length,
                          const uint8_t targeted[15], int32_t index);
@@ -67,7 +69,7 @@ void ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
  * 800e5144 otherwise, then reuse the last found target when necessary. Every
  * assignment plays effect 16 for a type-zero, mode-one racer. An index or
  * reached target outside 0..14 aborts rather than indexing past native rows. */
-void ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
+bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                                   Ship ships[15], const ShipListEntry *order, int16_t count,
                                   const Racer *racers, const LapSlot *lap_slots, int16_t lap_length,
                                   ShipLockOn locks[15], int32_t index);
