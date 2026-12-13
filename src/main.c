@@ -1223,12 +1223,12 @@ static void usage(void)
 #endif
             "  --config FILE         settings file (default %s)\n"
 #ifndef SHIP_PROCESSES
-            "  --view m|r|m,r        Classic, Modern, or both side by side\n"
+            "  --view m|mr|r         reference scanout, Classic, or Modern (M may be combined with either)\n"
 #else
             "  --view e[,m][,mr][,r]  emulator and native views in display order; E leads MR comparisons\n"
 #endif
-            "  --view m,mr[,r]       compare Classic scanout and scene replay; list views once in any order\n"
-            "  --presentation original|remastered   solo native view (default remastered)\n"
+            "  --view m,mr           compare reference scanout and Classic replay; list views once in any order\n"
+            "  --presentation original|remastered   Classic or Modern (default Modern)\n"
             "  --r-draw-distance original|full   R track visibility (default full)\n"
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
@@ -2752,6 +2752,7 @@ int main(int argc, char **argv)
     VideoProfile named[] = {*classic, *modern};
     bool fps_option = false, vsync_option = false;
     bool classic_fps_option = false;
+    ViewList cli_view = {0};
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
@@ -2785,6 +2786,13 @@ int main(int argc, char **argv)
             if (!strcmp(arg, "--r-fps")) fps_option = true;
             if (!strcmp(arg, "--r-vsync")) vsync_option = true;
             if (!strcmp(arg, "--config")) continue;
+            else if (!strcmp(arg, "--view")) {
+                if (!view_from_text(value, &cli_view)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "--view cannot be \"%s\"\n", value);
+                    usage();
+                    return 2;
+                }
+            }
 #ifndef __EMSCRIPTEN__
             else if (!strcmp(arg, "--import")) import_image = value;
             else if (!strcmp(arg, "--play-image")) {
@@ -2844,6 +2852,7 @@ int main(int argc, char **argv)
         }
     }
     /* Unqualified overrides follow --view regardless of argument order. */
+    if (cli_view.cell_count) cfg.view = cli_view;
     bool shown_profile[2] = {false};
     int mr_cell = -1;
     for (unsigned i = 0; i < cfg.view.cell_count; i++) {
@@ -2860,7 +2869,7 @@ int main(int argc, char **argv)
     /* The original --r-* timing switches address the selected presentation. */
     if (profile == classic) {
         if (fps_option) classic->fps = modern->fps;
-        else if (mr_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
+        else if (cli_view.cell_count && mr_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
         if (clock_option) classic->steps = modern->steps;
         if (vsync_option) classic->vsync = modern->vsync;
         modern->fps = named[TIMING_R].fps;
@@ -2985,7 +2994,7 @@ int main(int argc, char **argv)
         profile->steps = 0;
     }
     if (record_legacy && profile->steps && clock_option) {
-        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m or --view r)\n",
+        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m, mr or r)\n",
                    clock_option);
         demo_close(played);
         return 2;
@@ -3019,7 +3028,6 @@ int main(int argc, char **argv)
     MrCache mr = {0};
     RScene *mr_scene = dual_scene ? calloc(1, sizeof *mr_scene) : &r_scene;
     if (!mr_scene) return 1;
-    uint32_t mr_frame = UINT32_MAX;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
     bool scene_pending = false;
@@ -3027,7 +3035,7 @@ int main(int argc, char **argv)
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
     if (clock_option && profile->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
         log_printf(stderr, LOG_DIFFERENCE,
-                   "%s needs a solo native view (--view m or --view r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
+                   "%s needs a solo native view (--view m, mr or r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
                    clock_option);
         return 2;
     }
@@ -3728,9 +3736,9 @@ int main(int argc, char **argv)
                 r_bytes += frozen.scene_bytes;
                 if (frozen.scene_bytes > r_largest) r_largest = frozen.scene_bytes;
             }
-            /* Running, the next field brings a drawn Classic picture. Paused,
-             * M draws the one on display from its retained tables. */
-            const bool ready = requested_r ? r_scene.field.serial || m->last.video
+            /* A native packet isn't a Modern scene. Keep the current picture
+             * until the new scene bank is ready, including across pause. */
+            const bool ready = requested_r ? (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_NATIVE)) || m->last.video
                 : m->last.ok && m->last.width && m->last.height &&
                   (m->last.picture == LINK_PICTURE_RGB || paused);
             if (ready) {
@@ -3744,7 +3752,9 @@ int main(int argc, char **argv)
                     }
                     m->last.picture = LINK_PICTURE_RGB;
                 }
-                cfg.view.cells[0].r = requested_r;
+                cfg.view.cells[0] = (ViewCell){.r = requested_r, .mr = !requested_r};
+                mr_cell = requested_r ? -1 : 0;
+                mr_picture = NULL;
                 profile = &cfg.video[timing_profile(&cfg.view)];
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
@@ -3759,8 +3769,7 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
-        const bool use_mr = solo_native ? !use_r && !requested_r &&
-                            (mr_cell >= 0 || profile->steps || profile->fps != R_FPS_PAL) : mr_cell >= 0;
+        const bool use_mr = mr_cell >= 0 && (!solo_native || !requested_r);
         const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
@@ -4538,6 +4547,7 @@ int main(int argc, char **argv)
                     scene_pending = true;
                     continue;
                 }
+                scene_pending = false;
                 if ((!f->next_event_ticks || f->pause_picture) && r_scene.motion.head.type) {
                     r_scene.motion = (SceneRaceMotion){0};
                     ++r_scene.motion_version;
@@ -4728,8 +4738,7 @@ int main(int argc, char **argv)
         phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
             const Machine *m = &machines[i];
-            if ((solo_native && use_mr && (r_scene.field.head.flags & SCENE_FIELD_NATIVE)) ||
-                !m->asked || !picture_on_view(&cfg.view, focus, i)
+            if (!m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
             write_shot(shot_dir, m, m->name);
@@ -5136,7 +5145,7 @@ int main(int argc, char **argv)
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
-                const bool replay = use_mr && (solo_native || c == mr_cell);
+                const bool replay = c == mr_cell;
                 if (replay && dual_scene) m = mr_output;
                 const bool native = replay && (mr_scene->field.head.flags & SCENE_FIELD_NATIVE);
                 if (native) {
@@ -5150,15 +5159,10 @@ int main(int argc, char **argv)
                         failed = true; running = false; break;
                     }
                     m->native_rgb = true;
-                    if (mr_cell < 0 && shot_frame_n && mr_frame != m->last.frame &&
-                        in_frames(shot_frames,shot_frame_n,m->last.frame))
-                        write_shot(shot_dir, m, m->name);
-                    mr_frame = m->last.frame;
                 } else if (replay) {
-                    mr_frame = UINT32_MAX;
                     mr.serial = 0;
                 }
-                if (replay && c == mr_cell) {
+                if (replay) {
                     mr_picture = m;
                     if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame))
                         write_shot(shot_dir, m, "mr");
@@ -5400,7 +5404,7 @@ int main(int argc, char **argv)
                     snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Modern");
                 }
                 const OsdInfo info = {
-                    .tag = {remastered ? 'R' : tag_of(m), use_mr && (solo_native || c == mr_cell) ? 'R' : 0},
+                    .tag = {remastered ? 'R' : tag_of(m), c == mr_cell ? 'R' : 0},
                     .frame = m->last.frame,
                     .fps = m->last.display_serial == UINT32_MAX ? -1 : rate_hz(&pictures[c], now),
                     .physics_hz = m->kind == MACHINE_M ? rate_hz(&m->physics, now) : -1,

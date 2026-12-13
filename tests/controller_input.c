@@ -568,21 +568,23 @@ static void test_config(const char *directory)
 {
     Config cfg;
     config_defaults(&cfg);
-    Config views = cfg;
-    assert(config_set(&views, "view", "m,mr") && views.view.count == 1 && views.view.cell_count == 2);
-    assert(views.view.cells[1].mr && views.view.cells[1].machine == views.view.cells[0].machine);
-    assert(config_set(&views, "view", "MR, m") && views.view.cells[0].mr && !views.view.cells[1].mr);
-    assert(!config_set(&views, "view", "mr,mr"));
+    ViewList views;
+    assert(!config_set(&cfg, "view", "m") && cfg.view.cells[0].r);
+    assert(view_from_text("m", &views) && !views.cells[0].mr && !views.cells[0].r);
+    assert(view_from_text("m,mr", &views) && views.count == 1 && views.cell_count == 2);
+    assert(views.cells[1].mr && views.cells[1].machine == views.cells[0].machine);
+    assert(view_from_text("MR, m", &views) && views.cells[0].mr && !views.cells[1].mr);
+    assert(!view_from_text("mr,mr", &views));
 #ifdef SHIP_PROCESSES
-    assert(config_set(&views, "view", "mr,e,r,m") && views.view.count == 2 && views.view.cell_count == 4);
-    assert(views.view.machines[0] == MACHINE_E && views.view.machines[1] == MACHINE_M);
-    assert(views.view.cells[0].machine == 1 && views.view.cells[1].machine == 0 &&
-           views.view.cells[2].machine == 1 && views.view.cells[3].machine == 1);
-    assert(config_set(&views, "view", "e,mr,r") && views.view.count == 2 && views.view.machines[1] == MACHINE_M);
-    assert(config_set(&views, "view", "mr,r,m,e") && views.view.machines[0] == MACHINE_E);
-    assert(views.view.cells[0].machine == 1 && views.view.cells[1].machine == 1 &&
-           views.view.cells[2].machine == 1 && views.view.cells[3].machine == 0);
-    assert(!config_set(&views, "view", "e,m,mr,r,mr"));
+    assert(view_from_text("mr,e,r,m", &views) && views.count == 2 && views.cell_count == 4);
+    assert(views.machines[0] == MACHINE_E && views.machines[1] == MACHINE_M);
+    assert(views.cells[0].machine == 1 && views.cells[1].machine == 0 &&
+           views.cells[2].machine == 1 && views.cells[3].machine == 1);
+    assert(view_from_text("e,mr,r", &views) && views.count == 2 && views.machines[1] == MACHINE_M);
+    assert(view_from_text("mr,r,m,e", &views) && views.machines[0] == MACHINE_E);
+    assert(views.cells[0].machine == 1 && views.cells[1].machine == 1 &&
+           views.cells[2].machine == 1 && views.cells[3].machine == 0);
+    assert(!view_from_text("e,m,mr,r,mr", &views));
 #endif
     const unsigned video_actions[] = {LINK_HOTKEY_BOX, LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP};
     for (unsigned k = 0; k < 3; k++) {
@@ -718,6 +720,7 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "m-custom-fps", "60") && config_set(&cfg, "m-custom-sim-steps", "3"));
     assert(config_set(&cfg, "r-custom-resolution", "12x") && config_set(&cfg, "r-custom-box", "3x"));
     assert(config_set(&cfg, "r-custom-draw-distance", "original") && config_set(&cfg, "r-custom-vsync", "off"));
+    assert(config_set(&cfg, "presentation", "original"));
     assert(config_save(&cfg));
     cfg.gpu_adapter = -1;
     assert(config_save(&cfg));
@@ -729,11 +732,12 @@ static void test_config(const char *directory)
     assert(custom->resolution == 12 && custom->box == 3 && custom->vsync == R_VSYNC_REQUIRED);
     assert(custom->draw_distance == video_preset(VIDEO_MODERN).draw_distance);
     assert(loaded.custom[TIMING_M].steps == 3 && loaded.custom[TIMING_M].fps == R_FPS_60);
-    assert(config_set(&loaded, "view", "m"));
+    assert(loaded.view.cells[0].mr && !loaded.view.cells[0].r);
     const VideoProfile *t = &loaded.video[timing_profile(&loaded.view)];
     assert(t->fps == R_FPS_UNCAPPED && t->steps == 8 && t->color == COLOUR_TRUE);
     assert(t->aspect == ASPECT_16_9 && !t->input_lag_original && t->vsync == R_VSYNC_REQUIRED);
     assert(config_set(&loaded, "presentation", "remastered"));
+    assert(loaded.view.cells[0].r && !loaded.view.cells[0].mr);
     t = &loaded.video[timing_profile(&loaded.view)];
     assert(t->fps == R_FPS_120 && t->steps == 2 && t->color == COLOUR_DITHER);
     assert(t->aspect == ASPECT_4_3 && t->input_lag_original && t->vsync && !t->box && !t->resolution);

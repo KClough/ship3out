@@ -112,6 +112,9 @@ typedef struct {
     unsigned    cell_count;
 } ViewList;
 
+/* Diagnostic --view lists are command-line only, never saved settings. */
+bool view_from_text(const char *value, ViewList *out);
+
 typedef struct {
     RFpsMode fps;
     unsigned steps; /* 0 stock PAL, otherwise detached PAL multiplier */

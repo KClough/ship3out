@@ -520,7 +520,7 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 
 /* Comma-separated names; spaces around each are allowed.  A name appears at
  * most once: a second copy would only repeat the same run. */
-static bool view_from_text(const char *value, ViewList *out)
+bool view_from_text(const char *value, ViewList *out)
 {
     ViewList list = { 0 };
     bool has_r = false, has_mr = false;
@@ -805,17 +805,11 @@ bool config_set(Config *cfg, const char *key, const char *value)
         cfg->scale = (int)n;
         return true;
     }
-    if (!strcmp(key, "view")) {
-        ViewList view;
-        if (!view_from_text(value, &view)) return false;
-        cfg->view = view;
-        return true;
-    }
     if (!strcmp(key, "presentation")) {
         const bool remastered = !strcmp(value, "remastered");
         if (!remastered && strcmp(value, "original")) return false;
         if (cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_M)
-            cfg->view.cells[0] = (ViewCell){.r = remastered};
+            cfg->view.cells[0] = (ViewCell){.r = remastered, .mr = !remastered};
         return true;
     }
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);
@@ -1078,6 +1072,7 @@ static bool saved_key(const char *line, const SavedSetting *settings, size_t cou
     const size_t len = strcspn(key, " \t\v\f\r\n=#");
     const char *end = key + len;
     if (!len || end[strspn(end, " \t\v\f\r")] != '=') return false;
+    if (len == 4 && !strncmp(key, "view", len)) return true;
     if (len > 2 && (key[0] == 'm' || key[0] == 'r') && key[1] == '-') {
         const size_t prefix = len > 9 && !strncmp(key + 2, "custom-", 7) ? 9 : 2;
         static const char *const fields[] = {
