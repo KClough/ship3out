@@ -723,7 +723,11 @@ void ship_game_race_frame_ships(ShipGame *game)
     game->motion_ai = 0;
     game->motion_weapons = 0;
     game->race.trackside_cameras = 0;
-    for (unsigned i = 0; i < 15; ++i) game->race.ai_motion[i].active = false;
+    for (unsigned i = 0; i < 15; ++i) {
+        game->race.ai_motion[i].active = false;
+        if (game->motion_step.count <= 1 || race_ships[i].handler != ship_ai_control)
+            game->race.ai_motion[i].lift_left = 0;
+    }
     const CountdownState *countdown = &race_countdown_state;
     game->race.replay.checkpoint_running = (countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on;
     if (!game->race.replay.checkpoint_running) return;

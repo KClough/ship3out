@@ -59,6 +59,7 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
     memset(&race->contacts, 0, sizeof race->contacts);
     memset(race->wall_impacts, 0, sizeof race->wall_impacts);
     memset(race->track_motion, 0, sizeof race->track_motion);
+    memset(race->ai_motion, 0, sizeof race->ai_motion);
     race->crossings_pending = 0;
     race->music_banner = 0;
     game->sound_engine.reverb_gate = 0; /* 80176270 */

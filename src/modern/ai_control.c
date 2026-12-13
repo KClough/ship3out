@@ -131,6 +131,47 @@ static void drift(Ship *ship, int32_t scale, ShipMotionStep step, const int32_t 
 
 static void decide(Ship *ships, int32_t index, const ShipAiControl *in, ShipAiMotion *motion);
 
+/* Autopilot alone has a second floor response. A near miss adds velocity;
+ * a penetration moves the hull directly. Pay that displacement over 40 ms
+ * even when the first share already takes the hull clear of the plane. */
+static void autopilot_floor(Ship *ship, ShipAiMotion *motion, const ShipAiControl *in)
+{
+    const ShipMotionStep step = in->step;
+    if (!motion->grounded || ship->autopilot_time_left <= 0) {
+        motion->lift_left = 0;
+        return;
+    }
+    if (step.count <= 1 || !motion->lift_left) {
+        const TrackFace *face = motion->face;
+        const TrackPoint *p = &in->avoidance->circuit->points[face->point[0]];
+        const VECTOR origin = {p->vx,p->vy,p->vz,0};
+        const int32_t d = ship_effect_plane_distance(in->gte, origin, ship->pos, face->normal);
+        if (d >= 31) return;
+        const VECTOR before = d <= 0 ? ship->pos : ship->vel;
+        ship_surface_push(ship, face, d, in->speed_scale, in->physics_shift);
+        if (step.count <= 1) return;
+        if (d > 0) {
+            ship->vel.vx = add(before.vx, ship_motion_delta(step, sub(ship->vel.vx, before.vx)));
+            ship->vel.vy = add(before.vy, ship_motion_delta(step, sub(ship->vel.vy, before.vy)));
+            ship->vel.vz = add(before.vz, ship_motion_delta(step, sub(ship->vel.vz, before.vz)));
+            return;
+        }
+        motion->lift[0] = sub(ship->pos.vx, before.vx);
+        motion->lift[1] = sub(ship->pos.vy, before.vy);
+        motion->lift[2] = sub(ship->pos.vz, before.vz);
+        ship->pos = before;
+        motion->lift_left = SHIP_MOTION_UNITS;
+    }
+    const unsigned span = SHIP_MOTION_UNITS / step.count;
+    const unsigned left = motion->lift_left > span ? motion->lift_left - span : 0;
+    int32_t *pos[] = {&ship->pos.vx, &ship->pos.vy, &ship->pos.vz};
+    for (unsigned a = 0; a < 3; ++a) {
+        const int64_t lift = motion->lift[a];
+        *pos[a] = add(*pos[a], lift * motion->lift_left / SHIP_MOTION_UNITS - lift * left / SHIP_MOTION_UNITS);
+    }
+    motion->lift_left = left;
+}
+
 bool ship_ai_motion_substep(Ship *ships, int32_t index, const ShipAiControl *in)
 {
     Ship *ship = checked_ship(ships, index);
@@ -145,6 +186,7 @@ bool ship_ai_motion_substep(Ship *ships, int32_t index, const ShipAiControl *in)
     ship->speed = (uint16_t)(speed < 0 ? 0 : speed);
     if (ship->handler == ship_ai_control) decide(ships, index, in, motion);
     steer(ship, motion, in, in->step, kick);
+    autopilot_floor(ship, motion, in);
     drift(ship, in->speed_scale, in->step, kick);
     if (motion->handover && in->step.phase + 1 == in->step.count) ship->rate[2] *= 2;
     return true;
@@ -395,19 +437,13 @@ void ship_ai_control(Ship *ships, int32_t index, const volatile ControlState *co
         ship->speed = (uint16_t)(speed + ship_motion_delta(in->step, motion->pace));
     }
     const Racer *racers = in->avoidance->racers;
-    const Circuit *circuit = in->avoidance->circuit;
     const ShipWeapons *weapons = in->pickups->weapons;
-    const int32_t scale = in->speed_scale, shift = in->physics_shift;
+    const int32_t scale = in->speed_scale;
     const bool grounded = motion->grounded;
     int32_t kick[3] = {0};
     steer(ship, motion, in, in->step, kick);
+    autopilot_floor(ship, motion, in);
     if (grounded && ship->autopilot_time_left > 0) {
-        const TrackFace *face = motion->face;
-        const TrackPoint *point = &circuit->points[face->point[0]];
-        const VECTOR origin = {point->vx,point->vy,point->vz,0};
-        /* Surface push observes only <=0, 1..30, or >=31. Retail's
-         * negative-distance clamp cannot change that classification. */
-        ship_surface_push(ship,face,ship_effect_plane_distance(in->gte,origin,ship->pos,face->normal),scale,shift);
         int32_t dot = 0;
         for (unsigned a = 0; a < 3; ++a)
             dot = add(dot,mul(sub(ship->section->next->pos[a],ship->section->pos[a]),ship->dir[a]));

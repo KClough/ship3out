@@ -21,6 +21,8 @@ typedef struct {
     int16_t pace;              /* the update's whole speed change, which its steps share */
     bool active, grounded;     /* active: the PAL update took its first substep */
     bool handover;             /* the update handed an autopilot back: bank doubles after its last substep */
+    int32_t lift[3];           /* autopilot floor displacement over one PAL interval */
+    unsigned lift_left;        /* SHIP_MOTION_UNITS, independent of the step count */
 } ShipAiMotion;
 /* 800e2d00. All nested contexts refer to the same actual ships/racers and
  * weapon pool. The three immutable four-entry speed tables retain their retail values.
