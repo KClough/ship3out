@@ -104,9 +104,12 @@ void ship_gate_hazard_update(CallbackRecord *record, const ShipWeapons *weapons)
             gate->flags |= 2;
             ship->angle[1] = (int16_t)((uint32_t)ship->angle[1] -
                                        (uint32_t)((int32_t)((uint32_t)(ship->rate[1] >> 4) * (uint32_t)scale) >> shift));
+            /* Replace only the drift already integrated. The remaining
+             * phases will move this ship with its new velocity. */
+            const ShipMotionStep step = in->moving & (1u << i) ? in->step : (ShipMotionStep){0};
             for (unsigned a = 0; a < 3; ++a)
                 *pos[a] = (int32_t)((uint32_t)*pos[a] -
-                                    (uint32_t)ship_signed_shift((int32_t)((uint32_t)*vel[a] * (uint32_t)scale), step_shift));
+                    (uint32_t)ship_motion_delta(step, ship_signed_shift((int32_t)((uint32_t)*vel[a] * (uint32_t)scale), step_shift)));
             const Section *section = ship->section;
             for (unsigned a = 0; a < 3; ++a) {
                 const uint32_t delta = (uint32_t)section->next->pos[a] - (uint32_t)section->pos[a];
@@ -114,7 +117,7 @@ void ship_gate_hazard_update(CallbackRecord *record, const ShipWeapons *weapons)
             }
             for (unsigned a = 0; a < 3; ++a)
                 *pos[a] = (int32_t)((uint32_t)*pos[a] +
-                                    (uint32_t)ship_signed_shift((int32_t)((uint32_t)*vel[a] * (uint32_t)scale), step_shift));
+                    (uint32_t)ship_motion_delta(step, ship_signed_shift((int32_t)((uint32_t)*vel[a] * (uint32_t)scale), step_shift)));
         } else {
             gate->flags |= 1;
             ship->angle[1] = (int16_t)((uint32_t)ship->angle[1] -

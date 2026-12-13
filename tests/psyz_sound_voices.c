@@ -1080,7 +1080,7 @@ static void gate_hazard_cases(void)
         const ShipGateHazard hazard = {gate, &game->circuit, game->racers,
                                        &input->cameras[input->geometry.selected[0]],
                                        two ? &input->cameras[input->geometry.selected[1]] : NULL,
-                                       pulse, geometry_gte, random_a, random_b, physics_shift, &type8, &four};
+                                       pulse, geometry_gte, random_a, random_b, physics_shift, &type8, &four, .step = {0}};
         const int32_t durations[13] = {[3] = life_base, [4] = life_limit};
         /* The reference passes entry slot_index as 8014df60's slot, which the
          * dispatcher's entries base supplies as entry 0. */

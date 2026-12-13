@@ -2,6 +2,7 @@
 #ifndef SHIP_MODERN_GATE_HAZARD_H
 #define SHIP_MODERN_GATE_HAZARD_H
 #include "callback.h"
+#include "motion_step.h"
 #include "position_state.h"
 #include "racer.h"
 #include "track.h"
@@ -24,6 +25,8 @@ typedef struct {
     int32_t physics_shift;          /* 80173afc */
     uint8_t *type8_taken;           /* pickup_type8_flag 80176328 */
     uint8_t *four_reserved;         /* pickup_four_reservation 80178364 */
+    ShipMotionStep step;           /* gate lifetime stays PAL; movement may be split */
+    uint16_t moving;
 } ShipGateHazard;
 
 /* 8014d964: the gate hazard's launcher, the callback 8014cb54

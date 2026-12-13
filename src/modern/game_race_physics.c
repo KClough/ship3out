@@ -247,7 +247,8 @@ static void race_weapons_bind(RacePhysics *x, ShipGame *game)
     x->gate = (ShipGateHazard){.gate = &r->gate, .circuit = circuit, .racers = race_racers,
         .first = first, .second = second, .pulse = (VariableRecordList *)(void *)entries[1].node,
         .gte = gte, .random_a = game->random_query, .random_b = r->frame_clock,
-        .physics_shift = r->physics_shift, .type8_taken = &r->type8, .four_reserved = &r->four_reserved};
+        .physics_shift = r->physics_shift, .type8_taken = &r->type8, .four_reserved = &r->four_reserved,
+        .step = game->motion_step, .moving = game->motion_players | game->motion_ai};
     x->weapons = (ShipWeapons){.records = game->assets.weapons, .ships = ships, .racers = race_racers,
         .scene_lifetimes = r->weapon_scene_lifetimes,
         .scene_impacts = ship_scene_on ? r->weapon_scene_impacts : NULL,
