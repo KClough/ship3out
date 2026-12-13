@@ -4373,7 +4373,7 @@ static void checkpoint_cases(void)
         memcpy(before, game->ships, sizeof before); memcpy(racers_before, game->racers, sizeof racers_before);
         const ShipChallengeCheckpoint in = {game->racers, game->ships, &countdown, wrecks, flashes,
                                             checkpoint_player, sound, spatial, phase, laps[lap_select],
-                                            route_option};
+                                            route_option, .bonus_only = false};
         ship_challenge_checkpoint(&in, bonuses, index);
         for (unsigned j = 0; j < 15; ++j) {
             Ship a = game->ships[j], b = before[j];
