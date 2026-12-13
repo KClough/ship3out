@@ -70,7 +70,10 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         ship_renderer_clip(ctx);
         return;
     }
-    ShipOrderingTag *bucket = &ctx->ot[15 + (depth >> 7)];
+    /* Distant strips can project beyond the frame's 1074 tags. Keep the
+     * packet sequence for projection witnesses, but don't link those faces. */
+    const unsigned index = 15 + (depth >> 7);
+    ShipOrderingTag *bucket = index < 1074 ? &ctx->ot[index] : NULL;
     if (!fragment) {
         POLY_FT4 *p = ctx->quads++;
         memcpy(&p->r0, face->color, 3);
@@ -81,7 +84,7 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         p->tpage = uv[0]; p->clut = uv[1];
         memcpy(&p->u0, &uv[2], 2); memcpy(&p->u1, &uv[3], 2);
         memcpy(&p->u2, &uv[4], 2); memcpy(&p->u3, &uv[5], 2);
-        ship_renderer_link(bucket, p);
+        if (bucket) ship_renderer_link(bucket, p);
         return;
     }
     /* 8016fd34 splits edge 2--3; 8016fefc splits edge 0--1.
@@ -117,7 +120,7 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         memcpy(&p->u0, &texcoords[i0], 2);
         memcpy(&p->u1, &texcoords[i1], 2);
         memcpy(&p->u2, &texcoords[i2], 2);
-        ship_renderer_link(bucket, p);
+        if (bucket) ship_renderer_link(bucket, p);
     }
 }
 

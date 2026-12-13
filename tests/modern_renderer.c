@@ -291,6 +291,17 @@ int main(int argc, char **argv)
 #if UINTPTR_MAX > UINT32_MAX
     assert((uintptr_t)f > UINT32_MAX);
 #endif
+    /* Talon's Reach: the next bucket beyond the sky belongs to another allocation. */
+    ShipOrderingTag tags[1075] = {0};
+    prepare(f, 0, 1, 0, false);
+    f->ctx.ot = tags;
+    f->gte.tr[2] = (1073 - 15) * 32 - 96;
+    ship_renderer_track(&f->ctx, f->points, f->faces, 0, 1, 1, f->texture_table);
+    assert(tags[1073].tag);
+    f->gte.tr[2] += 32;
+    ship_renderer_track(&f->ctx, f->points, f->faces, 0, 1, 1, f->texture_table);
+    assert(!tags[1074].tag && f->ctx.quads == f->quads + 2);
+
     for (unsigned triangles = 0; triangles < 2; ++triangles)
         for (unsigned material = 0; material < (triangles ? 4u : 1u); ++material)
             for (unsigned selector = 0; selector < 8; ++selector)
