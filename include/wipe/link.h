@@ -256,11 +256,18 @@ typedef struct {
      * Rows are the page's action indices; slots run oldest to newest. */
     char map_labels[LINK_MAP_PAGES][LINK_MAP_ROWS][LINK_MAP_SLOTS][LINK_INPUT_LABEL];
 } LinkInputMenu;
+
+typedef enum {
+    VIDEO_CLASSIC = 1, VIDEO_IMPROVED, VIDEO_MODERN, VIDEO_REMASTERED, VIDEO_RIDICULOUS, VIDEO_CUSTOM,
+} VideoPreset;
+enum { VIDEO_HAS_CUSTOM = 1u << 8 };
+
 typedef struct {
     uint32_t flags, scale, aspect, dither, draw_distance, r_resolution, r_box;
     uint32_t r_fps;            /* RFpsMode */
     uint32_t r_box_limit;      /* largest raster scale on the box grid; 0 in older demos */
     uint32_t input_devices;   /* control layout and per-port brake settings, or legacy input selectors */
+    uint32_t video_preset;    /* VideoPreset | VIDEO_HAS_CUSTOM; zero keeps the recorded pre-preset layout */
 } LinkSettings;
 
 static inline OsdMode link_osd_mode(const LinkSettings *settings)

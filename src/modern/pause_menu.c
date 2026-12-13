@@ -419,6 +419,7 @@ void ship_menu_pause(ShipPauseMenu *s)
                                 (ShipSettingsPage)(SHIP_SETTINGS_AUDIO + *s->dispatch - CATEGORY_ACTION);
                             s->port_settings->open = true;
                             s->port_settings->row = s->port_settings->game_row = 0;
+                            if (s->port_settings->values.video_preset) s->port_settings->video_row = 0;
                         }
                         return;
                     }

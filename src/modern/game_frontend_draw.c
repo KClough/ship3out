@@ -585,12 +585,12 @@ static void frontend_eliminator(ShipGame *game, ShipExtendedTextRenderer *text)
 
 /* 800c787c: the page's subtitle (title +0x24 at +0x3e/+0x40, font 16 color
  * 10) over a black rule from (28,83) to (484,83). */
-static void frontend_subtitle(ShipGame *game, ShipExtendedTextRenderer *text)
+static void frontend_subtitle(ShipGame *game, ShipExtendedTextRenderer *text, int16_t rule_y)
 {
     const ShipFrontendMenuPage *page = &game->frontend.pages[game->frontend.screen];
     ship_text_extended_string(text, page->title + 0x24, (int16_t)ship_asset_u16(page->title + 0x3e),
         (int16_t)ship_asset_u16(page->title + 0x40), 16, 10, game->text_shade);
-    static const int16_t rule[2][2] = {{28, 83}, {484, 83}};
+    const int16_t rule[2][2] = {{28, rule_y}, {484, rule_y}};
     ship_effect_flat_line(&game->renderer, rule, 0, (CVECTOR){0, 0, 0, 0}, 0);
 }
 
@@ -1004,7 +1004,8 @@ void ship_game_frontend_draw(ShipGame *game)
     if (screen == 11 && (categories || settings->open)) {
         const ShipSettingsPage section = categories
             ? (settings->open ? settings->page : SHIP_SETTINGS_OPTIONS) : SHIP_SETTINGS_LEGACY;
-        frontend_subtitle(game, text);
+        /* The full Video list starts at 84. Raise its title and divider together. */
+        frontend_subtitle(game, text, section == SHIP_SETTINGS_VIDEO && settings->values.video_preset ? 81 : 83);
         ship_port_settings_draw(game, section, text, NULL);
         frontend_legend(game, &draw, text);
         game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
@@ -1111,7 +1112,7 @@ void ship_game_frontend_draw(ShipGame *game)
     if ((screen >= 11 && screen <= 15) || screen == 16 || screen == 17 || screen == 18 || screen == 20 ||
         screen == 21 || screen == 23 || screen == 27 || screen == 28 || screen == 29 ||
         screen == 30 || screen == 31 || screen == 34 || screen == 35 || screen == 36 || screen == 42)
-        frontend_subtitle(game, text);
+        frontend_subtitle(game, text, 83);
     if (screen == 33 && front->trial.notice)
         ship_text_extended_string(text, (const uint8_t *)front->trial.notice, 107, 195, 8, 7, game->text_shade);
     if (rows) frontend_rows(game, text);

@@ -75,6 +75,7 @@ int main(void)
     demo_close(d);
 
     LinkSettings locked = {.flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_SIM_RATE | (8u << LINK_SETTINGS_SIM_SHIFT),
+        .video_preset = VIDEO_RIDICULOUS,
         .input_devices = LINK_INPUT_ACTION_MENU | LINK_INPUT_CONTROL_SETUP | LINK_INPUT_PLAYER_BRAKES |
                          LINK_INPUT_SIM_LOCKED | LINK_INPUT_FIXED_DISPLAY | LINK_INPUT_TOUCH};
     d = demo_create(NULL);
@@ -87,6 +88,7 @@ int main(void)
     locked.input_devices |= LINK_INPUT_CLASSIC_OPTION | LINK_INPUT_RETIRED_CLASSIC_BACKGROUND;
     locked.input_devices |= LINK_INPUT_MAPPINGS | LINK_INPUT_COMPACT_MENU | LINK_INPUT_VIDEO_V3 | LINK_INPUT_PLAYER_MENU;
     locked.draw_distance = SCENE_DRAW_ORIGINAL;
+    locked.video_preset = VIDEO_CUSTOM | VIDEO_HAS_CUSTOM;
     demo_record_race_field(d, accelerate, analog, 0, &locked, text);
     assert(demo_record_copy(d, path));
     demo_close(d);
@@ -96,9 +98,10 @@ int main(void)
     const uint32_t host_flags = LINK_INPUT_ACTION_MENU | LINK_INPUT_CONTROL_SETUP | LINK_INPUT_PLAYER_BRAKES |
         LINK_INPUT_SIM_LOCKED | LINK_INPUT_FIXED_DISPLAY | LINK_INPUT_TOUCH;
     assert(demo_pad(d, &cursor, PHASE_MENU, 0) == 0 &&
-           cursor.settings.input_devices == host_flags);
+           cursor.settings.input_devices == host_flags && cursor.settings.video_preset == VIDEO_RIDICULOUS);
     assert(demo_pad(d, &cursor, PHASE_RACE, 0) == accelerate && demo_over(d, &cursor));
     assert(cursor.settings.flags == locked.flags && cursor.settings.input_devices == locked.input_devices);
+    assert(cursor.settings.video_preset == locked.video_preset);
     assert(cursor.settings.draw_distance == SCENE_DRAW_ORIGINAL);
     assert(link_osd_mode(&cursor.settings) == OSD_FULL);
     demo_close(d);

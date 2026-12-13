@@ -538,6 +538,31 @@ static void test_trigger_feedback(void)
     }
 }
 
+static void test_video_presets(void)
+{
+    for (VideoPreset preset = VIDEO_CLASSIC; preset < VIDEO_CUSTOM; preset++) {
+        VideoProfile p = video_preset(preset);
+        const unsigned renderer = preset < VIDEO_MODERN ? TIMING_M : TIMING_R;
+        assert(video_match(&p, renderer) == preset);
+        assert(video_match(&p, renderer == TIMING_M ? TIMING_R : TIMING_M) == VIDEO_CUSTOM);
+        p.box = 1;
+        assert(video_match(&p, renderer) == (renderer == TIMING_M ? preset : VIDEO_CUSTOM));
+        p.box = 0;
+        p.input_lag_original = !p.input_lag_original;
+        assert(video_match(&p, renderer) == VIDEO_CUSTOM);
+    }
+    VideoProfile p = video_preset(VIDEO_REMASTERED);
+    assert(p.steps == 0 && p.steps == video_preset(VIDEO_CLASSIC).steps);
+    p.steps = 1;
+    /* Modern and Remastered differ by more than the simulation clock on R. */
+    assert(video_match(&p, TIMING_R) == VIDEO_CUSTOM);
+    p.draw_distance = video_preset(VIDEO_MODERN).draw_distance;
+    assert(video_match(&p, TIMING_R) == VIDEO_MODERN);
+    p = video_preset(VIDEO_RIDICULOUS);
+    p.resolution = 0;
+    assert(video_match(&p, TIMING_R) == VIDEO_CUSTOM);
+}
+
 static void test_config(const char *directory)
 {
     Config cfg;
@@ -573,15 +598,17 @@ static void test_config(const char *directory)
     char folder[256];
     snprintf(folder, sizeof folder, "%s/ship3out", directory);
     assert(mkdir(folder, 0700) == 0);
-    assert(cfg.classic_color == COLOUR_DITHER && cfg.r_color == COLOUR_TRUE);
+    assert(video_match(&cfg.video[TIMING_M], TIMING_M) == VIDEO_CLASSIC);
+    assert(video_match(&cfg.video[TIMING_R], TIMING_R) == VIDEO_REMASTERED);
     FILE *profile = fopen(config_default_path(), "w");
     assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
-    assert(cfg.classic_color == COLOUR_TRUNCATE && cfg.r_color == COLOUR_TRUNCATE);
-    assert(config_set(&cfg, "r-color", "auto") && cfg.r_color == COLOUR_TRUE && cfg.classic_color == COLOUR_TRUNCATE);
-    assert(config_set(&cfg, "m-color", "32bit") && cfg.classic_color == COLOUR_TRUE);
-    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.classic_color == COLOUR_TRUE);
+    assert(cfg.video[TIMING_M].color == COLOUR_TRUNCATE && cfg.video[TIMING_R].color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "r-color", "auto") && cfg.video[TIMING_R].color == COLOUR_TRUE &&
+           cfg.video[TIMING_M].color == COLOUR_TRUNCATE);
+    assert(config_set(&cfg, "m-color", "32bit") && cfg.video[TIMING_M].color == COLOUR_TRUE);
+    assert(config_set(&cfg, "r-color", "16bit-dithered") && cfg.video[TIMING_M].color == COLOUR_TRUE);
     assert(cfg.analog_airbrakes[0] && cfg.analog_airbrakes[1]);
     assert(cfg.trigger_feedback[0] == 2 && cfg.trigger_feedback[1] == 2);
     assert(config_set(&cfg, "port-2-analog-airbrakes", "off"));
@@ -664,23 +691,35 @@ static void test_config(const char *directory)
     assert(!config_update_page(&cfg, 30800) && config_update_page(&cfg, 30801) == UPDATE_DUE);
     assert(config_set(&cfg, "music-track", "65538"));
     assert(!config_set(&cfg, "music-track", "4294967296"));
-    assert(cfg.timing[TIMING_M].fps == R_FPS_PAL && cfg.timing[TIMING_M].steps == 0);
-    assert(cfg.timing[TIMING_R].fps == R_FPS_DISPLAY && cfg.timing[TIMING_R].steps == 1);
+    assert(config_set(&cfg, "aspect", "16:9") && config_set(&cfg, "r-aspect", "4:3"));
+    assert(config_set(&cfg, "input-lag", "original") && config_set(&cfg, "m-input-lag", "reduced"));
+    assert(config_set(&cfg, "m-vsync", "off") && config_set(&cfg, "r-vsync", "on"));
     assert(config_set(&cfg, "m-fps", "uncapped") && config_set(&cfg, "m-sim-steps", "8"));
     assert(config_set(&cfg, "r-fps", "120") && config_set(&cfg, "r-sim-steps", "2"));
+    assert(!config_set(&cfg, "m-custom-resolution", "2x") && !cfg.has_custom[TIMING_M]);
+    assert(!config_set(&cfg, "r-custom-sim-steps", "9") && !cfg.has_custom[TIMING_R]);
+    assert(config_set(&cfg, "m-custom-fps", "60") && config_set(&cfg, "m-custom-sim-steps", "3"));
+    assert(config_set(&cfg, "r-custom-resolution", "12x") && config_set(&cfg, "r-custom-box", "3x"));
+    assert(config_set(&cfg, "r-custom-draw-distance", "original") && config_set(&cfg, "r-custom-vsync", "off"));
     assert(config_save(&cfg));
     cfg.gpu_adapter = -1;
     assert(config_save(&cfg));
     Config loaded;
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
-    assert(loaded.classic_color == COLOUR_TRUE && loaded.r_color == COLOUR_DITHER);
+    assert(loaded.has_custom[TIMING_M] && loaded.has_custom[TIMING_R]);
+    const VideoProfile *custom = &loaded.custom[TIMING_R];
+    assert(custom->resolution == 12 && custom->box == 3 && custom->vsync == R_VSYNC_REQUIRED);
+    assert(custom->draw_distance == video_preset(VIDEO_MODERN).draw_distance);
+    assert(loaded.custom[TIMING_M].steps == 3 && loaded.custom[TIMING_M].fps == R_FPS_60);
     assert(config_set(&loaded, "view", "m"));
-    RaceTiming t = loaded.timing[timing_profile(&loaded.view)];
-    assert(t.fps == R_FPS_UNCAPPED && t.steps == 8);
+    const VideoProfile *t = &loaded.video[timing_profile(&loaded.view)];
+    assert(t->fps == R_FPS_UNCAPPED && t->steps == 8 && t->color == COLOUR_TRUE);
+    assert(t->aspect == ASPECT_16_9 && !t->input_lag_original && t->vsync == R_VSYNC_REQUIRED);
     assert(config_set(&loaded, "presentation", "remastered"));
-    t = loaded.timing[timing_profile(&loaded.view)];
-    assert(t.fps == R_FPS_120 && t.steps == 2);
+    t = &loaded.video[timing_profile(&loaded.view)];
+    assert(t->fps == R_FPS_120 && t->steps == 2 && t->color == COLOUR_DITHER);
+    assert(t->aspect == ASPECT_4_3 && t->input_lag_original && t->vsync && !t->box && !t->resolution);
     assert(loaded.startup_updates == 1 && loaded.last_update_check == 20000);
     assert(!memcmp(cfg.map, loaded.map, sizeof cfg.map));
     for (unsigned i = 0; i < CONFIG_MAP_DEVICES; i++) {
@@ -711,6 +750,12 @@ static void test_config(const char *directory)
         assert(!strstr(line, "(null)"));
     }
     assert(fclose(profile) == 0);
+    /* A later save without a custom slot must not resurrect it on reload. */
+    cfg.has_custom[TIMING_M] = false;
+    assert(config_save(&cfg));
+    config_defaults(&loaded);
+    assert(config_load(&loaded, config_default_path()));
+    assert(!loaded.has_custom[TIMING_M] && loaded.has_custom[TIMING_R]);
     assert(unlink(config_default_path()) == 0);
 }
 
@@ -851,6 +896,7 @@ int main(void)
     test_gamepad_capture();
     test_gamepad_labels();
     test_trigger_feedback();
+    test_video_presets();
     test_config(directory);
     test_replay(directory);
     char path[256];

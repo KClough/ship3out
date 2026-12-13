@@ -113,7 +113,22 @@ typedef struct {
     unsigned    cell_count;
 } ViewList;
 
-typedef struct { RFpsMode fps; unsigned steps; } RaceTiming;
+typedef struct {
+    RFpsMode fps;
+    unsigned steps; /* 0 stock PAL, otherwise detached PAL multiplier */
+    ColourMode color;
+    AspectMode aspect;
+    bool vsync, input_lag_original;
+    /* R only */
+    unsigned draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
+    unsigned resolution;    /* 0 auto, or render scale relative to 512x384 */
+    unsigned box;           /* 0 off, or box-filtered output scale */
+} VideoProfile;
+
+/* Only named presets have fixed values; Custom belongs to each renderer. */
+VideoProfile video_preset(VideoPreset preset);
+VideoPreset video_match(const VideoProfile *profile, unsigned renderer);
+
 enum { TIMING_M, TIMING_R };
 static inline unsigned timing_profile(const ViewList *view)
 {
@@ -136,16 +151,10 @@ typedef struct {
     char       core[1024];       /* the GooseStation libretro core */
     ConfigCoreOption core_options[CONFIG_CORE_OPTIONS_MAX];
     unsigned   core_option_count;
-    ColourMode classic_color, r_color;
     int        scale;          /* 1..SCALE_MAX times 512x384 at window creation or on change */
-    AspectMode aspect;
     ViewList   view;           /* --view e,m: what runs, first is the oracle */
-    unsigned   r_draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
-    unsigned   r_resolution;   /* 0 auto, or render scale relative to 512x384 */
-    unsigned   r_box;          /* 0 off, or box-filtered output scale */
-    RaceTiming timing[2];
-    bool       r_vsync;
-    bool       input_lag_original; /* live solo R uses retail pad and flip timing */
+    VideoProfile video[2], custom[2]; /* active and last custom values by TIMING_* */
+    bool       has_custom[2];
     bool       fullscreen;
     bool       music;
     bool       skip_movies;

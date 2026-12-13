@@ -1,13 +1,13 @@
 # Ship3out: Recovered Edition
 
-Ship3out runs a racing game from a disc you own. Its game code is a reconstruction of the original, shown in its classic look or through a remastered renderer.
+Ship3out runs a racing game from a disc you own. Its game code is a reconstruction of the original, shown in its classic look or through a modern renderer.
 
 You must supply your own legally obtained copy of the game. Ship3out distributes no disc data, assets, or game executables.
 
 ## Features
 
  - Cross-platform - Linux, Windows, macOS, Android, Switch versions are compiled (although only Linux is thoroughly tested)
- - Original and Remastered renderers - classic Playstation look vs modern hi-res with ultra-wide support and no draw distance limit
+ - Classic and Modern renderers - classic PlayStation look vs modern hi-res with ultra-wide support and no draw distance limit
  - Parity with the original - at original PAL rate, the behavior is very close to the original (verified against GooseStation core)
  - Configurable simulation rate - simulate the world at a higher rate. Better latency and precision, at the cost of no longer matching the original
  - Support for various controllers, with flexible mapping of game actions and hotkeys
@@ -23,8 +23,8 @@ You can also select a ZIP containing one CHD or one CUE alongside all its BIN fi
 
 ## Views
 
-- **Remastered (R)**: the game code drawn by a modern renderer. Default.
-- **Original (M)**: the original look, circa 1999.
+- **Modern (R)**: high-resolution rendering. Starts with the Remastered preset.
+- **Classic (M)**: the original look, circa 1999.
 - **Emulator (E)**: the original, run by a GooseStation libretro core you supply (`--core FILE`) with your BIOS (`--bios`). This has only been tested on Linux, and mainly used for development.
 
 You can view them side by side, e.g. `--view m,r` shows M and R.
@@ -57,9 +57,9 @@ These are defaults that can be remapped:
 
 - **P**: pause (toggle). **N**: advance one frame while paused; hold to repeat.
 - **Space**: turbo, as fast as the host allows (toggle). **Tab**: fast-forward while held.
-- **F4**: cycle remastered box rendering.
-- **F5 / F6**: decrease / increase remastered rendering resolution.
-- **F7**: switch between original and remastered.
+- **F4**: cycle the Modern renderer's Downsample To setting.
+- **F5 / F6**: decrease / increase Modern rendering resolution.
+- **F7**: switch between Classic and Modern with their last settings.
 - **F8**: switch replay camera.
 - **F9**: toggle race HUD.
 - **F1**: cycle the frame overlay (off, FPS, graph, detailed).
@@ -70,7 +70,11 @@ These are defaults that can be remapped:
 
 The config file is `ship3out.cfg`; its `assets` key sets the default assets folder.
 
-Classic and Remastered remember their own simulation rate, FPS cap, and colour setting. Classic defaults to stock PAL. Select Uncapped to keep the original draw distance and track detail without a frame cap. Turn VSync off to run above the display rate.
+In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps stock PAL simulation but smooths the picture and reduces input lag. **Modern** switches to high resolution with original draw distance and detached 1× timing. **Remastered** uses full draw distance and stock PAL simulation with reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.
+
+**Simulation Rate** changes how the race feels, not just how often frames are drawn. For smoother motion without changing the original simulation, keep Stock PAL and raise **FPS Limit**. Named recordings lock the simulation rate and preset.
+
+Each renderer remembers its own settings. Adjusting a preset switches the label to **Custom**; select Custom again to recall your last tweaks for that renderer. The display adapter, window mode, window scale and split-screen layout are shared and don't affect the preset.
 
 - Config: Linux `$XDG_CONFIG_HOME/ship3out` or `~/.config/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%APPDATA%\ship3out`.
 - Data: Linux `$XDG_DATA_HOME/ship3out` or `~/.local/share/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%LOCALAPPDATA%\ship3out`; Switch `sdmc:/switch/ship3out/`; Android app internal storage.

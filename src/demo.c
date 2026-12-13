@@ -145,7 +145,7 @@ static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *or
     d->music_seed = music_seed;
     fputs("session ", d->out);
     print_settings(d->out, s);
-    fprintf(d->out, " %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices);
+    fprintf(d->out, " %u %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
     if (music_seed) fprintf(d->out, "music-seed %08" PRIx32 "\n", music_seed);
     fputs("# Native driving: actions MASK REQUESTS [AXES1 AXES2 RUMBLE AIRBRAKES]; "
           "MASK is a RaceAction bitset per player.\n", d->out);
@@ -490,7 +490,8 @@ static uint32_t record_field(Demo *d, uint32_t pad, bool race_actions, LinkContr
         d->session = *settings;
         fputs("port ", d->out);
         print_settings(d->out, settings);
-        fprintf(d->out, " %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices);
+        fprintf(d->out, " %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
+                settings->video_preset);
     }
     demo_record_dev(d, dev);
     if (d->race_actions != race_actions) {
@@ -854,6 +855,8 @@ static bool valid_settings(const LinkSettings *s)
         (link_settings_brakes(s, 1) & LINK_BRAKE_FEEDBACK_MASK) != LINK_BRAKE_FEEDBACK_MASK;
     const bool valid_inputs = player_brakes || (inputs & ~LINK_INPUT_CONTROL_SETUP) == LINK_INPUT_ACTION_MENU ||
         (inputs < 2 * LINK_INPUT_DEVICE_SELECT && p1 < INPUT_DEVICE_COUNT && p2 < INPUT_DEVICE_COUNT);
+    const unsigned preset = s->video_preset & ~VIDEO_HAS_CUSTOM;
+    if (s->video_preset && (preset < VIDEO_CLASSIC || preset > VIDEO_CUSTOM)) return false;
     return (s->flags & LINK_SETTINGS_ENABLED) && s->scale <= max && s->aspect <= ASPECT_OFF &&
            s->dither <= COLOUR_TRUE && (s->draw_distance <= SCENE_DRAW_ALL || s->draw_distance == SCENE_DRAW_ORIGINAL) &&
            s->r_resolution <= R_SCALE_MAX && s->r_box <= R_SCALE_MAX &&
@@ -894,9 +897,9 @@ Demo *demo_load(const char *path, char *err, size_t len)
         if (!strncmp(text, "session ", 8)) {
             LinkSettings *s = &d->session;
             ok = !d->run_n && !s->flags && d->part_n == 1 &&
-                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
+                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
                         &s->dither, &s->draw_distance, &s->r_resolution, &s->r_box, &d->card_state,
-                        &s->r_fps, &s->r_box_limit, &s->input_devices) >= 8 && valid_settings(s) &&
+                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset) >= 8 && valid_settings(s) &&
                  (d->card_state & DEMO_CARD_MASK) <= 2 && d->card_state <= (DEMO_CARD_AUTO | 2);
             current = *s;
         } else if (!strncmp(text, "music-seed ", 11)) {
@@ -943,11 +946,12 @@ Demo *demo_load(const char *path, char *err, size_t len)
             current.r_fps = R_FPS_DISPLAY;
             current.r_box_limit = 0;
             current.input_devices = 0;
+            current.video_preset = 0;
             ok = d->session.flags &&
-                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
+                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
                         &current.aspect, &current.dither, &current.draw_distance, &current.r_resolution,
-                        &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices) >= 7 &&
-                 valid_settings(&current);
+                        &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices,
+                        &current.video_preset) >= 7 && valid_settings(&current);
         } else if (!strncmp(text, "controls ", 9)) {
             ok = (current.input_devices & LINK_INPUT_ACTION_MENU) != 0 &&
                  read_input_menu(d, text + 9, &input_menu, current.input_devices);

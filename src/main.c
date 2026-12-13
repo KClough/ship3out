@@ -867,7 +867,7 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
     if (n < 0 || (size_t)n >= sizeof path) return false;
     exe = path;
     char dither[8];
-    snprintf(dither, sizeof dither, "%d", (int)cfg->classic_color);
+    snprintf(dither, sizeof dither, "%d", (int)cfg->video[TIMING_M].color);
     char *argv[] = {
         (char *)exe, (char *)cfg->assets, dither, (char *)m->name, (char *)comparison,
         m->kind == MACHINE_M ? (cfg->music ? "on" : "off") : NULL, NULL
@@ -1225,7 +1225,7 @@ static void usage(void)
 #endif
             "  --config FILE         settings file (default %s)\n"
 #ifndef SHIP_PROCESSES
-            "  --view m|r|m,r        Original, Remastered, or both side by side\n"
+            "  --view m|r|m,r        Classic, Modern, or both side by side\n"
 #else
             "  --view e[,m][,r]      what to show, in order: machines (e, m), the first the\n"
             "                        oracle, and r, M drawn by R (runs M when not listed)\n"
@@ -1235,13 +1235,13 @@ static void usage(void)
             "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
             "  --r-box off|1x..%dx           box-filtered R output scale\n"
             "  --r-fps display|pal|60|120|144|240|uncapped  presentation cap (Classic: pal; R: display)\n"
-            "  --r-vsync on|off             R display synchronization (default on)\n"
+            "  --r-vsync on|off             display synchronization (default on)\n"
             "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
             "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
             "  --r-sim-clock                shortcut for Detached 1X\n"
-            "  --r-sim-steps N              0 stock, 1..%u detached steps per PAL update (default: R 1, M 0)\n"
+            "  --r-sim-steps N              0 stock (default), 1..%u detached steps per PAL update\n"
             "  --r-palx4                    shortcut for --r-sim-steps %u\n"
-            "  --input-lag original|reduced Input timing in live solo play (default reduced)\n"
+            "  --input-lag original|reduced Input timing in live solo play (Classic: original; Modern: reduced)\n"
             "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
             "  --no-checkpoints             skip picture verification with --play\n"
 #ifdef SHIP_PROCESSES
@@ -1253,7 +1253,7 @@ static void usage(void)
             "                        the harness's save/load need it\n"
 #endif
             "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
-            "  --m-color MODE, --r-color MODE   set Classic or Remastered color independently\n"
+            "  --m-color MODE, --r-color MODE   set Classic or Modern color independently\n"
             "  --scale 1..%d         window size in multiples of 512x384\n"
             "  --aspect 4:3|16:9|auto\n"
             "  --fullscreen on|off\n"
@@ -2262,6 +2262,47 @@ static void layout_touch_pad(TouchPad *pad, SDL_Renderer *renderer, const LinkFr
 }
 #endif
 
+static void remember_custom(Config *cfg, unsigned renderer)
+{
+    if (video_match(&cfg->video[renderer], renderer) == VIDEO_CUSTOM) {
+        cfg->custom[renderer] = cfg->video[renderer];
+        cfg->has_custom[renderer] = true;
+    }
+}
+
+/* A preset can select the other renderer. Never copy the departing renderer's
+ * menu fields over the destination, even while its first picture is pending. */
+static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettings *edit)
+{
+    const unsigned renderer = timing_profile(&cfg->view);
+    VideoProfile *profile = &cfg->video[renderer];
+    const bool locked = before->input_devices & LINK_INPUT_SIM_LOCKED;
+    if (!locked && edit->video_preset != before->video_preset) {
+        const VideoPreset preset = (VideoPreset)(edit->video_preset & ~VIDEO_HAS_CUSTOM);
+        if (preset == VIDEO_CUSTOM) {
+            *profile = cfg->custom[renderer];
+            return renderer == TIMING_R;
+        }
+        const unsigned target = preset <= VIDEO_IMPROVED ? TIMING_M : TIMING_R;
+        cfg->video[target] = video_preset(preset);
+        return target == TIMING_R;
+    }
+    profile->aspect = (AspectMode)edit->aspect;
+    profile->color = (ColourMode)edit->dither;
+    profile->fps = (RFpsMode)edit->r_fps;
+    profile->vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
+    profile->input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
+    if (!locked) profile->steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+    if (renderer == TIMING_R) {
+        profile->draw_distance = edit->draw_distance;
+        profile->resolution = edit->r_resolution;
+        profile->box = edit->r_box;
+    }
+    remember_custom(cfg, renderer);
+    return edit->flags & LINK_SETTINGS_PRESENTATION ? !(edit->flags & LINK_SETTINGS_PRESENTATION_ORIGINAL)
+                                                    : renderer == TIMING_R;
+}
+
 static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMode osd_mode, bool turbo,
                                     bool fast_menu, bool live, bool presentation, unsigned pad_count)
 {
@@ -2282,7 +2323,8 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
             (cfg->trigger_feedback[p] << LINK_BRAKE_FEEDBACK_SHIFT);
         inputs |= brakes << link_brake_shift(p);
     }
-    const RaceTiming *timing = &cfg->timing[timing_profile(&cfg->view)];
+    const unsigned renderer = timing_profile(&cfg->view);
+    const VideoProfile *profile = &cfg->video[renderer];
     LinkSettings settings = {
         .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
                  LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_NATIVE_MENU |
@@ -2296,15 +2338,15 @@ static LinkSettings native_settings(const Config *cfg, unsigned box_limit, OsdMo
                  (cfg->music ? LINK_SETTINGS_MUSIC : 0) |
                  (cfg->skip_movies ? LINK_SETTINGS_SKIP_MOVIES : 0) |
                  (turbo ? LINK_SETTINGS_TURBO : 0) | (cfg->recording == RECORD_AUTOSAVED ? LINK_SETTINGS_AUTO_RECORD : 0) |
-                 (cfg->r_vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
-                 (live ? LINK_SETTINGS_SIM_RATE | (timing->steps << LINK_SETTINGS_SIM_SHIFT) |
+                 (profile->vsync ? 0 : LINK_SETTINGS_R_VSYNC_OFF) |
+                 (live ? LINK_SETTINGS_SIM_RATE | (profile->steps << LINK_SETTINGS_SIM_SHIFT) |
                          LINK_SETTINGS_INPUT_LAG |
-                         (cfg->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
-        .scale = (uint32_t)cfg->scale, .aspect = cfg->aspect,
-        .dither = cfg->view.cells[0].r ? cfg->r_color : cfg->classic_color,
-        .draw_distance = box_limit ? cfg->r_draw_distance : 0,
-        .r_resolution = cfg->r_resolution, .r_box = cfg->r_box,
-        .r_fps = timing->fps, .r_box_limit = box_limit,
+                         (profile->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
+        .scale = (uint32_t)cfg->scale, .aspect = profile->aspect, .dither = profile->color,
+        .draw_distance = box_limit ? profile->draw_distance : 0,
+        .r_resolution = profile->resolution, .r_box = profile->box,
+        .r_fps = profile->fps, .r_box_limit = box_limit,
+        .video_preset = video_match(profile, renderer) | (cfg->has_custom[renderer] ? VIDEO_HAS_CUSTOM : 0),
         .input_devices = inputs | LINK_INPUT_RECORDING_MODES | (cfg->recording == RECORD_OFF ? LINK_INPUT_RECORDING_OFF : 0),
     };
     link_set_osd_mode(&settings, osd_mode);
@@ -2635,9 +2677,9 @@ int main(int argc, char **argv)
     bool verbose = false, m_process = false, list_adapters = false;
     bool force_legacy = false;
     const char *clock_option = NULL;
-    const RaceTiming saved_r = cfg.timing[TIMING_R];
-    ColourMode named_classic_color = cfg.classic_color, named_r_color = cfg.r_color;
-    bool fps_option = false;
+    VideoProfile *const classic = &cfg.video[TIMING_M], *const modern = &cfg.video[TIMING_R];
+    VideoProfile named[] = {*classic, *modern};
+    bool fps_option = false, vsync_option = false;
     bool no_checkpoints = false;
 #ifndef __EMSCRIPTEN__
     const char *import_image = NULL, *play_image = NULL;
@@ -2658,7 +2700,7 @@ int main(int argc, char **argv)
 #endif
         else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
             clock_option = arg;
-            cfg.timing[TIMING_R].steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
+            modern->steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
         }
         else if (arg[0] != '-') {
             if (!config_set(&cfg, "assets", arg)) {
@@ -2668,6 +2710,7 @@ int main(int argc, char **argv)
         } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
             const char *value = argv[++i];
             if (!strcmp(arg, "--r-fps")) fps_option = true;
+            if (!strcmp(arg, "--r-vsync")) vsync_option = true;
             if (!strcmp(arg, "--config")) continue;
 #ifndef __EMSCRIPTEN__
             else if (!strcmp(arg, "--import")) import_image = value;
@@ -2716,31 +2759,40 @@ int main(int argc, char **argv)
                 usage();
                 return 2;
             }
-            else if (!strcmp(arg, "--m-color")) named_classic_color = cfg.classic_color;
-            else if (!strcmp(arg, "--r-color")) named_r_color = cfg.r_color;
+            else if ((arg[2] == 'm' || arg[2] == 'r') && arg[3] == '-') {
+                const unsigned id = arg[2] == 'm' ? TIMING_M : TIMING_R;
+                if (!strcmp(arg + 4, "color")) named[id].color = cfg.video[id].color;
+                if (!strcmp(arg + 4, "aspect")) named[id].aspect = cfg.video[id].aspect;
+                if (!strcmp(arg + 4, "input-lag")) named[id].input_lag_original = cfg.video[id].input_lag_original;
+            }
         } else {
             usage();
             return 2;
         }
     }
-    /* An unqualified --color affects the requested views only, regardless of
-     * argument order. Keep explicit profile overrides even if not displayed. */
-    bool shows_classic = false, shows_r = false;
-    for (unsigned i = 0; i < cfg.view.cell_count; i++) {
-        if (cfg.view.cells[i].r) shows_r = true;
-        else shows_classic = true;
+    /* Unqualified overrides follow --view regardless of argument order. */
+    bool shown_profile[2] = {false};
+    for (unsigned i = 0; i < cfg.view.cell_count; i++)
+        shown_profile[cfg.view.cells[i].r ? TIMING_R : TIMING_M] = true;
+    for (unsigned id = 0; id < 2; ++id) {
+        if (shown_profile[id]) continue;
+        cfg.video[id].color = named[id].color;
+        cfg.video[id].aspect = named[id].aspect;
+        cfg.video[id].input_lag_original = named[id].input_lag_original;
     }
-    if (!shows_classic) cfg.classic_color = named_classic_color;
-    if (!shows_r) cfg.r_color = named_r_color;
-    RaceTiming *timing = &cfg.timing[timing_profile(&cfg.view)];
-    /* Apply the legacy --r-* timing overrides to the requested view, even
-     * when --view came after them. Don't alter the other saved profile. */
-    if (timing == &cfg.timing[TIMING_M]) {
-        if (fps_option) timing->fps = cfg.timing[TIMING_R].fps;
-        if (clock_option) timing->steps = cfg.timing[TIMING_R].steps;
-        cfg.timing[TIMING_R] = saved_r;
+    VideoProfile *profile = &cfg.video[timing_profile(&cfg.view)];
+    /* The original --r-* timing switches address the selected presentation. */
+    if (profile == classic) {
+        if (fps_option) classic->fps = modern->fps;
+        if (clock_option) classic->steps = modern->steps;
+        if (vsync_option) classic->vsync = modern->vsync;
+        modern->fps = named[TIMING_R].fps;
+        modern->steps = named[TIMING_R].steps;
+        modern->vsync = named[TIMING_R].vsync;
     }
-    const unsigned recording_steps = timing->steps;
+    remember_custom(&cfg, TIMING_M);
+    remember_custom(&cfg, TIMING_R);
+    const unsigned recording_steps = profile->steps;
     if (no_checkpoints && !play_path) {
         log_printf(stderr, LOG_DIFFERENCE, "--no-checkpoints requires --play\n");
         return 2;
@@ -2852,11 +2904,11 @@ int main(int argc, char **argv)
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_native && !record_legacy ? 2 : cfg.pads;
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
-    if (force_legacy && timing->steps) {
+    if (force_legacy && profile->steps) {
         log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
-        timing->steps = 0;
+        profile->steps = 0;
     }
-    if (record_legacy && timing->steps && clock_option) {
+    if (record_legacy && profile->steps && clock_option) {
         log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo native view (--view m or --view r)\n",
                    clock_option);
         demo_close(played);
@@ -2892,18 +2944,18 @@ int main(int argc, char **argv)
     bool scene_pending = false;
     const bool r_traced = solo_native && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (clock_option && timing->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
+    if (clock_option && profile->steps && !solo_native && !(decoupled && sim_machine >= 0)) {
         log_printf(stderr, LOG_DIFFERENCE,
                    "%s needs a solo native view (--view m or --view r), or SHIP3OUT_DECOUPLED_COMPARE=1 with M\n",
                    clock_option);
         return 2;
     }
-    if (solo_native && timing->steps) {
+    if (solo_native && profile->steps) {
         if ((play_path && !exact_playback) || record_legacy)
             log_printf(stderr, LOG_NEUTRAL, "[M] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
         else if (verbose)
-            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", timing->steps,
-                       cfg.input_lag_original ? "Original" : "Reduced");
+            log_printf(stderr, LOG_NEUTRAL, "[M] %u× PAL player clock (%s input lag)\n", profile->steps,
+                       profile->input_lag_original ? "Original" : "Reduced");
     }
     if (solo_native) r_machine = REF; /* reserve a single M for either presentation */
     const uint32_t demo_checks = played && !no_checkpoints ? demo_check_count(played) : 0;
@@ -3014,7 +3066,7 @@ int main(int argc, char **argv)
     if (race_demo)
         for (int i = 0; i < count; i++) machines[i].cursor.settings = demo_settings(played);
     /* Only solo E uses the requested aspect; comparison cells stay 4:3. */
-    if (count == 1 && machines[REF].kind == MACHINE_E && cfg.aspect == ASPECT_16_9)
+    if (count == 1 && machines[REF].kind == MACHINE_E && classic->aspect == ASPECT_16_9)
         setenv("goosestation_display_force_4_3_for_24bit", "zoom_16_9", 0);
     /* Core options keep the core's own names.  E's option lookup reads them
      * back from the environment, so the config controls the core directly. */
@@ -3289,7 +3341,7 @@ int main(int argc, char **argv)
         snprintf(manifest, sizeof manifest,
                  "machine %s, assets %s, input %s, music %s, dither %d, disc %s, exe %s, core %s",
                  exe, cfg.assets, play_path ? play_path : "live", cfg.music ? "on" : "off",
-                 (int)cfg.classic_color, cfg.disc, cfg.exe, cfg.core);
+                 (int)classic->color, cfg.disc, cfg.exe, cfg.core);
         if (!(semantic[c] = semantic_new(SEM_PROFILE_E_M, kinds, names, manifest))) return 1;
         semantic_any = true;
     }
@@ -3559,7 +3611,7 @@ int main(int argc, char **argv)
             if (requested_r && scene_pending) {
                 LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN_SCENE};
                 LinkFrame frozen;
-                char error[160] = "cannot read the frozen Remastered picture";
+                char error[160] = "cannot read the frozen Modern picture";
                 if (!io_full(m, &ask, sizeof ask, true) ||
                     !io_full(m, &frozen, sizeof frozen, false) ||
                     frozen.frame != m->last.frame || frozen.width != m->last.width ||
@@ -3597,7 +3649,7 @@ int main(int argc, char **argv)
                     m->last.picture = LINK_PICTURE_RGB;
                 }
                 cfg.view.cells[0].r = requested_r;
-                timing = &cfg.timing[timing_profile(&cfg.view)];
+                profile = &cfg.video[timing_profile(&cfg.view)];
                 set_window_title(window, machines, &cfg.view, focus);
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
@@ -3608,26 +3660,27 @@ int main(int argc, char **argv)
             }
         }
         const bool use_r = r_gpu && (!solo_native || cfg.view.cells[0].r);
-        const bool use_mr = solo_native && !use_r && !requested_r && (timing->steps || timing->fps != R_FPS_PAL);
+        const bool use_mr = solo_native && !use_r && !requested_r && (profile->steps || profile->fps != R_FPS_PAL);
         const bool independent = use_r || use_mr;
         const int resolution_step = hotkey[LINK_HOTKEY_RESOLUTION_UP] - hotkey[LINK_HOTKEY_RESOLUTION_DOWN];
         if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
             SDL_FRect viewport = {0};
-            const unsigned limit = r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
+            const unsigned limit = r_view_box_limit(renderer, modern->aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
             if (hotkey[LINK_HOTKEY_BOX]) {
-                cfg.r_box = r_next_box(cfg.r_box, limit);
-                if (cfg.r_box && cfg.r_resolution)
-                    cfg.r_resolution = r_box_raster(cfg.r_resolution, cfg.r_box, limit);
+                modern->box = r_next_box(modern->box, limit);
+                if (modern->box && modern->resolution)
+                    modern->resolution = r_box_raster(modern->resolution, modern->box, limit);
             }
             if (resolution_step && viewport.h > 0) {
                 const float horizontal = 4 * viewport.h / (3 * viewport.w);
-                const int grid = r_grid_width(cfg.r_box ? race_source_w : 512, horizontal, r_texture_limit);
-                const int height = cfg.r_box ? race_source_h : 384;
-                const unsigned max = cfg.r_box ? limit : (unsigned)r_raster_limit(grid, height, r_texture_limit);
+                const int grid = r_grid_width(modern->box ? race_source_w : 512, horizontal, r_texture_limit);
+                const int height = modern->box ? race_source_h : 384;
+                const unsigned max = modern->box ? limit : (unsigned)r_raster_limit(grid, height, r_texture_limit);
                 const unsigned automatic = SDL_max(((int)viewport.w + grid - 1) / grid,
                                                    ((int)viewport.h + height - 1) / height);
-                cfg.r_resolution = r_hotkey_resolution(cfg.r_resolution, cfg.r_box, max, automatic, resolution_step);
+                modern->resolution = r_hotkey_resolution(modern->resolution, modern->box, max, automatic, resolution_step);
             }
+            remember_custom(&cfg, TIMING_R);
             if (!config_path && !play_path && !record_path) config_save(&cfg);
         }
         const bool scene_capture = independent || switchable || r_traced;
@@ -3775,16 +3828,16 @@ int main(int argc, char **argv)
         /* A native recording's settings hold the rate each request went with;
          * its last word paces the window, and each request takes its own. */
         const bool replay_rate = playing && (exact_playback || watched);
-        const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : timing->steps)
+        const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : profile->steps)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
         /* A detached race runs on M's own deadlines in either presentation. */
         const bool paced = (independent || race_steps) && !fast;
-        const bool race_sync = independent && !fast && cfg.r_vsync;
-        if (paced != r_paced || r_fps != timing->fps) {
+        const bool race_sync = independent && !fast && profile->vsync;
+        if (paced != r_paced || r_fps != profile->fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
-            r_fps = timing->fps;
+            r_fps = profile->fps;
         }
         if (paced != r_paced) {
             r_paced = paced;
@@ -3830,15 +3883,17 @@ int main(int argc, char **argv)
             if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
             goto present;
         }
-        const bool reduce_lag = (live_solo || live_decoupled) && !cfg.input_lag_original;
+        const bool reduce_lag = (live_solo || live_decoupled) && !profile->input_lag_original;
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
             const unsigned box_limit = use_r
-                ? r_view_box_limit(renderer, cfg.aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
+                ? r_view_box_limit(renderer, modern->aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = native_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_native && r_gpu, pad_count);
-            if (manual_native) settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) |
-                (recording_steps << LINK_SETTINGS_SIM_SHIFT);
+            if (manual_native && profile->steps != recording_steps) {
+                settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) | (recording_steps << LINK_SETTINGS_SIM_SHIFT);
+                settings.video_preset = VIDEO_CUSTOM;
+            }
 #ifdef SHIP_RELEASE
             if (update_supported && settings_available)
                 settings.flags |= LINK_SETTINGS_UPDATE_OPTION | (cfg.startup_updates > 0 ? LINK_SETTINGS_STARTUP_UPDATES : 0);
@@ -4015,7 +4070,7 @@ int main(int argc, char **argv)
             }
             if (held_back) {
                 const uint64_t now = (uint64_t)m->last.instructions_hi << 32 | m->last.instructions_lo;
-                const uint64_t held_ms = cfg.input_lag_original ? (r_machine >= 0 ? 100 : 60)
+                const uint64_t held_ms = profile->input_lag_original ? (r_machine >= 0 ? 100 : 60)
                                        : r_machine >= 0 ? (race_steps == 1 ? 101 : race_steps == 2 ? 112 : 108)
                                                         : (race_steps <= 2 ? 101 : 88);
                 const uint64_t lag = held_ms * PSX_CPU_HZ / 1000;
@@ -4157,7 +4212,7 @@ int main(int argc, char **argv)
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
                                 .scene_distance = scene_capture && i == scene_machine ?
-                                    (use_mr ? SCENE_DRAW_NATIVE : cfg.r_draw_distance) : 0,
+                                    (use_mr ? SCENE_DRAW_NATIVE : modern->draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4275,11 +4330,6 @@ int main(int argc, char **argv)
                     const bool fullscreen = (edit->flags & LINK_SETTINGS_FULLSCREEN) != 0;
                     const bool resize = edit->scale != (uint32_t)cfg.scale;
                     cfg.scale = (int)edit->scale;
-                    cfg.aspect = (AspectMode)edit->aspect;
-                    if (edit->dither != settings.dither) {
-                        if (cfg.view.cells[0].r) cfg.r_color = (ColourMode)edit->dither;
-                        else cfg.classic_color = (ColourMode)edit->dither;
-                    }
                     cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
                     cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
 #ifdef SHIP_RELEASE
@@ -4299,29 +4349,12 @@ int main(int argc, char **argv)
                     cfg.osd_mode = osd_mode = link_osd_mode(edit);
                     cfg.recording = edit->input_devices & LINK_INPUT_RECORDING_OFF ? RECORD_OFF :
                         edit->flags & LINK_SETTINGS_AUTO_RECORD ? RECORD_AUTOSAVED : RECORD_ENABLED;
-                    if (edit->flags & LINK_SETTINGS_PRESENTATION) {
-                        const bool remastered = !(edit->flags & LINK_SETTINGS_PRESENTATION_ORIGINAL);
-                        if (remastered != cfg.view.cells[0].r) {
-                            requested_r = remastered;
-                            save_presentation = !config_path;
-                        }
-                    }
-                    if (live_solo && i == sim_machine) {
-                        cfg.input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
-                        const unsigned steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
-                        if (!manual_native && steps != timing->steps) {
-                            timing->steps = steps;
-                            event_ns = 0;
-                        }
-                    }
-                    if (use_r && i == r_machine) {
-                        cfg.r_draw_distance = edit->draw_distance;
-                        cfg.r_resolution = edit->r_resolution;
-                        cfg.r_box = edit->r_box;
-                    }
-                    if (solo_native && i == sim_machine) {
-                        timing->fps = (RFpsMode)edit->r_fps;
-                        cfg.r_vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
+                    const unsigned previous_steps = profile->steps;
+                    const bool want_modern = edit_video(&cfg, &settings, edit);
+                    if (profile->steps != previous_steps) event_ns = 0;
+                    if (want_modern != cfg.view.cells[0].r) {
+                        requested_r = want_modern;
+                        save_presentation = !config_path;
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
                     else if (resize && !cfg.fullscreen) apply_window_size(window, &cfg);
@@ -4898,7 +4931,7 @@ int main(int argc, char **argv)
         SDL_RenderClear(renderer);
         const int cell_count = (int)cfg.view.cell_count;
         const bool responsive = solo_native && cfg.view.cells[0].r;
-        const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : cfg.aspect;
+        const AspectMode aspect = cell_count > 1 ? ASPECT_4_3 : responsive ? modern->aspect : classic->aspect;
         SDL_FRect panes[VIEW_CELLS_MAX], cells[VIEW_CELLS_MAX];
         bool shown[VIEW_CELLS_MAX] = { false };
         bool r_drawn = false;
@@ -4944,9 +4977,9 @@ int main(int argc, char **argv)
                     }
                     upload = mr_frame == UINT32_MAX || mr_serial != r_scene.held || mr_epoch != r_scene.resource_epoch ||
                              mr_motion != r_scene.motion_version || mr_texture != r_scene.texture_version ||
-                             mr_blend != blend || mr_color != cfg.classic_color ||
+                             mr_blend != blend || mr_color != classic->color ||
                              m->tex_w != (int)m->last.width || m->tex_h != (int)m->last.height;
-                    if (m->rgb_cap < bytes || (upload && !mr_present_picture(&mr,&r_scene,blend,cfg.classic_color,
+                    if (m->rgb_cap < bytes || (upload && !mr_present_picture(&mr,&r_scene,blend,classic->color,
                                                                             m->rgb,m->last.width,m->last.height))) {
                         log_printf(stderr, LOG_DIFFERENCE, "[M] cannot present native scene %u at frame %u (%ux%u)\n",
                                    r_scene.held,m->last.frame,m->last.width,m->last.height);
@@ -4958,7 +4991,7 @@ int main(int argc, char **argv)
                     mr_frame = m->last.frame;
                     mr_serial = r_scene.held; mr_epoch = r_scene.resource_epoch;
                     mr_motion = r_scene.motion_version; mr_texture = r_scene.texture_version;
-                    mr_blend = blend; mr_color = cfg.classic_color;
+                    mr_blend = blend; mr_color = classic->color;
                 } else mr_frame = UINT32_MAX;
                 cells[c] = draw(renderer, m, cell, aspect == ASPECT_OFF ? ASPECT_4_3 : aspect,
                                 solo_native && !playing && !record_legacy ? &menu_touch.picture : NULL, upload);
@@ -4997,12 +5030,12 @@ int main(int argc, char **argv)
             const int source_w = (int)m->last.width, source_h = (int)m->last.height;
             SDL_FRect source;
             const bool cropped = video && movie_crop(&m->last, still_aspect, &source);
-            if (world && source_w && source_h && (cfg.r_resolution || cfg.r_box)) {
-                const int box_w = cfg.r_box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
+            if (world && source_w && source_h && (modern->resolution || modern->box)) {
+                const int box_w = modern->box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
                 const int box_limit = box_w ? SDL_min(R_SCALE_MAX, 2 * r_raster_limit(box_w, source_h, r_texture_limit)) : 0;
-                if (cfg.r_box && cfg.r_box <= (unsigned)box_limit / 2) {
-                    const unsigned output = cfg.r_box;
-                    unsigned raster = cfg.r_resolution;
+                if (modern->box && modern->box <= (unsigned)box_limit / 2) {
+                    const unsigned output = modern->box;
+                    unsigned raster = modern->resolution;
                     if (!raster) {
                         raster = SDL_max((w + box_w - 1) / box_w, (h + source_h - 1) / source_h);
                         raster = (raster + output - 1) / output * output;
@@ -5012,24 +5045,24 @@ int main(int argc, char **argv)
                     h = source_h * (int)output;
                     box_unavailable = false;
                 } else {
-                    if (cfg.r_box && !box_unavailable)
-                        log_printf(stderr, LOG_WARNING, "[R] %ux Box Output unavailable: needs at least %ux raster, GPU fits %dx\n",
-                                   cfg.r_box, 2 * cfg.r_box, box_limit);
-                    box_unavailable = cfg.r_box != 0;
-                    if (cfg.r_resolution) {
+                    if (modern->box && !box_unavailable)
+                        log_printf(stderr, LOG_WARNING, "[R] Cannot downsample to %ux: needs at least %ux raster, GPU fits %dx\n",
+                                   modern->box, 2 * modern->box, box_limit);
+                    box_unavailable = modern->box != 0;
+                    if (modern->resolution) {
                         const int base_w = r_grid_width(512, horizontal, r_texture_limit), base_h = 384;
                         const unsigned limit = r_raster_limit(base_w, base_h, r_texture_limit);
-                        const unsigned raster = SDL_min(cfg.r_resolution, limit);
-                        if (raster < cfg.r_resolution && r_clamped_request != cfg.r_resolution)
+                        const unsigned raster = SDL_min(modern->resolution, limit);
+                        if (raster < modern->resolution && r_clamped_request != modern->resolution)
                             log_printf(stderr, LOG_DIFFERENCE, "[R] %ux raster limited to %ux by GPU texture size\n",
-                                       cfg.r_resolution, limit);
-                        r_clamped_request = raster < cfg.r_resolution ? cfg.r_resolution : 0;
+                                       modern->resolution, limit);
+                        r_clamped_request = raster < modern->resolution ? modern->resolution : 0;
                         w = base_w * (int)raster;
                         h = base_h * (int)raster;
                     }
                 }
             }
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, cfg.r_color,
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, modern->color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;
@@ -5164,14 +5197,14 @@ int main(int argc, char **argv)
                                   (unsigned long long)p->gpu_age, (unsigned long long)p->gpu_dropped,
                                   p->cache_reused ? "; cached" : "");
                     char resolution[16] = "Auto", box[16] = "Off";
-                    if (cfg.r_resolution) snprintf(resolution, sizeof resolution, "%ux", cfg.r_resolution);
-                    if (cfg.r_box) snprintf(box, sizeof box, "%ux", cfg.r_box);
-                    snprintf(detail, sizeof detail, "Resolution %s  Box %s\n%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
+                    if (modern->resolution) snprintf(resolution, sizeof resolution, "%ux", modern->resolution);
+                    if (modern->box) snprintf(box, sizeof box, "%ux", modern->box);
+                    snprintf(detail, sizeof detail, "Resolution %s  Downsample to %s\n%dx%d -> %dx%d\nTiles %u  Passes %u  Depth %u",
                              resolution, box,
                              p->raster_w, p->raster_h, p->output_w, p->output_h,
                              p->tiles, p->render_passes, p->depth_copies);
                 } else {
-                    snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Remastered");
+                    snprintf(gpu_status, sizeof gpu_status, "GPU: timings require Modern");
                 }
                 const OsdInfo info = {
                     .tag = remastered ? 'R' : tag_of(m),

@@ -44,6 +44,7 @@ typedef struct {
     uint32_t music_picker_selected;
     unsigned music_picker_fields;
     unsigned music_scroll_fields;
+    unsigned adapter_scroll_fields;
     uint8_t pad_preview, pad_preview_revision;
     bool pad_choosing, bind_yes, disc_confirm;
     uint8_t map_hold;      /* frames a mapping page's delete input has been held */

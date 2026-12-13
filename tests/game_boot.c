@@ -814,6 +814,70 @@ static void poll_record(void)
 #include "frontend_cards.inc"
 #include "frontend_movies.inc"
 #include "frontend_split.inc"
+
+static void frontend_video_check(void)
+{
+    ShipPortSettings *s = &game.port_settings;
+    s->open = true;
+    s->video_row = 0;
+    s->changed = false;
+    s->page = SHIP_SETTINGS_VIDEO;
+    s->values = (LinkSettings){
+        .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 |
+                 LINK_SETTINGS_SIM_RATE | LINK_SETTINGS_INPUT_LAG | LINK_SETTINGS_PRESENTATION |
+                 LINK_SETTINGS_R_PROJECTION | LINK_SETTINGS_FAST_MENU,
+        .input_devices = LINK_INPUT_MAPPINGS | LINK_INPUT_VIDEO_V3 | LINK_INPUT_ACTION_MENU,
+        .draw_distance = 30000, .r_box_limit = 8, .video_preset = VIDEO_RIDICULOUS,
+    };
+    s->adapters.count = 1;
+    split_menu_frame(0, 0, 11);
+    const LinkMenu *menu = &game.frame.menu_shown.menu;
+    const unsigned tap = menu->view << 8;
+    assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_VIDEO);
+    assert(menu->targets[15].w && menu->targets[15].y + menu->targets[15].h < 213);
+    split_menu_frame(PAD_RIGHT, 0, 11);
+    assert(s->changed && s->values.video_preset == VIDEO_CLASSIC);
+    split_menu_frame(0, 0, 11);
+    s->values.video_preset |= VIDEO_HAS_CUSTOM;
+    split_menu_frame(PAD_LEFT, 0, 11);
+    assert(s->values.video_preset == (VIDEO_CUSTOM | VIDEO_HAS_CUSTOM));
+
+    /* The focused simulation rate must survive F7 removing three earlier rows. */
+    split_menu_frame(0, tap + 12, 11);
+    s->values.flags &= ~LINK_SETTINGS_R_PROJECTION;
+    s->values.flags |= LINK_SETTINGS_PRESENTATION_ORIGINAL;
+    s->values.draw_distance = s->values.r_box_limit = 0;
+    split_menu_frame(PAD_RIGHT, 0, 11);
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert(!menu->targets[4].w && menu->targets[11].w);
+    s->values.input_devices |= LINK_INPUT_SIM_LOCKED;
+    s->changed = false;
+    split_menu_frame(0, tap + 1, 11);
+    assert(!menu->targets[0].w && !menu->targets[11].w && !s->changed);
+    split_menu_frame(PAD_RIGHT, 0, 11);
+    assert(s->values.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL); /* next enabled row */
+
+    /* A single-renderer build must not offer presets requiring the other one. */
+    s->values.input_devices &= ~LINK_INPUT_SIM_LOCKED;
+    s->values.flags &= ~LINK_SETTINGS_PRESENTATION;
+    s->values.video_preset = VIDEO_IMPROVED;
+    split_menu_frame(0, tap + 1, 11);
+    split_menu_frame(PAD_RIGHT, 0, 11);
+    assert(!menu->targets[1].w && s->values.video_preset == VIDEO_CLASSIC);
+
+    /* The old Game page keeps its last two adjustments before Back. */
+    s->page = SHIP_SETTINGS_GAME;
+    split_menu_frame(0, 0, 11);
+    unsigned back = 0;
+    while (back + 1 < LINK_MENU_TARGETS && menu->targets[back + 1].w) ++back;
+    s->values.video_preset = 0;
+    split_menu_frame(0, 0, 11);
+    assert(back + 2 < LINK_MENU_TARGETS && menu->targets[back + 2].w);
+    split_menu_frame(0, (menu->view << 8) + back + 2, 11);
+    split_menu_frame(PAD_LEFT, 0, 11);
+    assert(!(s->values.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL));
+}
+
 static void detached_action_step(unsigned phase, uint16_t held, uint32_t axes)
 {
     ship_psyz_pad_input(0, true, held, axes, 0, false);
@@ -1019,6 +1083,7 @@ int main(int argc, char **argv)
             s->values.flags &= ~LINK_SETTINGS_UPDATE_OPTION;
             split_menu_frame(0, 0, 11);
             assert(menu->targets[count - 2].w && !menu->targets[count - 1].w);
+            frontend_video_check();
         } else if (split_legacy) split_menu_legacy_check();
         else split_menu_check(split_eliminator);
         ship_game_close(&game);
