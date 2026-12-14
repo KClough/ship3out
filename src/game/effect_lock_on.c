@@ -38,7 +38,10 @@ void ship_effect_lock_on(ShipRenderer *renderer, const Ship *ship, ShipLockOn *s
                 for (unsigned k = 0; k < 4; k++)
                     for (unsigned a = 0; a < 2; a++) draw.xy[k][a] = overlay->xy[order[k]][a];
                 ship_overlay_ft4_material(&draw, packet);
+                if (ship_scene_classic_live) draw.target_ship = ship->target[slot]+1;
                 ship_scene_overlay(&draw, &overlay->view);
+                if (ship_scene_classic_live)
+                    ship_scene_classic_patch(packet, SCENE_PATCH_ANCHOR, ship_scene_overlay_count()-1);
             }
         }
         state->phase[slot] += 128 - (int32_t)((uint32_t)weight * 255) / 12;

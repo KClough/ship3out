@@ -1,5 +1,6 @@
 #include "classic_models.h"
 #include "classic_camera.h"
+#include "classic_instruments.h"
 #include "../scene/scene_pose.h"
 #include "classic_ot.h"
 #include "shadow_grid.h"
@@ -381,6 +382,60 @@ static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const Sce
     ship_renderer_link(bucket,p);
 }
 
+/* Preserve the authored OT slot, packet code, UVs and material. Marker
+ * attachments rotate with the ship; the orange arrow stays world-up. */
+static void classic_anchor(const DecodedScene *scene, unsigned v, Gte *g, const SceneView *camera,
+                           const ClassicPatch *patch, uint32_t *words)
+{
+    const DecodedView *view=scene->views+v;
+    const size_t i=view->remastered.overlays_first+patch->index;
+    if (i>=view->remastered.overlays_end) return;
+    const SceneOverlay *draw=&scene->remastered.overlays[i].draw;
+    const bool arrow=patch->kind==SCENE_PATCH_INDICATOR;
+    const unsigned stride=arrow ? 1 : 2;
+    if (draw->head.type!=SCENE_ANCHORED_OVERLAY || !draw->target_ship || draw->target_ship>SCENE_SHIP_COUNT ||
+        patch->words!=1+stride*draw->corners) return;
+    const SceneRacePose *pose=scene_live_pose(&scene->motion,draw->target_ship-1);
+    int32_t xyz[3];
+    for (unsigned a=0;a<3;++a) {
+        double pos=(double)draw->anchor[a]-view->view.position[a];
+        if (pose && (scene->motion.phase || pose->pitch_fraction)) {
+            if (arrow) pos+=(double)pose->position[a]-pose->origin[a];
+            else {
+                pos=pose->position[a];
+                for (unsigned k=0;k<3;++k)
+                    pos+=pose->rotation[3*a+k]/4096.0*
+                         ((double)draw->anchor[k]-view->view.position[k]-pose->origin[k]);
+            }
+        }
+        xyz[a]=(int32_t)SDL_round(pos+camera->position[a]);
+    }
+    ship_gte_vector(g,0,xyz[0],xyz[1],xyz[2]);
+    gte_execute(g,SHIP_GTE_RTPS);
+    const uint32_t xy=gte_read_data(g,14), depth=gte_read_data(g,19);
+    const bool visible=arrow ? depth>=701 : !(gte_read_ctrl(g,31)&0x80460000u);
+    const int scale=arrow && visible ? 0x400000u/depth : 2048;
+    for (unsigned k=0;k<draw->corners;++k) {
+        const int x=(int16_t)xy+((draw->xy[k][0]*scale)>>11);
+        const int y=(int16_t)(xy>>16)+((draw->xy[k][1]*scale)>>11);
+        words[1+stride*k]=visible ? (uint16_t)x | ((uint32_t)y<<16) : 0;
+    }
+}
+
+static void classic_patches(const DecodedScene *scene, unsigned v, Gte *g, const SceneView *camera)
+{
+    const ClassicViewData *view=&scene->views[v].classic;
+    for (size_t i=view->patches_first;i<view->patches_end;++i) {
+        const ClassicPatch *p=scene->classic.patches+i;
+        uint32_t *words=(void *)(scene->classic.retained.packets+p->offset);
+        memcpy(words,p->original,p->words*sizeof *words);
+        if (p->kind==SCENE_PATCH_ANCHOR || p->kind==SCENE_PATCH_INDICATOR)
+            classic_anchor(scene,v,g,camera,p,words);
+        else
+            classic_instruments_patch(scene,v,p->kind,p->index,words,p->original);
+    }
+}
+
 void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
                            ClassicGlowView *glow, ShipRenderer *r)
 {
@@ -401,6 +456,8 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         if (scene->previous) resolved_camera_delta(delta+1,&scene->previous_views[v].view,camera,live_eye);
     }
     classic_set_camera(r,camera,live_eye);
+    if (!trackside && view->classic.patches_first!=view->classic.patches_end)
+        classic_patches(scene,v,r->gte,camera);
     if (shadows) classic_shadows(scene,v,camera,r);
     const ClassicPackets *retained=&scene->classic.retained;
     if (!trackside && view->view.classic_live) {

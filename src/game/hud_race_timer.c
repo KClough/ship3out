@@ -38,14 +38,14 @@ void ship_hud_race_timer(ShipHudWidgets *ctx, const Ship *ship, int32_t race_pha
                             ctx->screen_mode);
     else {
         const int32_t digit_mode = (uint32_t)(mode - 3) >= 2 ? 11 : 7;
-        if (ship_scene_on) {
+        if (ship_scene_on)
             ship_text_hud_digits(ctx->text, SCENE_HUD_RACE_CLOCK, SCENE_HUD_TIME, time,
                 layout->timer_x[mode], layout->timer_y[mode], ctx->screen_mode == 2 ? 15 : 1);
-            ship_text_hud_digits(ctx->text, SCENE_HUD_RACE_CLOCK, SCENE_HUD_FRACTION, time,
-                layout->hundredths_x[mode], layout->hundredths_y[mode], digit_mode);
-        }
         ship_text_race_time(ctx->text, time, layout->timer_x[mode], layout->timer_y[mode], 1, -1,
                             ctx->screen_mode);
+        if (ship_scene_on)
+            ship_text_hud_digits(ctx->text, SCENE_HUD_RACE_CLOCK, SCENE_HUD_FRACTION, time,
+                layout->hundredths_x[mode], layout->hundredths_y[mode], digit_mode);
         /* Hundredths: always two digits (codes 26.. are digits). */
         const int32_t hundredths = time % 100;
         int32_t x = layout->hundredths_x[mode];

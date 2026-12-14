@@ -79,6 +79,8 @@ static inline void ship_overlay_gauge(ShipOrderingTag *bucket, POLY_FT4 *p, uint
         if (cap) draw.gauge.index += SCENE_GAUGES;
         ship_overlay_ft4_material(&draw, p);
         ship_scene_overlay(&draw, NULL);
+        if (ship_scene_classic_live)
+            ship_scene_classic_patch(p, SCENE_PATCH_GAUGE, ship_scene_overlay_count() - 1);
     }
     ship_renderer_link(bucket, p);
 }
@@ -119,6 +121,8 @@ static inline void ship_overlay_stamp(const SceneEffectCamera *view, const int16
     ship_overlay_ft4_material(&draw, p);
     ship_overlay_ramp(&draw, next);
     ship_scene_overlay(&draw, view);
+    if (ship_scene_classic_live)
+        ship_scene_classic_patch(p, SCENE_PATCH_ANCHOR, ship_scene_overlay_count()-1);
 }
 
 #endif

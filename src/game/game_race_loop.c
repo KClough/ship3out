@@ -739,10 +739,16 @@ static void race_ship_indicators(ShipGame *game)
             ship_scene_overlay_check(&view, anchor, sxy, "ship indicator");
             for (unsigned part = 0; part < 2; part++) {
                 SceneOverlay draw = {.corners = 4 - part, .anchor = {x, y, z}};
+                /* Classic applies the depth scale after live projection. */
+                const int32_t size = ship_scene_classic_live ? 2048 : scale;
+                if (ship_scene_classic_live) draw.target_ship = index+1;
                 for (unsigned k = 0; k < draw.corners; k++)
-                    for (unsigned a = 0; a < 2; a++) draw.xy[k][a] = (corners[part * 4 + k][a] * scale) >> 11;
+                    for (unsigned a = 0; a < 2; a++) draw.xy[k][a] = (corners[part * 4 + k][a] * size) >> 11;
                 ship_overlay_color(&draw, color);
                 ship_scene_overlay(&draw, &view);
+                if (ship_scene_classic_live)
+                    ship_scene_classic_patch(part ? (void *)triangle : (void *)quad,
+                                             SCENE_PATCH_INDICATOR, ship_scene_overlay_count()-1);
             }
         }
     }

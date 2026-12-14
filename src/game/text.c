@@ -12,6 +12,7 @@ _Static_assert((int)SHIP_PAUSE_TEXT_SELECTED == LINK_MENU_SELECTED && (int)SHIP_
 /* The machine records text synchronously. While a live numeric group owns
  * the scene slot, its regular glyphs only go to the classic ordering table. */
 static bool hide_scene_glyphs;
+static unsigned classic_digit_index, classic_extra_digits;
 
 static const Glyph *glyph_font(const ShipTextRenderer *ctx, int32_t mode, int32_t *height)
 {
@@ -97,6 +98,15 @@ static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, b
         return x + ((width + 2) * 5 + 4) / 8;
     }
     if (!hide_scene_glyphs) ship_overlay_ft4(poly);
+    else if (ship_scene_classic_live) {
+        if (classic_extra_digits) {
+            ship_scene_classic_digits(poly, classic_digit_index, classic_extra_digits);
+            classic_extra_digits = 0;
+        } else {
+            ship_scene_classic_patch(poly, SCENE_PATCH_DIGIT, classic_digit_index);
+        }
+        ++classic_digit_index;
+    }
     ship_renderer_link(ctx->head, poly);
     return x + width + 2;
 }
@@ -124,6 +134,13 @@ void ship_text_hud_digits(const ShipTextRenderer *ctx, uint8_t source, uint8_t f
     }
     ship_scene_hud_digits(&digits);
     hide_scene_glyphs = true;
+    if (ship_scene_classic_live) {
+        classic_digit_index = (ship_scene_overlay_count() - 1) * SCENE_HUD_DIGIT_LIMIT;
+        /* Retail speed has at least three whole digits, at most five.
+         * Reserve carries in Classic's copy only; never grow the game OT. */
+        classic_extra_digits = format == SCENE_HUD_DECIMAL ?
+            (value < 100000u) + (value < 1000000u) : 0;
+    }
 }
 
 void ship_text_hud_end(void)

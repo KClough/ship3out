@@ -74,14 +74,14 @@ void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const S
             show = time >= 500 ? (int16_t)(time % 100) >= 51 : (int16_t)(time % 50) >= 26;
         }
         if (show) {
-            if (ship_scene_on) {
+            if (ship_scene_on)
                 ship_text_hud_digits(text, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_TIME, time,
                     layout->check_time_x[mode], layout->check_time_y[mode], link == 2 ? 15 : 1);
-                ship_text_hud_digits(text, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_FRACTION, time,
-                    layout->check_hundredths_x[mode], layout->check_hundredths_y[mode], 7);
-            }
             ship_text_race_time(text, time, layout->check_time_x[mode], layout->check_time_y[mode], 1, -1,
                                 link);
+            if (ship_scene_on)
+                ship_text_hud_digits(text, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_FRACTION, time,
+                    layout->check_hundredths_x[mode], layout->check_hundredths_y[mode], 7);
             ship_text_signed(text, (int16_t)(time % 100), layout->check_hundredths_x[mode],
                              layout->check_hundredths_y[mode], 7, 2, link);
             if (ship_scene_on) ship_text_hud_end();
