@@ -24,8 +24,11 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_CLASSIC_FRUSTUM, SCENE_CLASSIC_MODEL, SCENE_CLASSIC_INSTANCE, SCENE_CLASSIC_SKY_BANK,
        SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW, SCENE_CLASSIC_GLOW };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
- * A RUN's flags are stage:5 | bucket:11. Payload repeats (word count, words). */
-enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL,
+ * A RUN's flags are stage:5 | bucket:11. Payload repeats (descriptor, words).
+ * Descriptor: view-local patch index:16 | spare digits:2 | patch kind:6 | word count:8.
+ * A POOL run belongs to the current phase, not the whole PAL scene. */
+enum { SCENE_PATCH_ANCHOR = 1, SCENE_PATCH_INDICATOR, SCENE_PATCH_GAUGE, SCENE_PATCH_DIGIT };
+enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL, SCENE_CLASSIC_POOL,
        SCENE_CLASSIC_BUCKETS = 1074 };
 enum { SCENE_VRAM_W = 1024, SCENE_VRAM_H = 512 };
 /* The GTE distance H alone does not determine the Classic clipping planes. */
@@ -99,7 +102,7 @@ typedef struct {
     uint8_t  clear[3];     /* r, g, b */
     uint8_t  hud_flags;
     uint16_t classic_flares; /* ship mask: replace projected triangles at live sockets */
-    uint16_t classic_particles; /* project live sprites and debris instead of replaying PAL packets */
+    uint16_t classic_live; /* packets delegated to phase-aware Classic passes */
 } SceneView;
 
 /* Destination pixels of a texture upload/copy, or the full mirror on reset.
@@ -368,6 +371,7 @@ enum {
     SCENE_EFFECT_KEY_MARKER = 9u << 28, /* checkpoint lights: slot, side, sweep */
     SCENE_EFFECT_KEY_PLASMA = 10u << 28, /* flying core */
     SCENE_EFFECT_KEY_GLINT = 11u << 28, /* low bits: ship * SCENE_ROAD_GLINTS + glint */
+    SCENE_EFFECT_KEY_SPARK = 12u << 28, /* Classic one-shot line, never interpolated */
 };
 enum { SCENE_PLASMA_FLOOR = 34, SCENE_PLASMA_WALLS = 35 }; /* contact-only layers */
 /* TIP0/TIP1 are the player's wing-tip strips, ship_tips[0] and [1]. */

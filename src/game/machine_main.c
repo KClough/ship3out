@@ -641,6 +641,8 @@ static bool race_main(bool park, bool late)
             if (race_racers[i].local_view_slot == 0) continue;
             ship_game_race_view_begin(&game);
             ship_game_race_view_prepare(&game, i);
+            ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
+                                      game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
             if (!game.race_menu.hide_hud) ship_game_race_view_hud(&game, i);
             ship_game_race_view_ships(&game, i);
@@ -657,6 +659,7 @@ static bool race_main(bool park, bool late)
             ship_game_race_view_trails_draw(&game);
             ship_game_race_view_tail(&game, i);
             ship_game_race_view_flush(&game);
+            ship_scene_classic_live = false;
             /* Retail's frame work before its first draw (800eea44) usually
              * spans a PAL field: E's poll callback lands between 8010d808 and
              * that draw on all but 22/208/115/141 updates of race1/race2/

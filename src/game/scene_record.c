@@ -47,10 +47,12 @@ static bool camera_set;
 static bool ui_set;
 static bool overlay_field;
 static uint8_t overlay_layout;
+static unsigned overlay_count;
 static ShipSceneCamera camera;
 static uint8_t hud_flags;
 static int64_t draw_distance;
 bool ship_scene_classic;
+bool ship_scene_classic_live;
 static uint32_t next_serial = 1;
 static uint32_t sent_serial;      /* the scene whose records the window holds */
 static bool reset_pending;
@@ -62,9 +64,13 @@ static uint32_t generation = 1, geometry_revision = 1, sent_generation, projecti
 static bool sent_classic_sky;
 static const ShipOrderingTag *classic_ot;
 static uintptr_t classic_before[SCENE_CLASSIC_BUCKETS];
-static struct { uintptr_t first, end; } flare_ranges[SCENE_SHIP_COUNT];
-static unsigned classic_flares, flare_count;
-static uintptr_t particle_first, particle_end, debris_first, trail_first;
+/* Ordered, disjoint spans of packets owned by a live producer. A single
+ * patched packet keeps its slot in the retained ordering table. */
+typedef struct { uintptr_t first, end; uint32_t patch; } ClassicSpan;
+static ClassicSpan *classic_spans;
+static size_t span_count, span_capacity;
+static unsigned classic_flares;
+static bool classic_live_view; /* final frame submission can follow the race draw */
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -678,6 +684,7 @@ void ship_scene_overlay(const SceneOverlay *draw, const SceneEffectCamera *ancho
     }
     SceneOverlay *out = scene_append(&open_scene, sizeof *out);
     if (out) {
+        ++overlay_count;
         *out = *draw;
         out->head = (SceneHeader){ anchor_view ? SCENE_ANCHORED_OVERLAY : SCENE_OVERLAY, 0, sizeof *out };
         if (overlay_field) out->space |= SCENE_OVERLAY_FIELD;
@@ -697,6 +704,7 @@ void ship_scene_hud_digits(const SceneHudDigits *digits)
     const uint64_t start = ship_scene_time();
     SceneHudDigits *out = scene_append(&open_scene, sizeof *out);
     if (out) {
+        ++overlay_count;
         *out = *digits;
         out->head = (SceneHeader){ SCENE_HUD_DIGITS, 0, sizeof *out };
         out->layout = overlay_layout;
@@ -739,6 +747,7 @@ void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const ch
 static void scene_clear(SceneBuffer *scene)
 {
     scene->used = 0;
+    if (scene == &open_scene) overlay_count = 0;
     scene->classic.count = scene->classic.skies = 0;
     scene->views = 0;
     scene->serial = 0;
@@ -794,36 +803,69 @@ void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket)
         classic_before[SCENE_CLASSIC_BUCKETS-1]=getaddr(bucket);
 }
 
+unsigned ship_scene_overlay_count(void)
+{
+    return overlay_count;
+}
+
+static void classic_span(uintptr_t first, uintptr_t end, uint32_t patch)
+{
+    if (first == end) return;
+    size_t i = span_count;
+    while (i && first < classic_spans[i-1].first) --i;
+    if (!patch && i && !classic_spans[i-1].patch && classic_spans[i-1].end == first) {
+        classic_spans[i-1].end = end;
+        return;
+    }
+    if (span_count == span_capacity) {
+        const size_t n = span_capacity ? span_capacity * 2 : 64;
+        ClassicSpan *p = realloc(classic_spans, n * sizeof *p);
+        if (!p) abort();
+        classic_spans = p;
+        span_capacity = n;
+    }
+    memmove(classic_spans+i+1, classic_spans+i, (span_count-i)*sizeof *classic_spans);
+    classic_spans[i] = (ClassicSpan){first, end, patch};
+    ++span_count;
+}
+
+void ship_scene_classic_replace(const void *first, const void *end)
+{
+    classic_span((uintptr_t)first, (uintptr_t)end, 0);
+}
+
+void ship_scene_classic_patch(const void *packet, unsigned kind, unsigned index)
+{
+    if (index > UINT16_MAX) abort();
+    classic_span((uintptr_t)packet, (uintptr_t)packet+1, (index << 16) | (kind << 8));
+}
+
+/* A speed carry can need a wider number than the PAL command list.
+ * Reserve those glyphs only in the presentation copy of the first FT4. */
+void ship_scene_classic_digits(const void *packet, unsigned index, unsigned extra)
+{
+    ship_scene_classic_patch(packet, SCENE_PATCH_DIGIT | (extra << 6), index);
+}
+
+static uint32_t classic_descriptor(uintptr_t at, unsigned words)
+{
+    if (!span_count || at < classic_spans[0].first || at >= classic_spans[span_count-1].end) return words;
+    size_t lo = 0, hi = span_count;
+    while (lo+1 < hi) {
+        const size_t mid = (lo+hi)/2;
+        if (classic_spans[mid].first <= at) lo = mid;
+        else hi = mid;
+    }
+    if (at >= classic_spans[lo].end) return words;
+    return classic_spans[lo].patch ? classic_spans[lo].patch | words : 0;
+}
+
 /* Leave the original game OT intact. Only its presentation copy replaces
  * the projected stars, halos and discs at the live engine sockets. */
 void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end)
 {
     classic_flares |= 1u << ship;
-    if (first == end) return;
-    flare_ranges[flare_count].first = (uintptr_t)first;
-    flare_ranges[flare_count++].end = (uintptr_t)end;
-}
-
-/* Sprites use the packet arena; debris uses two dedicated triple-buffered
- * pools. Even an empty PAL pass can gain particles before the next picture. */
-void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end,
-                                  const LINE_G2 *lines, const LINE_G4 *trails)
-{
-    particle_first = (uintptr_t)first;
-    particle_end = (uintptr_t)end;
-    debris_first = (uintptr_t)lines;
-    trail_first = (uintptr_t)trails;
-}
-
-static bool flare_packet(uintptr_t at)
-{
-    /* Each ship's glow occupies one contiguous range in allocation order. */
-    if (!flare_count || at < flare_ranges[0].first || at >= flare_ranges[flare_count-1].end) return false;
-    for (unsigned i = 0; i < flare_count; ++i) {
-        if (at < flare_ranges[i].first) return false;
-        if (at < flare_ranges[i].end) return true;
-    }
-    return false;
+    ship_scene_classic_replace(first, end);
 }
 
 void ship_scene_classic_glow(const SceneClassicGlow *glow)
@@ -842,29 +884,26 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
 {
     if (stage==SCENE_CLASSIC_EARLY) {
         classic_ot=ot;
-        flare_count=classic_flares=0;
-        particle_first=particle_end=debris_first=trail_first=0;
+        span_count=classic_flares=0;
+        classic_live_view=ship_scene_classic_live;
     }
-    else if (ot!=classic_ot) return;
-    SceneBuffer *target = &open_scene;
+    const bool scratch = stage == SCENE_CLASSIC_POOL && effect_target == &step_block;
+    if (!scratch && ot!=classic_ot) return;
+    SceneBuffer *target = scratch ? &step_block : &open_scene;
     for (unsigned i=0;i<SCENE_CLASSIC_BUCKETS;++i) {
         const size_t start=target->used;
-        const uintptr_t stop=stage!=SCENE_CLASSIC_EARLY ? classic_before[i] :
+        const uintptr_t stop=scratch ? 0 : stage!=SCENE_CLASSIC_EARLY ? classic_before[i] :
             (i ? (uintptr_t)(ot+i-1) : 0xffffff);
         uintptr_t at=getaddr(ot+i);
         while (at!=stop && at!=0xffffff) {
             const ShipOrderingTag *p=(const void *)at;
             const unsigned n=getlen(p);
-            /* The two sprite pools also emit one-shot spark lines. Those
-             * have no persistent particle identity; keep their PAL packet. */
-            const bool live = particle_first && ((at >= particle_first && at < particle_end && n != 3) ||
-                at - debris_first < SCENE_DEBRIS_COUNT * 3 * sizeof(LINE_G2) ||
-                (trail_first && at - trail_first < SCENE_DEBRIS_TRAILS * 3 * sizeof(LINE_G4)));
-            if (n && !live && !flare_packet(at)) {
+            const uint32_t descriptor = scratch ? n : classic_descriptor(at, n);
+            if (n && descriptor) {
                 if (target->used==start && !scene_append(target,sizeof(SceneHeader))) return;
                 uint32_t *words=scene_append(target,(n+1)*sizeof *words);
                 if (!words) return;
-                words[0]=n;
+                words[0]=descriptor;
                 memcpy(words+1,p+1,n*sizeof *words);
             }
             at=getaddr(p);
@@ -874,6 +913,7 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
             *h=(SceneHeader){SCENE_CLASSIC_RUN,i|(stage<<11),target->used-start};
         }
     }
+    if (!scratch) span_count = 0;
     if (stage==SCENE_CLASSIC_FINAL) classic_ot=NULL;
 }
 
@@ -933,10 +973,11 @@ bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool sk
             .clear = { color[0], color[1], color[2] },
             .hud_flags = ui ? 0 : hud_flags,
             .classic_flares = !ui && ship_scene_classic ? classic_flares : 0,
-            .classic_particles = !ui && ship_scene_classic && particle_first != 0,
+            .classic_live = !ui && ship_scene_classic && classic_live_view,
         };
         memcpy(view->rotation, c->rotation, sizeof view->rotation);
     }
+    overlay_count = 0;
     ship_scene_timed(start);
     const bool skip = view && !open_partial && (ui ? skip_ui : skip_world);
     open_scene.skipped_draw |= skip;

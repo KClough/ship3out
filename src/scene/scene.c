@@ -16,34 +16,68 @@ static void *reserve(void *array, size_t *capacity, size_t want, size_t stride)
     return out;
 }
 
-static bool read_classic_run(ClassicSceneData *s, SceneHeader h, const uint8_t *src)
+static bool read_classic_run(ClassicSceneData *classic, ClassicPackets *s, SceneHeader h, const uint8_t *src)
 {
     const unsigned bucket=h.flags&2047, stage=h.flags>>11;
-    if (bucket>=SCENE_CLASSIC_BUCKETS || stage>SCENE_CLASSIC_FINAL || h.bytes<=sizeof h) return false;
+    if (bucket>=SCENE_CLASSIC_BUCKETS || stage>SCENE_CLASSIC_POOL || h.bytes<=sizeof h) return false;
     const size_t first=s->packet_bytes;
     size_t last=first;
     for (size_t at=sizeof h; at<h.bytes;) {
-        uint32_t count;
-        memcpy(&count,src+at,4);
+        uint32_t descriptor;
+        memcpy(&descriptor,src+at,4);
         at+=4;
-        if (!count || count>255 || count>(h.bytes-at)/4) return false;
+        const unsigned count=descriptor&255, kind=(descriptor>>8)&63;
+        const unsigned extra=(descriptor>>14)&3, index=descriptor>>16;
+        if (!count || count>(h.bytes-at)/4) return false;
+        if (descriptor>255) {
+            if (!kind || kind>SCENE_PATCH_DIGIT || stage==SCENE_CLASSIC_POOL) return false;
+            if (kind==SCENE_PATCH_INDICATOR ? count!=4 && count!=5 : count!=9) return false;
+            if (extra && (kind!=SCENE_PATCH_DIGIT || extra>2 || (index&7))) return false;
+            ClassicPatch *p=reserve(classic->patches,&classic->patch_cap,classic->patch_count+1+extra,sizeof *p);
+            if (!p) return false;
+            classic->patches=p;
+        }
         const size_t n=count*4, align=sizeof(uintptr_t);
         const size_t bytes=sizeof(ClassicTag)+((n+align-1)&~(align-1));
-        uint8_t *buf=reserve(s->packets,&s->packet_cap,s->packet_bytes+bytes,1);
+        uint8_t *buf=reserve(s->packets,&s->packet_cap,s->packet_bytes+bytes*(1+extra),1);
         if (!buf) return false;
         s->packets=buf;
-        last=s->packet_bytes;
-        ClassicTag *tag=(void *)(buf+last);
-        s->packet_bytes+=bytes;
-        *tag=(ClassicTag){s->packet_bytes,count};
-        memcpy(tag+1,src+at,n);
+        for (unsigned i=0;i<=extra;++i) {
+            last=s->packet_bytes;
+            ClassicTag *tag=(void *)(buf+last);
+            s->packet_bytes+=bytes;
+            *tag=(ClassicTag){s->packet_bytes,count};
+            memcpy(tag+1,src+at,n);
+            if (kind) {
+                ClassicPatch *p=classic->patches+classic->patch_count++;
+                *p=(ClassicPatch){.offset=last+sizeof *tag,.kind=kind,.words=count,
+                    .index=index+(i ? SCENE_HUD_DIGIT_LIMIT-extra+i-1 : 0)};
+                memcpy(p->original,src+at,n);
+            }
+        }
         at+=n;
     }
     ClassicRun *runs=reserve(s->runs,&s->run_cap,s->run_count+1,sizeof *runs);
     if (!runs) return false;
     s->runs=runs;
-    runs[s->run_count++]=(ClassicRun){first,last,s->instance_bytes,bucket,stage};
+    runs[s->run_count++]=(ClassicRun){first,last,classic->instance_bytes,bucket,stage};
     return true;
+}
+
+/* Build native links only after the packet arena has stopped growing. */
+static void link_packets(ClassicPackets *s)
+{
+    for (size_t at=0;at<s->packet_bytes;) {
+        ClassicTag *tag=(void *)(s->packets+at);
+        at=tag->next;
+        tag->next=(uintptr_t)(s->packets+at);
+    }
+}
+
+static void free_packets(ClassicPackets *s)
+{
+    free(s->runs);
+    free(s->packets);
 }
 
 static bool read_model(DecodedScene *scene, const SceneHeader *head, const uint8_t *data)
@@ -357,7 +391,10 @@ static void clear_step_effects(DecodedScene *scene)
     scene->step_phase = 0;
     memset(scene->step_first, 0, sizeof scene->step_first);
     memset(scene->step_end, 0, sizeof scene->step_end);
-    for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) scene->remastered.step_contacts[v].count = 0;
+    for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) {
+        scene->remastered.step_contacts[v].count = 0;
+        scene->classic.step[v].run_count = scene->classic.step[v].packet_bytes = 0;
+    }
 }
 
 static void sample_road_lights(DecodedScene *scene, bool previous)
@@ -471,7 +508,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         r->sky_vertices = r->world_semis = 0;
         r->instance_bytes = r->model_faces = 0;
         c->instance_bytes = 0;
-        c->packet_bytes=c->run_count=0;
+        c->retained.packet_bytes=c->retained.run_count=c->patch_count=0;
         r->model_instances = r->model_semis = 0;
         r->screen_faces = false;
         scene->effect_count = r->effect_faces = scene->effect_camera_count = 0;
@@ -534,7 +571,10 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             continue;
         }
         if (step_view >= 0) {
-            if (head.type == SCENE_CONTACT) {
+            if (head.type == SCENE_CLASSIC_RUN) {
+                if ((head.flags>>11)!=SCENE_CLASSIC_POOL || !scene->views[step_view].view.classic_live ||
+                    !read_classic_run(c,&c->step[step_view],head,section+at)) goto invalid;
+            } else if (head.type == SCENE_CONTACT) {
                 if (head.bytes != sizeof(SceneContact)) goto invalid;
                 RStepContacts *contacts = &r->step_contacts[step_view];
                 if (contacts->count == R_KEYED_CONTACTS) continue;
@@ -634,7 +674,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             break;
         }
         case SCENE_CLASSIC_RUN:
-            if (ui || !read_classic_run(c,head,section+at)) goto invalid;
+            if (ui || !read_classic_run(c,&c->retained,head,section+at)) goto invalid;
             break;
         case SCENE_CLASSIC_INSTANCE:
             if (view.has_sky || !read_classic_instance(scene,&head,section+at)) goto invalid;
@@ -749,14 +789,16 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             view.end = scene->draw_count;
             view.remastered.instances_end = r->instance_bytes;
             view.classic.instances_end = c->instance_bytes;
-            view.classic.runs_end=c->run_count;
+            view.classic.runs_end=c->retained.run_count;
+            view.classic.patches_end=c->patch_count;
             view.effects_end = scene->effect_count;
             view.remastered.overlays_end = r->overlay_count;
             if (!view.has_sky) view.sky_first = view.end;
             scene->views[scene->view_count++] = view;
             view = (DecodedView){
                 .first = scene->draw_count, .effects_first = scene->effect_count,
-                .classic = { .instances_first = c->instance_bytes, .runs_first = c->run_count },
+                .classic = { .instances_first = c->instance_bytes, .runs_first = c->retained.run_count,
+                             .patches_first = c->patch_count },
                 .remastered = { .instances_first = r->instance_bytes, .overlays_first = r->overlay_count },
             };
             effect_camera_first = scene->effect_camera_count;
@@ -770,23 +812,20 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     if (step_view >= 0) {
         scene->step_end[step_view] = scene->step_effect_count;
         if (scene->motion.phase != scene->step_phase) goto invalid;
+        for (unsigned v=0;v<field.views;++v) link_packets(&c->step[v]);
     } else if (scene->motion.phase != scene->step_phase) {
         clear_step_effects(scene);
     }
     if (reset || !scene->vram || (field.serial && (scene->view_count != field.views ||
         (rebuild ? (view.first != scene->draw_count || view.remastered.instances_first != r->instance_bytes ||
                   view.classic.instances_first != c->instance_bytes ||
-                  view.classic.runs_first != c->run_count ||
+                  view.classic.runs_first != c->retained.run_count ||
                   view.effects_first != scene->effect_count || effect_camera_first != scene->effect_camera_count ||
                   view.remastered.overlays_first != r->overlay_count)
                : field.generation != scene->generation)))) goto invalid;
     if (rebuild) {
         scene->draw_version++;
-        for (size_t at=0;at<c->packet_bytes;) {
-            ClassicTag *tag=(void *)(c->packets+at);
-            at=tag->next;
-            tag->next=(uintptr_t)(c->packets+at);
-        }
+        link_packets(&c->retained);
         for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
             if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
             /* Don't cross-fade world and effects from two different lenses. */
@@ -854,8 +893,9 @@ void scene_free(DecodedScene *scene)
     free(scene->remastered.instances);
     free(scene->classic.instances);
     free(scene->classic.sky_bank);
-    free(scene->classic.runs);
-    free(scene->classic.packets);
+    free_packets(&scene->classic.retained);
+    for (unsigned v=0;v<SCENE_VIEWS_MAX;++v) free_packets(&scene->classic.step[v]);
+    free(scene->classic.patches);
     free(scene->previous_poses);
     free(scene->previous_effects);
     free(scene->previous_effect_draws);

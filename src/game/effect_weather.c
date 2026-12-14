@@ -53,7 +53,7 @@ void ship_effect_weather(ShipEffects *ctx, const ShipWeatherEffects *weather)
                             dot[i].x0 = ctx->scratch[3 + i];
                             dot[i].y0 = ctx->scratch[3 + i] >> 16;
                             addPrim(&ctx->renderer->ot[depth >> 6], &dot[i]);
-                            if (ship_scene_on) weather_sprite(ctx, slot, column, i, 1, 1, rgb, true);
+                            if (ship_scene_on && !ship_scene_classic) weather_sprite(ctx, slot, column, i, 1, 1, rgb, true);
                         }
                         dots += 3;
                         dot += 3;
@@ -69,7 +69,7 @@ void ship_effect_weather(ShipEffects *ctx, const ShipWeatherEffects *weather)
                         tile[i].x0 = (int16_t)ctx->scratch[3 + i] - (tile[i].w >> 1);
                         tile[i].y0 = (int16_t)(ctx->scratch[3 + i] >> 16) - (tile[i].h >> 1);
                         addPrim(&ctx->renderer->ot[depth >> 6], &tile[i]);
-                        if (ship_scene_on) weather_sprite(ctx, slot, column, i, tile[i].w, tile[i].h, rgb, false);
+                        if (ship_scene_on && !ship_scene_classic) weather_sprite(ctx, slot, column, i, tile[i].w, tile[i].h, rgb, false);
                     }
                     tiles += 3;
                     tile += 3;

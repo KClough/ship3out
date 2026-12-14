@@ -22,13 +22,17 @@
 
 extern bool ship_scene_on;
 extern bool ship_scene_classic; /* capture the geometry Classic actually submits */
+extern bool ship_scene_classic_live; /* a race view with substep presentation */
+/* Annotate only the presentation copy. Packet addresses never cross the link. */
+void ship_scene_classic_replace(const void *first, const void *end);
+void ship_scene_classic_patch(const void *packet, unsigned kind, unsigned index);
+void ship_scene_classic_digits(const void *packet, unsigned index, unsigned extra);
+unsigned ship_scene_overlay_count(void);
 void ship_scene_classic_frustum(const ShipRenderer *renderer);
 void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage);
 void ship_scene_classic_mark(const ShipOrderingTag *ot);
 void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket);
 void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end);
-void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end,
-                                  const LINE_G2 *lines, const LINE_G4 *trails);
 void ship_scene_classic_glow(const SceneClassicGlow *glow);
 void ship_scene_classic_shadow(const SceneClassicShadow *grid);
 

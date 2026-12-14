@@ -29,7 +29,7 @@ void ship_effect_backdrop(ShipEffects *ctx, const ShipBackdropEffects *state)
                     tile[k].y0 = ctx->scratch[3 + k] >> 16;
                     ship_renderer_link(ctx->renderer->ot + (ctx->scratch[6] >> 6), &tile[k]);
                 }
-                if (ship_scene_on) {
+                if (ship_scene_on && !ship_scene_classic) {
                     const BackdropSprite *sprite = &state->state->sprites[i][j + k];
                     const int32_t anchor[3] = { (uint32_t)sprite->x + ctx->scratch[0],
                         (uint32_t)sprite->y + ctx->scratch[1], (uint32_t)sprite->z + ctx->scratch[2] };

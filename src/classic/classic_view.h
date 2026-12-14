@@ -15,15 +15,16 @@ static inline void classic_view_submit(ClassicCircuit *c,ClassicSky *sky,const D
         setaddr(r->ot+i,r->ot+i-1); setlen(r->ot+i,0);
     }
     setaddr(r->ot,0xffffff); setlen(r->ot,0);
-    for (size_t i=view->classic.runs_first;i<view->classic.runs_end && s->classic.runs[i].stage==SCENE_CLASSIC_EARLY;++i)
-        classic_link_run(s,s->classic.runs+i,r->ot);
+    const ClassicPackets *list=&s->classic.retained;
+    for (size_t i=view->classic.runs_first;i<view->classic.runs_end && list->runs[i].stage==SCENE_CLASSIC_EARLY;++i)
+        classic_link_run(list,list->runs+i,r->ot);
     classic_circuit_strips(c,s,v,blend,r);
     classic_models_submit(s,v,blend,true,glow,r);
     classic_circuit_batches(c,s,v,blend,r);
     classic_models_submit(s,v,blend,false,glow,r);
     classic_sky_submit(sky,s,v,blend,r->ot+SCENE_CLASSIC_BUCKETS-1);
     size_t final=view->classic.runs_end;
-    while (final>view->classic.runs_first && s->classic.runs[final-1].stage==SCENE_CLASSIC_FINAL) --final;
-    for (;final<view->classic.runs_end;++final) classic_link_run(s,s->classic.runs+final,r->ot);
+    while (final>view->classic.runs_first && list->runs[final-1].stage==SCENE_CLASSIC_FINAL) --final;
+    for (;final<view->classic.runs_end;++final) classic_link_run(list,list->runs+final,r->ot);
 }
 #endif

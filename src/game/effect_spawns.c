@@ -102,7 +102,7 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
         const int32_t depth = (int32_t)gte_read_data(g, 19);
         if (gte_read_ctrl(g, 31) & 0x80460000)
             continue;
-        const bool observe = ship_scene_on;
+        const bool observe = ship_scene_on && !ship_scene_classic;
         SceneEffect draw;
         const POLY_FT4 *material = NULL;
         const int32_t anchor[3] = {x, y, z};

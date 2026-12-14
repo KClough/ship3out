@@ -317,7 +317,8 @@ static void classic_debris(ShipRenderer *r, const SceneView *base, const SceneEf
  * but its anchors are relative to the eye saved at the PAL draw. */
 static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const SceneView *base)
 {
-    const bool event=(draw->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_EVENT;
+    const unsigned key=draw->motion_key & 0xf0000000u;
+    const bool event=key==SCENE_EFFECT_KEY_EVENT || key==SCENE_EFFECT_KEY_SPARK;
     const int32_t *anchor=draw->sprite.anchor;
     int32_t point[3];
     for (unsigned a=0; a<3; ++a) {
@@ -332,6 +333,16 @@ static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const Sce
     ShipOrderingTag *bucket=r->ot+(depth>>(event ? 6 : 7));
     const uint32_t xy=gte_read_data(r->gte,14);
     const int x=(int16_t)xy, y=(int16_t)(xy>>16);
+    if (key==SCENE_EFFECT_KEY_SPARK) {
+        LINE_F2 *p=(void *)r->packets;
+        r->packets+=sizeof *p;
+        setLineF2(p);
+        setSemiTrans(p,1);
+        setRGB0(p,255,255,255);
+        setXY2(p,x,y,x,y);
+        ship_renderer_link(bucket,p);
+        return;
+    }
     const int32_t (*o)[2]=draw->sprite.offset;
     if (event && !(draw->flags & SCENE_DRAW_TEXTURED)) {
         POLY_F4 *p=(void *)r->packets;
@@ -376,7 +387,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     const bool stepped=scene->step_phase && scene->step_phase==scene->motion.phase;
     const bool shadows=!trackside && view->classic.grid_count;
     if (view->classic.instances_first == view->classic.instances_end && run==view->classic.runs_end && !shadows &&
-        (trackside || (!view->view.classic_flares && !view->view.classic_particles))) return;
+        (trackside || (!view->view.classic_flares && !view->view.classic_live))) return;
     const SceneView *camera;
     SceneView scratch;
     double t=scene_camera_blend(scene,blend);
@@ -389,6 +400,14 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     }
     classic_set_camera(r,camera,live_eye);
     if (shadows) classic_shadows(scene,v,camera,r);
+    const ClassicPackets *retained=&scene->classic.retained;
+    if (!trackside && view->view.classic_live) {
+        /* A matching step replaces the whole native pool, even if empty. */
+        const ClassicPackets *pool=stepped ? &scene->classic.step[v] : retained;
+        const size_t limit=stepped ? pool->run_count : view->classic.runs_end;
+        for (size_t i=stepped ? 0 : view->classic.runs_first;i<limit;++i)
+            if (pool->runs[i].stage==SCENE_CLASSIC_POOL) classic_link_run(pool,pool->runs+i,r->ot);
+    }
     const DecodedEffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
     unsigned flares=trackside ? 0 : view->view.classic_flares;
     unsigned submitted[SCENE_EXHAUST_CORE+1]={0};
@@ -402,14 +421,14 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         classic_glow(scene,v,ship,part,i,camera,glow,r);
         submitted[part] |= 1u<<ship;
     }
-    if (!trackside && (scene->motion.steps>1 || view->view.classic_particles)) {
-        unsigned particles=0, lines=0, trails=0;
+    if (!trackside && (scene->motion.steps>1 || view->view.classic_live)) {
+        unsigned particles=0, sparks=0, lines=0, trails=0;
         const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;
         const size_t last=stepped ? scene->step_end[v] : view->effects_end;
         for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
             const SceneEffect *face=&effects[i].draw;
             const uint32_t key=face->motion_key & 0xf0000000u;
-            if (view->view.classic_particles && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
+            if (view->view.classic_live && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
                 if (face->corners==4 && trails<SCENE_DEBRIS_TRAILS) {
                     classic_debris(r,&view->view,face,NULL);
                     ++trails;
@@ -424,7 +443,13 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 }
                 continue;
             }
-            if (view->view.classic_particles && face->kind==SCENE_EFFECT_PIXELS &&
+            if (view->view.classic_live && face->kind==SCENE_EFFECT_PIXELS &&
+                key==SCENE_EFFECT_KEY_SPARK && sparks<SCENE_EVENT_CAPACITY) {
+                classic_particle(r,face,&view->view);
+                ++sparks;
+                continue;
+            }
+            if (view->view.classic_live && face->kind==SCENE_EFFECT_PIXELS &&
                 (key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT) &&
                 particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {
                 classic_particle(r,face,&view->view);
@@ -443,9 +468,9 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     uint8_t quads[SCENE_MODEL_VERTICES-4][24];
     ShipModelVertex xy[SCENE_MODEL_VERTICES];
     for (size_t at=view->classic.instances_first;;) {
-        while (run<view->classic.runs_end && scene->classic.runs[run].model_at<=at) {
-            const ClassicRun *layer=&scene->classic.runs[run++];
-            if (layer->stage==SCENE_CLASSIC_MIDDLE) classic_link_run(scene,layer,r->ot);
+        while (run<view->classic.runs_end && retained->runs[run].model_at<=at) {
+            const ClassicRun *layer=&retained->runs[run++];
+            if (layer->stage==SCENE_CLASSIC_MIDDLE) classic_link_run(retained,layer,r->ot);
         }
         if (at==view->classic.instances_end) break;
         const SceneClassicInstance *inst = (const void *)(scene->classic.instances+at);

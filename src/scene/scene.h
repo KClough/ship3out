@@ -21,6 +21,7 @@ typedef struct {
     unsigned glow_count;
     size_t instances_first, instances_end;
     size_t runs_first, runs_end;
+    size_t patches_first, patches_end;
 } ClassicViewData;
 
 typedef struct {
@@ -63,6 +64,18 @@ typedef struct { uint32_t seen, serial; int32_t delta_y[4]; } DecodedTrackMotion
 typedef struct { uintptr_t next, words; } ClassicTag;
 typedef struct { uint32_t first, last, model_at; uint16_t bucket, stage; } ClassicRun;
 typedef struct {
+    uint8_t *packets;
+    size_t packet_bytes, packet_cap;
+    ClassicRun *runs;
+    size_t run_count, run_cap;
+} ClassicPackets;
+typedef struct {
+    uint32_t offset;
+    uint16_t index;
+    uint8_t kind, words;
+    uint32_t original[9]; /* immutable FT4 (or shorter F3/F4) */
+} ClassicPatch;
+typedef struct {
     uint32_t glows, glints[SCENE_ROAD_GLINTS];
     SceneRoadGlow glow[SCENE_SHIP_COUNT];
     int32_t glint[SCENE_SHIP_COUNT * SCENE_ROAD_GLINTS][3];
@@ -75,10 +88,9 @@ typedef struct {
     size_t instance_bytes, instance_cap;
     SceneClassicSkyBank *sky_bank;
     uint32_t sky_generation;
-    uint8_t *packets;
-    size_t packet_bytes, packet_cap;
-    ClassicRun *runs;
-    size_t run_count, run_cap;
+    ClassicPackets retained, step[SCENE_VIEWS_MAX];
+    ClassicPatch *patches;
+    size_t patch_count, patch_cap;
 } ClassicSceneData;
 
 typedef struct {

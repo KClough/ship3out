@@ -42,7 +42,7 @@ void ship_effect_backdrop_quads(ShipEffects *ctx, const ShipBackdropEffects *sta
             poly->y2 = ctx->scratch[9] >> 16;
             poly->x3 = ctx->scratch[10];
             poly->y3 = ctx->scratch[10] >> 16;
-            if (ship_scene_on) {
+            if (ship_scene_on && !ship_scene_classic) {
                 SceneEffect draw = { .kind = SCENE_EFFECT_POLY, .corners = 4,
                     .flags = SCENE_DRAW_SEMI, .tpage = 1u << 5 };
                 if (state->lifetimes)

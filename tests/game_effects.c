@@ -831,6 +831,49 @@ static void semi_text_cases(FILE *out)
         snapshot(out);
     }
 }
+/* First point is behind the eye. Native weather accepts the whole triple
+ * by the third point's depth, including its bucket and depth cue. */
+static void stepped_weather(void)
+{
+    reset(0);
+    LaneSlot slots[30] = {0};
+    slots[0].in_view_range = 1;
+    LaneTable table = {.params = {360, 3, 3}, .lane_count = 1};
+    table.slots[0] = slots;
+    TILE tiles[6] = {0};
+    TILE_1 dots[3] = {0};
+    for (unsigned i = 0; i < 6; ++i) tiles[i].w = tiles[i].h = 2;
+    uint32_t random = 0;
+    const ShipWeatherEffects weather = {&table, tiles, dots, 0, &random};
+    ship_scene_on = ship_scene_classic = true;
+    for (unsigned phase = 1; phase <= 3; ++phase) {
+        memset(ot, 0, OT_COUNT * sizeof *ot);
+        ship_asset_put32(slots[0].particles + 12, -512);
+        ship_asset_put32(slots[0].particles + 60, phase == 3 ? 0 : 512);
+        view->x = phase == 1 ? 17 : -15;
+        ship_scene_step_begin(phase);
+        ship_scene_step_view(0, &(const ShipSceneCamera){0});
+        ship_effect_weather(&effects, &weather);
+        ship_scene_classic_runs(ot, SCENE_CLASSIC_POOL);
+        ship_scene_step_end();
+        size_t bytes;
+        const uint8_t *block = ship_scene_step_block(phase, &bytes);
+        assert(block);
+        if (phase == 3) {
+            assert(bytes == sizeof(SceneStepView));
+            continue;
+        }
+        struct { SceneStepView step; SceneHeader run; uint32_t tile[3][4]; } sample;
+        assert(bytes == sizeof sample);
+        memcpy(&sample, block, bytes);
+        assert(sample.run.type == SCENE_CLASSIC_RUN && sample.run.flags == ((SCENE_CLASSIC_POOL << 11) | 8));
+        assert(sample.tile[0][0] == 3 && sample.tile[0][1] >> 24 == 0x62);
+        assert((int16_t)sample.tile[0][2] == (phase == 1 ? 164 : 154));
+        assert(sample.tile[0][3] == 0x00020002 && sample.tile[0][1] == sample.tile[2][1]);
+    }
+    ship_scene_on = ship_scene_classic = false;
+}
+
 static void weather_cases(FILE *out)
 {
     const int32_t budgets[] = {0, 1, 3, 5, 12, 200};
@@ -2518,6 +2561,7 @@ int main(int argc, char **argv)
     particle_scene_size();
     event_cases(out);
     stepped_smoke();
+    stepped_weather();
     hull_cases(out);
     debris_cases(out);
     backdrop_cases(out);

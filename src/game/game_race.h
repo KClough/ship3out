@@ -71,6 +71,8 @@ typedef struct {
     ViewObject object;
     ShipSceneCamera scene;
     uint32_t scene_view;
+    uint32_t pool_random;
+    unsigned buffer;
     unsigned viewed; /* the view's own ship, which has no world ribbon */
 } ShipRaceStepView;
 

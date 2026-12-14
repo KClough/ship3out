@@ -123,6 +123,7 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                         SceneEffect draw = ship_scene_effect_rect(anchor, 0, 0, 1, 1);
                         draw.flags = SCENE_DRAW_SEMI;
                         draw.tpage = 1u << 5;
+                        if (ship_scene_classic) draw.motion_key = SCENE_EFFECT_KEY_SPARK | i;
                         ship_scene_effect_flat(&draw, 0xffffff);
                         ship_scene_effect_gte(g, &draw, ctx->scratch + 3, "event spark");
                     }

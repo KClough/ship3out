@@ -254,7 +254,7 @@ int main(void)
     decoded.views[0].view.classic_flares=decoded.step_phase=0;
     /* Chimney smoke rises in a moving view. Substeps replace, never
      * supplement, the original puff; an empty step removes it. */
-    scene.views[0].view.classic_particles=1;
+    scene.views[0].view.classic_live=1;
     live->camera_rotation[0]=live->camera_rotation[8]=4096;
     scene.effects=pal;
     scene.step_effects=step;
@@ -289,6 +289,15 @@ int main(void)
         assert(renderer.packets==(void *)(&drop+1) && nextPrim(ot+8)==(void *)&drop);
         assert(drop.code==0x2a && drop.b0==64 && drop.x0==159+(int)phase && drop.y0==119+(int)phase);
     }
+    /* The optional sparkle is a one-sample semi-transparent point, not
+     * another puff and not a PAL line retained behind the next step. */
+    step[0].draw.motion_key=SCENE_EFFECT_KEY_SPARK;
+    LINE_F2 point;
+    renderer.packets=(void *)&point;
+    classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+    assert(renderer.packets==(void *)(&point+1) && nextPrim(ot+8)==&point);
+    assert(point.code==0x42 && point.r0==255 && point.x0==167 && point.y0==127);
+    assert(point.x0==point.x1 && point.y0==point.y1);
     /* Both impact lines sort by the fourth endpoint, even though the first
      * one is twice as far away. Their geometry and fade follow the step. */
     struct { LINE_G2 sparks[2]; LINE_G4 trail; } debris;
