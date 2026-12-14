@@ -33,17 +33,20 @@ int main(void)
     SceneRaceMotion motion = {.head = {SCENE_RACE_MOTION, 0, sizeof motion}, .phase = 1, .steps = 4};
     const SceneEffect fire = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
         .kind = SCENE_EFFECT_PIXELS, .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
-        .clut = 17};
+        .clut = 17, .motion_key = SCENE_EFFECT_KEY_PARTICLE | 1};
+    const SceneContact floor = {.head = {SCENE_CONTACT, 0, sizeof floor}, .key = fire.motion_key,
+                                .plane = {.normal = {0, -4096, 0}}};
     SceneEffect glint = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
         .kind = SCENE_EFFECT_ROAD_GLINT, .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
         .tpage = 1u << 5, .motion_key = SCENE_EFFECT_KEY_GLINT | (6 * SCENE_ROAD_GLINTS + 1),
         .glint = {.center = {0, 0, 1500}, .size_jitter = -1}};
     const SceneEffect glow = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
         .kind = SCENE_EFFECT_ROAD_GLOW, .road = {.ship = 6, .center = {0, 0, 1900}}};
-    uint8_t packet[sizeof base + sizeof step + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
+    uint8_t packet[sizeof base + sizeof step + sizeof floor + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
     size_t at = 0;
     memcpy(packet + at, &field, sizeof field); at += sizeof field;
     memcpy(packet + at, &step, sizeof step); at += sizeof step;
+    memcpy(packet + at, &floor, sizeof floor); at += sizeof floor;
     memcpy(packet + at, &camera, sizeof camera); at += sizeof camera;
     memcpy(packet + at, &fire, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
     memcpy(packet + at, &glint, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
@@ -56,6 +59,8 @@ int main(void)
     assert(scene.motion.phase == 1 && scene.step_phase == 1);
     assert(scene.step_end[0] - scene.step_first[0] == 3);
     assert(scene.step_effects[scene.step_first[0]].draw.clut == fire.clut);
+    assert(!scene.views[0].contact_count && scene.step_contacts[0].count == 1);
+    assert(scene.step_contacts[0].planes[0].key == fire.motion_key);
 
     /* The next substep moves the reflection along the track but drops the
      * impact. A field-only reply must not lose either interpolation endpoint. */
@@ -78,6 +83,7 @@ int main(void)
     assert(!scene.previous && scene.draw_version != version);
     read_scene(&scene, &field, sizeof field);
     assert(scene.step_phase == 2 && scene.step_end[0] - scene.step_first[0] == 1);
+    assert(!scene.step_contacts[0].count);
     assert(scene.road_previous);
     const RRoadSample *current = &scene.road_samples[scene.road_sample][0];
     const RRoadSample *prior = &scene.road_samples[scene.road_sample ^ 1u][0];

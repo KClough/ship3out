@@ -496,6 +496,33 @@ static bool add_contact(DrawView *draw, const SceneWallPlane *wall, const SceneV
     return true;
 }
 
+/* A key's planes are consecutive. Adjacent particles from one burst
+ * usually share the same planes, so reuse the previous range. */
+static void add_keyed_contacts(DrawView *draw, const SceneView *view, const float rotation[9],
+                               const SceneContact *contacts, size_t count, bool replace_particles)
+{
+    RContactRanges *ranges = &draw->contact_ranges;
+    for (unsigned c = 0, last = 0, last_end = 0, range = 0; c < count && ranges->keyed_count < R_KEYED_CONTACTS;) {
+        const uint32_t key = contacts[c].key;
+        unsigned end = c + 1;
+        while (end < count && contacts[end].key == key) end++;
+        if (replace_particles && (key & (15u << 28)) == SCENE_EFFECT_KEY_PARTICLE) {
+            c = end;
+            continue;
+        }
+        bool same = end - c == last_end - last;
+        for (unsigned k = 0; same && k < end - c; k++)
+            same = !memcmp(&contacts[c + k].plane, &contacts[last + k].plane, sizeof(SceneWallPlane));
+        if (!same) {
+            const uint32_t first = draw->contact_count;
+            for (unsigned k = c; k < end; k++) add_contact(draw, &contacts[k].plane, view, rotation);
+            range = first | (draw->contact_count - first) << 16;
+        }
+        if (range >> 16) ranges->keyed[ranges->keyed_count++] = (RKeyedRange){ key, range };
+        last = c, last_end = end, c = end;
+    }
+}
+
 static float road_weight(const RScene *scene, float weight)
 {
     if (!scene->road_previous) return 1;
@@ -1399,23 +1426,12 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
                 add_contact(draw, &rv->ship_walls[ship][k], view, rotation);
             ranges->ship[ship] = first | (draw->contact_count - first) << 16;
         }
-        /* A key's contacts are recorded together. Keys with the same planes
-         * as the key before (one burst's particles) share its range. */
+        const bool steps_live = scene->step_phase && scene->step_phase == scene->motion.phase;
         ranges->keyed_count = 0;
-        for (unsigned c = 0, last = 0, last_end = 0, range = 0; c < rv->contact_count;) {
-            const uint32_t key = rv->contacts[c].key;
-            unsigned end = c + 1;
-            while (end < rv->contact_count && rv->contacts[end].key == key) end++;
-            bool same = end - c == last_end - last;
-            for (unsigned k = 0; same && k < end - c; k++)
-                same = !memcmp(&rv->contacts[c + k].plane, &rv->contacts[last + k].plane, sizeof(SceneWallPlane));
-            if (!same) {
-                const uint32_t first = draw->contact_count;
-                for (unsigned k = c; k < end; k++) add_contact(draw, &rv->contacts[k].plane, view, rotation);
-                range = first | (draw->contact_count - first) << 16;
-            }
-            if (range >> 16) ranges->keyed[ranges->keyed_count++] = (RKeyedRange){ key, range };
-            last = c, last_end = end, c = end;
+        add_keyed_contacts(draw, view, rotation, rv->contacts, rv->contact_count, steps_live);
+        if (steps_live) {
+            const RStepContacts *step = &scene->step_contacts[rv->view.view];
+            add_keyed_contacts(draw, view, rotation, step->planes, step->count, false);
         }
         const uint64_t models_started = r_profile_clock(profile);
         draw->models = r_models_view(r->models, scene, rv, view, rotation, live_view, blend, &draw->model_camera,
@@ -1425,7 +1441,7 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
         RRoadGlints glints = {0};
         count = emit_effects(r, scene, rv, view, rotation, live_view, out, count, &semis, (float)blend, draw,
                              scene->effects, scene->effect_cameras, rv->effects_first, rv->effects_end, false, &glints);
-        if (scene->step_phase && scene->step_phase == scene->motion.phase)
+        if (steps_live)
             count = emit_effects(r, scene, rv, view, rotation, live_view, out, count, &semis, (float)blend, draw,
                                  scene->step_effects, scene->step_effect_cameras,
                                  scene->step_first[rv->view.view], scene->step_end[rv->view.view], true, &glints);

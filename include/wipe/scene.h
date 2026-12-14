@@ -249,8 +249,8 @@ typedef struct {
 } SceneRaceMotion;
 
 /* PAL 2X-8X: after the scene's views and before SCENE_RACE_MOTION, one per
- * world view; the EFFECT_CAMERA and EFFECT records G drew for that view at
- * the motion's substep follow. They replace the view's SCENE_EFFECT_STEPPED
+ * world view; CONTACT, EFFECT_CAMERA and EFFECT records for that substep
+ * follow. They replace the view's particle contacts and SCENE_EFFECT_STEPPED
  * effects at that phase and are relative to the PAL view, as those are. */
 typedef struct {
     SceneHeader head;

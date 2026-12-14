@@ -357,6 +357,7 @@ static void clear_step_effects(RScene *scene)
     scene->step_phase = 0;
     memset(scene->step_first, 0, sizeof scene->step_first);
     memset(scene->step_end, 0, sizeof scene->step_end);
+    for (unsigned v = 0; v < R_VIEWS_MAX; ++v) scene->step_contacts[v].count = 0;
 }
 
 static void sample_road_lights(RScene *scene, bool previous)
@@ -531,7 +532,15 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             continue;
         }
         if (step_view >= 0) {
-            if (head.type == SCENE_EFFECT_CAMERA) {
+            if (head.type == SCENE_CONTACT) {
+                if (head.bytes != sizeof(SceneContact)) goto invalid;
+                RStepContacts *contacts = &scene->step_contacts[step_view];
+                if (contacts->count == R_KEYED_CONTACTS) continue;
+                SceneContact *planes = reserve(contacts->planes, &contacts->cap, contacts->count + 1, sizeof *planes);
+                if (!planes) goto invalid;
+                contacts->planes = planes;
+                memcpy(&planes[contacts->count++], section + at, sizeof *planes);
+            } else if (head.type == SCENE_EFFECT_CAMERA) {
                 SceneEffectCamera camera;
                 if (head.bytes != sizeof camera) goto invalid;
                 memcpy(&camera, section + at, sizeof camera);
@@ -835,5 +844,6 @@ void r_scene_free(RScene *scene)
     free(scene->effects);
     free(scene->step_effect_cameras);
     free(scene->step_effects);
+    for (unsigned v = 0; v < R_VIEWS_MAX; ++v) free(scene->step_contacts[v].planes);
     free(scene->overlays);
 }

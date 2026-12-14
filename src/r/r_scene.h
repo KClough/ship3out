@@ -35,6 +35,11 @@ typedef struct {
     bool has_sky;
 } RView;
 
+typedef struct {
+    SceneContact *planes;
+    size_t count, cap;
+} RStepContacts;
+
 typedef struct { size_t first; unsigned count; bool packed; } RModel;
 typedef struct { SceneEffect draw; uint32_t camera; } REffect;
 typedef struct { uint32_t key, index; } REffectPose;
@@ -104,6 +109,7 @@ typedef struct {
     REffect *step_effects;
     size_t step_effect_count, step_effect_cap, step_effect_faces;
     size_t step_first[R_VIEWS_MAX], step_end[R_VIEWS_MAX];
+    RStepContacts step_contacts[R_VIEWS_MAX];
     RRoadSample road_samples[2][R_VIEWS_MAX];
     unsigned road_sample;
     bool road_previous; /* the adjacent phase (or PAL update) is available */

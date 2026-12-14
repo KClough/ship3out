@@ -262,13 +262,20 @@ static void particle_scene_size(void)
     const unsigned slot = 7;
     const uint32_t scratch[] = {4096, 0x80080000u}; /* retail sizes: 64, 16384 */
     const int32_t depths[] = {256, 1024, 4096}, widths[] = {12, 32, 64};
+    Section section = {.face_count = 1};
+    TrackFace floor = {.flags = 1, .normal.vy = -4096};
+    TrackPoint point = {.vy = 123};
+    const Circuit circuit = {.faces = &floor, .points = &point};
+    const uint16_t lifetimes[31] = {[7] = 3};
+    effects.circuit = &circuit;
+    effects.particle_lifetimes = lifetimes;
     ship_scene_on = true;
     for (unsigned i = 0; i < sizeof depths / sizeof *depths; ++i) {
         for (unsigned j = 0; j < sizeof scratch / sizeof *scratch; ++j) {
             reset(0);
             effects.scratch[3 + slot] = scratch[j];
             particles[slot].body = (ParticleRecord){.active = 1, .id = 3, .kind = 15,
-                .data2 = depths[i], .stack_arg0 = 64};
+                .data2 = depths[i], .stack_arg0 = 64, .section = &section};
             ship_scene_step_begin(1);
             ship_scene_step_view(0, &(const ShipSceneCamera){0});
             ship_effect_particles(&effects);
@@ -276,15 +283,23 @@ static void particle_scene_size(void)
 
             size_t bytes;
             const uint8_t *block = ship_scene_step_block(1, &bytes);
-            const size_t at = sizeof(SceneStepView) + sizeof(SceneEffectCamera);
+            /* A particle's floor belongs to its substep, even before the
+             * first effect camera. The next PAL scene must stay empty. */
+            SceneContact contact;
+            const size_t at = sizeof(SceneStepView) + sizeof contact + sizeof(SceneEffectCamera);
             SceneEffect draw;
             assert(block && bytes == at + sizeof draw);
+            memcpy(&contact, block + sizeof(SceneStepView), sizeof contact);
+            assert(contact.head.type == SCENE_CONTACT && contact.plane.point[1] == 123);
             memcpy(&draw, block + at, sizeof draw);
+            assert(contact.key == draw.motion_key && contact.key == (SCENE_EFFECT_KEY_PARTICLE | slot << 16 | 3));
             assert(draw.space & SCENE_EFFECT_PARTICLE);
             assert(draw.sprite.offset[1][0] - draw.sprite.offset[0][0] == widths[i]);
             assert(draw.sprite.offset[2][1] - draw.sprite.offset[0][1] == widths[i]);
         }
     }
+    effects.circuit = NULL;
+    effects.particle_lifetimes = NULL;
     ship_scene_on = false;
 }
 

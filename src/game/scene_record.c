@@ -599,7 +599,7 @@ void ship_scene_ship_contact(uint16_t type, unsigned ship, const TrackFace *face
 void ship_scene_contact(uint32_t key, const SceneWallPlane *plane)
 {
     if (!camera_set) return;
-    SceneContact *out = scene_append(&open_scene, sizeof *out);
+    SceneContact *out = scene_append(effect_target, sizeof *out);
     if (!out) return;
     *out = (SceneContact){ .head = {SCENE_CONTACT, 0, sizeof *out}, .key = key, .plane = *plane };
 }
