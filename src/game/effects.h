@@ -391,6 +391,9 @@ void ship_effect_flare(ShipEffects *, const VECTOR *, int32_t size, CVECTOR colo
                        unsigned output);
 void ship_effect_screen_fan(ShipEffects *, const VECTOR *, int32_t size, int32_t count,
                             CVECTOR edge, CVECTOR center, uint8_t alpha, unsigned output);
+void ship_effect_halo(ShipEffects *, unsigned ship, const VECTOR *, CVECTOR color,
+                      int32_t volume, int32_t page, unsigned output);
+int32_t ship_effect_glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t total, uint32_t mask);
 void ship_effect_axis_fan(ShipEffects *, const VECTOR *, const VECTOR *a, const VECTOR *b,
                           int32_t radius, int32_t count, CVECTOR edge, CVECTOR center,
                           uint8_t alpha);

@@ -624,10 +624,10 @@ static bool race_main(bool park, bool late)
             ship_cpu_enter(before_draw);
             break;
         }
-        /* The attract/retail playback and a destroyed ship's external camera
-         * still sample the previous framebuffer for the exhaust glow. */
-        game.frame.skip_scene_draw = skip_scene_draw && game.race.playback_mode != 2 &&
-                                     (race_split_screen || !race_active_racer->destroyed);
+        /* Classic samples its own completed display pages. A requested
+         * game picture (including L vs C) still takes the normal draw. */
+        game.frame.skip_scene_draw = skip_scene_draw && (ship_scene_classic ||
+            (game.race.playback_mode != 2 && (race_split_screen || !race_active_racer->destroyed)));
         /* Mark the picture, not the current halt value observed a field
          * later. A pause action can change halt while building its menu. */
         game.frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&

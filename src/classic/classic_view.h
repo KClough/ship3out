@@ -7,7 +7,8 @@
 
 /* All insertions use Classic's LIFO order, including mid-frame model flushes.
  * No command sorting, projected-vertex matching or intermediate colour target. */
-static inline void classic_view_submit(ClassicCircuit *c,ClassicSky *sky,const DecodedScene *s,unsigned v,double blend,ShipRenderer *r)
+static inline void classic_view_submit(ClassicCircuit *c,ClassicSky *sky,const DecodedScene *s,unsigned v,
+                                       double blend,const uint8_t *volume,ShipRenderer *r)
 {
     const DecodedView *view=s->views+v;
     for (unsigned i=1;i<SCENE_CLASSIC_BUCKETS;++i) {
@@ -17,9 +18,9 @@ static inline void classic_view_submit(ClassicCircuit *c,ClassicSky *sky,const D
     for (size_t i=view->classic.runs_first;i<view->classic.runs_end && s->classic.runs[i].stage==SCENE_CLASSIC_EARLY;++i)
         classic_link_run(s,s->classic.runs+i,r->ot);
     classic_circuit_strips(c,s,v,blend,r);
-    classic_models_submit(s,v,blend,true,r);
+    classic_models_submit(s,v,blend,true,volume,r);
     classic_circuit_batches(c,s,v,blend,r);
-    classic_models_submit(s,v,blend,false,r);
+    classic_models_submit(s,v,blend,false,volume,r);
     classic_sky_submit(sky,s,v,blend,r->ot+SCENE_CLASSIC_BUCKETS-1);
     size_t final=view->classic.runs_end;
     while (final>view->classic.runs_first && s->classic.runs[final-1].stage==SCENE_CLASSIC_FINAL) --final;

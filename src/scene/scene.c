@@ -665,6 +665,14 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
                 memcpy(&view.remastered.contacts[view.remastered.contact_count++], section + at, sizeof(SceneContact));
             break;
         }
+        case SCENE_CLASSIC_GLOW: {
+            if (ui || head.bytes != sizeof(SceneClassicGlow) || view.classic.glow_count == SCENE_SHIP_COUNT) goto invalid;
+            SceneClassicGlow *glow = &view.classic.glows[view.classic.glow_count++];
+            memcpy(glow, section+at, sizeof *glow);
+            if (glow->ship >= SCENE_SHIP_COUNT || glow->width < 0 || glow->height < 0 ||
+                glow->width * glow->height > 4096) goto invalid;
+            break;
+        }
         case SCENE_CLASSIC_SHADOW: {
             if (ui || head.bytes != sizeof(SceneClassicShadow) || view.classic.grid_count == SCENE_SHIP_COUNT) goto invalid;
             SceneClassicShadow *grid = &view.classic.grids[view.classic.grid_count++];

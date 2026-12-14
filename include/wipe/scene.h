@@ -22,7 +22,7 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_OVERLAY, SCENE_ANCHORED_OVERLAY, SCENE_TRACK_BANK, SCENE_SHIP_WALL, SCENE_SHADOW,
        SCENE_RACE_MOTION, SCENE_HUD_DIGITS, SCENE_STEP_VIEW, SCENE_SHIP_FLOOR, SCENE_CONTACT,
        SCENE_CLASSIC_FRUSTUM, SCENE_CLASSIC_MODEL, SCENE_CLASSIC_INSTANCE, SCENE_CLASSIC_SKY_BANK,
-       SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW };
+       SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW, SCENE_CLASSIC_GLOW };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
  * A RUN's flags are stage:5 | bucket:11. Payload repeats (word count, words). */
 enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL,
@@ -267,6 +267,15 @@ typedef struct {
     uint8_t u[5], v[5], ship, intensity;
     uint32_t mode;
 } SceneClassicShadow;
+
+/* Classic owns the pixels and brightness history. A zero box means no
+ * read this tick; the nozzle disc itself is still drawn. */
+typedef struct {
+    SceneHeader head;
+    int16_t x, y, width, height;
+    uint16_t mask;
+    uint8_t ship, page, color[3], reserved;
+} SceneClassicGlow;
 
 enum { SCENE_SHADOW_SECTIONS = 4 };
 /* One textured shadow per ship. Its projection is applied to the floor

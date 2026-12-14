@@ -794,7 +794,7 @@ void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket)
 }
 
 /* Leave the original game OT intact. Only its presentation copy replaces
- * the projected stars with fans at the live engine sockets. */
+ * the projected stars, halos and discs at the live engine sockets. */
 void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end)
 {
     classic_flares |= 1u << ship;
@@ -805,13 +805,19 @@ void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t
 
 static bool flare_packet(uintptr_t at)
 {
-    /* The renderer allocates stars in packet order, interleaved with halos. */
+    /* Each ship's glow occupies one contiguous range in allocation order. */
     if (!flare_count || at < flare_ranges[0].first || at >= flare_ranges[flare_count-1].end) return false;
     for (unsigned i = 0; i < flare_count; ++i) {
         if (at < flare_ranges[i].first) return false;
         if (at < flare_ranges[i].end) return true;
     }
     return false;
+}
+
+void ship_scene_classic_glow(const SceneClassicGlow *glow)
+{
+    SceneClassicGlow *out = scene_append(&open_scene, sizeof *out);
+    if (out) *out = *glow;
 }
 
 void ship_scene_classic_shadow(const SceneClassicShadow *grid)

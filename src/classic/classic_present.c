@@ -6,6 +6,7 @@
 struct ClassicPresent {
     ClassicCircuit *circuit;
     ClassicSky sky;
+    ClassicGlow glow;
     uint32_t serial, shared[256];
     uint64_t epoch;
     size_t nq, nt, bytes;
@@ -46,7 +47,8 @@ static bool prepare(ClassicPresent *p,const DecodedScene *s)
         /* Five clipping planes add at most five vertices to a convex quad.
          * The Classic clipper emits up to four packets for those nine corners. */
         size_t worst=faces*4*sizeof(POLY_GT4);
-        worst+=4*sizeof(POLY_G3)*__builtin_popcount(view->view.classic_flares);
+        /* Star, three screen fans and two nozzle discs per live glow. */
+        worst+=(4+3*8+2*12)*sizeof(POLY_G3)*__builtin_popcount(view->view.classic_flares);
         worst+=view->classic.grid_count*(16*sizeof(POLY_FT4)+4*sizeof(DR_MODE));
         if (worst>packets) packets=worst;
     }
@@ -83,12 +85,13 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
     }
     ClassicPresent *p=*state;
     if (!prepare(p,s)) return false;
+    classic_glow_sample(&p->glow,s);
     classic_raster_begin(s->vram,mode);
     for (unsigned v=0;v<s->view_count;++v) {
         Gte g={0}; ShipClipInput clip={0};
         ShipRenderer r={.gte=&g,.ot=p->ot,.shared=p->shared,.clip=&clip,.packets=p->packets,
             .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles};
-        classic_view_submit(p->circuit,&p->sky,s,v,blend,&r);
+        classic_view_submit(p->circuit,&p->sky,s,v,blend,p->glow.volume[v],&r);
         classic_submit_ot(p->ot+SCENE_CLASSIC_BUCKETS-1);
     }
     const int16_t *rect=s->field.display;

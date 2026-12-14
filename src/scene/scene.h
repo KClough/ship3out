@@ -17,6 +17,8 @@ typedef struct {
     SceneClassicFrustum frustum;
     SceneClassicShadow grids[SCENE_SHIP_COUNT];
     unsigned grid_count;
+    SceneClassicGlow glows[SCENE_SHIP_COUNT];
+    unsigned glow_count;
     size_t instances_first, instances_end;
     size_t runs_first, runs_end;
 } ClassicViewData;

@@ -3,6 +3,7 @@
 #include "../scene/scene_pose.h"
 #include "classic_ot.h"
 #include "shadow_grid.h"
+#include "effects.h"
 
 /* The ribbon is already sampled at the live nozzle. Repack its rings for
  * Classic's native clipping, shading and ordering, without moving it again. */
@@ -102,25 +103,86 @@ static void classic_shadows(const DecodedScene *scene, unsigned v, const SceneVi
     }
 }
 
-/* The fan's offsets are in view space. Rotate only its anchor with the
- * ship, then project the triangles with Classic's GTE and depth bias. */
-static void classic_flare(const DecodedScene *scene, unsigned v, unsigned ship, size_t first,
-                          const SceneView *camera, ShipRenderer *r)
+/* The readback buffer is shared across ships, in submission order. Consume
+ * it once per PAL picture, before rendering over either Classic VRAM page. */
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene)
+{
+    if (state->generation!=scene->generation || state->epoch!=scene->resource_epoch) {
+        memset(state,0,sizeof *state);
+        state->generation=scene->generation;
+        state->epoch=scene->resource_epoch;
+    }
+    if (state->held==scene->held) return;
+    state->held=scene->held;
+    for (unsigned v=0; v<scene->view_count; ++v) {
+        const ClassicViewData *view=&scene->views[v].classic;
+        for (unsigned i=0; i<view->glow_count; ++i) {
+            const SceneClassicGlow *box=&view->glows[i];
+            const int total=box->width*box->height;
+            state->volume[v][box->ship]=total ? ship_effect_glow_volume(
+                &state->brightness[box->ship],state->pixels,total,box->mask) : 0;
+            if (!total) continue;
+            uint8_t *out=(uint8_t *)state->pixels;
+            for (int row=0; row<box->height; ++row) {
+                const uint16_t *src=scene->vram+((box->y+row)&(SCENE_VRAM_H-1))*SCENE_VRAM_W;
+                unsigned x=box->x & (SCENE_VRAM_W-1);
+                for (unsigned left=box->width; left;) {
+                    const unsigned n=SDL_min(left,SCENE_VRAM_W-x);
+                    memcpy(out,src+x,n*sizeof *src);
+                    out+=n*sizeof *src;
+                    left-=n;
+                    x=0;
+                }
+            }
+            /* GP0 clears the unused half of an odd final transfer word. */
+            if (total&1) state->pixels[total>>1]&=0xffffu;
+        }
+    }
+}
+
+static void classic_screen_glow(ShipRenderer *r, const ClassicViewData *view, unsigned ship,
+                                const int32_t point[3], uint8_t volume)
+{
+    for (unsigned i=0; i<view->glow_count; ++i) {
+        const SceneClassicGlow *box=&view->glows[i];
+        if (box->ship!=ship) continue;
+        /* The anchor is already camera-relative. The native packet builders
+         * use only Classic's GTE, ordering table and packet arena. */
+        ViewObject origin={0};
+        ViewCamera eye={.object=&origin};
+        ShipEffects effects;
+        effects.renderer=r;
+        effects.camera=&eye;
+        const VECTOR pos={point[0],point[1],point[2],0};
+        const CVECTOR color={box->color[0],box->color[1],box->color[2],0};
+        ship_effect_flare(&effects,&pos,volume>>1,color,volume,SHIP_FLARE_CLASSIC);
+        ship_effect_halo(&effects,ship,&pos,color,volume,box->page,SHIP_FLARE_CLASSIC);
+        return;
+    }
+}
+
+/* Disc vertices turn with the hull. Screen fans rotate only their anchor. */
+static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, unsigned layer,
+                         size_t first, const SceneView *camera, const uint8_t *volume, ShipRenderer *r)
 {
     const DecodedView *view=scene->views+v;
-    const uint32_t key=SCENE_EFFECT_KEY_EXHAUST | ((ship*SCENE_EXHAUST_LAYERS+SCENE_EXHAUST_FLARE)<<20);
+    const uint32_t key=scene->effects[first].draw.motion_key;
+    const bool disc=layer==SCENE_EXHAUST_CORE, star=layer==SCENE_EXHAUST_FLARE;
+    const unsigned count=disc ? 24 : star ? 4 : 8;
     const SceneRacePose *live=scene_live_pose(&scene->motion,ship);
     Gte g=*r->gte;
     int32_t x=0, y=0, z=0;
-    unsigned triangle=0;
-    for (size_t i=first; i<view->effects_end; ++i) {
+    for (unsigned triangle=0; triangle<count && first+triangle<view->effects_end; ++triangle) {
+        const size_t i=first+triangle;
         const SceneEffect *fan=&scene->effects[i].draw;
-        if (fan->motion_key!=key+triangle || fan->kind!=SCENE_EFFECT_FAN) return;
-        const DecodedEffect *old=scene->previous && scene->motion.steps>1 ?
+        if (fan->motion_key!=key+triangle || fan->kind!=(disc ? SCENE_EFFECT_POLY : SCENE_EFFECT_FAN)) return;
+        const DecodedEffect *old=!live && scene->previous && scene->motion.steps>1 ?
             scene_previous_effect(scene,v,fan->motion_key) : NULL;
         const float t=old ? (float)scene->motion.phase/scene->motion.steps : 1;
-        if (!triangle) {
-            const int32_t *anchor=fan->sprite.anchor;
+        uint32_t xy[3];
+        for (unsigned j=0; j<(disc ? 3 : !triangle); ++j) {
+            const int32_t *anchor=disc ? fan->xyz[j] : fan->sprite.anchor;
+            int32_t point[3];
             for (unsigned a=0; a<3; ++a) {
                 double pos=(double)anchor[a]-view->view.position[a];
                 if (live && (scene->motion.phase || live->pitch_fraction)) {
@@ -129,46 +191,54 @@ static void classic_flare(const DecodedScene *scene, unsigned v, unsigned ship, 
                         pos+=live->rotation[3*a+k]/4096.0*
                             ((double)anchor[k]-view->view.position[k]-live->origin[k]);
                 } else if (!live && old) {
-                    const double before=(double)old->draw.sprite.anchor[a]-scene->previous_views[v].view.position[a];
+                    const int32_t *prior=disc ? old->draw.xyz[j] : old->draw.sprite.anchor;
+                    const double before=(double)prior[a]-scene->previous_views[v].view.position[a];
                     pos=before+(pos-before)*t;
                 }
-                gte_write_data(&g,9+a,(int32_t)SDL_round(pos+camera->position[a]));
+                point[a]=(int32_t)SDL_round(pos+camera->position[a]);
             }
+            if (disc && !triangle && !j && volume[ship])
+                classic_screen_glow(r,&view->classic,ship,point,volume[ship]);
+            if (disc) ship_gte_vector(&g,j,point[0],point[1],point[2]);
+            else for (unsigned a=0; a<3; ++a) gte_write_data(&g,9+a,point[a]);
+        }
+        if (disc) {
+            gte_execute(&g,0x4a280030);
+            if (gte_read_ctrl(&g,31)&0x80460000u) continue;
+            for (unsigned k=0; k<3; ++k) xy[k]=gte_read_data(&g,12+k);
+            z=gte_read_data(&g,19);
+        } else {
+          if (!triangle) {
             gte_execute(&g,SHIP_GTE_RTIRTR);
             x=gte_read_data(&g,9);
             y=gte_read_data(&g,10);
             z=gte_read_data(&g,11);
             if (z<=0) return;
-        }
-        uint32_t xy[3];
-        ship_gte_vector(&g,0,0,0,0);
-        for (unsigned k=0; k<3; ++k) {
+          }
+          ship_gte_vector(&g,0,0,0,0);
+          for (unsigned k=0; k<3; ++k) {
             gte_write_ctrl(&g,5,(int16_t)((uint32_t)x+fan->sprite.offset[k][0]));
             gte_write_ctrl(&g,6,(int16_t)((uint32_t)y+fan->sprite.offset[k][1]));
             gte_write_ctrl(&g,7,z);
             gte_execute(&g,SHIP_GTE_RTPS);
             if (!k && (gte_read_ctrl(&g,31)&0x80460000u)) return;
             xy[k]=gte_read_data(&g,14);
+          }
         }
         POLY_G3 *p=(void *)r->packets;
         r->packets+=sizeof *p;
         setPolyG3(p);
         setSemiTrans(p,1);
-        uint8_t rgb[3];
-        for (unsigned a=0; a<3; ++a) {
-            const int now=fan->color[0][a], from=old ? old->draw.color[0][a] : now;
-            rgb[a]=from+(now-from)*t+0.5f;
-        }
-        setRGB0(p,rgb[0],rgb[1],rgb[2]);
-        setRGB1(p,rgb[0],rgb[1],rgb[2]);
-        setRGB2(p,0,0,0);
+        setRGB0(p,fan->color[0][0],fan->color[0][1],fan->color[0][2]);
+        setRGB1(p,fan->color[1][0],fan->color[1][1],fan->color[1][2]);
+        setRGB2(p,fan->color[2][0],fan->color[2][1],fan->color[2][2]);
         setXY3(p,xy[0],xy[0]>>16,xy[1],xy[1]>>16,xy[2],xy[2]>>16);
-        ship_renderer_link(r->ot+5+(SDL_max(z-64,0)>>6),p);
-        if (++triangle==4) return;
+        ship_renderer_link(r->ot+5+((disc || star) ? SDL_max(z-64,0)>>6 : 0),p);
     }
 }
 
-void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside, ShipRenderer *r)
+void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
+                           const uint8_t *volume, ShipRenderer *r)
 {
     const DecodedView *view = &scene->views[v];
     size_t run=trackside ? view->classic.runs_end : view->classic.runs_first;
@@ -190,14 +260,16 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     if (shadows) classic_shadows(scene,v,camera,r);
     const DecodedEffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
     unsigned flares=trackside ? 0 : view->view.classic_flares;
+    unsigned submitted[SCENE_EXHAUST_CORE+1]={0};
     for (size_t i=view->effects_first; flares && i<view->effects_end; ++i) {
         const uint32_t key=scene->effects[i].draw.motion_key;
         if ((key & 0xf00fffffu)!=SCENE_EFFECT_KEY_EXHAUST) continue;
         const unsigned layer=(key>>20)&255u, ship=layer/SCENE_EXHAUST_LAYERS;
-        if (ship>=SCENE_SHIP_COUNT || layer%SCENE_EXHAUST_LAYERS!=SCENE_EXHAUST_FLARE ||
-            !(flares & (1u<<ship))) continue;
-        classic_flare(scene,v,ship,i,camera,r);
-        flares &= ~(1u<<ship);
+        const unsigned part=layer%SCENE_EXHAUST_LAYERS;
+        if (ship>=SCENE_SHIP_COUNT || part>SCENE_EXHAUST_CORE ||
+            !(flares & ~submitted[part] & (1u<<ship))) continue;
+        classic_glow(scene,v,ship,part,i,camera,volume,r);
+        submitted[part] |= 1u<<ship;
     }
     if (!trackside && scene->motion.steps>1) {
         const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;

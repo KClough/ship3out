@@ -3,7 +3,18 @@
 #include "renderer.h"
 #include "../scene/scene.h"
 
+typedef struct {
+    uint64_t epoch;
+    uint32_t generation, held;
+    uint32_t pixels[4096/2];
+    int32_t brightness[SCENE_SHIP_COUNT];
+    uint8_t volume[SCENE_VIEWS_MAX][SCENE_SHIP_COUNT];
+} ClassicGlow;
+
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene);
+
 /* Classic draws trackside objects between strips and batch triangles;
  * the model queue (ships, weapons, scenery) follows the circuit. */
-void classic_models_submit(const DecodedScene *scene, unsigned view, double blend, bool trackside, ShipRenderer *renderer);
+void classic_models_submit(const DecodedScene *scene, unsigned view, double blend, bool trackside,
+                           const uint8_t *volume, ShipRenderer *renderer);
 #endif

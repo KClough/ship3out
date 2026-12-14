@@ -12,7 +12,7 @@ void ship_effect_screen_fan(ShipEffects *ctx, const VECTOR *pos, int32_t size, i
     Gte *g = renderer->gte;
     const ViewObject *camera = ctx->camera->object;
     const bool classic = output & SHIP_FLARE_CLASSIC;
-    const bool observe = ship_scene_on && (output & SHIP_FLARE_SCENE);
+    const bool observe = (output & SHIP_FLARE_SCENE) && ship_scene_on;
     SceneEffectCamera view;
     SceneEffect draw;
     if (observe) {
@@ -79,4 +79,22 @@ void ship_effect_screen_fan(ShipEffects *ctx, const VECTOR *pos, int32_t size, i
     }
     if (classic)
         for (unsigned a = 0; a < 3; ++a) gte_write_ctrl(g, 5 + a, saved[a]);
+}
+
+void ship_effect_halo(ShipEffects *effects, unsigned index, const VECTOR *pos, CVECTOR color,
+                      int32_t volume, int32_t page, unsigned output)
+{
+    const CVECTOR black = {0};
+    const int32_t half = volume >> 1;
+    const bool record = output & SHIP_FLARE_SCENE;
+    if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_INNER);
+    ship_effect_screen_fan(effects, pos, half, 8, black, color, volume, output);
+    if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_OUTER);
+    ship_effect_screen_fan(effects, pos, 190, 8, black, (CVECTOR){128, 64, 0, 0}, half, output);
+    if (half) {
+        if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_HOT);
+        ship_effect_screen_fan(effects, pos, half + page - (volume >> 3),
+                               8, black, (CVECTOR){half, half, half, 0}, 128, output);
+    }
+    if (record) ship_scene_exhaust_end();
 }

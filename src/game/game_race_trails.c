@@ -264,7 +264,13 @@ static void scene_trail_ribbon(const ShipGame *game, const ViewCamera *camera, u
         const ShipTrailSample *sample =
             &history->samples[(history->head + SHIP_TRAIL_SAMPLES - k) % SHIP_TRAIL_SAMPLES];
         uint32_t age = now - sample->time;
-        if (oriented && k && age < span && age % SHIP_TRAIL_UNITS != fraction) continue;
+        /* Slide the whole Classic strip with the live nozzle, but keep
+         * Legacy's ring spacing. Substep-wide quads collapse on the pixel grid. */
+        if (k && age < span) {
+            if (ship_scene_classic) {
+                if (age % SHIP_TRAIL_UNITS) continue;
+            } else if (oriented && age % SHIP_TRAIL_UNITS != fraction) continue;
+        }
         uint32_t rgb = sample->rgb;
         RacerResetEntry entry = {0};
         if (age > span) {
@@ -511,27 +517,6 @@ static void race_track_glow(const ShipGame *game, ShipEffects *effects, unsigned
         (CVECTOR){color.r >> 1, color.g >> 1, color.b >> 1, 0});
 }
 
-/* Classic sizes the halo from last field's VRAM. R emits the open light
- * at the live nozzle and lets the current view's depth determine visibility. */
-static void race_trail_halo(ShipGame *game, unsigned index, const VECTOR *pos, CVECTOR color,
-                            int32_t volume, unsigned output)
-{
-    ShipEffects *effects = &game->race.effects;
-    const CVECTOR black = {0};
-    const int32_t half = volume >> 1;
-    const bool record = output & SHIP_FLARE_SCENE;
-    if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_INNER);
-    ship_effect_screen_fan(effects, pos, half, 8, black, color, volume, output);
-    if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_OUTER);
-    ship_effect_screen_fan(effects, pos, 190, 8, black, (CVECTOR){128, 64, 0, 0}, half, output);
-    if (half) {
-        if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_HOT);
-        ship_effect_screen_fan(effects, pos, half + game->presentation.page - (volume >> 3),
-                               8, black, (CVECTOR){half, half, half, 0}, 128, output);
-    }
-    if (record) ship_scene_exhaust_end();
-}
-
 /* 8014683c: flare/fans, previous-image visibility and next glow box. */
 static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
                             unsigned index, int32_t volume)
@@ -553,34 +538,55 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
         offset = delta;
     }
     const bool replay = race->playback_mode == 2 || race->director;
-    const unsigned output = local && !replay ? SHIP_FLARE_BOTH : SHIP_FLARE_CLASSIC;
+    const bool glow_view = replay || (race_active_racer->destroyed && !race_split_screen);
+    const bool glow = glow_view && ship_racer_type_zero_mode_one(race_racers, index);
+    const unsigned output = local && !replay && !(glow && ship_scene_classic) ? SHIP_FLARE_BOTH : SHIP_FLARE_CLASSIC;
     const bool record_flare = ship_scene_on && (output & SHIP_FLARE_SCENE);
     /* scene_ship_exhaust already recorded the other ships' nozzle fans. */
     const bool replace = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1 &&
         (record_flare || (scene_trail_visible(race, index, race_active_racer->ship_index) &&
                           (!local || (replay && !(race_ships[index].flags & 0x10000)))));
     const uint8_t *first = game->renderer.packets;
-    if (replay || (race_active_racer->destroyed && !race_split_screen)) {
-        if (!ship_racer_type_zero_mode_one(race_racers, index)) {
+    if (glow_view) {
+        if (!glow) {
             if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
             ship_effect_flare(&race->effects, &pos, 128, color, (uint8_t)volume, output);
             if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
             if (record_flare) ship_scene_exhaust_end();
         } else {
-            volume = ship_effect_glow_sample(&race->trail_state[index], race_racers,
-                (int32_t)index, race_active_racer, race->frame_clock, race->glow_pixels);
+            RacerTrailState *state = &race->trail_state[index];
+            if (ship_scene_classic) {
+                SceneClassicGlow sample = {
+                    .head = {SCENE_CLASSIC_GLOW, 0, sizeof sample}, .ship = index,
+                    .page = game->presentation.page, .color = {color.r, color.g, color.b},
+                    .mask = race_active_racer->destroyed ? 0x4210 : 0x7fff,
+                };
+                const int area = state->glow_box_width * state->glow_box_height;
+                if ((uint32_t)race->frame_clock - (uint32_t)state->glow_box_clock <= 1 &&
+                    area > 0 && area <= 4096) {
+                    sample.x = state->glow_box_x;
+                    sample.y = state->glow_box_y;
+                    sample.width = state->glow_box_width;
+                    sample.height = state->glow_box_height;
+                }
+                ship_scene_classic_glow(&sample);
+            }
+            volume = game->frame.skip_scene_draw && ship_scene_classic ? 0 :
+                ship_effect_glow_sample(state, race_racers, (int32_t)index, race_active_racer,
+                                        race->frame_clock, race->glow_pixels);
             if (volume) {
                 const int32_t half = volume >> 1;
                 if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
                 ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, output);
-                if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
                 if (record_flare) ship_scene_exhaust_end();
-                race_trail_halo(game, index, &pos, color, volume, SHIP_FLARE_CLASSIC);
+                ship_effect_halo(&race->effects, index, &pos, color, volume, game->presentation.page, SHIP_FLARE_CLASSIC);
             }
-            if (ship_scene_on) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_CORE, offset);
+            if (ship_scene_on) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_CORE,
+                ship_scene_classic && (game->frame.classic_pal || game->presentation_steps == 1) ? NULL : offset);
             ship_effect_glow_box(&race->effects, block, &race_ships[index],
                 &race->trail_state[index], race->frame_clock, (int16_t)game->presentation.page);
             if (ship_scene_on) ship_scene_exhaust_end();
+            if (ship_scene_classic) ship_scene_classic_flare(index, first, game->renderer.packets);
         }
     } else {
         const int32_t size = local ? (volume >> 3) + 48 : 144;
@@ -613,7 +619,7 @@ void ship_game_race_scene_reflections(const ShipGame *game, const ShipEffects *e
 
 static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
 {
-    const ShipGameRace *race = &game->race;
+    ShipGameRace *race = &game->race;
     const bool replay = race->playback_mode == 2 || race->director;
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const unsigned index = race->grid_order[i];
@@ -636,8 +642,10 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
         const CVECTOR color = {rgb, rgb >> 8, rgb >> 16, 0};
         const int32_t size = replay || race_active_racer->destroyed ? 128 : 144;
         const unsigned output = SHIP_FLARE_SCENE | (followed ? SHIP_FLARE_SOCKET : 0);
-        if (halo) race_trail_halo(game, index, &center, color, 255, output);
-        if (flare) {
+        /* Only R uses an unconditional halo with depth-based visibility. */
+        if (halo && !ship_scene_classic)
+            ship_effect_halo(&race->effects, index, &center, color, 255, game->presentation.page, output);
+        if (flare && !(ship_scene_classic && halo)) {
             ship_scene_exhaust_begin(index, SCENE_EXHAUST_FLARE);
             ship_effect_flare(&race->effects, &center, size, color, 128, output);
             ship_scene_exhaust_end();

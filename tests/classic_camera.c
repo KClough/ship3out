@@ -120,6 +120,7 @@ int main(void)
     ship->origin[2]=ship->position[2]=512;
     ship->rotation[0]=ship->rotation[4]=ship->rotation[8]=4096;
     /* The inline plume starts at hull vertex 1, not the ship pivot. */
+    ClassicGlow glow={0};
     POLY_F3 models[2];
     for (unsigned i=0;i<8;++i) {
         decoded.motion.phase=i;
@@ -130,7 +131,7 @@ int main(void)
             ship->rotation[3]=4096;
         }
         renderer.packets=(uint8_t *)models;
-        classic_models_submit(&decoded,0,1,false,&renderer);
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
         assert(renderer.packets==(uint8_t *)(models+2) && models[0].x0==168+(int)i &&
                models[0].r0==0x21 && models[0].g0==0x49 && models[0].b0==0x82);
         assert(models[0].x1==models[0].x0+(i<4 ? 16 : 0) && models[0].y1==120+(i<4 ? 0 : 16));
@@ -138,16 +139,23 @@ int main(void)
     }
     /* A moving socket and a changing, independently sampled plume. The
      * ribbon already includes ship travel, unlike the retained flare. */
-    DecodedEffect pal[12]={0}, step[4]={0};
+    DecodedEffect pal[60]={0}, step[4]={0};
     for (unsigned i=0;i<4;++i)
         pal[i].draw=(SceneEffect){.kind=SCENE_EFFECT_FAN,.corners=3,.motion_key=SCENE_EFFECT_KEY_EXHAUST+i,
             .sprite={.anchor={48,0,512},.offset={{0,0},{8,8},{16,-16}}},.color={{200,100,50}}};
     decoded.effects=pal;
-    decoded.views[0].effects_end=12;
+    decoded.views[0].effects_end=60;
     decoded.views[0].view.classic_flares=1 | (1u<<3);
     for (unsigned i=0;i<4;++i) {
         pal[8+i]=pal[i];
         pal[8+i].draw.motion_key+=3*SCENE_EXHAUST_LAYERS<<20;
+    }
+    for (unsigned i=0;i<24;++i) {
+        pal[12+i]=pal[0];
+        pal[12+i].draw.motion_key=SCENE_EFFECT_KEY_EXHAUST | ((SCENE_EXHAUST_INNER+i/8)<<20) | (i%8);
+        pal[36+i].draw=(SceneEffect){.kind=SCENE_EFFECT_POLY,.corners=3,
+            .motion_key=SCENE_EFFECT_KEY_EXHAUST | (SCENE_EXHAUST_CORE<<20) | i,
+            .xyz={{48,0,512},{64,0,512},{48,16,512}},.color={{254,254,254},{128,64,0},{128,64,0}}};
     }
     SceneRacePose *ai=&decoded.motion.opponent[3];
     ai->ship=4;
@@ -174,14 +182,51 @@ int main(void)
             }
         }
         ai->position[0]=-2*(int)phase;
-        struct { POLY_G3 flare[8]; POLY_F3 hull; POLY_G4 plume[4]; } draw={0};
+        struct { POLY_G3 flare[8], halo[24], disc[24]; POLY_F3 hull; POLY_G4 plume[4]; } draw={0};
         renderer.packets=(void *)&draw;
-        classic_models_submit(&decoded,0,1,false,&renderer);
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
         for (unsigned i=0;i<4;++i) assert(draw.flare[i].x0==184+(int)phase);
         for (unsigned i=4;i<8;++i) assert(draw.flare[i].x0==184-(int)phase);
+        for (unsigned i=0;i<24;++i) {
+            assert(draw.halo[i].x0==draw.flare[0].x0 && draw.halo[i].r1==0);
+            assert(draw.disc[i].x0==draw.flare[0].x0 && draw.disc[i].x1==192+(int)phase);
+            assert(draw.disc[i].r0==254 && draw.disc[i].g2==64);
+        }
         assert(draw.plume[0].r0==100+phase);
         assert(draw.plume[0].x0==184+(int)phase || draw.plume[0].x1==184+(int)phase);
     }
+    /* Sampling is delayed by one read, even as substeps redraw the same
+     * page. The destroyed camera accepts a lower threshold than replay. */
+    uint16_t *vram=decoded.vram;
+    decoded.views[0].classic.glow_count=1;
+    SceneClassicGlow *box=decoded.views[0].classic.glows;
+    *box=(SceneClassicGlow){.x=10,.y=1,.width=2,.height=1,.mask=0x7fff,.color={255,128,32}};
+    vram[SCENE_VRAM_W+10]=0x4210;
+    decoded.held=1;
+    classic_glow_sample(&glow,&decoded);
+    assert(!glow.volume[0][0]);
+    ++decoded.held;
+    classic_glow_sample(&glow,&decoded);
+    assert(!glow.volume[0][0]);
+    box->mask=0x4210;
+    ++decoded.held;
+    classic_glow_sample(&glow,&decoded);
+    assert(glow.volume[0][0]==255);
+    vram[SCENE_VRAM_W+10]=0;
+    decoded.views[0].effects_first=36;
+    decoded.step_end[0]=0;
+    for (unsigned phase=0;phase<8;++phase) {
+        decoded.step_phase=decoded.motion.phase=phase;
+        ship->position[0]=2*phase;
+        classic_glow_sample(&glow,&decoded);
+        assert(glow.brightness[0]==63);
+        struct { POLY_G3 star[4],halo[24],disc[24]; POLY_F3 hull[2]; } draw={0};
+        renderer.packets=(void *)&draw;
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        assert(draw.star[0].r0==254 && draw.halo[0].x0==184+(int)phase);
+        assert(draw.disc[0].x0==draw.halo[0].x0 && draw.disc[0].r0==254);
+    }
+    decoded.views[0].effects_first=decoded.views[0].classic.glow_count=0;
     decoded.effects=decoded.step_effects=NULL;
     decoded.views[0].effects_end=decoded.step_end[0]=0;
     decoded.views[0].view.classic_flares=decoded.step_phase=0;
@@ -199,7 +244,7 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.motion.phase=phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&renderer);
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
         assert(projected.tiles[0].x0==160+(int)phase && projected.tiles[15].x3==176+(int)phase);
     }
     decoded.previous=false;
@@ -216,7 +261,7 @@ int main(void)
         yaw->rotation[3]=4096*SDL_sinf(angle);
         yaw->rotation[1]=-yaw->rotation[3];
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&renderer);
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
         const int edge_y=projected.tiles[3].y1-projected.tiles[0].y0;
         assert(edge_y>last_y);
         assert(abs(projected.tiles[0].x0+projected.tiles[15].x3-352)<=1);
@@ -232,7 +277,7 @@ int main(void)
         yaw->position[0]=2*phase;
         yaw->position[2]=32*phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&renderer);
+        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
         assert(projected.tiles[0].x0==168+(int)phase && projected.tiles[0].r0==128);
     }
     decoded.views[0].classic.grid_count=0;

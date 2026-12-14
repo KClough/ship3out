@@ -62,7 +62,7 @@ void ship_effect_axis_fan(ShipEffects *ctx, const VECTOR *pos, const VECTOR *a, 
         }
         if (ship_scene_on) {
             if (!i) first_xy = gte_read_data(g, 13);
-            if (i == count - 1 && angle != 4096) {
+            if (!ship_scene_classic && i == count - 1 && angle != 4096) {
                 /* Retail's integer angle step leaves a wedge (12 * 341).
                  * Close R's final triangle on the first vertex, after the
                  * Classic packet has consumed its original endpoint. */

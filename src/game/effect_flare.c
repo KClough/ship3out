@@ -7,7 +7,7 @@ void ship_effect_flare(ShipEffects *ctx, const VECTOR *pos, int32_t size, CVECTO
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
     const ViewObject *camera = ctx->camera->object;
-    const bool record = ship_scene_on && (output & SHIP_FLARE_SCENE);
+    const bool record = (output & SHIP_FLARE_SCENE) && ship_scene_on;
     const int32_t anchor[3] = { (uint32_t)pos->vx + camera->x, (uint32_t)pos->vy + camera->y,
                                 (uint32_t)pos->vz + camera->z };
     bool visible = false;
