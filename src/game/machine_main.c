@@ -725,7 +725,7 @@ static bool race_main(bool park, bool late)
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
                 ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps);
                 ship_cpu_enter(before_motion);
-                if (effects) ship_game_race_step_effects(&game, &race_motion);
+                if (effects && !game.frame.classic_pal) ship_game_race_step_effects(&game, &race_motion);
                 race_publish(LINK_RACE_CHECKPOINT + substep);
             }
         } else if (race_trace) {
@@ -966,6 +966,12 @@ typedef struct {
 
 static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame, uint32_t flags, bool motion)
 {
+    /* Reduced input lag still controls sampling. Classic PAL follows the
+     * display flip, not queued draws or the detached player's live pose. */
+    if (game.frame.classic_pal) {
+        flags &= ~(LINK_SCENE_EARLY_RACE | LINK_SCENE_EARLY_PAUSE);
+        motion = false;
+    }
     /* The scene on display is the one the frame queue last flipped to,
      * unless something put another display since. */
     const ShipFrame *queue = &game.frame;
@@ -1269,6 +1275,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
         game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
         game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
+        game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
         race_steps_requested = ask.race_steps;
         if (race_steps_requested > LINK_RACE_MAX_STEPS) abort();
         immediate_race_input = (ask.scene_flags & LINK_SCENE_EARLY_RACE) != 0;

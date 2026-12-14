@@ -385,6 +385,7 @@ enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
     LINK_SCENE_EARLY_PAUSE = 1u << 1,
+    LINK_SCENE_CLASSIC_PAL = 1u << 2, /* Present only flipped scenes, without substep motion. */
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
     LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact scanout checkpoints. */

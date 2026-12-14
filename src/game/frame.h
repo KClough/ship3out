@@ -36,6 +36,7 @@ typedef struct {
     ShipRenderer *renderer;
     int32_t primitive_count,primitive_base;
     bool skip_scene_draw, skip_scene_ui, retain_picture;
+    bool classic_pal; /* Keep the original draw packets even with detached physics. */
     bool fast_menu, menu_flipped, pause_menu;
     bool fixed_race; /* live solo play owns the race deadline */
     bool defer_race_flip; /* Detached 1X Original: show on VBlank, but don't wait */

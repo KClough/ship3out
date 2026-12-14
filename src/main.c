@@ -4152,6 +4152,8 @@ int main(int argc, char **argv)
                         ask.scene_picture = LINK_PICTURE_NONE;
                         ask.spu_state = 0;
                     }
+                    if (ask.scene_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL)
+                        ask.scene_flags |= LINK_SCENE_CLASSIC_PAL;
                     if (!io_full(target, &ask, sizeof ask, true) ||
                         (enter && (!io_full(target, (void *)setup, sizeof *setup, true) ||
                          !io_full(target, (void *)demo_race_ghost(watched ? watched : played), setup->ghost_bytes, true)))) {
@@ -4945,7 +4947,9 @@ int main(int argc, char **argv)
                         classic_output->last = m->last;
                         m = classic_output;
                     }
-                    if (!render_classic(&classic_cache, m, classic_scene, blend, classic->color)) {
+                    /* A separate R producer may still be between PAL pictures. */
+                    const double classic_blend = classic->fps == R_FPS_PAL ? 1 : blend;
+                    if (!render_classic(&classic_cache, m, classic_scene, classic_blend, classic->color)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[C] cannot present Classic scene %u at frame %u (%ux%u)\n",
                                    classic_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;

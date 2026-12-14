@@ -86,7 +86,8 @@ applies a Video Options preset first, then individual overrides. Use `-f`
 
 `--record FILE` saves a native solo session on normal exit. Choose the
 simulation rate before recording: the rate and preset lock during recording,
-and playback uses the recorded timing. For Stock PAL input that works in any
+and playback uses the recorded simulation rate. With `--view c --fps pal`,
+Classic shows the original PAL pictures even for an 8× recording. For Stock PAL input that works in any
 view, use `--record-legacy FILE`. For individual races, `--recording ask|auto|off`
 controls saving and `--recordings-dir DIR` chooses the folder.
 
