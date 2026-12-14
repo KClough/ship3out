@@ -75,7 +75,7 @@ static bool prepare(ClassicPresent *p,const DecodedScene *s)
     return true;
 }
 
-bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double blend,ColourMode mode,uint8_t *rgb,int width,int height)
+bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double blend, bool pal,ColourMode mode,uint8_t *rgb,int width,int height)
 {
     if (!*state) {
         ClassicPresent *p=calloc(1,sizeof *p);
@@ -85,13 +85,13 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
     }
     ClassicPresent *p=*state;
     if (!prepare(p,s)) return false;
-    classic_glow_sample(&p->glow,s);
+    classic_glow_sample(&p->glow,s,blend,pal);
     classic_raster_begin(s->vram,mode);
     for (unsigned v=0;v<s->view_count;++v) {
         Gte g={0}; ShipClipInput clip={0};
         ShipRenderer r={.gte=&g,.ot=p->ot,.shared=p->shared,.clip=&clip,.packets=p->packets,
             .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles};
-        classic_view_submit(p->circuit,&p->sky,s,v,blend,p->glow.volume[v],&r);
+        classic_view_submit(p->circuit,&p->sky,s,v,blend,&p->glow.view[v],&r);
         classic_submit_ot(p->ot+SCENE_CLASSIC_BUCKETS-1);
     }
     const int16_t *rect=s->field.display;

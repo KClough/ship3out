@@ -103,33 +103,64 @@ static void classic_shadows(const DecodedScene *scene, unsigned v, const SceneVi
     }
 }
 
-/* The readback buffer is shared across ships, in submission order. Consume
- * it once per PAL picture, before rendering over either Classic VRAM page. */
-void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene)
+/* Between PAL pictures the nozzle moves relative to the recorded box. Read
+ * around its last projected center, on the page that actually received it. */
+static double glow_level(const uint16_t *vram, const int16_t center[2], const SceneClassicGlow *box)
 {
-    if (state->generation!=scene->generation || state->epoch!=scene->resource_epoch) {
+    const int x=center[0]-box->width/2, y=center[1]-box->height/2;
+    const int area=box->width*box->height;
+    if (!area || x<0 || y<0 || x+box->width>SCENE_VRAM_W || y+box->height>SCENE_VRAM_H) return 0;
+    unsigned lit=0;
+    for (int row=0; row<box->height; ++row) {
+        const uint16_t *src=vram+(y+row)*SCENE_VRAM_W+x;
+        for (int col=0; col<box->width; ++col) lit+=(src[col]&box->mask)==box->mask;
+    }
+    return 255.0*lit/area;
+}
+
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, double blend, bool pal)
+{
+    if (state->pal!=pal || state->generation!=scene->generation || state->epoch!=scene->resource_epoch) {
         memset(state,0,sizeof *state);
         state->generation=scene->generation;
         state->epoch=scene->resource_epoch;
+        state->pal=pal;
     }
-    if (state->held==scene->held) return;
+    /* Blend is measured in PAL ticks, including unpaced simulation phases.
+     * Repeated presents and pauses must not advance the filter. */
+    const double elapsed=(uint32_t)(scene->held-state->held)+(pal ? 0 : blend-state->blend);
+    if (elapsed<=0) return;
     state->held=scene->held;
+    state->blend=blend;
+    double weight=0;
     for (unsigned v=0; v<scene->view_count; ++v) {
         const ClassicViewData *view=&scene->views[v].classic;
+        ClassicGlowView *out=&state->view[v];
+        const uint32_t visible=out->visible;
+        out->visible=0;
         for (unsigned i=0; i<view->glow_count; ++i) {
             const SceneClassicGlow *box=&view->glows[i];
+            const unsigned ship=box->ship;
+            if (!pal) {
+                if (!weight) weight=1-SDL_pow(0.5,elapsed);
+                const double level=(visible & (1u<<ship)) ? glow_level(scene->vram,out->center[ship],box) : 0;
+                out->brightness[ship]+=(level-out->brightness[ship])*weight;
+                out->volume[ship]=(uint8_t)SDL_min(255.0,out->brightness[ship]*8);
+                continue;
+            }
+            /* PAL consumes the previous shared transfer in submission order. */
             const int total=box->width*box->height;
-            state->volume[v][box->ship]=total ? ship_effect_glow_volume(
+            out->volume[ship]=total ? ship_effect_glow_volume(
                 &state->brightness[box->ship],state->pixels,total,box->mask) : 0;
             if (!total) continue;
-            uint8_t *out=(uint8_t *)state->pixels;
+            uint8_t *dst=(uint8_t *)state->pixels;
             for (int row=0; row<box->height; ++row) {
                 const uint16_t *src=scene->vram+((box->y+row)&(SCENE_VRAM_H-1))*SCENE_VRAM_W;
                 unsigned x=box->x & (SCENE_VRAM_W-1);
                 for (unsigned left=box->width; left;) {
                     const unsigned n=SDL_min(left,SCENE_VRAM_W-x);
-                    memcpy(out,src+x,n*sizeof *src);
-                    out+=n*sizeof *src;
+                    memcpy(dst,src+x,n*sizeof *src);
+                    dst+=n*sizeof *src;
                     left-=n;
                     x=0;
                 }
@@ -163,7 +194,7 @@ static void classic_screen_glow(ShipRenderer *r, const ClassicViewData *view, un
 
 /* Disc vertices turn with the hull. Screen fans rotate only their anchor. */
 static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, unsigned layer,
-                         size_t first, const SceneView *camera, const uint8_t *volume, ShipRenderer *r)
+                         size_t first, const SceneView *camera, ClassicGlowView *glow, ShipRenderer *r)
 {
     const DecodedView *view=scene->views+v;
     const uint32_t key=scene->effects[first].draw.motion_key;
@@ -197,8 +228,8 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
                 }
                 point[a]=(int32_t)SDL_round(pos+camera->position[a]);
             }
-            if (disc && !triangle && !j && volume[ship])
-                classic_screen_glow(r,&view->classic,ship,point,volume[ship]);
+            if (disc && !triangle && !j && glow->volume[ship])
+                classic_screen_glow(r,&view->classic,ship,point,glow->volume[ship]);
             if (disc) ship_gte_vector(&g,j,point[0],point[1],point[2]);
             else for (unsigned a=0; a<3; ++a) gte_write_data(&g,9+a,point[a]);
         }
@@ -206,6 +237,11 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
             gte_execute(&g,0x4a280030);
             if (gte_read_ctrl(&g,31)&0x80460000u) continue;
             for (unsigned k=0; k<3; ++k) xy[k]=gte_read_data(&g,12+k);
+            if (!triangle) {
+                glow->center[ship][0]=(int16_t)xy[0]+view->view.offset[0];
+                glow->center[ship][1]=(int16_t)(xy[0]>>16)+view->view.offset[1];
+                glow->visible|=1u<<ship;
+            }
             z=gte_read_data(&g,19);
         } else {
           if (!triangle) {
@@ -238,7 +274,7 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
 }
 
 void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
-                           const uint8_t *volume, ShipRenderer *r)
+                           ClassicGlowView *glow, ShipRenderer *r)
 {
     const DecodedView *view = &scene->views[v];
     size_t run=trackside ? view->classic.runs_end : view->classic.runs_first;
@@ -268,7 +304,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         const unsigned part=layer%SCENE_EXHAUST_LAYERS;
         if (ship>=SCENE_SHIP_COUNT || part>SCENE_EXHAUST_CORE ||
             !(flares & ~submitted[part] & (1u<<ship))) continue;
-        classic_glow(scene,v,ship,part,i,camera,volume,r);
+        classic_glow(scene,v,ship,part,i,camera,glow,r);
         submitted[part] |= 1u<<ship;
     }
     if (!trackside && scene->motion.steps>1) {

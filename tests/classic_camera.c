@@ -131,7 +131,7 @@ int main(void)
             ship->rotation[3]=4096;
         }
         renderer.packets=(uint8_t *)models;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         assert(renderer.packets==(uint8_t *)(models+2) && models[0].x0==168+(int)i &&
                models[0].r0==0x21 && models[0].g0==0x49 && models[0].b0==0x82);
         assert(models[0].x1==models[0].x0+(i<4 ? 16 : 0) && models[0].y1==120+(i<4 ? 0 : 16));
@@ -184,7 +184,7 @@ int main(void)
         ai->position[0]=-2*(int)phase;
         struct { POLY_G3 flare[8], halo[24], disc[24]; POLY_F3 hull; POLY_G4 plume[4]; } draw={0};
         renderer.packets=(void *)&draw;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         for (unsigned i=0;i<4;++i) assert(draw.flare[i].x0==184+(int)phase);
         for (unsigned i=4;i<8;++i) assert(draw.flare[i].x0==184-(int)phase);
         for (unsigned i=0;i<24;++i) {
@@ -203,28 +203,50 @@ int main(void)
     *box=(SceneClassicGlow){.x=10,.y=1,.width=2,.height=1,.mask=0x7fff,.color={255,128,32}};
     vram[SCENE_VRAM_W+10]=0x4210;
     decoded.held=1;
-    classic_glow_sample(&glow,&decoded);
-    assert(!glow.volume[0][0]);
+    classic_glow_sample(&glow,&decoded,1,true);
+    assert(!glow.view[0].volume[0]);
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded);
-    assert(!glow.volume[0][0]);
+    classic_glow_sample(&glow,&decoded,1,true);
+    assert(!glow.view[0].volume[0]);
     box->mask=0x4210;
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded);
-    assert(glow.volume[0][0]==255);
+    classic_glow_sample(&glow,&decoded,1,true);
+    assert(glow.view[0].volume[0]==255);
     vram[SCENE_VRAM_W+10]=0;
     decoded.views[0].effects_first=36;
     decoded.step_end[0]=0;
     for (unsigned phase=0;phase<8;++phase) {
         decoded.step_phase=decoded.motion.phase=phase;
         ship->position[0]=2*phase;
-        classic_glow_sample(&glow,&decoded);
+        classic_glow_sample(&glow,&decoded,1,true);
         assert(glow.brightness[0]==63);
         struct { POLY_G3 star[4],halo[24],disc[24]; POLY_F3 hull[2]; } draw={0};
         renderer.packets=(void *)&draw;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         assert(draw.star[0].r0==254 && draw.halo[0].x0==184+(int)phase);
         assert(draw.disc[0].x0==draw.halo[0].x0 && draw.disc[0].r0==254);
+    }
+    /* Half the distance in one PAL interval, irrespective of cadence.
+     * Only the last projected nozzle is lit, not the recorded PAL box. */
+    for (unsigned steps=2;steps<=8;steps*=2) {
+        ClassicGlow timed={0};
+        classic_glow_sample(&timed,&decoded,0,false);
+        ClassicGlowView *live=&timed.view[0];
+        for (unsigned i=1;i<=steps;++i) {
+            live->visible=1;
+            live->center[0][0]=100+i;
+            live->center[0][1]=260;
+            vram[260*SCENE_VRAM_W+100+i]=0x4210;
+            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            vram[260*SCENE_VRAM_W+100+i]=0;
+            const double level=live->brightness[0];
+            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            assert(live->brightness[0]==level);
+        }
+        assert(live->brightness[0]>63.749 && live->brightness[0]<63.751);
+        ++decoded.held;
+        classic_glow_sample(&timed,&decoded,0.5,false);
+        assert(live->brightness[0]>45.07 && live->brightness[0]<45.09);
     }
     decoded.views[0].effects_first=decoded.views[0].classic.glow_count=0;
     decoded.effects=decoded.step_effects=NULL;
@@ -244,7 +266,7 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.motion.phase=phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         assert(projected.tiles[0].x0==160+(int)phase && projected.tiles[15].x3==176+(int)phase);
     }
     decoded.previous=false;
@@ -261,7 +283,7 @@ int main(void)
         yaw->rotation[3]=4096*SDL_sinf(angle);
         yaw->rotation[1]=-yaw->rotation[3];
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         const int edge_y=projected.tiles[3].y1-projected.tiles[0].y0;
         assert(edge_y>last_y);
         assert(abs(projected.tiles[0].x0+projected.tiles[15].x3-352)<=1);
@@ -277,7 +299,7 @@ int main(void)
         yaw->position[0]=2*phase;
         yaw->position[2]=32*phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,glow.volume[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
         assert(projected.tiles[0].x0==168+(int)phase && projected.tiles[0].r0==128);
     }
     decoded.views[0].classic.grid_count=0;

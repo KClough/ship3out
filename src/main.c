@@ -1611,17 +1611,18 @@ typedef struct {
     uint32_t serial, width, height;
     double blend;
     ColourMode color;
-    bool dirty;
+    bool pal, dirty;
 } ClassicCache;
 
 /* A comparison can render the endpoint before the window needs it. Keep
  * the RGB result and texture upload state separate, including across F7. */
-static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene *scene, double blend, ColourMode color)
+static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene *scene, double blend, bool pal, ColourMode color)
 {
     const uint32_t w = out->last.width, h = out->last.height;
     if (cache->serial == scene->held && cache->epoch == scene->resource_epoch &&
         cache->motion == scene->motion_version && cache->texture == scene->texture_version &&
-        cache->blend == blend && cache->color == color && cache->width == w && cache->height == h)
+        cache->blend == blend && cache->pal == pal && cache->color == color &&
+        cache->width == w && cache->height == h)
         return true;
     const size_t bytes = (size_t)w * h * 3;
     if (out->rgb_cap < bytes) {
@@ -1630,10 +1631,10 @@ static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene
         out->rgb = rgb;
         out->rgb_cap = bytes;
     }
-    if (!classic_present_picture(&cache->renderer, scene, blend, color, out->rgb, w, h)) return false;
+    if (!classic_present_picture(&cache->renderer, scene, blend, pal, color, out->rgb, w, h)) return false;
     *cache = (ClassicCache){.renderer = cache->renderer, .serial = scene->held, .epoch = scene->resource_epoch,
                        .motion = scene->motion_version, .texture = scene->texture_version,
-                       .blend = blend, .color = color, .width = w, .height = h, .dirty = true};
+                       .blend = blend, .pal = pal, .color = color, .width = w, .height = h, .dirty = true};
     return true;
 }
 
@@ -4451,7 +4452,7 @@ int main(int argc, char **argv)
             const uint64_t start = profiling ? SDL_GetTicksNS() : 0;
             if (f->picture != LINK_PICTURE_RGB || !f->width || !f->height ||
                 f->width != classic_output->last.width || f->height != classic_output->last.height ||
-                !render_classic(&classic_cache, classic_output, classic_scene, 1, classic->color)) {
+                !render_classic(&classic_cache, classic_output, classic_scene, 1, true, classic->color)) {
                 log_printf(stderr, LOG_DIFFERENCE, "cannot compare L and C at G frame %u\n", f->frame);
                 failed = true;
                 break;
@@ -4947,9 +4948,11 @@ int main(int argc, char **argv)
                         classic_output->last = m->last;
                         m = classic_output;
                     }
-                    /* A separate R producer may still be between PAL pictures. */
-                    const double classic_blend = classic->fps == R_FPS_PAL ? 1 : blend;
-                    if (!render_classic(&classic_cache, m, classic_scene, classic_blend, classic->color)) {
+                    /* Keep comparison and display on the same PAL glow history,
+                     * even when the window interpolates between endpoints. */
+                    const bool pal = classic->fps == R_FPS_PAL;
+                    if (!render_classic(&classic_cache, m, classic_scene, pal ? 1 : blend,
+                                        check_classic || pal, classic->color)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[C] cannot present Classic scene %u at frame %u (%ux%u)\n",
                                    classic_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
