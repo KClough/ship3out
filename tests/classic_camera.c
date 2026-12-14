@@ -10,7 +10,7 @@
  * displacement per world unit. Inspect OT-linked PS1 packets, not submissions. */
 int main(void)
 {
-    static RScene scene;
+    static DecodedScene scene;
     scene.previous = true;
     SceneView *view = &scene.views[0].view;
     *view = (SceneView){.aspect=256,.screen=256,.geometry={160,120},.rotation={4096,0,0,0,4096,0,0,0,4096}};
@@ -98,10 +98,10 @@ int main(void)
     packet.view.head = (SceneHeader){SCENE_VIEW, 0, sizeof(SceneView)};
     for (unsigned i = 0; i < SCENE_TRACK_COARSE_TILES; ++i) packet.material.coarse[i].clut = 20+i;
     for (unsigned i = 0; i < SCENE_TRACK_TILES; ++i) packet.material.fine.tile[i].clut = 60+i;
-    RScene decoded = {0};
+    DecodedScene decoded = {0};
     decoded.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *decoded.vram);
     char error[160];
-    assert(r_scene_read(&decoded, (void *)&packet, sizeof packet, 0, error, sizeof error));
+    assert(scene_read(&decoded, (void *)&packet, sizeof packet, 0, error, sizeof error));
     ClassicCircuit *circuit = classic_circuit_create();
     assert(circuit && classic_circuit_prepare(circuit,&decoded));
     renderer.quads=&quad;
@@ -138,7 +138,7 @@ int main(void)
     }
     /* A moving socket and a changing, independently sampled plume. The
      * ribbon already includes ship travel, unlike the retained flare. */
-    REffect pal[12]={0}, step[4]={0};
+    DecodedEffect pal[12]={0}, step[4]={0};
     for (unsigned i=0;i<4;++i)
         pal[i].draw=(SceneEffect){.kind=SCENE_EFFECT_FAN,.corners=3,.motion_key=SCENE_EFFECT_KEY_EXHAUST+i,
             .sprite={.anchor={48,0,512},.offset={{0,0},{8,8},{16,-16}}},.color={{200,100,50}}};
@@ -159,7 +159,7 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.step_phase=decoded.motion.phase=phase;
         ship->position[0]=2*phase;
-        REffect *faces=phase ? step : pal+4;
+        DecodedEffect *faces=phase ? step : pal+4;
         for (unsigned f=0;f<4;++f) {
             SceneEffect *face=&faces[f].draw;
             face->motion_key=SCENE_EFFECT_KEY_EXHAUST | (SCENE_EXHAUST_RIBBON<<20) | f;
@@ -190,8 +190,8 @@ int main(void)
         .ship=1,.plane={0,0,512},.normal={0,0,4096},.magnitude=4096};
     decoded.views[0].shadows[1]=(SceneShadow){.head={SCENE_SHADOW,0,sizeof(SceneShadow)},
         .center={16,16,540},.across={16,0,0},.aft={0,16,0}};
-    decoded.views[0].grids[0]=grid;
-    decoded.views[0].grid_count=1;
+    decoded.views[0].classic.grids[0]=grid;
+    decoded.views[0].classic.grid_count=1;
     decoded.previous=true;
     decoded.previous_views[0]=decoded.views[0];
     decoded.previous_views[0].view.position[0]=0;
@@ -235,13 +235,13 @@ int main(void)
         classic_models_submit(&decoded,0,1,false,&renderer);
         assert(projected.tiles[0].x0==168+(int)phase && projected.tiles[0].r0==128);
     }
-    decoded.views[0].grid_count=0;
+    decoded.views[0].classic.grid_count=0;
     /* The previous height, not the next PAL height, owns phase zero. */
     ++decoded.held;
     ++decoded.draw_version;
     decoded.previous=true;
     decoded.previous_views[0].view=decoded.views[0].view;
-    decoded.track_motion[1]=(RTrackMotion){.serial=decoded.held,.delta_y={32,32,32,32}};
+    decoded.track_motion[1]=(DecodedTrackMotion){.serial=decoded.held,.delta_y={32,32,32,32}};
     assert(classic_circuit_prepare(circuit,&decoded));
     for (unsigned i=0;i<8;++i) {
         decoded.motion.phase=i;
@@ -263,7 +263,7 @@ int main(void)
     turn.motion.head = (SceneHeader){SCENE_RACE_MOTION, 0, sizeof turn.motion};
     turn.mesh.id = turn.draw.mesh = 3;
     for (unsigned k = 0; k < 4; ++k) turn.mesh.xyz[k][0] += 64;
-    assert(r_scene_read(&decoded, (void *)&turn, sizeof turn, 0, error, sizeof error));
+    assert(scene_read(&decoded, (void *)&turn, sizeof turn, 0, error, sizeof error));
     assert(classic_circuit_prepare(circuit, &decoded));
     renderer.quads = &quad;
     classic_circuit_strips(circuit, &decoded, 0, 1, &renderer);
@@ -335,6 +335,6 @@ int main(void)
     assert(rgb[(123*320+169)*3] == 255 && rgb[(123*320+171)*3+1] == 255);
     gpu_copy_vram(after);
     assert(memcmp(before,after,sizeof before) == 0);
-    r_scene_free(&decoded);
+    scene_free(&decoded);
     puts("Classic strip: eight distinct substep projections; live eye overrides PAL pair");
 }

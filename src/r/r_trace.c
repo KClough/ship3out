@@ -46,14 +46,14 @@ void r_trace_close(void)
     trace = NULL;
 }
 
-static void row(const RScene *scene, uint32_t race_clock, const char *kind, unsigned view, uint32_t id,
+static void row(const DecodedScene *scene, uint32_t race_clock, const char *kind, unsigned view, uint32_t id,
                 unsigned face, const float rgb[3], float w, uint32_t frame)
 {
     fprintf(trace, "%u,%u,%u,%u,%s,%u,%u,%u,%.3f,%.3f,%.3f,%.4f,%u\n", scene->field.serial, scene->motion.phase,
             scene->motion.steps, race_clock, kind, view, id, face, rgb[0], rgb[1], rgb[2], w, frame);
 }
 
-void r_trace_scene(const RScene *scene, uint32_t race_clock)
+void r_trace_scene(const DecodedScene *scene, uint32_t race_clock)
 {
     if (!trace || !scene->field.serial || (scene->field.head.flags & SCENE_FIELD_UI)) return;
     /* A field without a new scene or substep reads the same scene again. */
@@ -63,7 +63,7 @@ void r_trace_scene(const RScene *scene, uint32_t race_clock)
     last_phase = scene->motion.phase;
     const float phase = scene->motion.steps > 1 ? (float)scene->motion.phase / scene->motion.steps : 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
-        const RView *view = &scene->views[v];
+        const DecodedView *view = &scene->views[v];
         for (size_t i = view->first; i < view->sky_first; i++) {
             const SceneDraw *draw = &scene->draws[i];
             const unsigned pulse = draw->pad_pulse;
@@ -91,8 +91,8 @@ void r_trace_scene(const RScene *scene, uint32_t race_clock)
             }
             row(scene, race_clock, pulse & 0x8000u ? "pad" : "glow", v, draw->mesh, 0, rgb, 0, 0);
         }
-        for (size_t at = view->instances_first; at < view->instances_end;) {
-            const SceneInstance *instance = (const void *)(scene->instances + at);
+        for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
+            const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
             at += instance->head.bytes;
             const SceneModelFace *faces = (const void *)(instance + 1);
             const size_t count = (instance->head.bytes - sizeof *instance) / sizeof *faces;
@@ -116,8 +116,8 @@ void r_trace_scene(const RScene *scene, uint32_t race_clock)
             }
         }
         uint32_t ramps = 0;
-        for (size_t i = view->overlays_first; i < view->overlays_end; i++) {
-            const ROverlay *record = &scene->overlays[i];
+        for (size_t i = view->remastered.overlays_first; i < view->remastered.overlays_end; i++) {
+            const ROverlay *record = &scene->remastered.overlays[i];
             if (record->head.type == SCENE_HUD_DIGITS || !(record->draw.flags & SCENE_DRAW_RAMP)) continue;
             const SceneOverlay *src = &record->draw;
             float rgb[3];
@@ -141,14 +141,14 @@ void r_trace_scene(const RScene *scene, uint32_t race_clock)
         }
         /* Follow one world-space center per exhaust fan layer. */
         for (size_t i = view->effects_first; i < view->effects_end; i++) {
-            const REffect *record = &scene->effects[i];
+            const DecodedEffect *record = &scene->effects[i];
             const SceneEffect *src = &record->draw;
             if ((src->motion_key & (15u << 28)) != SCENE_EFFECT_KEY_EXHAUST ||
                 src->kind != SCENE_EFFECT_FAN)
                 continue;
             const unsigned layer = (src->motion_key >> 20) & 255u;
             if (src->motion_key & 0xfffffu) continue; /* one center per fan layer */
-            const SceneRacePose *live = r_scene_live_pose(&scene->motion, layer / SCENE_EXHAUST_LAYERS);
+            const SceneRacePose *live = scene_live_pose(&scene->motion, layer / SCENE_EXHAUST_LAYERS);
             const int32_t *anchor = src->sprite.anchor;
             float xyz[3];
             for (unsigned a = 0; a < 3; ++a) {
@@ -165,11 +165,11 @@ void r_trace_scene(const RScene *scene, uint32_t race_clock)
             row(scene, race_clock, "fan", v, layer, 0, xyz, live != NULL, 0);
         }
         const bool stepped = scene->step_phase && scene->step_phase == scene->motion.phase;
-        const REffect *effects = stepped ? scene->step_effects : scene->effects;
+        const DecodedEffect *effects = stepped ? scene->step_effects : scene->effects;
         const unsigned id = view->view.view;
         const size_t first = stepped ? scene->step_first[id] : view->effects_first;
         const size_t end = stepped ? scene->step_end[id] : view->effects_end;
-        const RRoadSample *road = &scene->road_samples[scene->road_sample][id];
+        const RRoadSample *road = &scene->remastered.road_samples[scene->remastered.road_sample][id];
         uint32_t ribbons = 0;
         for (size_t i = first; i < end; ++i) {
             const SceneEffect *src = &effects[i].draw;

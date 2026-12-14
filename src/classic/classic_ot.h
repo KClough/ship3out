@@ -2,18 +2,18 @@
 #define SHIP_CLASSIC_OT_H
 
 #include "renderer.h"
-#include "../classic_raster.h"
-#include "../r/r_scene.h"
+#include "classic_raster.h"
+#include "../scene/scene.h"
 
-_Static_assert(sizeof(RClassicTag)==sizeof(ShipOrderingTag) &&
-    offsetof(RClassicTag,next)==offsetof(ShipOrderingTag,tag) &&
-    offsetof(RClassicTag,words)==offsetof(ShipOrderingTag,len), "decoded packet tag ABI");
+_Static_assert(sizeof(ClassicTag)==sizeof(ShipOrderingTag) &&
+    offsetof(ClassicTag,next)==offsetof(ShipOrderingTag,tag) &&
+    offsetof(ClassicTag,words)==offsetof(ShipOrderingTag,len), "decoded packet tag ABI");
 
-static inline void classic_link_run(const RScene *scene,const RClassicRun *run,ShipOrderingTag *ot)
+static inline void classic_link_run(const DecodedScene *scene,const ClassicRun *run,ShipOrderingTag *ot)
 {
-    RClassicTag *tail=(void *)(scene->classic_packets+run->last);
+    ClassicTag *tail=(void *)(scene->classic.packets+run->last);
     tail->next=getaddr(ot+run->bucket);
-    setaddr(ot+run->bucket,scene->classic_packets+run->first);
+    setaddr(ot+run->bucket,scene->classic.packets+run->first);
 }
 
 /* The native OT links stable packet addresses. Walk it in display order

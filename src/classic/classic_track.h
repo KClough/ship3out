@@ -2,7 +2,7 @@
 #define SHIP_CLASSIC_TRACK_H
 
 #include "renderer.h"
-#include "../r/r_scene.h"
+#include "../scene/scene.h"
 #include <string.h>
 
 /* One circuit strip. Indices stay local to the strip as in the circuit asset;
@@ -17,7 +17,7 @@ static inline size_t classic_strip_count(const SceneDraw *draw, size_t remaining
 
 /* Compile once when the displayed PAL scene changes, never per presentation.
  * Storage: count faces and 2 + 2*count points. */
-static inline void classic_strip_compile(const RScene *scene, const SceneDraw *draw, unsigned count,
+static inline void classic_strip_compile(const DecodedScene *scene, const SceneDraw *draw, unsigned count,
                                     ShipTrackFace *faces, ShipTrackPoint *points)
 {
     const SceneMesh *first = &scene->meshes[draw->mesh];
@@ -36,11 +36,11 @@ static inline void classic_strip_compile(const RScene *scene, const SceneDraw *d
 
 /* Build the original renderer's table only on bank changes. Mirrored banks
  * are separate authored materials, not UVs synthesized from the high LOD. */
-static inline void classic_track_materials(const RScene *scene, SceneTextureTile table[SCENE_TRACK_BANKS][21])
+static inline void classic_track_materials(const DecodedScene *scene, SceneTextureTile table[SCENE_TRACK_BANKS][21])
 {
     for (unsigned b = 0; b < SCENE_TRACK_BANKS; ++b) {
         if (!scene->bank_present[b]) continue;
-        memcpy(table[b], scene->track_coarse[b], sizeof *scene->track_coarse);
+        memcpy(table[b], scene->classic.track_coarse[b], sizeof *scene->classic.track_coarse);
         memcpy(table[b] + SCENE_TRACK_COARSE_TILES, scene->track_banks[b], sizeof *scene->track_banks);
     }
 }

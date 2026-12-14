@@ -39,7 +39,7 @@ struct RTrack {
     TrackMesh *meshes;
     uint32_t vertex_count, surface_count, serial, generation;
     uint64_t resource_epoch, bank_version;
-    RTrackRange ranges[R_VIEWS_MAX];
+    RTrackRange ranges[SCENE_VIEWS_MAX];
     uint32_t *draw_first;
     const SceneDraw **patches;
     size_t draw_cap, patch_cap;
@@ -94,7 +94,7 @@ static void point(RTrackVertex *out, const SceneMesh *mesh, const int weights[4]
     }
 }
 
-static void build_strip(RTrackVertex *out, const SceneMesh *mesh, uint32_t surface, const RTrackMotion *motion)
+static void build_strip(RTrackVertex *out, const SceneMesh *mesh, uint32_t surface, const DecodedTrackMotion *motion)
 {
     RTrackVertex grid[5][5];
     for (int y = 0; y < 5; y++)
@@ -190,7 +190,7 @@ static void upload(SDL_GPUCopyPass *copy, RTrack *track, uint32_t src, SDL_GPUBu
         &(SDL_GPUBufferRegion){ buffer, dst, bytes }, cycle);
 }
 
-static void shadow_receivers(RTrack *track, const RView *view, bool clear)
+static void shadow_receivers(RTrack *track, const DecodedView *view, bool clear)
 {
     for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ship++) {
         const SceneShadow *shadow = &view->shadows[ship];
@@ -205,7 +205,7 @@ static void shadow_receivers(RTrack *track, const RView *view, bool clear)
     }
 }
 
-bool r_track_prepare(RTrack *track, const RScene *scene)
+bool r_track_prepare(RTrack *track, const DecodedScene *scene)
 {
     /* Staged work from a frame that failed before its copy pass is dropped
      * with that frame's command buffer. */
@@ -228,7 +228,7 @@ bool r_track_prepare(RTrack *track, const RScene *scene)
     uint32_t patched = 0, index_count = 0, visible_count = 0;
     size_t patch_count = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
-        const RView *view = &scene->views[v];
+        const DecodedView *view = &scene->views[v];
         track->ranges[v].first = index_count;
         visible_count += view->sky_first - view->first;
         for (size_t i = view->first; i < view->sky_first; i++) {
@@ -283,7 +283,7 @@ bool r_track_prepare(RTrack *track, const RScene *scene)
     TrackSurface *surfaces = (void *)(mapped + visibility_bytes);
     /* Only the strip slots referenced by this field's indices are read. */
     for (unsigned v = 0; v < scene->view_count; v++) {
-        const RView *view = &scene->views[v];
+        const DecodedView *view = &scene->views[v];
         track->ranges[v].surface_base = v * track->surface_count;
         shadow_receivers(track, view, false);
         uint32_t index = track->ranges[v].first;
@@ -418,7 +418,7 @@ void r_track_bind(const RTrack *track, SDL_GPURenderPass *pass)
 }
 
 void r_track_shadows(RShadowProjection out[SCENE_SHIP_COUNT], const SceneView *projection,
-                     const RView *view, const RView *previous, const SceneRaceMotion *motion, float blend)
+                     const DecodedView *view, const DecodedView *previous, const SceneRaceMotion *motion, float blend)
 {
     /* A ship without a live pose still uses the same PAL endpoint pair as
      * its hull; advance both on the published substep. */
@@ -427,7 +427,7 @@ void r_track_shadows(RShadowProjection out[SCENE_SHIP_COUNT], const SceneView *p
         const SceneShadow *shadow = &view->shadows[ship];
         if (!shadow->head.type) continue;
         const SceneShadow *old = &previous->shadows[ship];
-        const SceneRacePose *live = r_scene_live_pose(motion, ship);
+        const SceneRacePose *live = scene_live_pose(motion, ship);
         const bool live_step = live && (motion->phase || live->pitch_fraction);
         float center[3], axis[2][3], normal[3];
         if (live_step) scene_shadow_axes(axis, shadow, live);

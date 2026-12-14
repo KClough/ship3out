@@ -1,4 +1,4 @@
-#include "../classic_present.h"
+#include "classic_present.h"
 #include "classic_view.h"
 #include <stdlib.h>
 #include <SDL3/SDL_stdinc.h>
@@ -18,13 +18,13 @@ struct ClassicPresent {
     ShipTriangleWorkspace triangles;
 };
 
-static bool prepare(ClassicPresent *p,const RScene *s)
+static bool prepare(ClassicPresent *p,const DecodedScene *s)
 {
     if (s->draw_version==p->serial && s->resource_epoch==p->epoch) return true;
     if (!classic_circuit_prepare(p->circuit,s)) return false;
     size_t quads=0,split=0,packets=0;
     for (unsigned v=0;v<s->view_count;++v) {
-        const RView *view=s->views+v;
+        const DecodedView *view=s->views+v;
         size_t q=0,t=0,faces=0;
         for (size_t i=view->first;i<view->sky_first;++i) {
             const SceneDraw *d=s->draws+i;
@@ -34,8 +34,8 @@ static bool prepare(ClassicPresent *p,const RScene *s)
             q+=tiles; faces+=tiles;
             if (k>=4) t+=k<=5 ? 6 : 3;
         }
-        for (size_t at=view->classic_first;at<view->classic_end;) {
-            const SceneClassicInstance *inst=(const void *)(s->classic_instances+at);
+        for (size_t at=view->classic.instances_first;at<view->classic.instances_end;) {
+            const SceneClassicInstance *inst=(const void *)(s->classic.instances+at);
             /* A live ribbon can gain rings without a new PAL draw list. */
             faces += inst->pose.owner - SCENE_OWNER_TRAIL < SCENE_SHIP_COUNT ?
                 SCENE_MODEL_VERTICES - 4 : inst->primitives;
@@ -47,7 +47,7 @@ static bool prepare(ClassicPresent *p,const RScene *s)
          * The Classic clipper emits up to four packets for those nine corners. */
         size_t worst=faces*4*sizeof(POLY_GT4);
         worst+=4*sizeof(POLY_G3)*__builtin_popcount(view->view.classic_flares);
-        worst+=view->grid_count*(16*sizeof(POLY_FT4)+4*sizeof(DR_MODE));
+        worst+=view->classic.grid_count*(16*sizeof(POLY_FT4)+4*sizeof(DR_MODE));
         if (worst>packets) packets=worst;
     }
     if (quads>p->nq) {
@@ -73,7 +73,7 @@ static bool prepare(ClassicPresent *p,const RScene *s)
     return true;
 }
 
-bool classic_present_picture(ClassicPresent **state,const RScene *s,double blend,ColourMode mode,uint8_t *rgb,int width,int height)
+bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double blend,ColourMode mode,uint8_t *rgb,int width,int height)
 {
     if (!*state) {
         ClassicPresent *p=calloc(1,sizeof *p);

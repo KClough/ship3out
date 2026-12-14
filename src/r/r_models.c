@@ -35,7 +35,7 @@ struct RModels {
     uint32_t point_first, point_count, point_bytes, pose_count;
     uint32_t serial, generation;
     uint64_t resource_epoch;
-    ModelView view[R_VIEWS_MAX];
+    ModelView view[SCENE_VIEWS_MAX];
     ModelSemi *semis;
     size_t semi_cap;
 };
@@ -90,18 +90,18 @@ static bool cockpit_owner(uint32_t owner)
 /* Generate the ordered face/corner draw once per scene, not per interpolated
  * presentation. An index identifies a corner (face * 4 + corner), so a quad's
  * two triangles share shader work without reading unused triangle corners. */
-static void stage_faces(RModels *r, const RScene *scene)
+static void stage_faces(RModels *r, const DecodedScene *scene)
 {
     static const uint8_t order[6] = { 0, 1, 2, 1, 3, 2 };
     uint32_t *indices = (void *)r->mapped;
     ModelFace *faces = (void *)(r->mapped + r->face_offset);
     uint32_t face_count = 0, index_count = 0, pose = 0, semi = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
-        const RView *view = &scene->views[v];
+        const DecodedView *view = &scene->views[v];
         ModelView *gpu = &r->view[v];
         *gpu = (ModelView){ .draws.all.first = index_count, .pose = pose, .semi_first = semi };
-        for (size_t at = view->instances_first; at < view->instances_end; pose++) {
-            const SceneInstance *instance = (const void *)(scene->instances + at);
+        for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end; pose++) {
+            const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
             at += instance->head.bytes;
             const SceneModelFace *src = (const void *)(instance + 1);
             const size_t count = (instance->head.bytes - sizeof *instance) / sizeof *src;
@@ -141,7 +141,7 @@ static void stage_faces(RModels *r, const RScene *scene)
     r->index_bytes = index_count * sizeof(uint32_t);
 }
 
-bool r_models_prepare(RModels *r, const RScene *scene)
+bool r_models_prepare(RModels *r, const DecodedScene *scene)
 {
     const bool reset = r->generation != scene->generation || r->resource_epoch != scene->resource_epoch;
     const bool fresh = reset || r->serial != scene->draw_version;
@@ -149,7 +149,7 @@ bool r_models_prepare(RModels *r, const RScene *scene)
     r->generation = scene->generation;
     r->resource_epoch = scene->resource_epoch;
     r->serial = scene->draw_version;
-    if (!scene->model_faces) {
+    if (!scene->remastered.model_faces) {
         memset(r->view, 0, sizeof r->view);
         return true;
     }
@@ -157,15 +157,15 @@ bool r_models_prepare(RModels *r, const RScene *scene)
     const SDL_GPUBufferUsageFlags storage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
     r->face_bytes = r->index_bytes = r->point_bytes = 0;
     if (fresh) {
-        r->pose_count = scene->model_instances;
-        if (scene->model_semis > r->semi_cap) {
-            ModelSemi *semis = realloc(r->semis, scene->model_semis * sizeof *semis);
+        r->pose_count = scene->remastered.model_instances;
+        if (scene->remastered.model_semis > r->semi_cap) {
+            ModelSemi *semis = realloc(r->semis, scene->remastered.model_semis * sizeof *semis);
             if (!semis) return SDL_OutOfMemory();
             r->semis = semis;
-            r->semi_cap = scene->model_semis;
+            r->semi_cap = scene->remastered.model_semis;
         }
-        r->face_bytes = scene->model_faces * sizeof(ModelFace);
-        const uint32_t max_indices = scene->model_faces * 6 * sizeof(uint32_t);
+        r->face_bytes = scene->remastered.model_faces * sizeof(ModelFace);
+        const uint32_t max_indices = scene->remastered.model_faces * 6 * sizeof(uint32_t);
         if (!reserve(r, &r->indices, max_indices, SDL_GPU_BUFFERUSAGE_INDEX, NULL) ||
             !reserve(r, &r->faces, r->face_bytes, storage, NULL) ||
             !reserve(r, &r->poses, r->pose_count * sizeof(ModelPose), storage, NULL) ||
@@ -206,12 +206,12 @@ typedef struct { float normal[3], distance, lift; } WreckSupport;
 
 /* Fit all exterior parts to their own floor as one rigid assembly. Use the
  * presentation pose (after interpolation), never change simulation or depth. */
-static void support_wrecks(WreckSupport supports[SCENE_SHIP_COUNT], const RScene *scene, const RView *view,
+static void support_wrecks(WreckSupport supports[SCENE_SHIP_COUNT], const DecodedScene *scene, const DecodedView *view,
                            const SceneView *camera, const SceneRacePose *const live[SCENE_SHIP_COUNT], double blend)
 {
-    for (unsigned mask = view->supported_wrecks; mask; mask &= mask - 1) {
+    for (unsigned mask = view->remastered.supported_wrecks; mask; mask &= mask - 1) {
         const unsigned ship = __builtin_ctz(mask);
-        const SceneWallPlane *floor = &view->wreck_floors[ship];
+        const SceneWallPlane *floor = &view->remastered.wreck_floors[ship];
         WreckSupport *support = &supports[ship];
         *support = (WreckSupport){0};
         const float x = floor->normal[0], y = floor->normal[1], z = floor->normal[2];
@@ -223,11 +223,11 @@ static void support_wrecks(WreckSupport supports[SCENE_SHIP_COUNT], const RScene
             support->distance += n * ((int64_t)floor->point[a] + camera->position[a]) * 0.5f;
         }
     }
-    for (size_t at = view->instances_first; at < view->instances_end;) {
-        const SceneInstance *part = (const void *)(scene->instances + at);
+    for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
+        const SceneInstance *part = (const void *)(scene->remastered.instances + at);
         at += part->head.bytes;
         const uint32_t slot = part->owner - SCENE_OWNER_SHIP, ship = slot / 4;
-        if (ship >= SCENE_SHIP_COUNT || slot % 4 == 3 || !(view->supported_wrecks & (1u << ship))) continue;
+        if (ship >= SCENE_SHIP_COUNT || slot % 4 == 3 || !(view->remastered.supported_wrecks & (1u << ship))) continue;
         ModelPose pose;
         pose_model(&pose, scene, camera, part, live[ship], NULL, blend, true);
         WreckSupport *support = &supports[ship];
@@ -247,7 +247,7 @@ static void support_wrecks(WreckSupport supports[SCENE_SHIP_COUNT], const RScene
     }
 }
 
-static float sort_depth(const RScene *scene, const ModelPose *pose, const SceneModelFace *face,
+static float sort_depth(const DecodedScene *scene, const ModelPose *pose, const SceneModelFace *face,
                         const float z[4], double blend)
 {
     const bool resolved = pose->flags & POSE_RESOLVED;
@@ -270,8 +270,8 @@ static float sort_depth(const RScene *scene, const ModelPose *pose, const SceneM
     return depth / face->corners;
 }
 
-RModelDraws r_models_view(RModels *r, const RScene *scene, const RView *view, const SceneView *projection,
-                         const float rotation[9], const RResolvedView live_view[2], double blend,
+RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedView *view, const SceneView *projection,
+                         const float rotation[9], const ResolvedView live_view[2], double blend,
                          RModelCamera *camera, const RContactRanges *contacts, SemiDraw *semis, size_t *semi_count)
 {
     const ModelView *gpu = &r->view[projection->view];
@@ -283,13 +283,13 @@ RModelDraws r_models_view(RModels *r, const RScene *scene, const RView *view, co
     camera->row[2][3] = projection->distance >> 1;
     camera->pal_phase = scene->motion.steps > 1 ? (float)scene->motion.phase / scene->motion.steps : 0;
     const SceneRacePose *live_poses[SCENE_SHIP_COUNT];
-    for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) live_poses[ship] = r_scene_live_pose(&scene->motion, ship);
+    for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) live_poses[ship] = scene_live_pose(&scene->motion, ship);
     WreckSupport supports[SCENE_SHIP_COUNT];
-    if (view->supported_wrecks) support_wrecks(supports, scene, view, projection, live_poses, blend);
+    if (view->remastered.supported_wrecks) support_wrecks(supports, scene, view, projection, live_poses, blend);
     ModelPose *poses = (void *)(r->mapped + r->pose_offset);
     uint32_t pose = gpu->pose, i = gpu->semi_first;
-    for (size_t at = view->instances_first; at < view->instances_end; pose++) {
-        const SceneInstance *instance = (const void *)(scene->instances + at);
+    for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end; pose++) {
+        const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
         at += instance->head.bytes;
         ModelPose transform;
         /* Fourth slot is cockpit geometry, not an exterior hull part. */
@@ -300,7 +300,7 @@ RModelDraws r_models_view(RModels *r, const RScene *scene, const RView *view, co
         const SceneRacePose *live = ship < SCENE_SHIP_COUNT ? live_poses[ship] : NULL;
         pose_model(&transform, scene, projection, instance, live, live_view, blend, ship < SCENE_SHIP_COUNT);
         const bool hull = status || (part < SCENE_SHIP_COUNT * 4 && part % 4 != 3);
-        if (hull && (view->supported_wrecks & (1u << ship))) {
+        if (hull && (view->remastered.supported_wrecks & (1u << ship))) {
             const WreckSupport *support = &supports[ship];
             for (unsigned a = 0; a < 3; a++)
                 transform.row[a][3] += support->normal[a] * support->lift;

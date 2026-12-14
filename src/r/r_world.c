@@ -1,4 +1,4 @@
-#include "scene_camera.h"
+#include "../scene/scene_camera.h"
 #include "r_world.h"
 #include "r_track.h"
 #include "r_models.h"
@@ -490,7 +490,7 @@ static void stand_off(float shift[3], const float centre[3], const RWallPlane *p
 /* Appends a wall the camera is inside of to the view's contacts. */
 static bool add_contact(DrawView *draw, const SceneWallPlane *wall, const SceneView *view, const float rotation[9])
 {
-    const RWallPlane plane = r_scene_wall_plane(wall, view, rotation);
+    const RWallPlane plane = scene_wall_plane(wall, view, rotation);
     if (!(plane.distance < 0) || draw->contact_count == R_CONTACT_PLANES) return false;
     draw->contacts.plane[draw->contact_count++] = plane;
     return true;
@@ -523,19 +523,19 @@ static void add_keyed_contacts(DrawView *draw, const SceneView *view, const floa
     }
 }
 
-static float road_weight(const RScene *scene, float weight)
+static float road_weight(const DecodedScene *scene, float weight)
 {
-    if (!scene->road_previous) return 1;
+    if (!scene->remastered.road_previous) return 1;
     if (scene->motion.steps <= 1) return weight;
-    if (!scene->road_paced || scene->step_phase != scene->motion.phase) return 1;
+    if (!scene->remastered.road_paced || scene->step_phase != scene->motion.phase) return 1;
     return SDL_clamp(weight * scene->motion.steps - scene->step_phase, 0, 1);
 }
 
-static void road_lighting(RRoadLighting *road, const RScene *scene, const SceneView *view, float weight)
+static void road_lighting(RRoadLighting *road, const DecodedScene *scene, const SceneView *view, float weight)
 {
     road->glow_count = 0;
-    const RRoadSample *sample = &scene->road_samples[scene->road_sample][view->view];
-    const RRoadSample *previous = &scene->road_samples[scene->road_sample ^ 1u][view->view];
+    const RRoadSample *sample = &scene->remastered.road_samples[scene->remastered.road_sample][view->view];
+    const RRoadSample *previous = &scene->remastered.road_samples[scene->remastered.road_sample ^ 1u][view->view];
     weight = road_weight(scene, weight);
     for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) {
         const unsigned bit = 1u << ship;
@@ -575,11 +575,11 @@ typedef struct {
     float core_radius[SCENE_SHIP_COUNT]; /* projected half-width, before lens scaling */
 } RRoadGlints;
 
-static bool road_glint(Vertex quad[4], const RScene *scene, const SceneView *view, const float rotation[9],
+static bool road_glint(Vertex quad[4], const DecodedScene *scene, const SceneView *view, const float rotation[9],
                        const SceneEffect *effect, float weight, float core_radius)
 {
     const unsigned id = effect->motion_key & 0x0fffffffu;
-    const RRoadSample *previous = &scene->road_samples[scene->road_sample ^ 1u][view->view];
+    const RRoadSample *previous = &scene->remastered.road_samples[scene->remastered.road_sample ^ 1u][view->view];
     const bool blend = weight < 1 && (previous->glints[id % SCENE_ROAD_GLINTS] & (1u << (id / SCENE_ROAD_GLINTS)));
     const int32_t *now = effect->glint.center, *old = blend ? previous->glint[id] : now;
     float relative[3], p[3];
@@ -594,7 +594,7 @@ static bool road_glint(Vertex quad[4], const RScene *scene, const SceneView *vie
     p[1] *= view->aspect * (1.0f / 256);
     p[2] += view->distance >> 1;
     if (p[2] < 1.0f) return false;
-    const RRoadSample *sample = &scene->road_samples[scene->road_sample][view->view];
+    const RRoadSample *sample = &scene->remastered.road_samples[scene->remastered.road_sample][view->view];
     /* Keep the authored maximum, but let the far dots shrink at half the
      * exhaust core's rate (equivalent to projecting from half its depth). */
     const float extent = SDL_min(sample->glint_pixels[id] / (float)view->screen, 2 * core_radius) * p[2];
@@ -611,7 +611,7 @@ static bool road_glint(Vertex quad[4], const RScene *scene, const SceneView *vie
     return true;
 }
 
-static uint32_t emit_road_glints(RWorld *r, const RScene *scene, const SceneView *view,
+static uint32_t emit_road_glints(RWorld *r, const DecodedScene *scene, const SceneView *view,
                                  const float rotation[9], Vertex *out, uint32_t count,
                                  size_t *semis, float t, const RRoadGlints *road)
 {
@@ -630,10 +630,10 @@ static uint32_t emit_road_glints(RWorld *r, const RScene *scene, const SceneView
 
 /* `block`: a substep block's effects, drawn as they are. The scene's
  * SCENE_EFFECT_STEPPED effects are too, unless a block replaces them. */
-static uint32_t emit_effects(RWorld *r, const RScene *scene, const RView *rv, const SceneView *view,
-                             const float rotation[9], const RResolvedView live_view[2],
+static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const DecodedView *rv, const SceneView *view,
+                             const float rotation[9], const ResolvedView live_view[2],
                              Vertex *out, uint32_t count, size_t *semis, float t, DrawView *draw,
-                             const REffect *effects, const SceneEffectCamera *cameras,
+                             const DecodedEffect *effects, const SceneEffectCamera *cameras,
                              size_t first, size_t end, bool block, RRoadGlints *road)
 {
     uint32_t current = UINT32_MAX, scene_camera = UINT32_MAX;
@@ -656,7 +656,7 @@ static uint32_t emit_effects(RWorld *r, const RScene *scene, const RView *rv, co
     }
     const bool steps_live = scene->step_phase && scene->step_phase == scene->motion.phase;
     for (size_t i = first; i < end; i++) {
-        const REffect *record = &effects[i];
+        const DecodedEffect *record = &effects[i];
         const SceneEffect *src = &record->draw;
         const bool fresh = block || (src->space & SCENE_EFFECT_STEPPED);
         if (fresh && !block && steps_live) continue;
@@ -686,8 +686,8 @@ static uint32_t emit_effects(RWorld *r, const RScene *scene, const RView *rv, co
         const bool moving_weapon = group == SCENE_EFFECT_KEY_WEAPON || plasma;
         const float weight = fresh ? 1 : stepped && moving_weapon ? 1 + phase :
             stepped && src->motion_key ? phase : t;
-        const REffect *old = weight != 1 && src->motion_key ?
-            r_scene_previous_effect(scene, rv->view.view, src->motion_key) : NULL;
+        const DecodedEffect *old = weight != 1 && src->motion_key ?
+            scene_previous_effect(scene, rv->view.view, src->motion_key) : NULL;
         if (old && (old->draw.kind != src->kind || old->draw.corners != src->corners ||
                     old->draw.space != src->space)) old = NULL;
         const bool wall_effect = src->space & SCENE_EFFECT_WALL;
@@ -705,7 +705,7 @@ static uint32_t emit_effects(RWorld *r, const RScene *scene, const RView *rv, co
             r_contact_range(&draw->contact_ranges, (src->motion_key & 0xfff00000u) | SCENE_EXHAUST_FLOOR) : 0;
         /* A fresh record was drawn at its own substep's pose already. */
         const SceneRacePose *exhaust = group == SCENE_EFFECT_KEY_EXHAUST && !fresh ?
-            r_scene_live_pose(&scene->motion, layer / SCENE_EXHAUST_LAYERS) : NULL;
+            scene_live_pose(&scene->motion, layer / SCENE_EXHAUST_LAYERS) : NULL;
         const bool wing_strip = stepped && engine && (sub == SCENE_EXHAUST_TIP0 || sub == SCENE_EXHAUST_TIP1);
         const bool socket = src->space & SCENE_EFFECT_SOCKET;
         const bool moving_camera = socket || fresh || live_view || exhaust || wall_effect || keyed ||
@@ -739,7 +739,7 @@ static uint32_t emit_effects(RWorld *r, const RScene *scene, const RView *rv, co
         Vertex corner[4] = {0};
         if (wall_effect && (!last_wall || memcmp(last_wall, &src->wall, sizeof *last_wall))) {
             last_wall = &src->wall;
-            wall = r_scene_wall_plane(last_wall, view, rotation);
+            wall = scene_wall_plane(last_wall, view, rotation);
         }
         /* Exhaust shares its ship's walls. */
         const uint32_t contact = group == SCENE_EFFECT_KEY_EXHAUST && ship < SCENE_SHIP_COUNT ?
@@ -993,7 +993,7 @@ static void push_overlay(RWorld *r, size_t start, size_t *used, OverlayDraw draw
 }
 
 static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const SceneRacePlayer *player,
-                                const RScene *scene, const RView *view, const DrawView *frame,
+                                const DecodedScene *scene, const DecodedView *view, const DrawView *frame,
                                 Vertex *out, uint32_t count, size_t start, size_t *used, float sx, float sy)
 {
     uint32_t value = digits->value;
@@ -1011,9 +1011,9 @@ static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const S
         uint64_t time_ms = (uint64_t)value * 10;
         if (digits->source == SCENE_HUD_CHECK_CLOCK) {
             if (view->view.hud_flags & SCENE_HUD_CHECK_RUNNING)
-                time_ms -= SDL_min(time_ms, scene->hud_clock_ms);
+                time_ms -= SDL_min(time_ms, scene->remastered.hud_clock_ms);
         } else if (view->view.hud_flags & SCENE_HUD_RACE_RUNNING) {
-            time_ms += scene->hud_clock_ms;
+            time_ms += scene->remastered.hud_clock_ms;
         }
         value = time_ms / 10;
         milliseconds = time_ms % 10;
@@ -1099,7 +1099,7 @@ static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const S
     return count;
 }
 
-static uint32_t emit_overlays(RWorld *r, const RScene *scene, const RView *view, Vertex *out,
+static uint32_t emit_overlays(RWorld *r, const DecodedScene *scene, const DecodedView *view, Vertex *out,
                               uint32_t count, size_t *used, unsigned bucket, const DrawView *frame, float sx, float sy,
                               const SceneView *camera_view, const float rotation[9], float blend)
 {
@@ -1115,11 +1115,11 @@ static uint32_t emit_overlays(RWorld *r, const RScene *scene, const RView *view,
             hud = &scene->motion.player[p];
             break;
         }
-    const RView *previous = &scene->previous_views[view->view.view];
+    const DecodedView *previous = &scene->previous_views[view->view.view];
     const bool smooth_gauges = blend < 1 && (view->view.hud_flags & previous->view.hud_flags & SCENE_HUD_PRECISE);
     /* OT inserts at the head of a bucket, so the last submission draws first. */
-    for (size_t i = view->overlays_end; i > view->overlays_first;) {
-        const ROverlay *record = &scene->overlays[--i];
+    for (size_t i = view->remastered.overlays_end; i > view->remastered.overlays_first;) {
+        const ROverlay *record = &scene->remastered.overlays[--i];
         if (record->head.type == SCENE_HUD_DIGITS) {
             if (bucket == SCENE_OVERLAY_FRONT)
                 count = emit_hud_digits(r, &record->digits, hud, scene, view, frame, out, count, start, used, sx, sy);
@@ -1145,7 +1145,7 @@ static uint32_t emit_overlays(RWorld *r, const RScene *scene, const RView *view,
             float p[3];
             float attached[3];
             const SceneRacePose *target = src->target_ship && scene->motion.steps > 1 ?
-                r_scene_live_pose(&scene->motion, src->target_ship - 1) : NULL;
+                scene_live_pose(&scene->motion, src->target_ship - 1) : NULL;
             if (target) ship_anchor_offset(attached, point, target, &view->view, camera_view);
             effect_scene_point(p, &projection, point, NULL, target ? attached : offset, NULL, 1, 1);
             if (p[2] <= 0) continue;
@@ -1173,8 +1173,8 @@ static uint32_t emit_overlays(RWorld *r, const RScene *scene, const RView *view,
             const unsigned i = src->gauge.index % SCENE_GAUGES;
             if (hud) {
                 gauge_delta = SDL_clamp(hud->gauges[i], 0.0f, 1.0f) * src->gauge.width - src->gauge.original;
-            } else if (smooth_gauges && (previous->gauges & (1u << i))) {
-                const float previous_px = SDL_clamp(previous->gauge_fill[i], 0.0f, 1.0f) * src->gauge.width;
+            } else if (smooth_gauges && (previous->remastered.gauges & (1u << i))) {
+                const float previous_px = SDL_clamp(previous->remastered.gauge_fill[i], 0.0f, 1.0f) * src->gauge.width;
                 gauge_delta = (previous_px - src->gauge.original) * (1 - blend);
             }
         }
@@ -1298,7 +1298,7 @@ static void draw_overlays(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPas
     if (current != clip) SDL_SetGPUScissor(pass, clip);
 }
 
-static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draws,
+static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView *draws,
                      double blend, int w, int h, int width, int height, float horizontal, RProfiler *profile)
 {
     uint32_t count = 0;
@@ -1308,7 +1308,7 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
     const bool detached_pair = scene->previous && scene->motion.steps > 1;
     const double view_blend = scene_camera_blend(scene, blend);
     for (unsigned v = 0; v < scene->view_count; v++) {
-        const RView *rv = &scene->views[v];
+        const DecodedView *rv = &scene->views[v];
         const SceneView *view;
         SceneView blended;
         const float *live_camera = scene_camera_sample(scene, v, view_blend, &blended, &view);
@@ -1316,13 +1316,13 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
         const float *rotation = live_camera ? live_camera : scene_rotation;
         if (!live_camera)
             for (unsigned a = 0; a < 9; ++a) scene_rotation[a] = view->rotation[a];
-        RResolvedView retained[2];
+        ResolvedView retained[2];
         if (live_camera) {
             resolved_camera_delta(&retained[0], &rv->view, view, rotation);
             if (blend < 1 || detached_pair)
                 resolved_camera_delta(&retained[1], &scene->previous_views[v].view, view, rotation);
         }
-        const RResolvedView *live_view = live_camera ? retained : NULL;
+        const ResolvedView *live_view = live_camera ? retained : NULL;
         DrawView *draw = &draws[v];
         const int x = view->clip[0] - field->display[0], y = view->clip[1] - field->display[1];
         const int left = (SDL_clamp(x, 0, width) * w + width / 2) / width;
@@ -1422,15 +1422,15 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
         RContactRanges *ranges = &draw->contact_ranges;
         for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) {
             const uint32_t first = draw->contact_count;
-            for (unsigned k = 0; k < rv->ship_wall_count[ship]; ++k)
-                add_contact(draw, &rv->ship_walls[ship][k], view, rotation);
+            for (unsigned k = 0; k < rv->remastered.ship_wall_count[ship]; ++k)
+                add_contact(draw, &rv->remastered.ship_walls[ship][k], view, rotation);
             ranges->ship[ship] = first | (draw->contact_count - first) << 16;
         }
         const bool steps_live = scene->step_phase && scene->step_phase == scene->motion.phase;
         ranges->keyed_count = 0;
-        add_keyed_contacts(draw, view, rotation, rv->contacts, rv->contact_count, steps_live);
+        add_keyed_contacts(draw, view, rotation, rv->remastered.contacts, rv->remastered.contact_count, steps_live);
         if (steps_live) {
-            const RStepContacts *step = &scene->step_contacts[rv->view.view];
+            const RStepContacts *step = &scene->remastered.step_contacts[rv->view.view];
             add_keyed_contacts(draw, view, rotation, step->planes, step->count, false);
         }
         const uint64_t models_started = r_profile_clock(profile);
@@ -1452,7 +1452,7 @@ static uint32_t emit(RWorld *r, const RScene *scene, Vertex *out, DrawView *draw
             if (live_camera) {
                 sky_live_camera(sky_matrix[0], &rv->sky, view, rotation);
             } else {
-                const RView *old = &scene->previous_views[v];
+                const DecodedView *old = &scene->previous_views[v];
                 sky_transform(sky_matrix, &rv->sky, view_blend < 1 && old->has_sky ? &old->sky : NULL,
                               (float)view_blend);
             }
@@ -1550,19 +1550,19 @@ typedef enum { R_DEPTH_UNUSED, R_DEPTH_COPY, R_DEPTH_READ_ONLY, R_DEPTH_PROBE } 
 
 /* OPAQUE DIAGNOSTIC BEGIN */
 static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                      const RScene *scene, const DrawView draws[R_VIEWS_MAX], SDL_Rect tile, int width, int height,
+                      const DecodedScene *scene, const DrawView draws[SCENE_VIEWS_MAX], SDL_Rect tile, int width, int height,
                       RDepthMode depth_mode, uint32_t coverage_vertex);
 /* OPAQUE DIAGNOSTIC END */
 
 /* The VRAM rows written since the texture held version uploaded: all of them
  * unless every write since is still in the scene's log. */
-static void vram_rows(const RScene *scene, uint64_t uploaded, uint32_t *first, uint32_t *end)
+static void vram_rows(const DecodedScene *scene, uint64_t uploaded, uint32_t *first, uint32_t *end)
 {
     if (!uploaded || uploaded >= scene->texture_version || scene->texture_version - uploaded > R_VRAM_LOG)
         return;
     uint32_t low = SCENE_VRAM_H, high = 0;
     for (uint64_t version = uploaded + 1; version <= scene->texture_version; version++) {
-        const RVramWrite *write = &scene->vram_log[version % R_VRAM_LOG];
+        const RVramWrite *write = &scene->remastered.vram_log[version % R_VRAM_LOG];
         if (write->version != version || write->first >= write->end || write->end > SCENE_VRAM_H) return;
         low = SDL_min(low, write->first);
         high = SDL_max(high, write->end);
@@ -1572,16 +1572,16 @@ static void vram_rows(const RScene *scene, uint64_t uploaded, uint32_t *first, u
 }
 
 bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const RScene *scene, double blend, int width, int height, float horizontal)
+                  const DecodedScene *scene, double blend, int width, int height, float horizontal)
 {
     RProfiler *profile = target->profile;
     uint64_t started = r_profile_clock(profile);
-    const size_t effect_faces = scene->effect_faces + scene->step_effect_faces;
-    const size_t faces = scene->model_semis + effect_faces + scene->world_semis;
-    const size_t capacity = scene->sky_vertices + (effect_faces + scene->overlay_quads) * 6;
+    const size_t effect_faces = scene->remastered.effect_faces + scene->remastered.step_effect_faces;
+    const size_t faces = scene->remastered.model_semis + effect_faces + scene->remastered.world_semis;
+    const size_t capacity = scene->remastered.sky_vertices + (effect_faces + scene->remastered.overlay_quads) * 6;
     /* OPAQUE DIAGNOSTIC BEGIN */
     const bool coverage = r->coverage && profile->gpu_opaque == R_OPAQUE_COVERAGE;
-    if (!prepare_vertices(r, (uint32_t)capacity + R_VIEWS_MAX * 3 + (coverage ? 3 : 0)))
+    if (!prepare_vertices(r, (uint32_t)capacity + SCENE_VIEWS_MAX * 3 + (coverage ? 3 : 0)))
         return false;
     /* OPAQUE DIAGNOSTIC END */
     if (faces > r->semi_cap) {
@@ -1590,8 +1590,8 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
         r->semi = semi;
         r->semi_cap = faces;
     }
-    if (scene->overlay_count * 2 > r->overlay_cap) {
-        const size_t cap = scene->overlay_count * 2;
+    if (scene->remastered.overlay_count * 2 > r->overlay_cap) {
+        const size_t cap = scene->remastered.overlay_count * 2;
         OverlayDraw *overlays = realloc(r->overlays, cap * sizeof *overlays);
         if (!overlays) return SDL_OutOfMemory();
         r->overlays = overlays;
@@ -1620,7 +1620,7 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
     }
     r_profile_cpu(profile, R_CPU_TRACK_MODELS, started);
     started = r_profile_clock(profile);
-    DrawView draws[R_VIEWS_MAX] = { 0 };
+    DrawView draws[SCENE_VIEWS_MAX] = { 0 };
     const double models_before = profile->value.cpu_ms[R_CPU_TRACK_MODELS];
     uint32_t count = emit(r, scene, vertices, draws, blend, target->w, target->h, width, height, horizontal, profile);
     /* OPAQUE DIAGNOSTIC BEGIN */
@@ -1675,7 +1675,7 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
     started = r_profile_clock(profile);
     /* The track's staged uploads share this copy pass. Its index expansion
      * follows the pass, before any draw reads the indices. */
-    if (r_track_pending(r->track) || update_vram || count || scene->model_faces) {
+    if (r_track_pending(r->track) || update_vram || count || scene->remastered.model_faces) {
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
         r_track_upload(r->track, copy);
         r_models_upload(r->models, copy);
@@ -1814,7 +1814,7 @@ static void draw_late_sky(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPas
 /* OPAQUE DIAGNOSTIC BEGIN */
 
 static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                      const RScene *scene, const DrawView draws[R_VIEWS_MAX], SDL_Rect tile, int width, int height,
+                      const DecodedScene *scene, const DrawView draws[SCENE_VIEWS_MAX], SDL_Rect tile, int width, int height,
                       RDepthMode depth_mode, uint32_t coverage_vertex)
 /* OPAQUE DIAGNOSTIC END */
 {
@@ -1839,7 +1839,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             .store_op = soft ? SDL_GPU_STOREOP_STORE : SDL_GPU_STOREOP_DONT_CARE,
             .stencil_load_op = SDL_GPU_LOADOP_DONT_CARE, .stencil_store_op = SDL_GPU_STOREOP_DONT_CARE });
     const float pixel_w = w / (float)width, pixel_h = h / (float)height;
-    SDL_Rect clips[R_VIEWS_MAX] = { 0 };
+    SDL_Rect clips[SCENE_VIEWS_MAX] = { 0 };
     /* OPAQUE DIAGNOSTIC BEGIN */
     RProfiler *const profile = target->profile;
     const bool opaque_profile = !probe && (profile->gpu_opaque == R_OPAQUE_TIMINGS || profile->gpu_opaque == R_OPAQUE_COUNTERS);

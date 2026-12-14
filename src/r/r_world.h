@@ -1,7 +1,7 @@
 #ifndef WIPE_R_WORLD_H
 #define WIPE_R_WORLD_H
 
-#include "r_scene.h"
+#include "../scene/scene.h"
 #include "r_profile.h"
 #include <SDL3/SDL.h>
 
@@ -31,6 +31,6 @@ typedef struct {
     RProfiler *profile;
 } RWorldTarget;
 bool r_world_draw(RWorld *world, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const RScene *scene, double blend, int width, int height, float horizontal);
+                  const DecodedScene *scene, double blend, int width, int height, float horizontal);
 
 #endif

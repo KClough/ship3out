@@ -29,8 +29,8 @@
 #include "wipe/semantic.h"
 #include "r/r_gpu.h"
 #include "r/r_profile.h"
-#include "r/r_scene.h"
-#include "classic_present.h"
+#include "scene/scene.h"
+#include "classic/classic_present.h"
 #include "r/r_shader.h"
 #include "r/r_trace.h"
 
@@ -1616,7 +1616,7 @@ typedef struct {
 
 /* A comparison can render the endpoint before the window needs it. Keep
  * the RGB result and texture upload state separate, including across F7. */
-static bool render_classic(ClassicCache *cache, Machine *out, const RScene *scene, double blend, ColourMode color)
+static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene *scene, double blend, ColourMode color)
 {
     const uint32_t w = out->last.width, h = out->last.height;
     if (cache->serial == scene->held && cache->epoch == scene->resource_epoch &&
@@ -2837,11 +2837,11 @@ int main(int argc, char **argv)
         if (machines[i].kind == MACHINE_G) sim_machine = i;
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
-    RScene r_scene = { 0 };
+    DecodedScene r_scene = { 0 };
     const bool check_classic = classic_cell >= 0 && picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
     ClassicComparison classic_stats = {0};
     ClassicCache classic_cache = {0};
-    RScene *classic_scene = dual_scene ? calloc(1, sizeof *classic_scene) : &r_scene;
+    DecodedScene *classic_scene = dual_scene ? calloc(1, sizeof *classic_scene) : &r_scene;
     if (!classic_scene) return 1;
     const bool solo_r = r_machine >= 0 && cfg.view.cell_count == 1;
     bool requested_r = solo_r, save_presentation = false;
@@ -3513,7 +3513,7 @@ int main(int argc, char **argv)
                     frozen.height != m->last.height || frozen.rgb24 != m->last.rgb24 ||
                     !receive_scene(m, &frozen, m->last.width, m->last.height) ||
                     !frozen.scene_bytes ||
-                    !r_scene_read(&r_scene, m->scene, frozen.scene_bytes, 0, error, sizeof error)) {
+                    !scene_read(&r_scene, m->scene, frozen.scene_bytes, 0, error, sizeof error)) {
                     log_printf(stderr, LOG_DIFFERENCE, "[R] %s at frame %u\n", error, m->last.frame);
                     failed = true;
                     break;
@@ -4177,7 +4177,7 @@ int main(int argc, char **argv)
                     if (!receive(classic_output, ROUTE_MUTE, playback, false) ||
                         a->frame != b->frame || a->race_clock != b->race_clock ||
                         a->instructions_lo != b->instructions_lo || a->instructions_hi != b->instructions_hi ||
-                        !r_scene_read(classic_scene, classic_output->scene, b->scene_bytes, sample_ns, error, sizeof error)) {
+                        !scene_read(classic_scene, classic_output->scene, b->scene_bytes, sample_ns, error, sizeof error)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[C] %s at G frame %u\n", error, a->frame);
                         failed = true;
                         running = false;
@@ -4350,7 +4350,7 @@ int main(int argc, char **argv)
                 char error[160] = "no scene section";
                 const uint64_t decode_start = profiling ? SDL_GetTicksNS() : 0;
                 if (!f->scene_bytes ||
-                    !r_scene_read(&r_scene, machines[i].scene, f->scene_bytes, scene_ns, error, sizeof error)) {
+                    !scene_read(&r_scene, machines[i].scene, f->scene_bytes, scene_ns, error, sizeof error)) {
                     log_printf(stderr, LOG_DIFFERENCE, "[G] scene decode: %s at frame %u\n", error, f->frame);
                     running = false;
                     failed = true;
@@ -4912,15 +4912,15 @@ int main(int argc, char **argv)
         classic_picture = NULL;
         double blend = 1;
         if (independent) {
-            r_scene.hud_clock_ms = 0;
+            r_scene.remastered.hud_clock_ms = 0;
             const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
-            r_scene.road_paced = paced_blend;
+            r_scene.remastered.road_paced = paced_blend;
             if (paced_blend) {
                 /* Non-player state still interpolates between PAL checkpoints. */
                 const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
                 if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
                 if (race_steps == 1)
-                    r_scene.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
+                    r_scene.remastered.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
             }
             /* PAL 2X-8X: state captured once per PAL update (cameras without
              * live motion, resolved models, scenery) follows the published
@@ -5446,9 +5446,9 @@ int main(int argc, char **argv)
         SDL_CloseGamepad(pad->handle);
     }
     r_gpu_destroy(r_gpu);
-    r_scene_free(&r_scene);
+    scene_free(&r_scene);
     if (dual_scene) {
-        r_scene_free(classic_scene);
+        scene_free(classic_scene);
         free(classic_scene);
     }
     classic_present_free(classic_cache.renderer);

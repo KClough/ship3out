@@ -1,7 +1,7 @@
 #ifndef WIPE_R_MODELS_H
 #define WIPE_R_MODELS_H
 
-#include "scene_pose.h"
+#include "../scene/scene_pose.h"
 #include <SDL3/SDL.h>
 
 typedef enum { R_TRACK, R_MODEL, R_TRANSIENT, R_COCKPIT, R_FLARE } RGeometry;
@@ -48,9 +48,9 @@ typedef struct RModels RModels;
 
 RModels *r_models_create(SDL_GPUDevice *device);
 void r_models_destroy(RModels *models);
-bool r_models_prepare(RModels *models, const RScene *scene);
-RModelDraws r_models_view(RModels *models, const RScene *scene, const RView *view, const SceneView *projection,
-                         const float rotation[9], const RResolvedView live_view[2], double blend,
+bool r_models_prepare(RModels *models, const DecodedScene *scene);
+RModelDraws r_models_view(RModels *models, const DecodedScene *scene, const DecodedView *view, const SceneView *projection,
+                         const float rotation[9], const ResolvedView live_view[2], double blend,
                          RModelCamera *camera, const RContactRanges *contacts, SemiDraw *semis, size_t *semi_count);
 void r_models_upload(RModels *models, SDL_GPUCopyPass *copy);
 void r_models_bind(const RModels *models, SDL_GPURenderPass *pass);

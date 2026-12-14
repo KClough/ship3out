@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #include "wipe/gpu.h"
-#include "r_scene.h"
+#include "../scene/scene.h"
 #include "r_profile.h"
 #include <SDL3/SDL.h>
 #include <stdbool.h>
@@ -17,7 +17,7 @@ typedef struct RGpu RGpu;
 /* `renderer` came from SDL_CreateGPURenderer. */
 RGpu *r_gpu_create(SDL_Renderer *renderer);
 void r_gpu_destroy(RGpu *r);
-SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h, int factor, int texture_limit,
+SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal);
 /* Upload a decoded video frame or reuse the last upload of that frame. */
 SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int width, int height, int pitch);

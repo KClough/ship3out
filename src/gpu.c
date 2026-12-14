@@ -11,7 +11,7 @@
 #endif
 
 #ifdef SHIP_CLASSIC_RASTER
-#include "classic_raster.h"
+#include "classic/classic_raster.h"
 static uint16_t *vram;
 static void (*const classic_texture_hook)(const uint16_t *, int, int, int, int) = NULL;
 #define gpu_texture_hook classic_texture_hook

@@ -1,14 +1,14 @@
-#include "r/r_scene.h"
+#include "scene/scene.h"
 
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static void read_scene(RScene *scene, const void *packet, size_t bytes)
+static void read_scene(DecodedScene *scene, const void *packet, size_t bytes)
 {
     char error[160];
-    if (!r_scene_read(scene, packet, bytes, 0, error, sizeof error)) {
+    if (!scene_read(scene, packet, bytes, 0, error, sizeof error)) {
         fprintf(stderr, "%s\n", error);
         abort();
     }
@@ -16,7 +16,7 @@ static void read_scene(RScene *scene, const void *packet, size_t bytes)
 
 int main(void)
 {
-    RScene scene = {0};
+    DecodedScene scene = {0};
     /* VRAM is already resident; these replies contain no texture updates. */
     scene.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *scene.vram);
     assert(scene.vram);
@@ -59,8 +59,8 @@ int main(void)
     assert(scene.motion.phase == 1 && scene.step_phase == 1);
     assert(scene.step_end[0] - scene.step_first[0] == 3);
     assert(scene.step_effects[scene.step_first[0]].draw.clut == fire.clut);
-    assert(!scene.views[0].contact_count && scene.step_contacts[0].count == 1);
-    assert(scene.step_contacts[0].planes[0].key == fire.motion_key);
+    assert(!scene.views[0].remastered.contact_count && scene.remastered.step_contacts[0].count == 1);
+    assert(scene.remastered.step_contacts[0].planes[0].key == fire.motion_key);
 
     /* The next substep moves the reflection along the track but drops the
      * impact. A field-only reply must not lose either interpolation endpoint. */
@@ -83,10 +83,10 @@ int main(void)
     assert(!scene.previous && scene.draw_version != version);
     read_scene(&scene, &field, sizeof field);
     assert(scene.step_phase == 2 && scene.step_end[0] - scene.step_first[0] == 1);
-    assert(!scene.step_contacts[0].count);
-    assert(scene.road_previous);
-    const RRoadSample *current = &scene.road_samples[scene.road_sample][0];
-    const RRoadSample *prior = &scene.road_samples[scene.road_sample ^ 1u][0];
+    assert(!scene.remastered.step_contacts[0].count);
+    assert(scene.remastered.road_previous);
+    const RRoadSample *current = &scene.remastered.road_samples[scene.remastered.road_sample][0];
+    const RRoadSample *prior = &scene.remastered.road_samples[scene.remastered.road_sample ^ 1u][0];
     assert(!(current->glows & (1u << 6)) && (prior->glows & (1u << 6)));
     assert((current->glints[1] & prior->glints[1]) == (1u << 6));
     assert(!current->glints[0] && !current->glints[2]);
@@ -97,7 +97,7 @@ int main(void)
     base.field.serial++;
     read_scene(&scene, &base, sizeof base);
     assert(!scene.step_phase && !scene.motion.phase);
-    assert(!scene.road_previous && !scene.road_samples[scene.road_sample][0].glints[1]);
+    assert(!scene.remastered.road_previous && !scene.remastered.road_samples[scene.remastered.road_sample][0].glints[1]);
     assert(scene.previous);
     base.field.serial++;
     base.view.aspect = 213;
@@ -106,6 +106,6 @@ int main(void)
     base.field.serial++;
     read_scene(&scene, &base, sizeof base);
     assert(scene.previous);
-    r_scene_free(&scene);
+    scene_free(&scene);
     puts("R scene: substep effects expire; road light endpoints survive a field-only reply");
 }

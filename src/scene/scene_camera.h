@@ -3,18 +3,18 @@
 #ifndef SHIP_SCENE_CAMERA_H
 #define SHIP_SCENE_CAMERA_H
 
-#include "r_scene.h"
+#include "scene.h"
 #include <SDL3/SDL_stdinc.h>
 #include <string.h>
 
-static inline double scene_camera_blend(const RScene *scene, double blend)
+static inline double scene_camera_blend(const DecodedScene *scene, double blend)
 {
     return scene->previous && scene->motion.steps > 1 ? (double)scene->motion.phase / scene->motion.steps : blend;
 }
 
 /* Returns the live rotation, or NULL to use the sampled view's rotation.
  * Only write scratch when the retained view can't be used directly. */
-static inline const float *scene_camera_sample(const RScene *scene, unsigned v, double blend,
+static inline const float *scene_camera_sample(const DecodedScene *scene, unsigned v, double blend,
                                                SceneView *scratch, const SceneView **result)
 {
     const SceneView *view = &scene->views[v].view;

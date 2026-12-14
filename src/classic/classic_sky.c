@@ -1,12 +1,12 @@
 #include "classic_sky.h"
 #include "classic_camera.h"
 
-void classic_sky_submit(ClassicSky *out, const RScene *scene, unsigned v, double blend, ShipOrderingTag *bucket)
+void classic_sky_submit(ClassicSky *out, const DecodedScene *scene, unsigned v, double blend, ShipOrderingTag *bucket)
 {
-    const RView *rv=scene->views+v;
+    const DecodedView *rv=scene->views+v;
     if (!rv->has_sky) return;
     const SceneSky *sky=&rv->sky;
-    const SceneClassicSkyBank *bank=scene->sky_bank;
+    const SceneClassicSkyBank *bank=scene->classic.sky_bank;
     if (out->generation!=scene->generation || out->epoch!=scene->resource_epoch || out->cell!=sky->cell) {
         for (unsigned row=0; row<SCENE_SKY_ROWS; ++row) {
             const unsigned a=(sky->cell+row)&63, b=(a+1)&63;

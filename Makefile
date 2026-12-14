@@ -75,7 +75,7 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # extraction reads its field table. The window renders sound effects with
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
-WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/r/r_scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
 WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
 $(BUILD)/cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
@@ -85,7 +85,8 @@ ifneq ($(findstring linux-android,$(CC)),)
 WINDOW_SRCS += src/android/perf_hint.c
 endif
 WINDOW_OBJS  := $(WINDOW_SRCS:src/%.c=$(BUILD)/%.o)
-WINDOW_OBJS += $(addprefix $(BUILD)/classic_,present.o models.o circuit.o sky.o raster.o)
+CLASSIC_DRAW_OBJS := $(addprefix $(BUILD)/classic/classic_,models.o circuit.o sky.o raster.o)
+WINDOW_OBJS += $(BUILD)/classic/classic_present.o $(CLASSIC_DRAW_OBJS)
 include src/disc_import.mk
 
 # Desktop relaunches can carry authorization to focus a Wayland window.
@@ -887,22 +888,21 @@ check-classic-camera: $(BUILD)/game/check-classic-camera
 	$<
 game-checks: check-classic-camera
 
-$(BUILD)/classic_raster.o: src/gpu.c src/classic_raster.h include/wipe/gpu.h Makefile | $(BUILD)
+$(BUILD)/classic/classic_raster.o: src/gpu.c src/classic/classic_raster.h include/wipe/gpu.h Makefile | $(BUILD)/classic
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -DSHIP_CLASSIC_RASTER -fwrapv -fno-strict-aliasing -c -o $@ $<
 
-$(BUILD)/classic_%.o: src/game/classic_%.c Makefile | $(BUILD)
+$(BUILD)/classic/classic_%.o: src/classic/classic_%.c Makefile | $(BUILD)/classic
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) $(CFLAGS) -MMD -MP -c -o $@ $<
 
--include $(BUILD)/classic_circuit.d $(BUILD)/classic_models.d $(BUILD)/classic_sky.d
-$(BUILD)/game/check-classic-camera: tests/classic_camera.c src/game/classic_camera.h src/game/classic_track.h src/game/classic_ot.h src/game/camera_projection.h src/r/scene_camera.h $(BUILD)/classic_sky.o $(BUILD)/classic_models.o $(BUILD)/classic_circuit.o $(BUILD)/classic_raster.o $(RENDERER_TABLES) $(BUILD)/game/renderer.a $(BUILD)/r/r_scene.o $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
+$(BUILD)/game/check-classic-camera: tests/classic_camera.c src/classic/classic_camera.h src/classic/classic_track.h src/classic/classic_ot.h src/game/camera_projection.h src/scene/scene_camera.h $(CLASSIC_DRAW_OBJS) $(RENDERER_TABLES) $(BUILD)/game/renderer.a $(BUILD)/scene/scene.o $(BUILD)/game/psyz.a Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/classic $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
 
 .PHONY: check-r-scene
 check-r-scene: $(BUILD)/check-r-scene
 	$(BUILD)/check-r-scene
 game-checks: check-r-scene
 
-$(BUILD)/check-r-scene: tests/r_scene.c $(BUILD)/r/r_scene.o Makefile
+$(BUILD)/check-r-scene: tests/r_scene.c $(BUILD)/scene/scene.o Makefile
 	$(CC) $(WARN) $(CPPFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter-out Makefile,$^)
 
 # E: the GooseStation libretro core, loaded at run time. It links the same
@@ -918,7 +918,8 @@ machines: $(E_MACHINE) machine-g
 
 $(BUILD)/main.o $(BUILD)/config.o $(BUILD)/host_input.o $(BUILD)/link_pipe.o $(BUILD)/menu_ink.o $(BUILD)/osd.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/touch_pad.o $(BUILD)/menu_touch.o: WARN += $(SDL_CFLAGS)
-$(BUILD)/r/r_scene.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: | $(BUILD)/r
+$(BUILD)/scene/scene.o: | $(BUILD)/scene
+$(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: | $(BUILD)/r
 $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_gpu.o: CPPFLAGS += -I$(BUILD)/r
 $(BUILD)/r/r_world.o: $(BUILD)/r/r_world_vert.h $(BUILD)/r/r_world_frag.h $(BUILD)/r/r_track_vert.h \
     $(BUILD)/r/r_track_frag.h $(BUILD)/r/r_model_vert.h $(BUILD)/r/r_model_frag.h
@@ -1019,7 +1020,7 @@ $(R_SHADER_HEADERS): $(R_SHADER_TOOLS) Makefile | $(BUILD)/r
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-$(BUILD) $(BUILD)/r $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
+$(BUILD) $(BUILD)/r $(BUILD)/scene $(BUILD)/classic $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
 	mkdir -p $@
 
 # Explicit codec dependencies also cover one-shot sanitizer builds, which do

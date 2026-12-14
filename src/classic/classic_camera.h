@@ -2,7 +2,7 @@
 #define SHIP_CLASSIC_CAMERA_H
 
 #include "camera_projection.h"
-#include "../r/scene_camera.h"
+#include "../scene/scene_camera.h"
 
 /* Operates on the presentation renderer's GTE, never the game's GTE. */
 static inline void classic_set_camera(ShipRenderer *renderer, const SceneView *view, const float *live)
@@ -19,7 +19,7 @@ static inline void classic_set_camera(ShipRenderer *renderer, const SceneView *v
 
 /* The retained visibility list and backdrop cover this camera's hemisphere.
  * On a cut, change them with the camera, not a substep after it. */
-static inline const float *classic_sample_camera(const RScene *scene,unsigned v,double *blend,
+static inline const float *classic_sample_camera(const DecodedScene *scene,unsigned v,double *blend,
                                             SceneView *scratch,const SceneView **view)
 {
     const SceneView *now=&scene->views[v].view;
@@ -38,7 +38,7 @@ static inline const float *classic_sample_camera(const RScene *scene,unsigned v,
     return eye;
 }
 
-static inline void classic_world_camera(ShipRenderer *renderer, const RScene *scene, unsigned v, double blend)
+static inline void classic_world_camera(ShipRenderer *renderer, const DecodedScene *scene, unsigned v, double blend)
 {
     SceneView scratch;
     const SceneView *view;

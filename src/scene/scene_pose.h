@@ -2,12 +2,12 @@
 #ifndef SHIP_SCENE_POSE_H
 #define SHIP_SCENE_POSE_H
 
-#include "r_scene.h"
+#include "scene.h"
 #include <SDL3/SDL_stdinc.h>
 
 /* Map a retained PAL view-space pose into the live view, in native units.
  * The second endpoint is used only when blending the previous scene. */
-typedef struct { float row[3][4]; } RResolvedView;
+typedef struct { float row[3][4]; } ResolvedView;
 typedef struct {
     float row[3][4];             /* local basis and camera-relative origin */
     uint32_t first, previous;    /* resident point offsets; UINT32_MAX means no morph */
@@ -18,7 +18,7 @@ enum { POSE_RESOLVED = 1, POSE_SHELL = 1u << 5 };
 /* Native model matrices include vertical aspect and full-scale Z bias.
  * Rebase a retained pose: remove the old bias, rotate between the eyes,
  * then add the live eye's translation and projection bias. */
-static inline void resolved_camera_delta(RResolvedView *delta, const SceneView *base,
+static inline void resolved_camera_delta(ResolvedView *delta, const SceneView *base,
                                   const SceneView *live, const float rotation[9])
 {
     for (unsigned a = 0; a < 3; ++a) {
@@ -37,18 +37,18 @@ static inline void resolved_camera_delta(RResolvedView *delta, const SceneView *
     }
 }
 
-static inline void pose_model(ModelPose *out, const RScene *scene, const SceneView *camera,
+static inline void pose_model(ModelPose *out, const DecodedScene *scene, const SceneView *camera,
                        const SceneInstance *instance, const SceneRacePose *live,
-                       const RResolvedView live_view[2], double blend, bool ship_pose)
+                       const ResolvedView live_view[2], double blend, bool ship_pose)
 {
-    const RModel *mesh = instance->mesh == UINT32_MAX ? NULL : &scene->models[instance->mesh];
+    const DecodedModel *mesh = instance->mesh == UINT32_MAX ? NULL : &scene->models[instance->mesh];
     const bool resolved = instance->mode == SCENE_MODEL_RESOLVED;
     const bool projectile = (instance->owner & 0xffff0000u) == SCENE_OWNER_WEAPON &&
                             instance->mode == SCENE_MODEL_ORIENTED;
     const float phase = scene->motion.steps > 1 ? (float)scene->motion.phase / scene->motion.steps : 0;
     if (scene->motion.steps > 1 && (!resolved || ship_pose))
         blend = projectile ? 1 : phase;
-    const SceneInstance *old = !live && blend < 1 ? r_scene_previous_pose(scene, camera->view, instance->owner) : NULL;
+    const SceneInstance *old = !live && blend < 1 ? scene_previous_pose(scene, camera->view, instance->owner) : NULL;
     *out = (ModelPose){ .first = mesh ? mesh->first : 0, .previous = UINT32_MAX, .blend = (float)blend,
                         .flags = resolved ? POSE_RESOLVED : 0 };
     if (old && old->mode != instance->mode) old = NULL;

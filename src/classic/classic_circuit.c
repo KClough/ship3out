@@ -13,7 +13,7 @@ struct ClassicCircuit {
     ShipTrackVertex *work;
     MovingPoint *moving;
     size_t moving_cap;
-    Range range[R_VIEWS_MAX+1];
+    Range range[SCENE_VIEWS_MAX+1];
     SceneTextureTile materials[SCENE_TRACK_BANKS][21];
     uint64_t banks, epoch;
     uint32_t serial;
@@ -36,17 +36,17 @@ void classic_circuit_free(ClassicCircuit *c)
     free(c->strips); free(c->points); free(c->faces); free(c->batches); free(c->work); free(c->moving); free(c);
 }
 
-bool classic_circuit_prepare(ClassicCircuit *c, const RScene *scene)
+bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
 {
     if (c->serial == scene->draw_version && c->epoch == scene->resource_epoch) return true;
-    if (!scene->track_coarse) return false;
+    if (!scene->classic.track_coarse) return false;
     if (c->banks != scene->track_bank_version || c->epoch != scene->resource_epoch) {
         classic_track_materials(scene, c->materials);
         c->banks = scene->track_bank_version;
     }
     size_t ns=0, nf=0, np=0, nb=0, nm=0;
     for (unsigned v=0; v<scene->view_count; ++v) {
-        const RView *view=&scene->views[v];
+        const DecodedView *view=&scene->views[v];
         c->range[v]=(Range){ns,nb,nm};
         for (size_t i=view->first; i<view->sky_first;) {
             const SceneDraw *draw=&scene->draws[i];
@@ -64,7 +64,7 @@ bool classic_circuit_prepare(ClassicCircuit *c, const RScene *scene)
                 /* Touch only displaced points between presentations. The
                  * circuit strip owns one shared pair, not two copies per seam. */
                 for (size_t j=0;j<n;++j) {
-                    const RTrackMotion *m=&scene->track_motion[draw[j].mesh];
+                    const DecodedTrackMotion *m=&scene->track_motion[draw[j].mesh];
                     if (m->serial!=scene->held) continue;
                     for (unsigned k=j?2:0;k<4;++k) {
                         const unsigned corner=(const unsigned[]){0,2,1,3}[k];
@@ -96,9 +96,9 @@ bool classic_circuit_prepare(ClassicCircuit *c, const RScene *scene)
     return true;
 }
 
-static void camera(ShipRenderer *r, const RScene *scene, unsigned v, double blend)
+static void camera(ShipRenderer *r, const DecodedScene *scene, unsigned v, double blend)
 {
-    const SceneClassicFrustum *f=&scene->views[v].classic;
+    const SceneClassicFrustum *f=&scene->views[v].classic.frustum;
     r->screen=f->screen; r->near=f->near; r->horizontal=f->horizontal; r->vertical=f->vertical;
     r->width=f->width; r->height=f->height;
     r->gte->zsf3=f->zsf3; r->gte->zsf4=f->zsf4;
@@ -106,7 +106,7 @@ static void camera(ShipRenderer *r, const RScene *scene, unsigned v, double blen
     classic_world_camera(r,scene,v,blend);
 }
 
-void classic_circuit_strips(ClassicCircuit *c,const RScene *scene,unsigned v,double blend,ShipRenderer *r)
+void classic_circuit_strips(ClassicCircuit *c,const DecodedScene *scene,unsigned v,double blend,ShipRenderer *r)
 {
     camera(r,scene,v,blend);
     r->track_workspace=c->work;
@@ -121,7 +121,7 @@ void classic_circuit_strips(ClassicCircuit *c,const RScene *scene,unsigned v,dou
     }
 }
 
-void classic_circuit_batches(const ClassicCircuit *c,const RScene *scene,unsigned v,double blend,ShipRenderer *r)
+void classic_circuit_batches(const ClassicCircuit *c,const DecodedScene *scene,unsigned v,double blend,ShipRenderer *r)
 {
     camera(r,scene,v,blend);
     memcpy(r->triangle_workspace->subdivision,triangle_subdivision_levels,32);

@@ -456,7 +456,7 @@ static void resolve_tile(void *context, SDL_GPUCommandBuffer *cmd, SDL_Rect tile
     r_profile_cpu(&r->profile, R_CPU_RESOLVE, started);
 }
 
-SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h, int factor, int texture_limit,
+SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal)
 {
     RProfiler *profile = &r->profile;
@@ -477,7 +477,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
     const bool same_world = generation && r->world_generation == generation &&
                             r->resource_epoch == scene->resource_epoch;
     if (same_target && r->serial == serial && r->factor == factor && r->color == color &&
-        r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->hud_clock_ms &&
+        r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->remastered.hud_clock_ms &&
         r->texture_version == scene->texture_version && r->motion_version == scene->motion_version) {
         profile->value.cache_reused = true;
         if (profile->value.enabled) {
@@ -505,7 +505,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
     } else {
         if (!prepare_attachments(r, w, h, post)) return NULL;
     }
-    if (scene->screen_faces && !r->screen) {
+    if (scene->remastered.screen_faces && !r->screen) {
         r->screen = texture(r, SCENE_VRAM_W / 2, SCENE_VRAM_H / 2,
                             SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
         if (!r->screen) return false;
@@ -530,7 +530,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
                                profile->value.tiles * scene->view_count * R_OPAQUE_GROUPS);
     /* OPAQUE DIAGNOSTIC END */
     if (!same_world) r->screen_display[2] = r->screen_display[3] = 0;
-    if (scene->screen_faces && same_world && same_target && r->serial && r->serial != serial) {
+    if (scene->remastered.screen_faces && same_world && same_target && r->serial && r->serial != serial) {
         /* Capture the completed picture before any tile overwrites it. Reuse
          * that sample for all interpolated presents of the new PAL scene. */
         SDL_BlitGPUTexture(cmd, &(SDL_GPUBlitInfo){
@@ -547,7 +547,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
     const RWorldTarget target = { .texture = post ? r->raster : r->target, .depth = r->depth,
                                    .depth_copy = &r->depth_copy, .read_only_depth = r->read_only_depth,
                                    .w = w * factor, .h = h * factor,
-                                   .screen = scene->screen_faces ? r->screen : NULL,
+                                   .screen = scene->remastered.screen_faces ? r->screen : NULL,
                                    .screen_display = { r->screen_display[0], r->screen_display[1],
                                                        r->screen_display[2], r->screen_display[3] },
                                    .tile_w = r->tile_w, .tile_h = r->tile_h,
@@ -574,7 +574,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const RScene *scene, double blend, int w, int h
     r->resource_epoch = scene->resource_epoch;
     memcpy(r->display, scene->field.display, sizeof r->display);
     r->blend = blend;
-    r->hud_clock_ms = scene->hud_clock_ms;
+    r->hud_clock_ms = scene->remastered.hud_clock_ms;
     r->horizontal = horizontal;
     r->texture_version = scene->texture_version;
     r->motion_version = scene->motion_version;
