@@ -144,11 +144,11 @@ static void stage_faces(RModels *r, const RScene *scene)
 bool r_models_prepare(RModels *r, const RScene *scene)
 {
     const bool reset = r->generation != scene->generation || r->resource_epoch != scene->resource_epoch;
-    const bool fresh = reset || r->serial != scene->held;
+    const bool fresh = reset || r->serial != scene->draw_version;
     if (reset) r->point_count = 0;
     r->generation = scene->generation;
     r->resource_epoch = scene->resource_epoch;
-    r->serial = scene->held;
+    r->serial = scene->draw_version;
     if (!scene->model_faces) {
         memset(r->view, 0, sizeof r->view);
         return true;

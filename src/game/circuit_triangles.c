@@ -80,10 +80,19 @@ void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *render
     }
 }
 
-void ship_circuit_record_batch(const ShipCircuitBatch *batch, unsigned section, u32 frame, unsigned selector)
+void ship_circuit_record_batch(const ShipCircuitResources *resources, unsigned section, u32 frame,
+                               unsigned selector, const uint32_t *visible)
 {
+    const ShipCircuitBatch *batch = &resources->batches[section];
     for (unsigned i = 0; i < batch->count; i++) {
-        if (ship_scene_classic && batch->triangles[i].owner_frame && *batch->triangles[i].owner_frame != frame) continue;
+        const u32 *owner = batch->triangles[i].owner_frame;
+        if (ship_scene_classic && owner) {
+            if (visible) {
+                size_t id = 0;
+                while (id < resources->object_count && (const void *)resources->objects[id] != owner) ++id;
+                if (id == resources->object_count || !(visible[id / 32] & (UINT32_C(1) << (id % 32)))) continue;
+            } else if (*owner != frame) continue;
+        }
         const ShipRenderTriangle *t = &batch->triangles[i].triangle;
         if (!t->visible) continue;
         int32_t xyz[4][3] = { { 0 } };

@@ -418,12 +418,17 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
     memcpy(&field, section, sizeof field);
     head = field.head;
     const bool ui = head.flags & SCENE_FIELD_UI;
-    if (head.type != SCENE_FIELD || head.bytes != sizeof field || (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC))
+    const bool world = head.flags & SCENE_FIELD_WORLD;
+    if (head.type != SCENE_FIELD || head.bytes != sizeof field ||
+        (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC | SCENE_FIELD_WORLD))
         || (field.serial ? !field.generation || !field.views || field.views > R_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;
     bool reset = head.flags & SCENE_FIELD_RESET;
     const bool fresh = field.serial && (reset || field.serial != scene->held);
+    if (world && (fresh || ui || !field.serial || field.generation != scene->generation ||
+                  field.views != scene->view_count)) goto invalid;
+    const bool rebuild = fresh || world;
     const unsigned phase_before = scene->step_phase, steps_before = scene->motion.steps;
     if (fresh) {
         scene->previous = !reset && !ui && !(scene->field.head.flags & SCENE_FIELD_UI) &&
@@ -457,7 +462,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         scene->resource_epoch++;
         if (scene->meshes) memset(scene->meshes, 0, sizeof(*scene->meshes) * SCENE_MESH_LIMIT);
     }
-    if (fresh) {
+    if (rebuild) {
         scene->view_count = 0;
         scene->draw_count = 0;
         scene->sky_vertices = scene->world_semis = 0;
@@ -541,7 +546,7 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
             continue;
         }
         scene_started = true;
-        if (reset || !fresh || scene->view_count >= field.views) goto invalid;
+        if (reset || !rebuild || scene->view_count >= field.views) goto invalid;
         switch (head.type) {
         case SCENE_MESH: {
             SceneMesh mesh;
@@ -741,13 +746,14 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
         clear_step_effects(scene);
     }
     if (reset || !scene->vram || (field.serial && (scene->view_count != field.views ||
-        (fresh ? (view.first != scene->draw_count || view.instances_first != scene->instance_bytes ||
+        (rebuild ? (view.first != scene->draw_count || view.instances_first != scene->instance_bytes ||
                   view.classic_first != scene->classic_bytes ||
                   view.runs_first != scene->run_count ||
                   view.effects_first != scene->effect_count || effect_camera_first != scene->effect_camera_count ||
                   view.overlays_first != scene->overlay_count)
                : field.generation != scene->generation)))) goto invalid;
-    if (fresh) {
+    if (rebuild) {
+        scene->draw_version++;
         for (size_t at=0;at<scene->packet_bytes;) {
             RClassicTag *tag=(void *)(scene->classic_packets+at);
             at=tag->next;

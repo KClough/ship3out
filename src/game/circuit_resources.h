@@ -46,7 +46,9 @@ s32 ship_circuit_number_routes(ShipCircuitResources *resources);
 void ship_circuit_laps(ShipCircuitResources *resources,LapSlot *slots,size_t capacity,s32 count,u16 origin);
 void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *renderer, u32 frame,
                              unsigned selector);
-void ship_circuit_record_batch(const ShipCircuitBatch *batch, unsigned section, u32 frame, unsigned selector);
+/* Detached views supply their own visible object set instead of PAL stamps. */
+void ship_circuit_record_batch(const ShipCircuitResources *resources, unsigned section, u32 frame,
+                               unsigned selector, const uint32_t *visible);
 
 enum {
     SHIP_CIRCUIT_CONFIG_BYTES = sizeof(CircuitConfigWire),

@@ -68,6 +68,18 @@ void ship_scene_timed(uint64_t start);
 void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw);
 void ship_scene_track_bank(uint32_t id, const uint8_t *tiles);
 bool ship_scene_original_distance(void);
+/* The track and trackside records form a replaceable span within each view. */
+typedef struct {
+    const Section *section;
+    unsigned direction;
+    int32_t eye[3];
+} ShipWorldSample;
+void ship_scene_world_begin(const Section *section, unsigned direction);
+void ship_scene_world_end(void);
+const ShipWorldSample *ship_scene_world_sample(uint32_t serial, unsigned view);
+void ship_scene_world_replace(unsigned view, const ShipWorldSample *sample,
+                              void (*record)(const void *, const ShipWorldSample *), const void *context);
+bool ship_scene_in_range_at(const int32_t eye[3], int32_t x, int32_t y, int32_t z);
 /* World-space radius about the current view. No classic visibility state. */
 bool ship_scene_in_range(int32_t x, int32_t y, int32_t z);
 /* Record every authored face. A non-null classic witness checks the face's

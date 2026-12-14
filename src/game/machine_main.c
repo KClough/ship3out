@@ -984,6 +984,21 @@ static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame
         ship_scene_reset();
         *stream = (SceneStream){0};
     }
+    if (motion && shown && shown == race_motion_serial && race_motion.phase) {
+        const ShipCpuPhase before = ship_cpu_enter(SHIP_CPU_SCENE);
+        unsigned view = 0;
+        for (int i = 0; i < race_racer_count && view < SCENE_RACE_PLAYERS; ++i) {
+            const Racer *racer = &race_racers[i];
+            if (!racer->local_view_slot) continue;
+            const SceneRacePlayer *player = &race_motion.player[view++];
+            if (!player->view) continue;
+            const unsigned port = i != race_primary_racer_index;
+            const ViewCamera *camera = game.race.director ? &game.race.watch[port].camera : racer->camera;
+            ship_game_sample_world(&game.game_renderer, shown, player->view - 1, camera,
+                                   !game.race.director && racer->visibility_override, player->camera);
+        }
+        ship_cpu_enter(before);
+    }
     uint32_t ready = 0;
     bool ready_pause = false;
     if ((flags & (LINK_SCENE_EARLY_RACE | LINK_SCENE_EARLY_PAUSE)) &&

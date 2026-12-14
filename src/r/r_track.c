@@ -212,8 +212,8 @@ bool r_track_prepare(RTrack *track, const RScene *scene)
     if (track->pending.old) SDL_ReleaseGPUBuffer(track->device, track->pending.old);
     memset(&track->pending, 0, sizeof track->pending);
     const bool reset = scene->resource_epoch != track->resource_epoch || scene->generation != track->generation;
-    if (!reset && track->serial == scene->held) return true;
-    track->serial = scene->held;
+    if (!reset && track->serial == scene->draw_version) return true;
+    track->serial = scene->draw_version;
     track->generation = scene->generation;
     track->resource_epoch = scene->resource_epoch;
     if (!track->meshes) {

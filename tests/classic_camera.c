@@ -138,6 +138,7 @@ int main(void)
     }
     /* The previous height, not the next PAL height, owns phase zero. */
     ++decoded.held;
+    ++decoded.draw_version;
     decoded.previous=true;
     decoded.previous_views[0].view=decoded.views[0].view;
     decoded.track_motion[1]=(RTrackMotion){.serial=decoded.held,.delta_y={32,32,32,32}};
@@ -148,6 +149,25 @@ int main(void)
         classic_circuit_strips(circuit,&decoded,0,1,&renderer);
         assert(renderer.quads==&quad+1 && quad.y0==136-2*(int)i && quad.y2==quad.y0+16);
     }
+    /* Same PAL anchor, different road section at the last motion sample. */
+    struct {
+        SceneField field;
+        SceneMesh mesh;
+        SceneDraw draw;
+        SceneClassicFrustum frustum;
+        SceneView view;
+        SceneRaceMotion motion;
+    } turn = {packet.field, packet.mesh, packet.draw, packet.frustum, packet.view, decoded.motion};
+    turn.field.serial = decoded.held;
+    turn.field.head.flags = SCENE_FIELD_WORLD;
+    turn.motion.head = (SceneHeader){SCENE_RACE_MOTION, 0, sizeof turn.motion};
+    turn.mesh.id = turn.draw.mesh = 3;
+    for (unsigned k = 0; k < 4; ++k) turn.mesh.xyz[k][0] += 64;
+    assert(r_scene_read(&decoded, (void *)&turn, sizeof turn, 0, error, sizeof error));
+    assert(classic_circuit_prepare(circuit, &decoded));
+    renderer.quads = &quad;
+    classic_circuit_strips(circuit, &decoded, 0, 1, &renderer);
+    assert(renderer.quads == &quad + 1 && quad.x0 == 200);
     decoded.previous=false;
     classic_circuit_free(circuit);
     ShipTrackPoint compiled[4];
