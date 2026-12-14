@@ -32,11 +32,12 @@ static unsigned cases;
 static Gte native_gte;
 static ShipRenderer renderer;
 static ShipEffects effects;
-void __real_gpu_gp0(uint32_t);
-void __wrap_gpu_gp0(uint32_t value)
+void __real_gpu_gp0_list(const uint32_t *list, int count);
+void __wrap_gpu_gp0_list(const uint32_t *list, int count)
 {
     static unsigned offset, words, code;
-    if (capture) {
+    for (int i = 0; capture && i < count; ++i) {
+        const uint32_t value = list[i];
         if (!offset) {
             code = value >> 24;
             words = 1;
@@ -90,7 +91,7 @@ void __wrap_gpu_gp0(uint32_t value)
         if (++offset == words)
             offset = 0;
     }
-    __real_gpu_gp0(value);
+    __real_gpu_gp0_list(list, count);
 }
 static void word(FILE *out, uint32_t value)
 {
@@ -276,9 +277,10 @@ static void particle_scene_size(void)
             size_t bytes;
             const uint8_t *block = ship_scene_step_block(1, &bytes);
             const size_t at = sizeof(SceneStepView) + sizeof(SceneEffectCamera);
-            assert(block && bytes == at + SCENE_EFFECT_BASE_BYTES);
-            SceneEffect draw = {0};
-            memcpy(&draw, block + at, SCENE_EFFECT_BASE_BYTES);
+            SceneEffect draw;
+            assert(block && bytes == at + sizeof draw);
+            memcpy(&draw, block + at, sizeof draw);
+            assert(draw.space & SCENE_EFFECT_PARTICLE);
             assert(draw.sprite.offset[1][0] - draw.sprite.offset[0][0] == widths[i]);
             assert(draw.sprite.offset[2][1] - draw.sprite.offset[0][1] == widths[i]);
         }

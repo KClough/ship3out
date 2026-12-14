@@ -6,7 +6,7 @@
  * little-endian encoding below. The window compares the two streams under a
  * profile. The registry (src/semantic_registry.c) is the single definition
  * of names, contracts, provenance, classification and policy; the catalogue
- * in docs/semantic-registry.md is generated from it. */
+ * is generated from it by `make semantic-catalogue`. */
 #ifndef WIPE_SEMANTIC_H
 #define WIPE_SEMANTIC_H
 

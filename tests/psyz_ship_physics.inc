@@ -324,7 +324,9 @@ static void physics_cases(void)
         physics_exact += exact;
         const int32_t position[3] = {ship->pos.vx, ship->pos.vy, ship->pos.vz};
         if (!physics_far(position, next->pos)) next->pos[0] = position[0] + 700;
-        if (!physics_far(own->pos, next->pos)) next->pos[1] = own->pos[1] + 700;
+        /* Move away from the ship too: Y may be its only separated axis. */
+        if (!physics_far(own->pos, next->pos))
+            next->pos[1] = own->pos[1] + (position[1] > own->pos[1] ? -700 : 700);
         assert(physics_far(position, next->pos) && physics_far(own->pos, next->pos));
         if (backward && !dir_zero)
             for (unsigned a = 0; a < 3; ++a) ship->dir[a] = own->pos[a] - next->pos[a];

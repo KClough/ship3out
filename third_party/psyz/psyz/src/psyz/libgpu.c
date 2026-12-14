@@ -22,13 +22,15 @@ static u32 gpu_controls[256];
 static int dma_busy;
 
 int Psyz_GpuDmaBusy(void) { return dma_busy; }
-/* Every chain queued when the field ends completes in it, with those the
- * completion callback starts: split-screen queues one view per buffer and
- * retail's GPU draws both halves within a field. */
+/* A DMA interrupt can start the next SDK queue entry, but that transfer
+ * completes at the next field. Once the queue is empty, the draw callback
+ * can submit another chain for this field (the second split-screen view). */
 void Psyz_GpuField(void) {
     while (dma_busy) {
+        int queued = Psyz_GpuQueueCount();
         dma_busy = 0;
         Psyz_KernelDmaComplete(2);
+        if (queued) break;
     }
 }
 #else

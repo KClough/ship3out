@@ -19,8 +19,8 @@ $(BUILD)/game/effect-construction.a: $(EFFECT_CONSTRUCTION_OBJECTS)
 
 $(BUILD)/game/check-effect-construction: tests/game_effect_construction.c $(EFFECT_CONSTRUCTION_HEADERS) $(EFFECT_CONSTRUCTION_LIBS) src/game/effect_construction.mk Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(EFFECT_CONSTRUCTION_LIBS) -Wl,--end-group
-$(BUILD)/game/check-effect-construction-sanitize: tests/game_effect_construction.c $(EFFECT_CONSTRUCTION_HEADERS) $(EFFECT_CONSTRUCTION_SANITIZE) src/game/effect_construction.mk Makefile | $(BUILD)/game
-	$(CC) $(GAME_GRAPHICS_CFLAGS) -I$(PSYZ)/decomp/src/libgpu -I$(PSYZ)/decomp/src/libspu $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(EFFECT_CONSTRUCTION_SANITIZE)
+$(BUILD)/game/check-effect-construction-sanitize: tests/game_effect_construction.c $(EFFECT_CONSTRUCTION_HEADERS) $(EFFECT_CONSTRUCTION_SANITIZE) $(RACER_SANITIZE_LIBS) $(SPU_VOICE_VENDOR) $(SPU_VOICE_DEPS) src/game/effect_construction.mk Makefile | $(BUILD)/game
+	$(CC) $(GAME_GRAPHICS_CFLAGS) -I$(PSYZ)/decomp/src/libgpu -I$(PSYZ)/decomp/src/libspu $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(EFFECT_CONSTRUCTION_SANITIZE) $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) -lm
 
 check-effect-construction: $(BUILD)/game/check-effect-construction $(BUILD)/game/check-effect-construction-sanitize
 	$(BUILD)/game/check-effect-construction $(BUILD)/game/effect-construction-native.bin $(BUILD)/game/effect-construction-native-code.bin
@@ -35,11 +35,11 @@ game-checks: check-effect-construction
 
 OUTPUT_RENDER_HEADERS := src/game/output_list.h src/game/types/output_list_entry.h
 OUTPUT_RENDER_LIBS := $(EFFECT_CONSTRUCTION_LIBS) $(GAME_TEST_LIBS)
-OUTPUT_RENDER_SANITIZE := $(sort $(GAME_SANITIZE_SRCS) src/game/output_list_render.c src/game/effect_eligible.c)
+OUTPUT_RENDER_SANITIZE := $(sort $(GAME_SANITIZE_SRCS) src/game/output_list_render.c src/game/effect_eligible.c src/spu.c)
 $(BUILD)/game/check-output-render: tests/game_output_render.c $(OUTPUT_RENDER_HEADERS) $(OUTPUT_RENDER_LIBS) src/game/effect_construction.mk Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(OUTPUT_RENDER_LIBS) -Wl,--end-group
-$(BUILD)/game/check-output-render-sanitize: tests/game_output_render.c $(OUTPUT_RENDER_HEADERS) $(OUTPUT_RENDER_SANITIZE) $(BUILD)/game/psyz.a src/game/effect_construction.mk Makefile | $(BUILD)/game
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(OUTPUT_RENDER_SANITIZE) $(BUILD)/game/psyz.a
+$(BUILD)/game/check-output-render-sanitize: tests/game_output_render.c $(OUTPUT_RENDER_HEADERS) $(OUTPUT_RENDER_SANITIZE) $(RACER_SANITIZE_LIBS) src/game/effect_construction.mk Makefile | $(BUILD)/game
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(OUTPUT_RENDER_SANITIZE) $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) -lm
 check-output-render: $(BUILD)/game/check-output-render $(BUILD)/game/check-output-render-sanitize
 	$(BUILD)/game/check-output-render $(BUILD)/game/output-render-native.bin $(BUILD)/game/output-render-native-code.bin
 	tools/check_capture.sh $(BUILD)/game/output-render-native.bin output-render.bin

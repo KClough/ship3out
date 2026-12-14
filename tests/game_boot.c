@@ -1038,6 +1038,7 @@ int main(int argc, char **argv)
             game.port_settings.values.input_devices |= LINK_INPUT_PLAYER_MENU;
         }
     }
+    if (music) frontend_music_disc(&game.playlist);
     ship_game_boot(&game, music ? 0x1234a5a5u : 0);
     if (split || updates) {
         ship_game_startup(&game);
@@ -1147,6 +1148,7 @@ int main(int argc, char **argv)
         }
         const ShipFrontendRuntime *front = &game.frontend;
         if (menu_until >= 44) {
+            uint32_t effect_scratch[3];
             if (menu_until >= 45) ship_game_frontend_end(&game);
             if (menu_until >= 46) ship_game_race_resources(&game);
             if (menu_until >= 47) {
@@ -1216,6 +1218,9 @@ int main(int argc, char **argv)
                                 ship_game_race_view_tail(&game, i);
                             }
                             if (menu_until >= 71) {
+                                /* Retail observes these shared words on entry to the
+                                 * billboard pass, before queued models reuse them. */
+                                memcpy(effect_scratch, game.race.effects.scratch, sizeof effect_scratch);
                                 /* Projection, CPU clipping colors and sky preserve RGB.
                                  * Any transient billboard fade remains strict. */
                                 view_effects_rgb_untouched &=
@@ -1224,10 +1229,23 @@ int main(int argc, char **argv)
                                     view_effects_rgb_untouched &= !game.sound.voice_callbacks_enabled;
                                 ship_game_race_view_flush(&game);
                             }
-                            if (menu_until >= 72) ship_game_race_view_submit(&game, i);
+                            if (menu_until >= 72) {
+                                const unsigned page = game.presentation.page;
+                                const int draw = game.frame.head;
+                                assert(game.race.first_view);
+                                ship_game_race_view_submit(&game, i);
+                                assert(!game.race.first_view);
+                                /* The flip can retire on a later field. Check what
+                                 * was submitted, not the preceding scanout. */
+                                const int flip = game.frame.head;
+                                assert(flip != draw && game.frame.commands[draw].draw == game.renderer.ot + 1073);
+                                assert(!ship_game_race_frame_end(&game));
+                                assert(game.presentation.page == (page ^ 1));
+                                assert(game.frame.head != flip && game.frame.commands[flip].kind == -1);
+                                assert(game.frame.commands[flip].display == &game.display.display[game.presentation.page]);
+                            }
                             break;
                         }
-                        if (menu_until >= 72) assert(!ship_game_race_frame_end(&game));
                     }
                 }
                 const ShipGameRace *race = &game.race;
@@ -1780,7 +1798,7 @@ int main(int argc, char **argv)
                     const ObjectHeader *droid = game.droid.obj;
                     bytes(droid->transform, 18); bytes(&droid->transform->local_tx, 12);
                     bytes(&droid->transform->transform_dirty, 2);
-                    bytes(race->effects.scratch, 12);
+                    bytes(menu_until >= 71 ? effect_scratch : race->effects.scratch, sizeof effect_scratch);
                 }
                 if (menu_until >= 69) {
                     word(race->gouraud_quad_bytes); word((uint32_t)race->trail_quads);
@@ -1844,6 +1862,14 @@ int main(int argc, char **argv)
                     }
                     const DRAWENV *drawn = (game.presentation.page ^ 1)
                         ? race_active_racer->drawenv_page_1 : race_active_racer->drawenv_page_0;
+                    const RECT *shown = &game.display.display[game.presentation.page].disp;
+                    assert(drawn->clip.x == shown->x && drawn->clip.y == shown->y &&
+                           drawn->clip.w == shown->w && drawn->clip.h == shown->h);
+                    const ShipSoundTracking *listener = &game.sound_geometry.tracking[0];
+                    const ViewObject *camera = race_primary_racer->camera->object;
+                    assert(listener->previous_handler == race_primary_racer->f39c);
+                    assert(listener->previous_position[0] == camera->x && listener->previous_position[1] == camera->y &&
+                           listener->previous_position[2] == camera->z);
                     const int16_t rectangle[4] = {drawn->clip.x, drawn->clip.y, drawn->clip.w, drawn->clip.h};
                     race_draw_record(rectangle);
                 }

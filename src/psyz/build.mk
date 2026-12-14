@@ -46,7 +46,7 @@ $(BUILD)/game/check-math-psyz-sanitize: tests/game_math.c $(PSYZ_SOURCES) $(PSYZ
 	    -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $(filter-out %.mk %.h,$^)
 
 check-game-psyz: $(BUILD)/game/check-math-psyz $(BUILD)/game/check-math-psyz-sanitize
-	$(BUILD)/game/check-math-psyz $(BUILD)/game/math.bin
+	$(BUILD)/game/check-math-psyz $(BUILD)/game/math-psyz.bin
 	tools/check_capture.sh $(BUILD)/game/math-psyz.bin math.bin
 	$(BUILD)/game/check-math-psyz-sanitize $(BUILD)/game/math-psyz-sanitize.bin
 	tools/check_capture.sh $(BUILD)/game/math-psyz-sanitize.bin math.bin

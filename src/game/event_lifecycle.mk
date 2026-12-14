@@ -52,8 +52,8 @@ $(BUILD)/game/event-scene-step.a: $(BUILD)/game/event-scene-step.o $(BUILD)/game
 	$(AR) rcs $@ $^
 $(BUILD)/game/check-event-step: tests/game_event_step.c $(EVENT_LIFECYCLE_HEADERS) $(EVENT_STEP_LIBS) src/spu.c src/game/event_lifecycle.mk Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(EVENT_STEP_LIBS) -Wl,--end-group src/spu.c
-$(BUILD)/game/check-event-step-sanitize: tests/game_event_step.c $(EVENT_LIFECYCLE_HEADERS) $(EVENT_STEP_SANITIZE) $(SPU_VOICE_VENDOR) $(SPU_VOICE_DEPS) src/game/event_lifecycle.mk Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fwrapv -o $@ $< $(EVENT_STEP_SANITIZE)
+$(BUILD)/game/check-event-step-sanitize: tests/game_event_step.c $(EVENT_LIFECYCLE_HEADERS) $(EVENT_STEP_SANITIZE) $(RACER_SANITIZE_LIBS) $(SPU_VOICE_VENDOR) $(SPU_VOICE_DEPS) src/game/event_lifecycle.mk Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fwrapv -o $@ $< $(EVENT_STEP_SANITIZE) $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) -lm
 check-event-step: $(BUILD)/game/check-event-step $(BUILD)/game/check-event-step-sanitize
 	$(BUILD)/game/check-event-step $(BUILD)/game/event-step-native.bin
 	tools/check_capture.sh $(BUILD)/game/event-step-native.bin event-step.bin

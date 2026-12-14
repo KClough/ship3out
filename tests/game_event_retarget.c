@@ -176,7 +176,7 @@ static void init_native_list(VariableRecordList *list, VariableRecord *records,
     list->vertex_count = 0x7a;
     list->unknown_11 = 0xc3;
     list->count = count;
-    list->unknown_14 = (int32_t)-1985229329LL;
+    list->xz_radius = (int32_t)-1985229329LL;
     list->table = table;
     list->records = records;
 }
@@ -237,7 +237,7 @@ static void pack_native_list(uint8_t out[24], const VariableRecordList *list)
     out[16] = list->vertex_count;
     out[17] = list->unknown_11;
     store16(out + 18, (uint16_t)list->count);
-    store32(out + 20, (uint32_t)list->unknown_14);
+    store32(out + 20, (uint32_t)list->xz_radius);
 }
 
 static void pack_native_resource(uint8_t out[RESOURCE_BYTES],

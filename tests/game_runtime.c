@@ -114,6 +114,12 @@ static void player_trap(Ship *a,s32 b,s32 c,ControlState *d){(void)a;(void)b;(vo
 static void ai_trap(Ship *a,s32 b){(void)a;(void)b;abort();}
 void __real_gpu_gp0(u32);
 void __wrap_gpu_gp0(u32 word){if(capture)assert(fwrite(&word,4,1,capture)==1);__real_gpu_gp0(word);}
+void __real_gpu_gp0_list(const u32 *words, int count);
+void __wrap_gpu_gp0_list(const u32 *words, int count)
+{
+ if(capture)assert(fwrite(words,sizeof *words,count,capture)==(size_t)count);
+ __real_gpu_gp0_list(words,count);
+}
 static void word(FILE *out,u32 x){assert(fwrite(&x,4,1,out)==1);}
 /* Racer bytes 0..size in the retail layout. G stores nothing at the retired
  * +5..+7, which held the fixture's fill. */

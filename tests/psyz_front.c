@@ -31,6 +31,14 @@ static void OnDraw(void)
     ++completed;
 }
 
+static OT_TYPE second_view;
+static void OnFirstView(void)
+{
+    assert(CheckCallback());
+    DrawSyncCallback(OnDraw);
+    DrawOTag(&second_view);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -110,14 +118,19 @@ int main(int argc, char **argv)
     /* A full SDK queue must back-pressure at a PAL boundary, retain each
      * copied stack RECT across ring wrap, and signal one completed batch. */
     DrawSyncCallback(OnDraw);
+    const uint64_t start_field = ship_psyz_clock()->fields;
     for (unsigned i = 0; i < 100; ++i) {
         RECT rect = {400 + (i % 20), 300 + (i / 20), 1, 1};
         assert(ClearImage(&rect, (u8)(i * 7), (u8)(i * 11), (u8)(i * 13)) >= 0);
     }
+    /* One transfer in flight and 63 waiting; the remaining submissions
+     * each needed a PAL boundary to free a slot. */
+    assert(ship_psyz_clock()->fields - start_field == 100 - 64);
     uint32_t queue_state[3];
     queue_state[0] = (uint32_t)DrawSync(1);
     queue_state[1] = completed;
     assert(DrawSync(0) == 0);
+    assert(ship_psyz_clock()->fields - start_field == 100);
     queue_state[2] = completed;
     assert(DrawSyncCallback(NULL) == (u_long)OnDraw);
     assert(queue_state[0] > 0 && queue_state[1] == 0 && queue_state[2] == 1);
@@ -132,6 +145,17 @@ int main(int argc, char **argv)
     gpu_copy_vram(vram);
     assert(fwrite(vram, sizeof vram, 1, out) == 1);
     assert(fclose(out) == 0);
+    /* Split-screen submits the second view from the first one's completion
+     * callback, not as a waiting SDK queue entry. Both finish in one field. */
+    OT_TYPE first_view;
+    ClearOTagR(&first_view, 1);
+    ClearOTagR(&second_view, 1);
+    completed = 0;
+    DrawSyncCallback(OnFirstView);
+    DrawOTag(&first_view);
+    ship_psyz_advance_to(ship_psyz_clock()->next_field);
+    assert(completed == 1 && DrawSync(1) == 0);
+    assert(DrawSyncCallback(NULL) == (u_long)OnDraw);
     printf("GPU frontend: pointers=%zu; 24 retail draw/display/cache/queue-copy/upload/readback scenarios; native MoveImage GP0 oracle; 100-item PAL queue/callback/ring-wrap gate\n", sizeof(void*));
     return 0;
 }

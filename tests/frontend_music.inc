@@ -1,5 +1,27 @@
 #include "settings_game.h"
 
+/* The retail shuffle fixture owns the disc tracks, not the player's extra
+ * music folders. Keep the actual decoder paths and LBAs from discovery. */
+static void frontend_music_disc(ShipMusicPlaylist *playlist)
+{
+    if (playlist->count <= 13) return;
+    unsigned kept = 0;
+    for (unsigned i = 0; i < playlist->count; ++i) {
+        ShipMusicTrack *track = &playlist->tracks[i];
+        if (!track->disc_track) {
+            SDL_free(track->path);
+            continue;
+        }
+        assert(track->disc_track == kept + 2);
+        track->folder_first = 2;
+        if (kept != i) playlist->tracks[kept] = *track;
+        ++kept;
+    }
+    assert(kept == 13);
+    playlist->count = kept;
+    playlist->retail_order = true;
+}
+
 /* Stream extracted music or a disc image through the PAL-owned CD/SPU path. */
 static void frontend_music_check(void)
 {

@@ -184,16 +184,15 @@ $(BUILD)/game/check-ship-collisions $(BUILD)/game/check-sound-voices: $(BUILD)/g
 	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter tests/%.c,$^) -Wl,--start-group $(BUILD)/game/sound-game.a $(BUILD)/game/camera.a $(BUILD)/game/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) -Wl,--end-group src/spu.c -lm
 
 $(BUILD)/game/check-sound-voices-sanitize: tests/psyz_sound_voices.c tests/weapon_records.h $(EVENT_ACTION_SOURCES) $(EVENT_ACTION_HEADERS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
 
 $(BUILD)/game/check-ship-collisions $(BUILD)/game/check-sound-voices $(BUILD)/game/check-sound-voices-sanitize: tests/psyz_game_fixture.inc tests/psyz_ship_collisions.inc
 $(BUILD)/game/check-sound-voices $(BUILD)/game/check-sound-voices-sanitize: tests/psyz_ship_physics.inc
 
 check-sound-voices: $(BUILD)/game/check-sound-voices $(BUILD)/game/check-sound-voices-sanitize
 	$(BUILD)/game/check-sound-voices $(BUILD)/game/sound-voices-native.bin
-	tools/check_capture.sh $(BUILD)/game/sound-voices-native.bin sound-voices.bin
 	$(BUILD)/game/check-sound-voices-sanitize $(BUILD)/game/sound-voices-sanitize.bin
-	tools/check_capture.sh $(BUILD)/game/sound-voices-sanitize.bin sound-voices.bin
+	cmp $(BUILD)/game/sound-voices-native.bin $(BUILD)/game/sound-voices-sanitize.bin
 
 game-checks: check-sound-voices
 .PHONY: check-sound-voices

@@ -15,14 +15,14 @@ static unsigned command_count;
 static uint16_t vram[VRAM_W * VRAM_H];
 static uint8_t display[320 * 240 * 3];
 
-void __real_gpu_gp0(uint32_t word);
-void __wrap_gpu_gp0(uint32_t word)
+void __real_gpu_gp0_list(const uint32_t *words, int count);
+void __wrap_gpu_gp0_list(const uint32_t *words, int count)
 {
     if (commands) {
-        assert(fwrite(&word, sizeof word, 1, commands) == 1);
-        ++command_count;
+        assert(fwrite(words, sizeof *words, count, commands) == (size_t)count);
+        command_count += count;
     }
-    __real_gpu_gp0(word);
+    __real_gpu_gp0_list(words, count);
 }
 
 static void check_link(const void *packet, const void *next, unsigned words)

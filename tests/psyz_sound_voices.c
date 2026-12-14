@@ -2023,7 +2023,7 @@ static void wave_cases(void)
         }
         uint32_t free_count = free_counts[game_random() % 8];
         uint32_t free_list[31];
-        for (unsigned i = 0; i < 31; ++i) free_list[i] = game_random() % 32;
+        for (unsigned i = 0; i < 31; ++i) free_list[i] = game_random() % 31;
 
         int32_t fractions[15], levels[15], wrecks[15], timers5[15], timers11[15], last[15];
         uint32_t scores[15]; uint8_t tallies[0x24], league[0xac];
@@ -2152,6 +2152,8 @@ static void wave_cases(void)
             for (unsigned b = 0; b < sizeof bytes; b += 4)
                 emit(bytes[b] | (uint32_t)bytes[b + 1] << 8 | (uint32_t)bytes[b + 2] << 16 | (uint32_t)bytes[b + 3] << 24);
         }
+        /* The backing has one guard record beyond the 31 particle slots. */
+        assert(!memcmp(&game->wave_particles[31], &particles_before[31], sizeof particles_before[31]));
         for (unsigned i = 0; i < 32; ++i) wave_particle(&game->wave_particles[i], ring, length);
         for (unsigned i = 0; i < 30; ++i) wave_record(&game->wave_weapons[i], ring, length, retail_heading_tail[i]);
         for (unsigned k = 0; k < length; k += 4) {
@@ -4741,6 +4743,8 @@ static void output_list_cases(void)
         geometry_prepare();geometry_begin();gte_reset(geometry_gte);
         memset(entries,profile&1?0xa7:0x5b,N*sizeof *entries);
         memset(events,0x5b,sizeof *events);events->index=profile&1?254:0;
+        events->mask=255;
+        memset(events->lifetimes,0,sizeof events->lifetimes);
         ShipEventStorage before_events=*events;
         memset(particles,0x5b,32*sizeof *particles);
         memset(circuit,0,sizeof *circuit);memset(section,0,4*sizeof *section);
@@ -4787,6 +4791,7 @@ static void output_list_cases(void)
         for(unsigned i=0;i<256;++i){
             EventRec48 *event=&events->records[i];
             bool emitted=((i-before_events.index-1)&255u)<written;
+            assert(events->lifetimes[i]==(unsigned)emitted);
             if(!emitted)assert(!memcmp(event,&before_events.records[i],sizeof *event));
             else{
                 assert(event->src_word>>24==0);

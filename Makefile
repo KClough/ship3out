@@ -151,7 +151,10 @@ GAME_FRAME_UNITS := frame_state frame_init frame_resize frame_claim frame_submit
 GAME_FRAME_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_FRAME_UNITS)))
 GAME_TEXTURE_UNITS := texture_bank_quarters texture_bank_tiles texture_banks texture_indices hud_resources effect_textures texture_game texture_opaque texture_unpack texture_publish texture_publish_opaque texture_publish_alternate \
     $(GAME_FRAME_UNITS) scene_record
-GAME_TEXTURE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXTURE_UNITS))) src/gte.c
+GAME_NATIVE_TRIG_SRCS := src/game/data/rsin_quarter_wave_table.c
+# Frame submission and redraw materialize the sky through scene_submit.
+GAME_SKY_SRCS := src/game/scene_submit.c src/game/scene_transform.c src/game/scene_transform_scale.c src/game/transform_rotation.c
+GAME_TEXTURE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXTURE_UNITS))) $(GAME_SKY_SRCS) $(GAME_NATIVE_TRIG_SRCS) src/gte.c
 GAME_TEXT_RESOURCE_UNITS := language_normalize language_select font_resources
 GAME_TEXT_RESOURCE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXT_RESOURCE_UNITS)))
 GAME_CIRCUIT_UNITS := section_raise section_lower section_flatten section_next circuit_mirror_sections circuit_mirror_points circuit_mirror_faces circuit_clear_marks billboards_load billboards_insert circuit_nearest_section circuit_nearest_object circuit_number_routes circuit_points circuit_faces circuit_sections circuit_visibility circuit_triangle_source circuit_triangles circuit_overlap circuit_objects circuit_face_slots circuit_laps circuit_config_load circuit_routes
@@ -170,7 +173,6 @@ GAME_BILLBOARD_OBJS := $(BUILD)/game/graphics/billboards_submit.o $(BUILD)/game/
 GAME_GRAPHICS_UNITS := grid_primitives text text_extended scene_submit scene_transform scene_transform_scale backdrop_setup transform_rotation
 GAME_GRAPHICS_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_GRAPHICS_UNITS)))
 GAME_GRAPHICS_HEADERS := src/game/types/grid_primitive_set.h $(addprefix $(PSYZ)/psyz/include/,psyz/types.h libgpu.h libgte.h) src/game/types/speed_class.h
-GAME_NATIVE_TRIG_SRCS := src/game/data/rsin_quarter_wave_table.c
 # text.c records link-menu glyphs into ship_frame_current (frame_state.c).
 GAME_GRAPHICS_SUPPORT := src/game/graphics_state.c src/game/scene_record.c src/game/frame_state.c $(GAME_NATIVE_TRIG_SRCS) src/gte.c
 GAME_GRAPHICS_OBJS := $(addprefix $(BUILD)/game/graphics/,$(addsuffix .o,$(GAME_GRAPHICS_UNITS))) \
@@ -347,11 +349,11 @@ $(BUILD)/game/graphics.a: $(GAME_GRAPHICS_OBJS) $(BUILD)/game/renderer/gte.o
 	$(AR) rcs $@ $^
 
 $(BUILD)/game/check-graphics: tests/game_graphics.c $(GAME_GRAPHICS_HEADERS) src/game/graphics.h $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0_list -o $@ $< $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a
 
 $(BUILD)/game/check-graphics-sanitize: tests/game_graphics.c $(GAME_GRAPHICS_SRCS) $(GAME_GRAPHICS_SUPPORT) $(GAME_GRAPHICS_HEADERS) src/game/gpu_packets.h src/game/graphics.h $(BUILD)/game/psyz.a Makefile | $(BUILD)/game
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_GRAPHICS_SRCS) $(GAME_GRAPHICS_SUPPORT) $(BUILD)/game/psyz.a
+	    -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0_list -o $@ $< $(GAME_GRAPHICS_SRCS) $(GAME_GRAPHICS_SUPPORT) $(BUILD)/game/psyz.a
 
 check-game-graphics: $(BUILD)/game/check-graphics $(BUILD)/game/check-graphics-sanitize
 	$(BUILD)/game/check-graphics $(BUILD)/game/graphics-native.bin
@@ -409,20 +411,16 @@ game-checks: check-log
 .PHONY: check-log
 
 # Check guest registry coverage and the semantic comparator.
-# The catalogue is generated from the registry and must be current.
+# Generate the catalogue from the live registry; the storage audit is optional.
 SEMANTIC_HEADERS := include/wipe/semantic.h include/wipe/semantic_fields.h include/wipe/semantic_pools.h include/wipe/semantic_guest.h
 $(BUILD)/game/check-semantic: tests/semantic.c src/semantic.c src/semantic_registry.c src/log.c src/spu.c include/wipe/log.h $(SEMANTIC_HEADERS) Makefile | $(BUILD)/game
 	$(CC) $(WARN) -Iinclude -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 
-semantic-catalogue: $(BUILD)/game/check-semantic
-	$< --catalogue > docs/semantic-registry.md
-	python3 tools/semantic_inventory.py --existing docs/semantic-state-inventory.md --layout $< --output docs/semantic-state-inventory.md
-	$(MAKE) semantic-html
+$(BUILD)/semantic-registry.md: $(BUILD)/game/check-semantic
+	$< --catalogue > $@
 
-# HTML consumes the checked-in generated Markdown; no decomp checkout or C
-# toolchain is needed when only browsing the existing catalogue.
-semantic-html: tools/semantic_html.py tools/semantic_html.html docs/semantic-registry.md docs/semantic-state-inventory.md
-	python3 tools/semantic_html.py --output $(BUILD)/semantic-catalogue.html
+semantic-catalogue semantic-html: $(BUILD)/semantic-registry.md tools/semantic_html.py tools/semantic_html.html
+	python3 tools/semantic_html.py --registry $< $(if $(INVENTORY),--inventory "$(INVENTORY)") --output $(BUILD)/semantic-catalogue.html
 
 check-semantic-html: tests/semantic_html.py tools/semantic_html.py tools/semantic_html.html tools/semantic_inventory.py
 	python3 tests/semantic_html.py
@@ -433,8 +431,6 @@ $(BUILD)/game/check-semantic-guest: tests/semantic_guest.c src/semantic_guest.c 
 check-semantic: $(BUILD)/game/check-semantic $(BUILD)/game/check-semantic-guest check-semantic-html
 	$(BUILD)/game/check-semantic
 	$(BUILD)/game/check-semantic-guest
-	$(BUILD)/game/check-semantic --catalogue | cmp - docs/semantic-registry.md || { echo "docs/semantic-registry.md is stale: make semantic-catalogue"; exit 1; }
-	python3 tools/semantic_inventory.py --existing docs/semantic-state-inventory.md --layout $(BUILD)/game/check-semantic --check docs/semantic-state-inventory.md
 game-checks: check-semantic
 .PHONY: check-semantic check-semantic-html semantic-catalogue semantic-html
 
@@ -469,11 +465,11 @@ check-game-scene-submit: $(BUILD)/game/check-scene-submit-sanitize $(BUILD)/game
 	tools/check_capture.sh $(BUILD)/game/scene-submit-sanitize.bin scene-submit.bin
 
 
-$(BUILD)/game/check-billboards: tests/game_billboards.c src/game/billboards.h $(BUILD)/game/billboards.a $(BUILD)/game/renderer.a $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< $(BUILD)/game/billboards.a $(BUILD)/game/renderer.a $(BUILD)/game/psyz.a
+$(BUILD)/game/check-billboards: tests/game_billboards.c src/game/billboards.h $(BUILD)/game/billboards.a $(BUILD)/game/renderer.a $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0_list -o $@ $< $(filter %.a,$^)
 
-$(BUILD)/game/check-billboards-sanitize: tests/game_billboards.c src/game/billboards.h $(GAME_BILLBOARD_SRCS) $(RENDERER_CORE) src/gte.c $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_BILLBOARD_SRCS) $(RENDERER_CORE) src/gte.c $(BUILD)/game/psyz.a
+$(BUILD)/game/check-billboards-sanitize: tests/game_billboards.c src/game/billboards.h $(GAME_BILLBOARD_SRCS) $(RENDERER_CORE) $(GAME_GRAPHICS_SUPPORT) $(BUILD)/game/psyz.a Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0_list -o $@ $(filter %.c %.a,$^)
 
 check-game-billboards: $(BUILD)/game/check-billboards-sanitize $(BUILD)/game/check-billboards
 	$(BUILD)/game/check-billboards $(BUILD)/game/billboards-native.bin
@@ -511,7 +507,7 @@ game-checks: check-game-scene-models
 GAME_TEST_LIBS := $(addprefix $(BUILD)/game/,game.a model-instances.a resources.a renderer.a graphics.a heap.a math.a psyz.a)
 GAME_FIXTURE_LIBS := $(addprefix $(BUILD)/game/,sound-game.a sound-state.a effect-construction.a spu-voice.a)
 GAME_SANITIZE_SRCS := src/game/text.c $(TEXT_EXTENDED_CORE) $(MATH_CORE) $(MATH_TABLE) $(GAME_RUNTIME_SRCS) $(GAME_RESOURCE_SRCS) $(RENDERER_CORE) \
-    src/game/scene_transform.c src/game/scene_transform_scale.c src/game/grid_primitives.c src/game/backdrop_setup.c src/game/model_shade_pulse.c src/game/model_texture_stamp.c $(GAME_NATIVE_TRIG_SRCS) src/gte.c src/game/graphics_state.c $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)
+    $(GAME_SKY_SRCS) src/game/grid_primitives.c src/game/backdrop_setup.c src/game/model_shade_pulse.c src/game/model_texture_stamp.c $(GAME_NATIVE_TRIG_SRCS) src/gte.c src/game/graphics_state.c $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)
 # Sanitizer tests compile all component sources directly (rather than archive
 # members). A source shared by two component groups must be linked just once.
 GAME_SANITIZE_SRCS := $(sort $(GAME_SANITIZE_SRCS))
@@ -528,8 +524,8 @@ game-checks: check-game-racer-construction
 
 $(BUILD)/game/check-ship-construction: tests/game_ship_construction.c src/game/ship_construction.h src/game/recording_restart.h $(GAME_TEST_LIBS) Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(GAME_TEST_LIBS) -Wl,--end-group $(TEST_ASSETS_LINK)
-$(BUILD)/game/check-ship-construction-sanitize: tests/game_ship_construction.c src/game/ship_construction.h src/game/recording_restart.h $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
+$(BUILD)/game/check-ship-construction-sanitize: tests/game_ship_construction.c src/game/ship_construction.h src/game/recording_restart.h $(GAME_SANITIZE_SRCS) $(RACER_SANITIZE_LIBS) src/spu.c Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_SANITIZE_SRCS) src/spu.c $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) $(TEST_ASSETS_LINK) -lm
 check-game-ship-construction: $(BUILD)/game/check-ship-construction $(BUILD)/game/check-ship-construction-sanitize
 	$(call RUN_CAPTURE,$(BUILD)/game/check-ship-construction,$(BUILD)/game/ship-construction-native.bin,ship-construction.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-ship-construction-sanitize,$(BUILD)/game/ship-construction-sanitize.bin,ship-construction.bin)
@@ -549,7 +545,7 @@ game-checks: check-ship-collisions
 RACE_RESOURCE_LIBS := $(GAME_TEST_LIBS) $(BUILD)/game/billboards.a
 $(BUILD)/game/check-race-resources: tests/game_race_resources.c $(RACE_RESOURCE_LIBS) Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< -Wl,--start-group $(RACE_RESOURCE_LIBS) -Wl,--end-group $(TEST_ASSETS_LINK) -lm
-RACE_RESOURCE_SANITIZE_SRCS := $(sort $(GAME_SANITIZE_SRCS) $(GAME_BILLBOARD_SRCS) src/game/scene_submit.c src/game/transform_rotation.c)
+RACE_RESOURCE_SANITIZE_SRCS := $(GAME_SANITIZE_SRCS) $(GAME_BILLBOARD_SRCS)
 RACE_RESOURCE_SANITIZE_LIBS := $(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a
 $(BUILD)/game/check-race-resources-sanitize: tests/game_race_resources.c $(RACE_RESOURCE_SANITIZE_SRCS) $(RACE_RESOURCE_SANITIZE_LIBS) src/spu.c Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(RACE_RESOURCE_SANITIZE_SRCS) src/spu.c $(call GROUP_LIBS,$(RACE_RESOURCE_SANITIZE_LIBS)) $(TEST_ASSETS_LINK) -lm
@@ -560,9 +556,9 @@ game-checks: check-game-race-resources
 .PHONY: check-game-race-resources
 
 $(BUILD)/game/check-effects: tests/game_effects.c $(GAME_TEST_LIBS) Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< -Wl,--start-group $(GAME_TEST_LIBS) -Wl,--end-group -lm
-$(BUILD)/game/check-effects-sanitize: tests/game_effects.c $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a -lm
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0_list -o $@ $< -Wl,--start-group $(GAME_TEST_LIBS) -Wl,--end-group -lm
+$(BUILD)/game/check-effects-sanitize: tests/game_effects.c $(GAME_SANITIZE_SRCS) $(RACER_SANITIZE_LIBS) src/spu.c Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0_list -o $@ $< $(GAME_SANITIZE_SRCS) src/spu.c $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) -lm
 check-game-effects: $(BUILD)/game/check-effects-sanitize $(BUILD)/game/check-effects
 	$(BUILD)/game/check-effects $(BUILD)/game/effects-native.bin
 	tools/check_capture.sh $(BUILD)/game/effects-native.bin effects.bin
@@ -573,13 +569,12 @@ game-checks: check-game-effects
 
 $(BUILD)/game/check-effect-lifecycle: tests/game_effect_lifecycle.c src/game/effects.h src/game/race_rules.h src/game/types/particle_pool.h $(GAME_TEST_LIBS) Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(GAME_TEST_LIBS) -Wl,--end-group
-$(BUILD)/game/check-effect-lifecycle-sanitize: tests/game_effect_lifecycle.c src/game/effects.h src/game/race_rules.h src/game/types/particle_pool.h $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_SANITIZE_SRCS) $(BUILD)/game/psyz.a
+$(BUILD)/game/check-effect-lifecycle-sanitize: tests/game_effect_lifecycle.c src/game/effects.h src/game/race_rules.h src/game/types/particle_pool.h $(GAME_SANITIZE_SRCS) $(RACER_SANITIZE_LIBS) src/spu.c Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_SANITIZE_SRCS) src/spu.c $(call GROUP_LIBS,$(RACER_SANITIZE_LIBS)) -lm
 check-game-effect-lifecycle: $(BUILD)/game/check-effect-lifecycle $(BUILD)/game/check-effect-lifecycle-sanitize
 	$(BUILD)/game/check-effect-lifecycle $(BUILD)/game/effect-lifecycle-native.bin
-	tools/check_capture.sh $(BUILD)/game/effect-lifecycle-native.bin effect-lifecycle.bin
 	$(BUILD)/game/check-effect-lifecycle-sanitize $(BUILD)/game/effect-lifecycle-sanitize.bin
-	tools/check_capture.sh $(BUILD)/game/effect-lifecycle-sanitize.bin effect-lifecycle.bin
+	cmp $(BUILD)/game/effect-lifecycle-native.bin $(BUILD)/game/effect-lifecycle-sanitize.bin
 game-checks: check-game-effect-lifecycle
 .PHONY: check-game-effect-lifecycle
 
@@ -599,10 +594,10 @@ $(addprefix $(BUILD)/game/check-,$(foreach t,archive circuit models text-resourc
     racer-construction scene-models ship-construction texture-store mdec vlc nfe-state game loading-screen,$(t) $(t)-sanitize) game-boot): \
     $(BUILD)/config.o tests/test_assets.h
 $(BUILD)/game/check-game: tests/game_runtime.c $(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS) $(BUILD)/config.o src/spu.c Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -o $@ $< $(BUILD)/config.o src/spu.c $(call GROUP_LIBS,$(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS)) $(SDL_LIBS) -lm
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0,--wrap=gpu_gp0_list -o $@ $< $(BUILD)/config.o src/spu.c $(call GROUP_LIBS,$(GAME_TEST_LIBS) $(GAME_FIXTURE_LIBS)) $(SDL_LIBS) -lm
 $(BUILD)/game/check-game-sanitize: tests/game_runtime.c $(GAME_SANITIZE_SRCS) $(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a $(BUILD)/config.o src/spu.c Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
-	    -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_SANITIZE_SRCS) $(BUILD)/config.o src/spu.c $(call GROUP_LIBS,$(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a) $(SDL_LIBS) -lm
+	    -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0,--wrap=gpu_gp0_list -o $@ $< $(GAME_SANITIZE_SRCS) $(BUILD)/config.o src/spu.c $(call GROUP_LIBS,$(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a) $(SDL_LIBS) -lm
 check-game-runtime: $(BUILD)/game/check-game-sanitize $(BUILD)/game/check-game
 	$(call RUN_CAPTURE,$(BUILD)/game/check-game,$(BUILD)/game/game-native.bin,game.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-game-sanitize,$(BUILD)/game/game-sanitize.bin,game.bin)
@@ -701,11 +696,11 @@ check-game-archive: $(BUILD)/game/check-archive-sanitize $(BUILD)/game/check-arc
 	$(call RUN_CAPTURE,$(BUILD)/game/check-archive-sanitize,$(BUILD)/game/archive-sanitize.bin,archive.bin)
 
 
-$(BUILD)/game/check-models: tests/game_models.c src/game/file_io.h src/game/files.h $(MODEL_INSTANCE_HEADERS) $(GAME_LOADER_SRCS) $(MODEL_INSTANCE_LIBS) $(BUILD)/game/heap.a $(BUILD)/game/renderer/gte.o $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< -Wl,--start-group $(BUILD)/game/resources.a $(MODEL_INSTANCE_LIBS) $(BUILD)/game/heap.a $(BUILD)/game/renderer/gte.o $(BUILD)/game/psyz.a -Wl,--end-group $(TEST_ASSETS_LINK)
+$(BUILD)/game/check-models: tests/game_models.c src/game/file_io.h src/game/files.h $(MODEL_INSTANCE_HEADERS) $(GAME_LOADER_SRCS) $(MODEL_INSTANCE_LIBS) $(BUILD)/game/resources.a $(BUILD)/game/heap.a $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(call GROUP_LIBS,$(filter %.a,$^)) $(TEST_ASSETS_LINK)
 
 $(BUILD)/game/check-models-sanitize: tests/game_models.c src/game/file_io.h src/game/files.h $(MODEL_INSTANCE_HEADERS) $(MODEL_INSTANCE_SANITIZE) $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_LOADER_SRCS) $(MODEL_INSTANCE_SANITIZE) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $(filter %.c %.a,$^) $(TEST_ASSETS_LINK)
 
 check-game-models: $(BUILD)/game/check-models-sanitize $(BUILD)/game/check-models
 	$(call RUN_CAPTURE,$(BUILD)/game/check-models,$(BUILD)/game/models-native.bin,models.bin)

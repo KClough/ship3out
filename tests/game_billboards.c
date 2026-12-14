@@ -25,11 +25,14 @@ static unsigned gp0_count;
 static ShipBillboards scene;
 static const QuadTextureResource *texture_table[4];
 static Gte native_gte;
-void __real_gpu_gp0(u32);
-void __wrap_gpu_gp0(u32 word)
+void __real_gpu_gp0_list(const u32 *words, int count);
+void __wrap_gpu_gp0_list(const u32 *words, int count)
 {
-    if (capture) { assert(fwrite(&word, 4, 1, capture) == 1); ++gp0_count; }
-    __real_gpu_gp0(word);
+    if (capture) {
+        assert(fwrite(words, sizeof *words, count, capture) == (size_t)count);
+        gp0_count += count;
+    }
+    __real_gpu_gp0_list(words, count);
 }
 static void initialize(void)
 {

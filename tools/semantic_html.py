@@ -148,8 +148,10 @@ def parse_document(text, prefix):
 
 def generate(registry, inventory, template):
     registry_intro, sections = parse_document(registry, "registry")
-    inventory_intro, storage = parse_document(inventory, "inventory")
-    sections.extend(storage)
+    inventory_intro = ""
+    if inventory is not None:
+        inventory_intro, storage = parse_document(inventory, "inventory")
+        sections.extend(storage)
     links = {record["title"]: record["id"] for section in sections[:2] for record in section["records"]}
     for section in sections:
         section["notes"] = prose(section["notes"], links)
@@ -171,11 +173,11 @@ def generate(registry, inventory, template):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--registry", type=Path, default=ROOT / "docs/semantic-registry.md")
-    parser.add_argument("--inventory", type=Path, default=ROOT / "docs/semantic-state-inventory.md")
+    parser.add_argument("--registry", type=Path, default=ROOT / "build/semantic-registry.md")
+    parser.add_argument("--inventory", type=Path, help="include a storage audit from semantic_inventory.py")
     parser.add_argument("--output", type=Path, default=ROOT / "build/semantic-catalogue.html")
     args = parser.parse_args()
-    document = generate(args.registry.read_text(), args.inventory.read_text(),
+    document = generate(args.registry.read_text(), args.inventory.read_text() if args.inventory else None,
                         Path(__file__).with_suffix(".html").read_text())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(document)

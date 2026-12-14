@@ -1,17 +1,39 @@
 #include "pause_menu.h"
+#include "game_main.h"
+
+static char pause_music_names[2][15][64];
+typedef struct {
+ ShipGame *player;
+ ShipRaceMenu *race;
+} PauseMusic;
 
 static void pause_music_label(const void *data, unsigned track, ShipMusicLabel kind, char *text, size_t size)
 {
- const char (*names)[15][64]=data;
- snprintf(text,size,"%s",kind==SHIP_MUSIC_FOLDER?"":names[kind][track-1]);
+ (void)data;
+ snprintf(text,size,"%s",kind==SHIP_MUSIC_FOLDER?"":pause_music_names[kind][track-1]);
 }
 
-static unsigned pause_fixture_folder_step(const void *data, unsigned track, int direction)
+static bool pause_music_choose(void *data, const ShipMenuInput *input)
 {
- (void)data;
- static const unsigned first[]={2,5,8};
- unsigned group=track<5?0:track<8?1:2;
- return first[(group+(direction<0?2:1))%3];
+ PauseMusic *music=data;
+ return ship_game_music_choose(music->player,input);
+}
+
+/* Retail 8012850c processes both horizontal edges independently, with a
+ * sound per edge. Cross and Start are not shuffle commands on this page. */
+static bool pause_retail_choose(void *data, const ShipMenuInput *input)
+{
+ PauseMusic *music=data;
+ ShipMenuInput edge=*input;
+ edge.count=0;
+ bool changed=false;
+ for(int direction=2;direction<=3;++direction)if(ship_menu_input(input,direction)){
+  edge.touch_confirm=direction+1;
+  if(changed)ship_sound_effect_play(music->race->sound,music->race->spatial,6,255,15,15,256,(ShipSoundPhase){0,0});
+  changed=ship_game_music_choose(music->player,&edge);
+  assert(changed);
+ }
+ return changed;
 }
 
 static void pause_cases(FILE *out)
@@ -27,13 +49,17 @@ static void pause_cases(FILE *out)
   .font18_textures={0,1,2,3},.font8_textures={5,6,7,8,9,10},.side8_textures={11,12},.side9_textures={13,14},.font16_textures={15,16,17,18}};
  static char strings[512][8];static const u8 *messages[512];
  static PlayerProfile profile;ChallengeResult challenge;ChallengeSettings settings[2][4][8];
- static char tracks[4][8][64],teams[8][64],speed_names[8][8],music[2][15][64];
+ static char tracks[4][8][64],teams[8][64],speed_names[8][8];
+ static ShipGame player;
+ ShipMusicTrack playlist[14]={0};
+ for(unsigned i=0;i<14;++i)playlist[i].folder_first=i<3?2:i<6?5:8;
+ player.playlist=(ShipMusicPlaylist){.tracks=playlist,.count=14};
  s32 labels[3][6],counts[3];
  asset_bytes(0x8016e210,labels,sizeof labels);asset_bytes(0x8016e2a0,counts,sizeof counts);
  asset_bytes(0x801734cc,settings,sizeof settings);asset_bytes(0x801749f8,tracks,sizeof tracks);
  asset_bytes(0x80175378,teams,sizeof teams);asset_bytes(0x801749b8,speed_names,sizeof speed_names);
- for(unsigned i=0;i<15;++i){asset_bytes(asset_word(0x80175bec+i*4),music[0][i],64);
-  asset_bytes(asset_word(0x80175c64+i*4),music[1][i],64);}
+ for(unsigned i=0;i<15;++i){asset_bytes(asset_word(0x80175bec+i*4),pause_music_names[0][i],64);
+  asset_bytes(asset_word(0x80175c64+i*4),pause_music_names[1][i],64);}
  CallbackRecord records[30];Standing standings[15];s32 saved_scores[15],wrecks[15];u8 scores[15];char names[15][9];
  for(unsigned i=0;i<EXT_FONT_GLYPHS;++i)block[i]=(Glyph){.u=(s16)(i*3),.v=(s16)(i*7),.width=(s16)(3+i%5)};
  for(unsigned i=0;i<512;++i){char string[8];snprintf(string,sizeof string,"M%03u",i);
@@ -45,7 +71,8 @@ static void pause_cases(FILE *out)
  }
  s32 columns[4]={40,80,120,160},rows[16];for(unsigned i=0;i<16;++i)rows[i]=(s32)i*12;
  for(unsigned n=0;n<384;++n)for(unsigned kind=0;kind<5;++kind){
-  RosterEntry *entry=setup;memset(entry,0,sizeof *entry);
+  RosterEntry *entry=&player.entry;memset(entry,0,sizeof *entry);
+  player.music_folder=0;player.frontend.presentation_mode=-9;
   entry->track_id=(u8)(1+n%21);entry->speed_class=(u8)(n%3);entry->track_group=(s8)(n%2);
   entry->ship_class_pool[0]=(u8)(n%8);entry->entrant_count=8;entry->music_selection=(u8)(1+n%15);
   entry->music_volume=(s16)((n%15)*10-20);entry->sfx_volume=(s16)((n%14)*10-10);
@@ -87,13 +114,15 @@ static void pause_cases(FILE *out)
   ShipRaceMenu race={.input=&input,.text=&menu,.racers=racers,.setup=entry,.countdown=&countdown,.records=records,
    .sound=&loading_sound,.spatial=&spatial,.primary=0,.count=3,.link=&link,.level=&values[0],.selection=&values[1],
    .confirmation=&values[2],.fade=&values[3],.options=&values[4],.statistics=&values[5],.course=&values[6],
-   .course_yes=&values[7],.page=&values[8],.phase=&values[9],.recording.mode=&values[10],.claimed=&claimed,
+   .course_yes=&values[7],.page=&values[8],.phase=&values[9],.recording_mode=&values[10],.claimed=&claimed,
    .exit_pending=&exit_pending,.music=&music_level,.effects=&effects_level,.track=&track};
+  PauseMusic music={&player,&race};
   const u8 help[]="HELP",cursor[]="_";
   ShipPauseMenu state={.race=&race,.extended=&extended,.ships=ships,.wrecks=wrecks,.speed=(u16)(n%6),.split=split,
    .secondary=1,.remote_primary=2,.link_status=status,.help=help,.cursor=cursor,.clock=(s32)n,.shade=128,.labels=labels,.counts=counts,
-   .initial=&initial,.option=&values[11],.music_change=&values[12],.controller_frames=&values[13],.dispatch=&values[14],
-   .statistics_page=&values[15],.track_count=15,.music_label=pause_music_label,.music_data=music,
+   .initial=&initial,.option=&values[11],.controller_frames=&values[13],.dispatch=&values[14],
+   .statistics_page=&values[15],.track_count=15,.music_label=pause_music_label,.music_data=&music,
+   .music_choose=pause_retail_choose,.music_folder=&player.music_folder,
    .profile=&profile,.challenge=&challenge,.settings=settings,.course=course,.challenge_slot=&challenge_slot,.challenge_group=&challenge_group,
    .advance_race=&advance_race,.advance_challenge=&advance_challenge,.course_state=&course_state,.remote_track=&remote_track,
    .speed_names=speed_names,.tracks=tracks,.teams=teams,.summary_texture=0,.standings=standings,.saved_scores=saved_scores,
@@ -121,6 +150,7 @@ static void pause_cases(FILE *out)
   assert(seen==nt+ne&&result_index(&text_heads[1],tpolys,epolys)==RESULT_TEXT+RESULT_EXT);
   for(unsigned i=0;i<nt;++i)assert(fwrite(&tpolys[i].r0,36,1,out)==1);
   for(unsigned i=0;i<ne;++i)assert(fwrite(&epolys[i].r0,36,1,out)==1);
+  values[12]=player.frontend.presentation_mode;
   assert(fwrite(values,sizeof values,1,out)==1);word(out,(u16)course.slot);word(out,(u16)course.mode);word(out,(u16)course.craft);
   word(out,(u16)challenge_slot);word(out,(u16)challenge_group);word(out,(u8)advance_race);word(out,(u8)advance_challenge);
   word(out,(u8)course_state);word(out,remote_track);word(out,initial);word(out,claimed);word(out,exit_pending);word(out,analog);
@@ -146,14 +176,14 @@ static void pause_cases(FILE *out)
   word(out,(u32)effect_writes);assert(fwrite(loading_spu_writes,sizeof loading_spu_writes[0],effect_writes,out)==effect_writes);
   word(out,loading_sound.cd_volume);word(out,loading_sound.master_volume[0]);word(out,loading_sound.master_volume[1]);
   if(n==383&&kind==4){
-   state.music_folder_step=pause_fixture_folder_step;countdown.halt=0;values[11]=2;
+   state.music_choose=pause_music_choose;countdown.halt=0;values[11]=2;
    for(unsigned i=0;i<3;++i)racers[i].pressed_pad_buttons=0;
-   racers[0].pressed_pad_buttons=0x800;entry->music_selection=5;values[12]=0;
+   racers[0].pressed_pad_buttons=0x800;entry->music_selection=5;player.frontend.presentation_mode=0;
    text.next=tpolys;text_link(&text_heads[0],(uintptr_t)text_tail,1);ship_menu_options(&state);
-   assert(entry->music_selection==8&&values[12]==2);
-   racers[0].pressed_pad_buttons=0x400;values[12]=0;
+   assert(entry->music_selection==8&&player.frontend.presentation_mode==2);
+   racers[0].pressed_pad_buttons=0x400;player.frontend.presentation_mode=0;
    text.next=tpolys;text_link(&text_heads[0],(uintptr_t)text_tail,1);ship_menu_options(&state);
-   assert(entry->music_selection==5&&values[12]==2);
+   assert(entry->music_selection==5&&player.frontend.presentation_mode==2);
   }
  }
  free(block);free(tpolys);free(epolys);free(text_heads);free(text_tail);

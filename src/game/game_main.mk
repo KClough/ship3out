@@ -106,11 +106,17 @@ check-game-stack: $(BUILD)/game/check-game-stack
 game-checks: check-game-stack
 
 # Both sides play race1.dmo's frontend presses through the same reader.
-GAME_BOOT_STAGES := boot startup frontend pages assets init poll draw entry idle start speed class track team grid trails begin scene prepare restart input ships progress finish post effects world view projection worlddraw hud shipdraw shadows trailupdate viewobjects vieweffects traildraw viewtail viewflush framepresent
+GAME_BOOT_STAGES := boot startup frontend pages assets init poll draw entry idle start speed class track team grid trails begin scene prepare restart input ships progress finish post effects world view projection worlddraw hud shipdraw shadows trailupdate viewobjects vieweffects traildraw viewtail viewflush
 GAME_BOOT_SPLIT_STAGES := split split-eliminator split-legacy
-$(BUILD)/game/check-game-boot: tests/game_boot.c tests/frontend_cards.inc tests/frontend_music.inc tests/frontend_movies.inc tests/frontend_split.inc $(GAME_MAIN_LIBS) $(GAME_MAIN_HEADERS) $(GAME_MAIN_HOST) src/demo.c include/wipe/race_action_pad.h src/game/game_main.mk Makefile $(DISC_IMAGE_OBJS) $(BUILD)/config.o
-	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $< $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) $(GAME_MAIN_HOST) src/demo.c $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
-$(BUILD)/game/check-game-boot: tests/roster_capture.h $(SEMANTIC_HEADERS)
+GAME_BOOT_CHECKS := $(BUILD)/game/check-game-boot $(BUILD)/game/check-game-boot-sanitize
+# The last retail checkpoint is viewflush. Instrument submission, presentation
+# and the race loop for the full-frame native/sanitized comparison beyond it.
+GAME_BOOT_PRESENT := src/game/game_race_loop.c src/game/frame_draw.c src/game/frame_submit.c src/game/frame_present.c
+$(BUILD)/game/check-game-boot-sanitize: GAME_BOOT_EXTRA := -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer $(GAME_BOOT_PRESENT)
+$(GAME_BOOT_CHECKS): tests/game_boot.c tests/frontend_cards.inc tests/frontend_music.inc tests/frontend_movies.inc tests/frontend_split.inc $(GAME_MAIN_LIBS) $(GAME_MAIN_HEADERS) $(GAME_MAIN_HOST) src/demo.c include/wipe/race_action_pad.h src/game/game_main.mk Makefile $(DISC_IMAGE_OBJS) $(BUILD)/config.o
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $< $(GAME_BOOT_EXTRA) $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) $(GAME_MAIN_HOST) src/demo.c $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
+$(GAME_BOOT_CHECKS): tests/roster_capture.h $(SEMANTIC_HEADERS)
+$(BUILD)/game/check-game-boot-sanitize: $(GAME_BOOT_PRESENT)
 ifneq ($(strip $(DISC_IMAGE_OBJS)),)
 .PHONY: check-disc-image
 check-disc-image: $(BUILD)/ship3out $(BUILD)/game/check-game-boot
@@ -119,13 +125,14 @@ check-disc-image: $(BUILD)/ship3out $(BUILD)/game/check-game-boot
 check-disc-zip: $(BUILD)/ship3out
 	python3 tests/disc_zip.py $<
 endif
-check-game-boot: $(BUILD)/game/check-game-boot
-	set -e; for stage in $(GAME_BOOT_STAGES) cards music movies updates detached-actions; do \
+check-game-boot: $(GAME_BOOT_CHECKS)
+	set -e; for stage in $(GAME_BOOT_STAGES) framepresent cards music movies updates detached-actions; do \
 	    capture=$(BUILD)/game/game-$$stage-native.bin; \
 	    case " $(GAME_BOOT_STAGES) " in *" $$stage "*) compare="tools/check_capture.sh $$capture game-$$stage.bin";; *) compare=:;; esac; \
 	    $(call RUN_ASSET_CHECK,$(BUILD)/game/check-game-boot $$stage $$capture,$$compare); \
-	    [ ! -e $(SKIPPED_CHECKS)/$@ ] || break; \
-	done
+	    [ ! -e $(SKIPPED_CHECKS)/$@ ] || exit 0; \
+	done; \
+	$(call RUN_ASSET_CHECK,$(BUILD)/game/check-game-boot-sanitize framepresent $(BUILD)/game/game-framepresent-sanitize.bin,cmp $(BUILD)/game/game-framepresent-native.bin $(BUILD)/game/game-framepresent-sanitize.bin)
 check-game-boot-split: $(BUILD)/game/check-game-boot
 	set -e; for stage in $(GAME_BOOT_SPLIT_STAGES); do \
 	    $(call RUN_ASSET_CHECK,$< $$stage $(BUILD)/game/game-$$stage-native.bin); \

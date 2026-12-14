@@ -23,10 +23,15 @@ $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: 
 LOADING_SANITIZE_SRCS := $(sort $(GAME_LOADING_SRCS) src/game/sound_init.c $(SPU_COMMON_SOURCE) src/game/model_instance_clone.c $(GAME_SANITIZE_SRCS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) src/spu.c)
 LOADING_SANITIZE_SRCS += src/game/resident_game.c src/game/pickup_cancel.c src/psyz/cd_stream.c
 $(BUILD)/game/check-loading-screen-sanitize: $(CD_STREAM_VENDOR) src/psyz/cd_stream.h
+LOADING_MUSIC_SRCS := src/game/game_music.c src/game/music_playlist.c
+# Link the real chooser and folder navigation without the streaming backend.
+LOADING_MUSIC_FLAGS := -Ithird_party $(SDL_CFLAGS) -ffunction-sections -Wl,--gc-sections
+LOADING_CAPTURE_FLAGS := -Wl,--wrap=gpu_gp0,--wrap=gpu_gp0_list,--wrap=spu_write_reg
+$(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: $(LOADING_MUSIC_SRCS) src/game/game_main.h src/game/music_playlist.h
 $(BUILD)/game/check-loading-screen: tests/game_runtime.c $(GAME_LOADING_HEADERS) $(LOADING_TEST_LIBS) $(BUILD)/config.o src/spu.c src/game/loading_screen.mk Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) -DSHIP_LOADING_SCREEN $(CFLAGS) $(LDFLAGS) -Wl,--wrap=gpu_gp0 -Wl,--wrap=spu_write_reg -o $@ $< $(BUILD)/config.o $(call GROUP_LIBS,$(LOADING_TEST_LIBS)) src/spu.c $(SDL_LIBS)
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(LOADING_MUSIC_FLAGS) -DSHIP_LOADING_SCREEN $(CFLAGS) $(LDFLAGS) $(LOADING_CAPTURE_FLAGS) -o $@ $< $(LOADING_MUSIC_SRCS) $(BUILD)/config.o $(call GROUP_LIBS,$(LOADING_TEST_LIBS)) src/spu.c $(SDL_LIBS) -lm
 $(BUILD)/game/check-loading-screen-sanitize: tests/game_runtime.c $(GAME_LOADING_HEADERS) $(LOADING_SANITIZE_SRCS) $(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a $(BUILD)/config.o src/game/loading_screen.mk Makefile
-	$(CC) $(GAME_GRAPHICS_CFLAGS) -I$(PSYZ)/decomp/src/libspu -DSHIP_LOADING_SCREEN $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -Wl,--wrap=spu_write_reg -o $@ $< $(LOADING_SANITIZE_SRCS) $(BUILD)/config.o $(call GROUP_LIBS,$(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a) $(SDL_LIBS) -lm
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(LOADING_MUSIC_FLAGS) -I$(PSYZ)/decomp/src/libspu -DSHIP_LOADING_SCREEN $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer $(LOADING_CAPTURE_FLAGS) -o $@ $< $(LOADING_MUSIC_SRCS) $(LOADING_SANITIZE_SRCS) $(BUILD)/config.o $(call GROUP_LIBS,$(GAME_FIXTURE_LIBS) $(BUILD)/game/model-instances.a $(BUILD)/game/psyz.a) $(SDL_LIBS) -lm
 check-game-loading-screen: $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen
 	$(call RUN_CAPTURE,$(BUILD)/game/check-loading-screen,$(BUILD)/game/loading-screen-native.bin,loading-screen.bin,loading)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-loading-screen-sanitize,$(BUILD)/game/loading-screen-sanitize.bin,loading-screen.bin,loading)
@@ -47,13 +52,13 @@ NFE_STATE_SRCS := src/gte.c src/game/nfe_draw.c src/game/effect_flat_line.c src/
     src/game/code_flags_set.c src/game/progression_unlock.c src/game/nfe_pages.c src/game/challenge_track_order.c \
     src/game/racer_primary.c src/game/racer_secondary.c \
     src/game/archive.c src/game/resource_lzss.c \
-    $(GAME_FRAME_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)
+    $(GAME_FRAME_SRCS) src/game/scene_record.c $(GAME_SKY_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)
 NFE_STATE_HEADERS := src/game/game_scalars.h src/game/nfe_draw.h src/game/frontend_race.h src/game/frontend_state.h src/game/effects.h src/game/nfe_save.h src/game/nfe_state.h src/game/control_map.h src/game/types/player_profile.h \
     src/game/types/code_state.h src/game/types/roster_entry.h src/game/progression.h src/game/nfe_pages.h src/game/race_selection.h
 $(BUILD)/game/check-nfe-state: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/game/loading_screen.mk Makefile
-	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK)
+	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK) -lm
 $(BUILD)/game/check-nfe-state-sanitize: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/game/loading_screen.mk Makefile
-	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK)
+	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK) -lm
 NFE_STATE_TARGETS := $(addprefix $(BUILD)/game/check-nfe-state,-sanitize) $(BUILD)/game/check-nfe-state
 $(NFE_STATE_TARGETS): tests/nfe_save.inc tests/nfe_draw.inc tests/nfe_card.inc tests/nfe_pages.inc | $(BUILD)/game
 $(NFE_STATE_TARGETS): tests/roster_capture.h $(SEMANTIC_HEADERS)

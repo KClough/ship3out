@@ -1,8 +1,7 @@
 /* The semantic registry: every compared observation's name, contract,
  * provenance per machine, classification and per-profile policy, plus the
  * audit inventory of examined state. Field-backed rows come from
- * wipe/semantic_fields.h. docs/semantic-registry.md is generated from this
- * file (`make semantic-catalogue`); check-semantic fails when it is stale.
+ * wipe/semantic_fields.h. `make semantic-catalogue` renders this registry.
  * Both the window (comparison, catalogue) and the machines (the guest
  * extraction reads `guest`) link it. */
 #include "wipe/semantic.h"

@@ -634,6 +634,9 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
         /* fall through */
     case SHIP_FRONTEND_SINGLE_MENU:
         cancel = screen != SHIP_FRONTEND_SINGLE_MENU && cancel;
+        if (screen == SHIP_FRONTEND_SINGLE_MENU)
+            ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
+        if (!(game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU)) goto menu_options;
         if (game->music_track >= 2) {
             char song[sizeof(ShipMusicTags) + 4];
             ship_game_music_song(game, game->music_track, song, sizeof song, false);
@@ -641,8 +644,6 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
                 ship_text_side_marquee(text, (const uint8_t *)song, 107, 490, 213, 8,
                                        game->text_shade, (uint32_t)front->clock / 20u);
         }
-        if (screen == SHIP_FRONTEND_SINGLE_MENU)
-            ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
         break;
     case 4: hint = 75; break;
     case 5: case 32: hint = 76; break;
