@@ -683,13 +683,8 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
         const ViewCamera *live = race->director ? &race->watch[view->scene_view].camera :
                                                  race_racers[view->viewed].camera;
         const int32_t offset[] = {live->object->x, live->object->y, live->object->z};
-        const int32_t *eye = offset;
-        for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p)
-            if (motion->player[p].view == view->scene_view + 1) {
-                eye = motion->player[p].camera;
-                break;
-            }
-        ship_game_race_scene_reflections(game, &effects, view->viewed, eye, live->section, phase);
+        const int32_t *eye = eye_motion ? eye_motion->camera : offset;
+        ship_game_race_scene_reflections(game, &effects, view, eye, live->section, phase);
     }
     ship_scene_step_end();
     *gte = saved;

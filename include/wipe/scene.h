@@ -408,6 +408,7 @@ typedef struct {
             int32_t anchor[3];
             int16_t width, height, turn, captured_roll;
             int32_t captured_aspect;
+            int32_t origin[3]; /* Classic: world centre of charging burst */
         } billboard;
     };
     uint16_t uv[4], tpage, clut;

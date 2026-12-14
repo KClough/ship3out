@@ -2,26 +2,6 @@
 #include "effects_internal.h"
 #include "ship_abort.h"
 
-static uint32_t project_trail_section(Gte *g, const SVECTOR points[4], uint32_t xy[4], bool first)
-{
-    if (!first) {
-        ship_gte_vector(g, 0, points[3].vx, points[3].vy, points[3].vz);
-        gte_execute(g, 0x4a180001);
-        xy[3] = gte_read_data(g, 14);
-    }
-    for (unsigned i = 0; i < 3; ++i)
-        ship_gte_vector(g, i, points[i].vx, points[i].vy, points[i].vz);
-    gte_execute(g, 0x4a280030);
-    for (unsigned i = 0; i < 3; ++i)
-        xy[i] = gte_read_data(g, 12 + i);
-    if (first) {
-        ship_gte_vector(g, 0, points[3].vx, points[3].vy, points[3].vz);
-        gte_execute(g, 0x4a180001);
-        xy[3] = gte_read_data(g, 14);
-    }
-    return gte_read_ctrl(g, 31);
-}
-
 void ship_effect_ship_trail(ShipEffects *ctx, const Ship *ship, const RacerResetBlock *records,
                             int32_t count, int32_t fade, uint32_t *retail_packet_bytes)
 {
@@ -41,7 +21,7 @@ void ship_effect_ship_trail(ShipEffects *ctx, const Ship *ship, const RacerReset
     const RacerResetEntry *record = &records->entries[slot];
     if (record->flag) {
         ship_effect_trail_points(ctx->camera, record, width, length, points[0]);
-        flag = project_trail_section(ctx->renderer->gte, points[0], screen[0], true);
+        flag = ship_effect_project_tip(ctx->renderer->gte, points[0], screen[0], true);
         for (unsigned a = 0; a < 3; ++a)
             colors[0][a] = (int32_t)((uint32_t)record->color[a] * (uint32_t)fade) >> 7;
     }
@@ -56,7 +36,7 @@ void ship_effect_ship_trail(ShipEffects *ctx, const Ship *ship, const RacerReset
         width -= 2;
         fade = half;
         ship_effect_trail_points(ctx->camera, record, width, length, points[1]);
-        flag = project_trail_section(ctx->renderer->gte, points[1], screen[1], false);
+        flag = ship_effect_project_tip(ctx->renderer->gte, points[1], screen[1], false);
         for (unsigned a = 0; a < 3; ++a)
             colors[1][a] = (int32_t)((uint32_t)record->color[a] * (uint32_t)fade) >> 7;
         const unsigned face[4][4] = {{1, 0, 6, 1}, {2, 1, 1, 6}, {3, 2, 6, 1}, {0, 3, 1, 6}};

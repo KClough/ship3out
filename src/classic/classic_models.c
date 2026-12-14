@@ -4,6 +4,8 @@
 #include "classic_ot.h"
 #include "shadow_grid.h"
 #include "effects.h"
+#include "classic_billboards.h"
+#include "classic_wake.h"
 
 /* The ribbon is already sampled at the live nozzle. Repack its rings for
  * Classic's native clipping, shading and ordering, without moving it again. */
@@ -425,9 +427,21 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         unsigned particles=0, sparks=0, lines=0, trails=0;
         const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;
         const size_t last=stepped ? scene->step_end[v] : view->effects_end;
+        unsigned fans=0, glints=0;
         for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
             const SceneEffect *face=&effects[i].draw;
             const uint32_t key=face->motion_key & 0xf0000000u;
+            if (view->view.classic_live && face->kind==SCENE_EFFECT_ROAD_GLOW && fans<SCENE_SHIP_COUNT) {
+                classic_road_fan(r,&face->road);
+                ++fans;
+                continue;
+            }
+            if (view->view.classic_live && face->kind==SCENE_EFFECT_ROAD_GLINT &&
+                glints<SCENE_SHIP_COUNT*SCENE_ROAD_GLINTS) {
+                classic_road_glint(r,face);
+                ++glints;
+                continue;
+            }
             if (view->view.classic_live && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
                 if (face->corners==4 && trails<SCENE_DEBRIS_TRAILS) {
                     classic_debris(r,&view->view,face,NULL);
@@ -462,6 +476,10 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 ribbons[id]=effects+i;
         }
         if (last) end=effects+last;
+    }
+    if (!trackside && view->view.classic_live) {
+        classic_billboards_submit(scene,v,camera,r,live_eye);
+        classic_wings_submit(scene,v,camera,r);
     }
     bool world_matrix=true;
     int16_t morph[SCENE_MODEL_VERTICES/2][6];

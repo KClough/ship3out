@@ -8,6 +8,7 @@
 #include "view.h"
 #include "transform_object.h"
 #include "circuit_resources.h"
+#include "wipe/scene.h"
 
 /* The first 24 record bytes remain scalar projection input. Only the owner
  * pointer at +24 widens; projection advances by sizeof(QuadRecord), not 28. */
@@ -23,6 +24,8 @@ typedef struct {
     MATRIX matrix;
     ShipBillboardProjection projected[49];
     uint32_t transient_keys[64];
+    /* The 64 transient slots can fill before a charging burst inserts its core. */
+    int32_t burst_origin[SCENE_RACE_WEAPONS][3];
 } ShipBillboards;
 
 /* Load preserves the 511 static/64 transient limits and scalar wire bytes;

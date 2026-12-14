@@ -4,6 +4,7 @@
 #ifndef SHIP_GAME_EFFECTS_H
 #define SHIP_GAME_EFFECTS_H
 #include <libgte.h>
+#include "gte_native.h"
 #include "renderer.h"
 #include "heap_blk.h"
 #include "particle_pool.h"
@@ -312,7 +313,11 @@ typedef struct {
     bool sparks;            /* primary ship lap_number */
     bool starting;          /* primary ship handler is 801196cc */
     bool countdown_camera;  /* primary racer camera is 800e98cc */
+    unsigned scene_ship;      /* one-based Classic emitter, zero for native packets only */
+    const int32_t *step_eye;  /* non-null for a scene-only substep on the scratch GTE */
+    const Section *step_section;
 } ShipTrackGlow;
+void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, Section *, VECTOR *, CVECTOR);
 void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, Section *, const VECTOR *,
                             CVECTOR);
 void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Section *source,
@@ -367,6 +372,27 @@ void ship_effect_square_points(const ViewCamera *, const RacerResetEntry *, int3
 void ship_effect_oriented_points(const ViewCamera *, const RacerResetEntry *, const Ship *,
                                  int32_t width, int32_t length, SVECTOR *out0, SVECTOR *out1,
                                  SVECTOR *out2, SVECTOR *out3);
+/* The leading ring tests the last point's flags. Later rings end on
+ * RTPT, so their third point sets the OT depth of all four quads. */
+static inline uint32_t ship_effect_project_tip(Gte *g, const SVECTOR points[4], uint32_t xy[4], bool first)
+{
+    if (!first) {
+        ship_gte_vector(g, 0, points[3].vx, points[3].vy, points[3].vz);
+        gte_execute(g, SHIP_GTE_RTPS);
+        xy[3] = gte_read_data(g, 14);
+    }
+    for (unsigned i = 0; i < 3; ++i)
+        ship_gte_vector(g, i, points[i].vx, points[i].vy, points[i].vz);
+    gte_execute(g, SHIP_GTE_RTPT);
+    for (unsigned i = 0; i < 3; ++i)
+        xy[i] = gte_read_data(g, 12 + i);
+    if (first) {
+        ship_gte_vector(g, 0, points[3].vx, points[3].vy, points[3].vz);
+        gte_execute(g, SHIP_GTE_RTPS);
+        xy[3] = gte_read_data(g, 14);
+    }
+    return gte_read_ctrl(g, 31);
+}
 void ship_effect_ship_trail(ShipEffects *, const Ship *, const RacerResetBlock *, int32_t count,
                             int32_t fade, uint32_t *retail_packet_bytes);
 POLY_G4 *ship_effect_gouraud_quad(ShipRenderer *, const int16_t xy[4][2], const CVECTOR colors[4],

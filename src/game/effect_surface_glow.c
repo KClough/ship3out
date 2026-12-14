@@ -1,7 +1,9 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
-void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *section,
-                              VECTOR *position, CVECTOR color, bool record, uint32_t motion_key)
+
+static void surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *section,
+                         VECTOR *position, CVECTOR color, bool record, uint32_t motion_key,
+                         const ShipTrackGlow *road)
 {
     Gte *g = ctx->renderer->gte;
     section = ship_effect_near_section(section, *position);
@@ -20,6 +22,16 @@ void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, Section 
            forward = {p3->vx - p2->vx, p3->vy - p2->vy, p3->vz - p2->vz, 0};
     ship_effect_normalize(g, &side);
     ship_effect_normalize(g, &forward);
+    if (road && road->scene_ship) {
+        /* Classic uses the single native receiver, not R's smoothed mesh. */
+        const SceneEffect draw = {.kind = SCENE_EFFECT_ROAD_GLOW, .road = {
+            .center = {position->vx, position->vy, position->vz}, .ship = road->scene_ship - 1,
+            .across = {side.vx, side.vy, side.vz}, .along = {forward.vx, forward.vy, forward.vz},
+            .rgb = {color.r / 3, color.g / 3, color.b / 3},
+        }};
+        ship_scene_effect_gte(g, &draw, NULL, NULL);
+        if (road->step_eye) return;
+    }
     const int32_t base[3] = {position->vx, position->vy, position->vz},
                   a[3] = {side.vx, side.vy, side.vz}, b[3] = {forward.vx, forward.vy, forward.vz};
     int32_t points[5][3];
@@ -77,9 +89,35 @@ void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, Section 
                 .space = SCENE_EFFECT_DECAL, .tpage = 1u << 5,
                 .color = {{packet->r0, packet->g0, packet->b0}} };
             if (motion_key) draw.motion_key = motion_key | i;
+            /* The projectile rides above the track. Classic needs this exact
+             * floor to lower its live core and fan together. Store the world
+             * point and normal in the unused fourth vertices of triangles 0,1. */
+            if (ship_scene_classic_live && motion_key) {
+                if (i == 0) {
+                    draw.xyz[3][0] = plane.vx;
+                    draw.xyz[3][1] = plane.vy;
+                    draw.xyz[3][2] = plane.vz;
+                } else if (i == 1) {
+                    draw.xyz[3][0] = face->normal.vx;
+                    draw.xyz[3][1] = face->normal.vy;
+                    draw.xyz[3][2] = face->normal.vz;
+                }
+            }
             for (unsigned k = 0; k < 3; k++)
                 for (unsigned a = 0; a < 3; a++) draw.xyz[k][a] = (uint32_t)points[corners[k]][a] + eye[a];
             ship_scene_effect_gte(g, &draw, (const uint32_t[]){screen[0], screen[i + 1], screen[next]}, "surface glow");
         }
     }
+}
+
+void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *section,
+                              VECTOR *position, CVECTOR color, bool record, uint32_t motion_key)
+{
+    surface_glow(ctx, circuit, section, position, color, record, motion_key, NULL);
+}
+
+void ship_effect_road_glow(ShipEffects *ctx, const ShipTrackGlow *road, Section *section,
+                           VECTOR *position, CVECTOR color)
+{
+    surface_glow(ctx, road->circuit, section, position, color, false, 0, road);
 }

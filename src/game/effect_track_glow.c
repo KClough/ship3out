@@ -27,22 +27,31 @@ static VECTOR plane_offset(Gte *g, const Circuit *circuit, const TrackFace *face
                     WRAP_MUL(distance, face->normal.vz) >> 12, 0};
 }
 
+static SceneEffect road_glint(const QuadTextureResource *texture)
+{
+    SceneEffect draw = {.kind = SCENE_EFFECT_ROAD_GLINT, .corners = 4,
+        .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
+        .tpage = getTPage(0, 1, texture->pixel_x, texture->pixel_y),
+        .clut = getClut(texture->palette_x, texture->palette_y),
+        .uv = {texture->u_top_left[0] | texture->v_top_left[0] << 8,
+               texture->u_top_right[0] | texture->v_top_right[0] << 8,
+               texture->u_bottom_left[0] | texture->v_bottom_left[0] << 8,
+               texture->u_bottom_right[0] | texture->v_bottom_right[0] << 8},
+    };
+    return draw;
+}
+
 /* 800f6e04: RTPS of the low halfwords under the caller's GTE state. */
-static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, int32_t red,
-                  int32_t green, int32_t blue)
+static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, const int32_t offset[3],
+                  unsigned index, int32_t red, int32_t green, int32_t blue)
 {
     Gte *g = ctx->renderer->gte;
     const int32_t sign = ship_effect_random(in->random) & 1 ? 1 : -1;
     ship_effect_random(in->random);
-    ship_gte_vector(g, 0, at.vx, at.vy, at.vz);
-    gte_execute(g, 0x4a180001);
-    const uint32_t screen = gte_read_data(g, 14);
-    int32_t depth = (int32_t)gte_read_data(g, 19);
-    if (!depth)
-        depth = 1;
-    int32_t dot = 6 - (depth >> 8) + sign;
-    if (dot < 2)
-        dot = 2;
+    if (!in->step_eye) {
+        ship_gte_vector(g, 0, WRAP_ADD(at.vx, offset[0]), WRAP_ADD(at.vy, offset[1]), WRAP_ADD(at.vz, offset[2]));
+        gte_execute(g, SHIP_GTE_RTPS);
+    }
     if (!in->starting || in->countdown_camera) {
         const int32_t jitter = (ship_effect_random(in->random) & 0x3f) - 0x20;
         int32_t *channels[3] = {&red, &green, &blue};
@@ -51,6 +60,26 @@ static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, int32_t 
             *channels[i] = value < 0 ? 0 : value > 255 ? 255 : value;
         }
     }
+    if (in->scene_ship) {
+        SceneEffect draw = road_glint(ctx->event_texture);
+        draw.motion_key = SCENE_EFFECT_KEY_GLINT | ((in->scene_ship - 1) * SCENE_ROAD_GLINTS + index);
+        draw.glint.center[0] = at.vx;
+        draw.glint.center[1] = at.vy;
+        draw.glint.center[2] = at.vz;
+        draw.glint.size_jitter = sign;
+        draw.color[0][0] = red;
+        draw.color[0][1] = green;
+        draw.color[0][2] = blue;
+        ship_scene_effect_gte(g, &draw, NULL, NULL);
+        if (in->step_eye) return;
+    }
+    const uint32_t screen = gte_read_data(g, 14);
+    int32_t depth = (int32_t)gte_read_data(g, 19);
+    if (!depth)
+        depth = 1;
+    int32_t dot = 6 - (depth >> 8) + sign;
+    if (dot < 2)
+        dot = 2;
     depth -= 128;
     if (depth < 0)
         depth = 0;
@@ -64,9 +93,10 @@ void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *
     Gte *g = ctx->renderer->gte;
     const Circuit *circuit = in->circuit;
     const ViewObject *view = ctx->camera->object;
-    const int32_t offset[3] = {view->x, view->y, view->z};
+    const int32_t *offset = in->step_eye ? in->step_eye : (const int32_t[]){view->x, view->y, view->z};
+    const Section *eye_section = in->step_eye ? in->step_section : ctx->camera->section;
     const VECTOR camera = {WRAP_SUB(0, offset[0]), WRAP_SUB(0, offset[1]), WRAP_SUB(0, offset[2]), 0};
-    const VECTOR camera_drop = plane_offset(g, circuit, flat_face(circuit, ctx->camera->section), camera);
+    const VECTOR camera_drop = plane_offset(g, circuit, flat_face(circuit, eye_section), camera);
     VECTOR endpoint = {WRAP_SUB(camera.vx, camera_drop.vx), WRAP_SUB(camera.vy, camera_drop.vy),
                        WRAP_SUB(camera.vz, camera_drop.vz), 0};
     const VECTOR ship_drop = plane_offset(g, circuit, flat_face(circuit, section), *position);
@@ -101,7 +131,7 @@ void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *
         draw[axis] = WRAP_ADD(scaled >> 10, ship[axis]);
     }
     VECTOR glow = {draw[0], draw[1], draw[2], 0};
-    ship_effect_surface_glow(ctx, circuit, section, &glow, color, false, 0);
+    ship_effect_road_glow(ctx, in, section, &glow, color);
     if (!in->sparks)
         return;
     VECTOR midpoint = {middle[0], middle[1], middle[2], 0};
@@ -124,9 +154,9 @@ void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *
                         WRAP_SUB(endpoint.vz, midpoint.vz) >> 1, 0};
     for (unsigned i = 0; i < 3; ++i)
         spark(ctx, in,
-              (VECTOR){WRAP_ADD(WRAP_ADD(midpoint.vx, WRAP_MUL(endpoint.vx, along[i]) >> 10), offset[0]),
-                       WRAP_ADD(WRAP_ADD(midpoint.vy, WRAP_MUL(endpoint.vy, along[i]) >> 10), offset[1]),
-                       WRAP_ADD(WRAP_ADD(midpoint.vz, WRAP_MUL(endpoint.vz, along[i]) >> 10), offset[2]), 0},
+              (VECTOR){WRAP_ADD(midpoint.vx, WRAP_MUL(endpoint.vx, along[i]) >> 10),
+                       WRAP_ADD(midpoint.vy, WRAP_MUL(endpoint.vy, along[i]) >> 10),
+                       WRAP_ADD(midpoint.vz, WRAP_MUL(endpoint.vz, along[i]) >> 10), 0}, offset, i,
               color.r >> 1, color.g >> 1, color.b >> 1);
 }
 
@@ -289,16 +319,7 @@ void ship_effect_track_reflection(const ShipEffects *ctx, const Circuit *circuit
      * Keep the PAL endpoints for spacing independent of this phase seed. */
     random ^= substep * UINT32_C(0x27d4eb2d);
 
-    const QuadTextureResource *texture = ctx->event_texture;
-    SceneEffect draw = {.kind = SCENE_EFFECT_ROAD_GLINT, .corners = 4,
-        .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
-        .tpage = getTPage(0, 1, texture->pixel_x, texture->pixel_y),
-        .clut = getClut(texture->palette_x, texture->palette_y),
-        .uv = {texture->u_top_left[0] | texture->v_top_left[0] << 8,
-               texture->u_top_right[0] | texture->v_top_right[0] << 8,
-               texture->u_bottom_left[0] | texture->v_bottom_left[0] << 8,
-               texture->u_bottom_right[0] | texture->v_bottom_right[0] << 8},
-    };
+    SceneEffect draw = road_glint(ctx->event_texture);
     for (unsigned i = 0; i < SCENE_ROAD_GLINTS; i++) {
         VECTOR center = {(int32_t)lround(middle[0] + to_eye[0] * offset[i]),
                          (int32_t)lround(middle[1] + to_eye[1] * offset[i]),

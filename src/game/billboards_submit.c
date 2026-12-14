@@ -30,6 +30,9 @@ static SceneEffect scene_billboard(const ShipBillboards *scene, const ViewCamera
         const uint32_t group = draw.motion_key & 0xf0000000u;
         if (group == SCENE_EFFECT_KEY_WEAPON || group == SCENE_EFFECT_KEY_PLASMA)
             draw.space |= SCENE_EFFECT_VOLUME;
+        if (ship_scene_classic_live && group == SCENE_EFFECT_KEY_WEAPON && (draw.motion_key & 63u) < 32)
+            memcpy(draw.billboard.origin, scene->burst_origin[(draw.motion_key >> 6) & 31u],
+                   sizeof draw.billboard.origin);
     }
     for (unsigned a = 0; a < 3; a++) draw.billboard.anchor[a] = (uint32_t)record->pos[a] + translation[a];
     ship_scene_effect_ft4(&draw, material);
@@ -57,12 +60,12 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
     const bool observe = ship_scene_on;
     SceneEffectCamera view;
     if (observe) {
-        const bool original_distance = ship_scene_original_distance();
+        const bool original_distance = ship_scene_classic_live || ship_scene_original_distance();
         view = ship_scene_effect_camera(renderer->gte);
         for (int32_t i = 0; i < scene->count; i++) {
             const QuadRecord *record = &scene->records[i];
             if ((original_distance || i >= scene->loaded) && !(record->flags & 0x8000)) continue;
-            if (!ship_scene_in_range(record->pos[0], record->pos[1], record->pos[2])) continue;
+            if (!ship_scene_classic_live && !ship_scene_in_range(record->pos[0], record->pos[1], record->pos[2])) continue;
             const int32_t base = i < scene->loaded ? scene->loaded_texture_base : scene->inserted_texture_base;
             POLY_FT4 material;
             billboard_material(&material, scene->textures[base + record->unk14], record);
@@ -70,6 +73,7 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
             ship_scene_effect(&view, &draw, NULL, "billboard");
         }
     }
+    const uint8_t *first = renderer->packets;
     s32 count = ship_renderer_billboards(renderer, scene->records, sizeof(QuadRecord),
         (unsigned)scene->count, -(s32)camera->rot[2], scene->aspect, scene->projected);
     if (count != -1) {
@@ -95,5 +99,6 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
             }
         }
     }
+    if (ship_scene_classic_live) ship_scene_classic_replace(first, renderer->packets);
     if (!scene->hold_effects) ship_billboards_advance(renderer->gte, scene);
 }

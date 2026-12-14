@@ -63,6 +63,14 @@ typedef struct {
     unsigned count; /* 0: the wreck fits the viewed craft's tables */
 } ShipTrailTables;
 
+/* Only ships that drew a reflection in this view get a substep pass. */
+typedef struct {
+    uint32_t seed;
+    CVECTOR color;
+    uint8_t ship;
+    bool sparks, starting, countdown_camera;
+} ShipRoadSample;
+
 /* PAL 2X-8X: a world view's effect pass as the PAL update drew it, for the
  * substep blocks (ship_game_race_step_effects). */
 typedef struct {
@@ -74,6 +82,8 @@ typedef struct {
     uint32_t pool_random;
     unsigned buffer;
     unsigned viewed; /* the view's own ship, which has no world ribbon */
+    unsigned road_count;
+    ShipRoadSample road[SCENE_SHIP_COUNT];
 } ShipRaceStepView;
 
 /* Nozzle pose and emitted colour at each simulation step. Each supported

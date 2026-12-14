@@ -307,8 +307,8 @@ void ship_game_race_step_trails(ShipGame *, unsigned phase);
 unsigned ship_game_race_replay_steps(const ShipGame *);
 /* PAL 2X-8X: historical exhaust ribbons through the ships' substep points. */
 void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsigned viewed, unsigned phase);
-/* R's wet-track lights at the captured ship and camera poses. */
-void ship_game_race_scene_reflections(const ShipGame *, const ShipEffects *, unsigned viewed,
+/* Wet-track lights at the substep's ship and camera poses. */
+void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
 void ship_game_race_view_trails_draw(ShipGame *);
 void ship_game_race_view_tail(ShipGame *, int32_t index);

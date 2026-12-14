@@ -43,6 +43,12 @@ void ship_effect_expanding_burst(CallbackRecord *record, const ShipWeapons *weap
         const int32_t d = (int32_t)(((uint32_t)in->length - (uint32_t)in->start) * 5u);
         const int32_t multiplier = burst_divide((int32_t)((uint32_t)n << 4), d);
         const int32_t depth = burst_divide((int32_t)((uint32_t)n << 12), d);
+        if (ship_scene_classic_live && owner) {
+            int32_t *origin = in->billboards->burst_origin[owner & 31u];
+            origin[0] = record->x;
+            origin[1] = record->y;
+            origin[2] = record->z;
+        }
         for (unsigned k = 0; k < 32; ++k) {
             color = depth_cue(g, color, far, depth);
             const RandomEntry *entry = &in->entries[k];
@@ -63,8 +69,11 @@ void ship_effect_expanding_burst(CallbackRecord *record, const ShipWeapons *weap
         color = depth_cue(g, (CVECTOR){28, 60, 224, color.cd}, black,
                           ship_effect_random(in->random_state) & 0x7ff);
         VECTOR position = {record->x, record->y, record->z, 0}; /* 800f7024 reads x/y/z only */
+        const uint8_t *begin = in->effects->renderer->packets;
         ship_effect_surface_glow(in->effects, in->circuit, record->section, &position, color,
                                  true, key ? key | 36u : 0);
+        if (ship_scene_classic_live && key)
+            ship_scene_classic_replace(begin, in->effects->renderer->packets);
         record->x = position.vx;
         record->y = position.vy;
         record->z = position.vz;
