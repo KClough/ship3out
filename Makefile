@@ -896,6 +896,7 @@ $(BUILD)/classic/classic_%.o: src/classic/classic_%.c Makefile | $(BUILD)/classi
 
 $(BUILD)/game/check-classic-camera: tests/classic_camera.c src/classic/classic_camera.h src/classic/classic_track.h src/classic/classic_ot.h src/game/camera_projection.h src/scene/scene_camera.h $(CLASSIC_DRAW_OBJS) $(RENDERER_TABLES) $(BUILD)/game/game.a $(BUILD)/game/graphics.a $(BUILD)/game/renderer.a $(BUILD)/scene/scene.o $(BUILD)/game/psyz.a Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/classic $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
+$(BUILD)/game/check-classic-camera: $(wildcard tests/classic_*.inc)
 
 .PHONY: check-r-scene
 check-r-scene: $(BUILD)/check-r-scene

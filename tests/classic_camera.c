@@ -6,10 +6,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "classic_billboards.inc"
+#include "classic_live.inc"
+#include "classic_wake.inc"
+#include "classic_instruments.inc"
+
 /* A moving eye on a flat road strip, with one half-pixel-free screen-space
  * displacement per world unit. Inspect OT-linked PS1 packets, not submissions. */
 int main(void)
 {
+    test_live_packets();
+    test_billboards();
+    test_wake();
+    test_instruments();
     static DecodedScene scene;
     scene.previous = true;
     SceneView *view = &scene.views[0].view;
