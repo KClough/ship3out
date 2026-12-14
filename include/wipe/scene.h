@@ -98,7 +98,8 @@ typedef struct {
     int32_t  distance;     /* twice the view-space Z translation */
     uint8_t  clear[3];     /* r, g, b */
     uint8_t  hud_flags;
-    uint32_t classic_flares; /* ship mask: replace projected triangles at live sockets */
+    uint16_t classic_flares; /* ship mask: replace projected triangles at live sockets */
+    uint16_t classic_particles; /* project live particle and event sprites instead of PAL quads */
 } SceneView;
 
 /* Destination pixels of a texture upload/copy, or the full mirror on reset.
@@ -184,7 +185,7 @@ enum {
     SCENE_OWNER_SHIP_EFFECT = 9 << 16,   /* two status overlays per ship */
 };
 
-enum { SCENE_SHIP_COUNT = 15 };
+enum { SCENE_SHIP_COUNT = 15, SCENE_PARTICLE_COUNT = 31, SCENE_EVENT_CAPACITY = 2048 };
 enum { SCENE_SHIP_EFFECT_REFLECTOR, SCENE_SHIP_EFFECT_SHIELD };
 
 typedef struct {

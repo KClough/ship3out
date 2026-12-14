@@ -273,6 +273,61 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
     }
 }
 
+/* The effect pass samples motion, fade and sprite corners at each step,
+ * but its anchors are relative to the eye saved at the PAL draw. */
+static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const SceneView *base)
+{
+    const bool event=(draw->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_EVENT;
+    const int32_t *anchor=draw->sprite.anchor;
+    int32_t point[3];
+    for (unsigned a=0; a<3; ++a) {
+        point[a]=(uint32_t)anchor[a]-base->position[a]+r->translation[a];
+        if (event && (point[a]<INT16_MIN || point[a]>INT16_MAX)) return;
+    }
+    ship_gte_vector(r->gte,0,point[0],point[1],point[2]);
+    gte_execute(r->gte,SHIP_GTE_RTPS);
+    const unsigned depth=gte_read_data(r->gte,19);
+    if (!depth) return;
+    if (event && !(draw->space & SCENE_EFFECT_VOLUME) && (gte_read_ctrl(r->gte,31) & 0x80460000u)) return;
+    ShipOrderingTag *bucket=r->ot+(depth>>(event ? 6 : 7));
+    const uint32_t xy=gte_read_data(r->gte,14);
+    const int x=(int16_t)xy, y=(int16_t)(xy>>16);
+    const int32_t (*o)[2]=draw->sprite.offset;
+    if (event && !(draw->flags & SCENE_DRAW_TEXTURED)) {
+        POLY_F4 *p=(void *)r->packets;
+        r->packets+=sizeof *p;
+        setPolyF4(p);
+        setSemiTrans(p,1);
+        setRGB0(p,draw->color[0][0],draw->color[0][1],draw->color[0][2]);
+        setXY4(p,x+o[0][0],y+o[0][1],x+o[1][0],y+o[1][1],x+o[2][0],y+o[2][1],x+o[3][0],y+o[3][1]);
+        if ((draw->tpage & 0x60)==0x40) {
+            /* Subtractive events bracket the quad with draw modes. */
+            DR_MODE *mode=(void *)r->packets;
+            r->packets+=2*sizeof *mode;
+            for (unsigned i=0;i<2;++i) {
+                setlen(mode+i,2);
+                mode[i].code[0]=0xe1000400u | (draw->tpage & 0x200) | ((i+1)<<5);
+                mode[i].code[1]=0;
+            }
+            ship_renderer_link(bucket,mode);
+            ship_renderer_link(bucket,p);
+            ship_renderer_link(bucket,mode+1);
+        } else ship_renderer_link(bucket,p);
+        return;
+    }
+    POLY_FT4 *p=(void *)r->packets;
+    r->packets+=sizeof *p;
+    setPolyFT4(p);
+    setSemiTrans(p,1);
+    setRGB0(p,draw->color[0][0],draw->color[0][1],draw->color[0][2]);
+    setXY4(p,x+o[0][0],y+o[0][1],x+o[1][0],y+o[1][1],x+o[2][0],y+o[2][1],x+o[3][0],y+o[3][1]);
+    setUV4(p,draw->uv[0],draw->uv[0]>>8,draw->uv[1],draw->uv[1]>>8,
+             draw->uv[2],draw->uv[2]>>8,draw->uv[3],draw->uv[3]>>8);
+    p->tpage=draw->tpage;
+    p->clut=draw->clut;
+    ship_renderer_link(bucket,p);
+}
+
 void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
                            ClassicGlowView *glow, ShipRenderer *r)
 {
@@ -281,7 +336,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     const bool stepped=scene->step_phase && scene->step_phase==scene->motion.phase;
     const bool shadows=!trackside && view->classic.grid_count;
     if (view->classic.instances_first == view->classic.instances_end && run==view->classic.runs_end && !shadows &&
-        (trackside || !view->view.classic_flares)) return;
+        (trackside || (!view->view.classic_flares && !view->view.classic_particles))) return;
     const SceneView *camera;
     SceneView scratch;
     double t=scene_camera_blend(scene,blend);
@@ -307,11 +362,19 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         classic_glow(scene,v,ship,part,i,camera,glow,r);
         submitted[part] |= 1u<<ship;
     }
-    if (!trackside && scene->motion.steps>1) {
+    if (!trackside && (scene->motion.steps>1 || view->view.classic_particles)) {
+        unsigned particles=0;
         const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;
         const size_t last=stepped ? scene->step_end[v] : view->effects_end;
         for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
             const SceneEffect *face=&effects[i].draw;
+            const uint32_t key=face->motion_key & 0xf0000000u;
+            if (view->view.classic_particles && face->kind==SCENE_EFFECT_PIXELS &&
+                (key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT) &&
+                particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {
+                classic_particle(r,face,&view->view);
+                ++particles;
+            }
             const unsigned layer=(face->motion_key>>20)&255u, id=layer/SCENE_EXHAUST_LAYERS;
             if (face->kind==SCENE_EFFECT_POLY && (stepped || (face->space & SCENE_EFFECT_STEPPED)) &&
                 (face->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_EXHAUST &&

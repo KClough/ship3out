@@ -49,7 +49,7 @@ static int32_t kick(ShipMotionStep step, int32_t v, int32_t drive, uint32_t *pos
 /* A birth byte holds the record's counting phase. DEFERRED skips the step
  * it was marked in: the record was spawned after its step's PAL counterpart
  * had run the effects. EXPIRED: see expire. */
-enum { PHASE = 0x3f, EXPIRED = 0x40, DEFERRED = 0x80 };
+enum { EXPIRED = 0x40, DEFERRED = 0x80 };
 
 static void mark(uint16_t *seen, uint8_t *birth, uint16_t generation, uint8_t value)
 {
@@ -64,7 +64,7 @@ static bool due(uint8_t *birth, ShipMotionStep step)
         *birth &= (uint8_t)~DEFERRED;
         return false;
     }
-    return (*birth & PHASE) == step.phase;
+    return (*birth & SHIP_EFFECT_PHASE) == step.phase;
 }
 
 /* A record counts its update in its birth phase (by default the step it is
@@ -78,7 +78,7 @@ static bool tick(uint16_t *seen, uint8_t *birth, uint16_t generation, ShipMotion
 /* Steps since the record counted its last update, as a fraction of one. */
 static double since(uint8_t birth, ShipMotionStep step)
 {
-    return (double)((step.phase + step.count - (birth & PHASE)) % step.count) / step.count;
+    return (double)((step.phase + step.count - (birth & SHIP_EFFECT_PHASE)) % step.count) / step.count;
 }
 
 /* PAL expires a record in the update its progress reaches 4096. A step that

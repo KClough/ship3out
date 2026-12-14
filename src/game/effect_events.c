@@ -1,7 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
+#include "effect_simulation.h"
 
-void ship_effect_events(ShipEffects *ctx)
+void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
 {
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
@@ -14,6 +15,16 @@ void ship_effect_events(ShipEffects *ctx)
         if (!record->active)
             continue;
         unsigned id = record->id;
+        /* GP0 quantizes each puff before additive blending. At 8x the
+         * divided tint is nearly black even on a white texel. Draw one
+         * retail-strength sample per PAL update, keeping all samples in R.
+         * A new slot not yet counted by the first substep was born at PAL. */
+        const bool smoke = id == 4 && births;
+        const bool extra = smoke && births->event_seen[i] == ctx->event_lifetimes[i] &&
+                           (births->event[i] & SHIP_EFFECT_PHASE);
+        const bool remastered = ship_scene_on && !ship_scene_classic;
+        if (extra && !remastered)
+            continue;
         /* Retail outcomes: 0-2 axis out of range, 3 culled, 4 drawn. */
         unsigned outcome = 0, line_outcome = 0;
         if (id < 6) {
@@ -29,7 +40,8 @@ void ship_effect_events(ShipEffects *ctx)
                     id == 4 ? (int32_t)ctx->scratch[4] > 0 : !(ctx->scratch[5] & 0x80460000u);
                 outcome += visible;
                 if (visible) {
-                    uint32_t color = ship_effect_fade(g, record->src_word, record->word_24);
+                    uint32_t color = ship_effect_fade(g, smoke && !extra ? SHIP_SMOKE_RGB : record->src_word,
+                                                      record->word_24);
                     int32_t sx = (uint16_t)ctx->scratch[3], sy = ctx->scratch[3] >> 16;
                     int32_t size = record->stack_arg2, half = size >> 1;
                     if (id == 4) {
@@ -48,7 +60,7 @@ void ship_effect_events(ShipEffects *ctx)
                         setRGB0(p, color, color >> 8, color >> 16);
                         setXY4(p, sx - half, sy - half, sx - half + size, sy - half, sx - half,
                                sy - half + size, sx - half + size, sy - half + size);
-                        ship_renderer_link(bucket, p);
+                        if (!extra) ship_renderer_link(bucket, p);
                     } else {
                         POLY_F4 *p = packet;
                         setlen(p, 5);
@@ -76,10 +88,14 @@ void ship_effect_events(ShipEffects *ctx)
                         if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
                         if (ctx->event_lifetimes)
                             draw.motion_key = SCENE_EFFECT_KEY_EVENT | (i << 16) | ctx->event_lifetimes[i];
-                        if (textured) ship_scene_effect_ft4(&draw, packet);
-                        else {
+                        if (textured) {
+                            ship_scene_effect_ft4(&draw, packet);
+                            if (smoke && !extra && remastered)
+                                ship_scene_effect_flat(&draw, ship_effect_fade(g, record->src_word, record->word_24));
+                        } else {
                             draw.flags = SCENE_DRAW_SEMI;
                             draw.tpage = (id == 1 ? 2u : 1u) << 5;
+                            if (id == 1 && ship_scene_classic && ctx->dither) draw.tpage |= 0x200;
                             ship_scene_effect_flat(&draw, color);
                         }
                         ship_scene_effect_gte(g, &draw, ctx->scratch + 3, "event sprite");

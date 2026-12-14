@@ -64,6 +64,7 @@ static const ShipOrderingTag *classic_ot;
 static uintptr_t classic_before[SCENE_CLASSIC_BUCKETS];
 static struct { uintptr_t first, end; } flare_ranges[SCENE_SHIP_COUNT];
 static unsigned classic_flares, flare_count;
+static uintptr_t particle_first, particle_end;
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -803,6 +804,14 @@ void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t
     flare_ranges[flare_count++].end = (uintptr_t)end;
 }
 
+/* One contiguous batch per view. Even an empty batch can gain particles
+ * before the next PAL picture. Keep the game's own ordering table intact. */
+void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end)
+{
+    particle_first = (uintptr_t)first;
+    particle_end = (uintptr_t)end;
+}
+
 static bool flare_packet(uintptr_t at)
 {
     /* Each ship's glow occupies one contiguous range in allocation order. */
@@ -831,6 +840,7 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
     if (stage==SCENE_CLASSIC_EARLY) {
         classic_ot=ot;
         flare_count=classic_flares=0;
+        particle_first=particle_end=0;
     }
     else if (ot!=classic_ot) return;
     SceneBuffer *target = &open_scene;
@@ -842,7 +852,10 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
         while (at!=stop && at!=0xffffff) {
             const ShipOrderingTag *p=(const void *)at;
             const unsigned n=getlen(p);
-            if (n && !flare_packet(at)) {
+            /* The two sprite pools also emit one-shot spark lines. Those
+             * have no persistent particle identity; keep their PAL packet. */
+            const bool sprite = at >= particle_first && at < particle_end && n != 3;
+            if (n && !sprite && !flare_packet(at)) {
                 if (target->used==start && !scene_append(target,sizeof(SceneHeader))) return;
                 uint32_t *words=scene_append(target,(n+1)*sizeof *words);
                 if (!words) return;
@@ -915,6 +928,7 @@ bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool sk
             .clear = { color[0], color[1], color[2] },
             .hud_flags = ui ? 0 : hud_flags,
             .classic_flares = !ui && ship_scene_classic ? classic_flares : 0,
+            .classic_particles = !ui && ship_scene_classic && particle_first != 0,
         };
         memcpy(view->rotation, c->rotation, sizeof view->rotation);
     }

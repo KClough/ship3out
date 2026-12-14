@@ -1,6 +1,7 @@
 /* Native effect packets, GTE state and scanout for the retail capture check. */
 #define _POSIX_C_SOURCE 200809L
 #include "effects.h"
+#include "effect_simulation.h"
 #include "asset.h"
 #include "heap.h"
 #include "text.h"
@@ -319,10 +320,42 @@ static void event_cases(FILE *out)
                 r->data[2] = z_value(geometry);
                 r->src_word = 0x7fe379a1;
                 r->word_24 = 1729;
-                ship_effect_events(&effects);
+                ship_effect_events(&effects, NULL);
                 word(out, r->pad_2c);
                 snapshot(out);
             }
+}
+static void stepped_smoke(void)
+{
+    reset(0);
+    const uint16_t lifetimes[255] = {2, 2, 2};
+    ShipEffectBirths births = {.event_seen = {2, 2, 1}, .event = {0, 5, 5}};
+    effects.event_lifetimes = lifetimes;
+    for (unsigned i = 0; i < 3; ++i)
+        events[i] = (EventRec48){.active = 1, .id = 4, .data = {0, 0, 4096},
+            .stack_arg2 = 40, .src_word = 0x040405, .word_24 = i == 2 ? 0 : 2048};
+    /* A reused slot emitted after the PAL update must not inherit phase 5.
+     * R still sees all three puffs with their divided, faded tint. */
+    ship_scene_on = true;
+    ship_scene_step_begin(1);
+    ship_scene_step_view(0, &(const ShipSceneCamera){0});
+    ship_effect_events(&effects, &births);
+    ship_scene_step_end();
+    const POLY_FT4 *fresh = nextPrim(ot + 64), *older = nextPrim(fresh);
+    assert(fresh->r0 == 32 && fresh->g0 == 24 && fresh->b0 == 24);
+    assert(older->r0 == 16 && older->g0 == 12 && older->b0 == 12);
+    assert(nextPrim(older) == (void *)(ot + 63));
+    size_t bytes;
+    const uint8_t *block = ship_scene_step_block(1, &bytes);
+    const size_t at = sizeof(SceneStepView) + sizeof(SceneEffectCamera);
+    assert(block && bytes == at + 3 * SCENE_EFFECT_BASE_BYTES);
+    for (unsigned i = 0; i < 3; ++i) {
+        SceneEffect draw;
+        memcpy(&draw, block + at + i * SCENE_EFFECT_BASE_BYTES, SCENE_EFFECT_BASE_BYTES);
+        assert(draw.color[0][0] == (i == 2 ? 5 : 2) && draw.color[0][1] == (i == 2 ? 4 : 2));
+    }
+    ship_scene_on = false;
+    effects.event_lifetimes = NULL;
 }
 static void hull_cases(FILE *out)
 {
@@ -2484,6 +2517,7 @@ int main(int argc, char **argv)
     particle_cases(out);
     particle_scene_size();
     event_cases(out);
+    stepped_smoke();
     hull_cases(out);
     debris_cases(out);
     backdrop_cases(out);

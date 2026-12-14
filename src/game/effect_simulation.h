@@ -25,7 +25,8 @@ typedef struct {
 
 /* PAL 2X-8X: the step each record counts its update in (effect_substep.c),
  * keyed by the pools' generation counters; spawns by their life. */
-typedef struct {
+enum { SHIP_EFFECT_PHASE = 0x3f };
+typedef struct ShipEffectBirths {
     uint16_t particle_seen[31], event_seen[SHIP_EVENT_CAPACITY], debris_seen[128], trail_seen[32];
     uint8_t particle[31], event[SHIP_EVENT_CAPACITY], debris[128], trail[32], spawn[4];
     uint8_t spawn_alive;

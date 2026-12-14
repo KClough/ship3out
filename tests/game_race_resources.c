@@ -325,7 +325,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         events[254].data[1] = center.vy + 200;
         events[254].data[2] = center.vz;
         ship_effect_particles(&effects);
-        ship_effect_events(&effects);
+        ship_effect_events(&effects, NULL);
         ship_effect_flare(&effects, &center, 271, (CVECTOR){255, 137, 37, 0}, 211, SHIP_FLARE_CLASSIC);
         ship_effect_screen_fan(&effects, &center, 351, 8, (CVECTOR){31, 77, 151, 0},
                                (CVECTOR){171, 71, 39, 0}, 193, SHIP_FLARE_CLASSIC);

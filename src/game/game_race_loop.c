@@ -530,8 +530,11 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
     }
     state->debris->buffer = game->frame.index;
     ship_effect_debris(effects, state->debris);
-    ship_effect_events(effects);
+    const uint8_t *first = effects->renderer->packets;
+    ship_effect_events(effects, spawn.stepped ? &race->effects_update.births : NULL);
     ship_effect_particles(effects);
+    if (ship_scene_classic && !game->frame.classic_pal && spawn.stepped && effects == &race->effects)
+        ship_scene_classic_particles(first, effects->renderer->packets);
 }
 
 void ship_game_race_view_effects(ShipGame *game)

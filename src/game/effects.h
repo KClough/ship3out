@@ -77,7 +77,7 @@ typedef struct {
 /* Retail's ring: 256 records, mask 255. PAL 2X-8X trails missile smoke every
  * substep (weapon_missile.h), so substepped races widen the mask to the full
  * capacity and the ring keeps as long a span of updates. */
-enum { SHIP_EVENT_CAPACITY = 2048 };
+enum { SHIP_EVENT_CAPACITY = SCENE_EVENT_CAPACITY, SHIP_SMOKE_RGB = 0x181820 };
 typedef struct {
     uint32_t index;
     EventRec48 records[SHIP_EVENT_CAPACITY];
@@ -327,7 +327,8 @@ void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, Ship *ships);
 void ship_effect_floor_normal(const Circuit *, const Section *, const VECTOR *, float out[3]);
 void ship_effect_weather(ShipEffects *, const ShipWeatherEffects *);
 void ship_effect_particles(ShipEffects *);
-void ship_effect_events(ShipEffects *);
+struct ShipEffectBirths;
+void ship_effect_events(ShipEffects *, const struct ShipEffectBirths *births);
 /* 8013bdec. Kind-2 gray fades explicitly use CODE zero in G, including
  * unknown_27 and GTE RGB/FIFO pass-through. Retail loads an unwritten fourth
  * stack byte; reproducing its saved-register/address residue is not a native

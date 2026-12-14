@@ -252,6 +252,47 @@ int main(void)
     decoded.effects=decoded.step_effects=NULL;
     decoded.views[0].effects_end=decoded.step_end[0]=0;
     decoded.views[0].view.classic_flares=decoded.step_phase=0;
+    /* Chimney smoke rises in a moving view. Substeps replace, never
+     * supplement, the original puff; an empty step removes it. */
+    scene.views[0].view.classic_particles=1;
+    live->camera_rotation[0]=live->camera_rotation[8]=4096;
+    scene.effects=pal;
+    scene.step_effects=step;
+    scene.views[0].effects_end=scene.step_end[0]=1;
+    pal[0].draw=(SceneEffect){.kind=SCENE_EFFECT_PIXELS,.corners=4,.motion_key=SCENE_EFFECT_KEY_PARTICLE,
+        .sprite={.anchor={16,0,512},.offset={{0,-4},{4,0},{-4,0},{0,4}}},
+        .uv={0x1234,0x5678,0x9abc,0xdef0},.clut=42,.tpage=35};
+    step[0]=pal[0];
+    for (unsigned phase=0;phase<8;++phase) {
+        scene.step_phase=scene.motion.phase=phase;
+        live->camera[0]=2*phase;
+        step[0].draw.sprite.anchor[1]=-2*(int)phase;
+        renderer.packets=(void *)&quad;
+        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        assert(renderer.packets==(void *)(&quad+1) && nextPrim(ot+4)==(void *)&quad);
+        assert(quad.x0==160+(int)phase && quad.y0==116-(int)phase);
+        assert(quad.u0==0x34 && quad.v3==0xde && quad.clut==42 && quad.tpage==35);
+    }
+    /* Fountain droplets use flat, semi-transparent quads and the event
+     * depth scale. Their current step replaces the recorded PAL position. */
+    pal[0].draw=(SceneEffect){.kind=SCENE_EFFECT_PIXELS,.corners=4,.motion_key=SCENE_EFFECT_KEY_EVENT,
+        .flags=SCENE_DRAW_SEMI,.tpage=32,.color={{24,32,64}},
+        .sprite={.anchor={16,0,512},.offset={{-1,-1},{1,-1},{-1,1},{1,1}}}};
+    step[0]=pal[0];
+    POLY_F4 drop;
+    for (unsigned phase=0;phase<8;++phase) {
+        scene.step_phase=scene.motion.phase=phase;
+        live->camera[0]=2*phase;
+        step[0].draw.sprite.anchor[1]=2*phase;
+        renderer.packets=(void *)&drop;
+        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        assert(renderer.packets==(void *)(&drop+1) && nextPrim(ot+8)==(void *)&drop);
+        assert(drop.code==0x2a && drop.b0==64 && drop.x0==159+(int)phase && drop.y0==119+(int)phase);
+    }
+    scene.step_end[0]=0;
+    renderer.packets=(void *)&quad;
+    classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+    assert(renderer.packets==(void *)&quad);
     /* Flyby: no particles or live ship pose, only the camera advances. */
     SceneClassicShadow grid={.head={SCENE_CLASSIC_SHADOW,0,sizeof grid},.intensity=128,
         .ship=1,.plane={0,0,512},.normal={0,0,4096},.magnitude=4096};

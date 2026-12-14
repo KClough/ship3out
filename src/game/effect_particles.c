@@ -10,7 +10,7 @@ void ship_effect_particles(ShipEffects *ctx)
     ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->particle_texture, 1);
     ship_effect_texture(&templates[1], ctx->particle_texture, 2);
-    for (unsigned i = 0; i < 31; ++i) {
+    for (unsigned i = 0; i < SCENE_PARTICLE_COUNT; ++i) {
         const ParticleRecord *record = &ctx->particles[i].body;
         if (!record->active || record->id > 4)
             continue;

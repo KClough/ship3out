@@ -41,11 +41,12 @@ typedef struct {
  * 2X-8X puffs every substep, so the trail stays unbroken behind the missile,
  * each channel c at (c - 1) / N + 1, rounded: the puffs blend additively and
  * the GTE fade floors a channel, half a unit lost per puff on average, so N
- * puffs carry PAL's mean (c - 1) / 2. */
+ * puffs carry PAL's mean (c - 1) / 2 in R. The 5-bit renderers instead
+ * draw the phase-zero samples at full strength (ship_effect_events). */
 static inline uint32_t ship_missile_smoke(ShipMotionStep step)
 {
     if (step.count <= 1)
-        return 32u | 24u << 8 | 24u << 16;
+        return SHIP_SMOKE_RGB;
     const uint32_t n = step.count, red = (31u + n / 2) / n + 1, green = (23u + n / 2) / n + 1;
     return red | green << 8 | green << 16;
 }
