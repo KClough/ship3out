@@ -116,11 +116,11 @@ static bool resolve_extracted(DiscSession *session, Config *cfg)
     return true;
 }
 
-int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulator, const char *override)
+int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulator, const char *override, bool read_only)
 {
     if (!game) {
         if (override) {
-            log_printf(stderr, LOG_DIFFERENCE, "--play-image requires a game view (l, c or r); use --disc for E\n");
+            log_printf(stderr, LOG_DIFFERENCE, "--disc-image requires a game view (l, c or r); use --disc for E\n");
             return -2;
         }
         if (!config_resolve_assets(cfg->assets, cfg->assets, sizeof cfg->assets)) cfg->assets[0] = '\0';
@@ -130,7 +130,7 @@ int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulat
     DiscSource *saved = &session->saved;
     if (!override) {
         disc_source_load(session->root, saved);
-        if (!disc_source_recover(session->root, saved)) {
+        if (!read_only && !disc_source_recover(session->root, saved)) {
             log_printf(stderr, LOG_WARNING, "could not recover the disc files: %s\n", SDL_GetError());
             return -1;
         }
@@ -138,10 +138,17 @@ int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulat
     bool extracted = resolve_extracted(session, cfg);
     if (override) {
         if (SDL_strlcpy(session->image, override, sizeof session->image) >= sizeof session->image) {
-            log_printf(stderr, LOG_DIFFERENCE, "--play-image path is too long\n");
+            log_printf(stderr, LOG_DIFFERENCE, "--disc-image path is too long\n");
             return -1;
         }
         session->status = LINK_DISC_IMAGE;
+    } else if (read_only) {
+        if (saved->mode == DISC_SOURCE_IMAGE && *saved->image)
+            SDL_strlcpy(session->image, saved->image, sizeof session->image);
+        else if (!extracted) {
+            log_printf(stderr, LOG_DIFFERENCE, "No installed game in %s; pass ASSETS or --disc-image FILE\n", session->root);
+            return -1;
+        }
     } else {
         const bool cleanup = saved->mode == DISC_SOURCE_CLEANUP;
         if (!extracted || saved->mode == DISC_SOURCE_IMAGE || cleanup) {

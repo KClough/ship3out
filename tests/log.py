@@ -64,15 +64,21 @@ def capture(out_tty=False, err_tty=False, prefix=False, **settings):
 class LogTests(unittest.TestCase):
     def test_terminal_colors_and_partial_resets(self):
         out, err = capture(True, True)
-        self.assertIn(b"\x1b[31mmismatch\x1b[0m\n", out)
+        self.assertIn(b"\x1b[31mmismatch\x1b[0m\n", err)
         self.assertIn(b"\x1b[32mmatch \x1b[0m", out)
         self.assertIn(b"\x1b[32mcontinued\x1b[0m\n", out)
         self.assertIn(b"\x1b[37mneutral mentions differs ", out)
-        self.assertIn(b"\x1b[33mcoverage\x1b[0m\n", out)
+        self.assertIn(b"\x1b[33mcoverage\x1b[0m\n", err)
         self.assertIn(b"\x1b[37mafter\x1b[0m\n", out)
         self.assertTrue(out.endswith(b"partial\x1b[0m"))
         self.assertIn(b"\x1b[31mstderr mismatch\x1b[0m\n", err)
         self.assertIn(b"\x1b[37mstderr neutral\x1b[0m\n", err)
+
+    def test_redirecting_stdout_keeps_diagnostics(self):
+        out, err = capture()
+        self.assertNotIn(b"mismatch", out)
+        self.assertNotIn(b"coverage", out)
+        self.assertEqual(err.splitlines(), [b"mismatch", b"coverage", b"stderr mismatch", b"stderr neutral"])
 
     def test_plain_bytes_and_prefixes_survive_fragmentation(self):
         for prefix in (False, True):
@@ -93,13 +99,13 @@ class LogTests(unittest.TestCase):
                          {"TERM": None}, {"NO_COLOR": "1"}):
             with self.subTest(settings=settings):
                 self.assertNotIn(b"\x1b", b"".join(capture(True, True, **settings)))
-        self.assertIn(b"\x1b[31m", capture(True, NO_COLOR="")[0])
+        self.assertIn(b"\x1b[32m", capture(True, NO_COLOR="")[0])
 
     def test_capability_is_per_stream(self):
         for out_tty, err_tty in ((True, False), (False, True)):
             streams = capture(out_tty, err_tty)
-            for enabled, text in zip((out_tty, err_tty), streams):
-                self.assertEqual(b"\x1b[31m" in text, enabled)
+            self.assertEqual(b"\x1b[32m" in streams[0], out_tty)
+            self.assertEqual(b"\x1b[31m" in streams[1], err_tty)
 
 
 if __name__ == "__main__":

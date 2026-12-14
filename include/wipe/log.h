@@ -26,7 +26,8 @@ void log_install(void);
  * Uninstalled streams (including report files) are left untouched. */
 void log_tone(FILE *out, LogTone tone);
 
-/* Print one classified message, restoring neutral output afterward. */
+/* Warnings and differences go to stderr instead of stdout; explicit report
+ * files keep all messages. Restore neutral output after each message. */
 void log_printf(FILE *out, LogTone tone, const char *format, ...)
     __attribute__((format(printf, 3, 4)));
 

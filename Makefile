@@ -76,7 +76,8 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/r/r_scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
-WINDOW_SRCS += src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
+WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
+$(BUILD)/cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
 endif
@@ -762,7 +763,7 @@ include src/update/deps.mk
 UPDATE_OBJ := $(BUILD)/release-update.o $(BUILD)/release-http.o
 $(BUILD)/release-public.h: src/update/public.pem | $(BUILD)
 	xxd -i -n ship_public_key $< > $@.tmp && mv $@.tmp $@
-$(BUILD)/main.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
+$(BUILD)/main.o $(BUILD)/cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
 $(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/transport.h $(UPDATE_READY) $(BUILD)/release-public.h $(CHDR_SRC)/unity.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -c -o $@ $<
 $(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
@@ -782,7 +783,7 @@ endif
 .PHONY: force-update-build sign-release
 $(BUILD)/.update-release: force-update-build | $(BUILD)
 	@printf '%s\n' '$(AUTO_UPDATE):$(RELEASE)' > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
+$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
 UPDATE_SIGN_KEY ?= $(HOME)/.android/ship3out-update-slh-dsa-sha2-256s.pem
 sign-release:
 	@set -eu; test "$$(basename "$(MANIFEST)")" = SHA512SUMS; tmp=$$(mktemp "$(MANIFEST).sig.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -831,6 +832,11 @@ $(BUILD)/check-r-profile: tests/r_vulkan_profile.c src/r/r_profile_vk.h $(BUILD)
 endif
 endif
 endif
+
+.PHONY: check-cli
+check-cli: $(BUILD)/ship3out tests/cli.py
+	python3 tests/cli.py $(BUILD)/ship3out
+game-checks: check-cli
 
 .PHONY: check-controller-input
 check-controller-input: $(BUILD)/check-controller-input

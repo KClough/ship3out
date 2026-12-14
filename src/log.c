@@ -199,6 +199,7 @@ void log_tone(FILE *out, LogTone tone) { (void)out; (void)tone; }
 
 void log_printf(FILE *out, LogTone tone, const char *format, ...)
 {
+    if (out == stdout && (tone == LOG_WARNING || tone == LOG_DIFFERENCE)) out = stderr;
     va_list args;
     va_start(args, format);
 #ifdef __ANDROID__

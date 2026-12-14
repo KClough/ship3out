@@ -53,19 +53,20 @@ VideoProfile video_preset(VideoPreset preset)
     return video_presets[preset];
 }
 
+static bool same_video(const VideoProfile *a, const VideoProfile *b, unsigned renderer)
+{
+    return a->fps == b->fps && a->steps == b->steps && a->color == b->color &&
+           a->aspect == b->aspect && a->vsync == b->vsync && a->input_lag_original == b->input_lag_original &&
+           (renderer != TIMING_R || (a->draw_distance == b->draw_distance &&
+            a->resolution == b->resolution && a->box == b->box));
+}
+
 VideoPreset video_match(const VideoProfile *profile, unsigned renderer)
 {
     const VideoPreset first = renderer == TIMING_C ? VIDEO_CLASSIC : VIDEO_MODERN;
     const VideoPreset end = renderer == TIMING_C ? VIDEO_MODERN : VIDEO_CUSTOM;
-    for (VideoPreset preset = first; preset < end; preset++) {
-        const VideoProfile *p = &video_presets[preset];
-        if (profile->fps != p->fps || profile->steps != p->steps || profile->color != p->color ||
-            profile->aspect != p->aspect || profile->vsync != p->vsync ||
-            profile->input_lag_original != p->input_lag_original) continue;
-        if (renderer == TIMING_R && (profile->draw_distance != p->draw_distance ||
-            profile->resolution != p->resolution || profile->box != p->box)) continue;
-        return preset;
-    }
+    for (VideoPreset preset = first; preset < end; preset++)
+        if (same_video(profile, &video_presets[preset], renderer)) return preset;
     return VIDEO_CUSTOM;
 }
 
@@ -80,6 +81,37 @@ static const char *const hotkey_names[LINK_HOTKEYS] = {
 static const char *const menu_names[LINK_MENU_ACTIONS] = {
     "up", "down", "left", "right", "confirm", "back", "start", "cancel", "delete", "previous", "next",
 };
+
+void config_print_bindings(FILE *out)
+{
+    static const struct { const char *option; const char *const *names; unsigned count; } groups[] = {
+        {"--port-N-map-ACTION-S", action_names, LINK_MAP_PLAYER_ACTIONS},
+        {"--hotkey-ACTION-S", hotkey_names, LINK_HOTKEYS},
+        {"--menu-ACTION-S", menu_names, LINK_MENU_ACTIONS},
+    };
+    fprintf(out, "\nBindings (port N = 1 or 2, slot S = 1..%u, oldest first):\n", LINK_MAP_SLOTS);
+    for (size_t i = 0; i < SDL_arraysize(groups); i++) {
+        fprintf(out, "  %s \"DEVICE CODE\"   or   none\n", groups[i].option);
+        size_t column = 0;
+        for (unsigned j = 0; j < groups[i].count; j++) {
+            const char *name = groups[i].names[j];
+            const size_t length = strlen(name);
+            if (column && column + 1 + length > 78) {
+                fputc('\n', out);
+                column = 0;
+            }
+            fprintf(out, "%s%s", column ? " " : "    ", name);
+            column += (column ? 1 : 4) + length;
+        }
+        fputc('\n', out);
+    }
+    fprintf(out, "  Devices: key (any keyboard), pad (any controller), pad-1, pad-2\n"
+                 "           (automatic per player), device-N (configured device 1..%u).\n"
+                 "  Codes: SDL key names, controller buttons or axes, e.g. \"key Space\",\n"
+                 "         \"pad south\", \"pad-1 leftx-\". Use a whole stick axis such as\n"
+                 "         \"pad-1 leftx\" for analog-steer or analog-pitch.\n", CONFIG_MAP_DEVICES);
+}
+
 /* The old button defaults, written as the action keys they stood for:
  * cross, circle, triangle and square become accelerate, fire, view and drop. */
 static const uint16_t key_defaults[2][RACE_ACTIONS] = {
@@ -290,6 +322,18 @@ static bool map_key(const char *key, unsigned *page, unsigned *row, unsigned *sl
     return false;
 }
 
+/* The device number must consume the entire suffix, including in a binding. */
+static unsigned device_number(const char *text, size_t length)
+{
+    unsigned number = 0;
+    for (size_t i = 0; i < length; i++) {
+        if (text[i] < '0' || text[i] > '9') return 0;
+        number = number * 10 + (unsigned)(text[i] - '0');
+        if (number > CONFIG_MAP_DEVICES) return 0;
+    }
+    return number;
+}
+
 /* `key CODE`, `pad CODE`, `pad-1 CODE`, `pad-2 CODE`, `device-N CODE`, or `none`. */
 static bool map_value(const Config *cfg, const char *value, unsigned page, unsigned row, InputMapping *out)
 {
@@ -304,8 +348,8 @@ static bool map_value(const Config *cfg, const char *value, unsigned page, unsig
     else if (len == 5 && !strncmp(value, "pad-", 4) && (value[4] == '1' || value[4] == '2'))
         device = MAP_PAD_1 + (unsigned)(value[4] - '1');
     else if (len > 7 && !strncmp(value, "device-", 7)) {
-        const unsigned index = (unsigned)atoi(value + 7);
-        if (index < 1 || index > CONFIG_MAP_DEVICES || !cfg->map_devices[index - 1].id[0]) return false;
+        const unsigned index = device_number(value + 7, len - 7);
+        if (!index || !cfg->map_devices[index - 1].id[0]) return false;
         device = MAP_DEVICE_FIRST + index - 1;
     } else return false;
     const bool stick = page < LINK_MAP_HOTKEYS && row >= LINK_MAP_PITCH;
@@ -333,19 +377,45 @@ static void legacy_map(Config *cfg, unsigned port, unsigned row, unsigned device
     if (code > 0) config_map_add(slots, (InputMapping){(uint8_t)device, (uint16_t)code});
 }
 
-/* `~` at the front of a path is the user's home, as config_set already did
- * for assets. */
-static void set_path(char *dst, size_t cap, const char *value)
+/* Validate the expanded path before modifying a previous setting. */
+static bool set_path(char *dst, size_t cap, const char *value)
 {
-    const char *home = getenv("HOME");
-    if (value[0] == '~' && value[1] == '/' && home)
-        snprintf(dst, cap, "%s%s", home, value + 1);
-    else
-        snprintf(dst, cap, "%s", value);
+    if (!*value) return false;
+    const char *home = value[0] == '~' && value[1] == '/' ? getenv("HOME") : NULL;
+    const size_t prefix = home ? strlen(home) : 0;
+    if (home) value++;
+    const size_t length = strlen(value);
+    if (prefix >= cap || length >= cap - prefix) return false;
+    memmove(dst + prefix, value, length + 1);
+    if (prefix) memcpy(dst, home, prefix);
+    return true;
+}
+
+static char data_directory[1024];
+
+bool config_data_directory(const char *path)
+{
+    if (!path) {
+        data_directory[0] = '\0';
+        return true;
+    }
+    /* Leave room for the separator and the longest data subdirectory. */
+    if (!set_path(data_directory, sizeof data_directory - sizeof "screenshots", path)) return false;
+    const size_t length = strlen(data_directory);
+    if (data_directory[length - 1] != '/'
+#ifdef _WIN32
+        && data_directory[length - 1] != '\\'
+#endif
+    ) strcpy(data_directory + length, "/");
+    return true;
 }
 
 void config_local_directory(char *out, size_t size, const char *leaf)
 {
+    if (*data_directory) {
+        snprintf(out, size, "%s%s", data_directory, leaf);
+        return;
+    }
 #ifdef __SWITCH__
     const char *root = "sdmc:", *suffix = "/switch/ship3out/";
 #elif defined(__ANDROID__)
@@ -446,6 +516,7 @@ void config_defaults(Config *cfg)
 
 static const char *config_directory(void)
 {
+    if (*data_directory) return data_directory;
 #ifdef __ANDROID__
     const char *root = SDL_GetAndroidInternalStoragePath();
     return root ? root : ".";
@@ -475,14 +546,15 @@ static const char *config_directory(void)
 const char *config_default_path(void)
 {
     static char path[1040];
-    snprintf(path, sizeof path, "%s/ship3out.cfg", config_directory());
+    snprintf(path, sizeof path, "%s%sship3out.cfg", config_directory(), *data_directory ? "" : "/");
     return path;
 }
 
 const char *config_load_path(void)
 {
     const char *user = config_default_path();
-    if (access(user, F_OK) == 0 || errno != ENOENT) return user;
+    /* A fresh profile must not inherit the config beside the executable. */
+    if (*data_directory || access(user, F_OK) == 0 || errno != ENOENT) return user;
     static char path[1040];
     const char *base = SDL_GetBasePath();
     if (base && snprintf(path, sizeof path, "%sship3out.cfg", base) < (int)sizeof path &&
@@ -507,13 +579,13 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
     if (!len || len >= sizeof name) return false;
     for (size_t i = 0; i < len; i++) name[i] = (char)tolower((unsigned char)text[i]);
     name[len] = 0;
-    if (!strcmp(name, "l")) *out = MACHINE_G;
-#ifndef __EMSCRIPTEN__
-    else if (!strcmp(name, "e") || !strcmp(name, "emulator") || !strcmp(name, "goose"))
+    if (!strcmp(name, "l") || !strcmp(name, "legacy")) *out = MACHINE_G;
+#ifdef SHIP_PROCESSES
+    else if (!strcmp(name, "e") || !strcmp(name, "emulator"))
         *out = MACHINE_E;
 #endif
-    else if (!strcmp(name, "r")) cell->r = true;
-    else if (!strcmp(name, "c")) cell->classic = true;
+    else if (!strcmp(name, "r") || !strcmp(name, "remastered")) cell->r = true;
+    else if (!strcmp(name, "c") || !strcmp(name, "classic")) cell->classic = true;
     else return false;
     return true;
 }
@@ -628,9 +700,11 @@ static int original_set(LinkOriginal *o, const char *key, const char *value)
             if (!strcmp(value, w->word)) { o->value[field] = w->value; return (int)field; }
         char *end;
         errno = 0;
-        const long n = strtol(value, &end, 10) + original_keys[field].offset;
-        if (end == value || *end || errno || n < original_keys[field].min || n > original_keys[field].max) return -1;
-        o->value[field] = (uint8_t)n;
+        const long n = strtol(value, &end, 10);
+        const int offset = original_keys[field].offset;
+        if (end == value || *end || errno || n < original_keys[field].min - offset ||
+            n > original_keys[field].max - offset) return -1;
+        o->value[field] = (uint8_t)(n + offset);
         return (int)field;
     }
     if (!strcmp(key, "player-1-name") || !strcmp(key, "player-2-name")) {
@@ -764,26 +838,11 @@ static bool set_video(VideoProfile *profile, unsigned renderer, const char *key,
 
 bool config_set(Config *cfg, const char *key, const char *value)
 {
-    if (!strcmp(key, "assets")) {
-        set_path(cfg->assets, sizeof cfg->assets, value);
-        return *value != '\0';
-    }
-    if (!strcmp(key, "disc")) {
-        set_path(cfg->disc, sizeof cfg->disc, value);
-        return *value != '\0';
-    }
-    if (!strcmp(key, "bios")) {
-        set_path(cfg->bios, sizeof cfg->bios, value);
-        return *value != '\0';
-    }
-    if (!strcmp(key, "exe")) {
-        set_path(cfg->exe, sizeof cfg->exe, value);
-        return *value != '\0';
-    }
-    if (!strcmp(key, "core") || !strcmp(key, "emulator-core")) {
-        set_path(cfg->core, sizeof cfg->core, value);
-        return *value != '\0';
-    }
+    if (!strcmp(key, "assets")) return set_path(cfg->assets, sizeof cfg->assets, value);
+    if (!strcmp(key, "disc")) return set_path(cfg->disc, sizeof cfg->disc, value);
+    if (!strcmp(key, "bios")) return set_path(cfg->bios, sizeof cfg->bios, value);
+    if (!strcmp(key, "exe")) return set_path(cfg->exe, sizeof cfg->exe, value);
+    if (!strcmp(key, "core") || !strcmp(key, "emulator-core")) return set_path(cfg->core, sizeof cfg->core, value);
     if ((key[0] == 'c' || key[0] == 'r') && key[1] == '-') {
         const unsigned renderer = key[0] == 'c' ? TIMING_C : TIMING_R;
         key += 2;
@@ -916,9 +975,9 @@ bool config_set(Config *cfg, const char *key, const char *value)
         return true;
     }
     if (!strncmp(key, "device-", 7)) {
-        const unsigned index = (unsigned)atoi(key + 7);
+        const unsigned index = device_number(key + 7, strlen(key + 7));
         const char *label = strchr(value, ' ');
-        if (index < 1 || index > CONFIG_MAP_DEVICES || !label || !label[1]) return false;
+        if (!index || !label || !label[1]) return false;
         const size_t len = (size_t)(label++ - value);
         MapDevice device = {.keyboard = len == 8 && !strncmp(value, "keyboard", 8)};
         if (device.keyboard) {
@@ -1024,11 +1083,11 @@ static char *trim(char *s)
     return s;
 }
 
-bool config_load(Config *cfg, const char *path)
+static bool load_config(Config *cfg, const char *path, bool required)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
-        if (errno == ENOENT) return true;
+        if (!required && errno == ENOENT) return true;
         fprintf(stderr, "%s: %s\n", path, strerror(errno));
         return false;
     }
@@ -1057,8 +1116,26 @@ bool config_load(Config *cfg, const char *path)
         if (!config_set(cfg, key, value))
             fprintf(stderr, "%s:%d: ignoring %s = \"%s\"\n", path, lineno, key, value);
     }
-    fclose(f);
+    if (ferror(f)) {
+        fprintf(stderr, "%s: %s\n", path, strerror(errno));
+        fclose(f);
+        return false;
+    }
+    if (fclose(f) != 0) {
+        fprintf(stderr, "%s: %s\n", path, strerror(errno));
+        return false;
+    }
     return true;
+}
+
+bool config_load(Config *cfg, const char *path)
+{
+    return load_config(cfg, path, false);
+}
+
+bool config_load_required(Config *cfg, const char *path)
+{
+    return load_config(cfg, path, true);
 }
 
 typedef struct {
@@ -1168,32 +1245,63 @@ static bool write_video(FILE *f, const char *prefix, const VideoProfile *p)
                    prefix, distance, prefix, resolution, prefix, box) >= 0;
 }
 
-static bool write_config(const Config *cfg, const SavedSetting *settings, size_t count)
+static bool write_settings(const Config *cfg, FILE *f, bool print)
 {
-    const char *directory = config_directory();
-    if (!SDL_CreateDirectory(directory)) {
-        fprintf(stderr, "%s: %s\n", directory, SDL_GetError());
-        return false;
+    char scale[16], language[16] = "ask", adapter[16];
+    snprintf(scale, sizeof scale, "%d", cfg->scale);
+    if (cfg->language) snprintf(language, sizeof language, "%u", cfg->language);
+    const char *const off_on[] = {"off", "on"};
+    char last_check[24];
+    snprintf(last_check, sizeof last_check, "%lld", (long long)cfg->last_update_check);
+    const char *const feedback[] = {"off", "light", "strong"};
+    const char *const touch_policies[] = {"auto", "on", "off"};
+    const SavedSetting base_settings[] = {
+        {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale},
+        {"music", off_on[cfg->music]}, {"skip-movies", off_on[cfg->skip_movies]},
+        {"overlay", osd_modes[cfg->osd_mode]},
+        {"touch-overlay", touch_policies[cfg->touch_overlay]}, {"touch-steering", cfg->touch_digital ? "digital" : "analog"},
+        {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
+                      cfg->recording == RECORD_AUTOSAVED ? "autosaved" : "off"}, {"language", language},
+        {"startup-updates", cfg->startup_updates < 0 ? "ask" : off_on[cfg->startup_updates]},
+        {"last-update-check", last_check},
+        {"port-1-analog-airbrakes", off_on[cfg->analog_airbrakes[0]]},
+        {"port-2-analog-airbrakes", off_on[cfg->analog_airbrakes[1]]},
+        {"port-1-trigger-feedback", feedback[cfg->trigger_feedback[0]]},
+        {"port-2-trigger-feedback", feedback[cfg->trigger_feedback[1]]},
+    };
+    SavedSetting settings[SDL_arraysize(base_settings) + 2 + LINK_ORIGINAL_FIELDS];
+    memcpy(settings, base_settings, sizeof base_settings);
+    size_t count = SDL_arraysize(base_settings);
+    /* A diagnostic view list has no single saved presentation. */
+    if (!print || (cfg->view.cell_count == 1 && (cfg->view.cells[0].r || cfg->view.cells[0].classic)))
+        settings[count++] = (SavedSetting){"presentation", cfg->view.cells[0].r ? "remastered" : "original"};
+    if (cfg->gpu_adapter >= 0) {
+        snprintf(adapter, sizeof adapter, "%d", cfg->gpu_adapter);
+        settings[count++] = (SavedSetting){"gpu-adapter", adapter};
     }
-    const char *path = config_default_path();
-    char tmp[1056];
-    snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
-    int fd = mkstemp(tmp);
-    if (fd < 0) {
-        fprintf(stderr, "%s: %s\n", path, strerror(errno));
-        return false;
+    char original_keys_text[LINK_ORIGINAL_FIELDS][32], original_values[LINK_ORIGINAL_FIELDS][16];
+    for (unsigned field = 0; field < LINK_ORIGINAL_FIELDS; field++)
+        if (original_get(&cfg->original, field, original_keys_text[field], original_values[field]))
+            settings[count++] = (SavedSetting){original_keys_text[field], original_values[field]};
+    bool ok = print || copy_config(f, config_load_path(), settings, count);
+    if (print) {
+        fprintf(f, "pads = %u\nturbo = %s\n", cfg->pads, off_on[cfg->turbo]);
+        if (cfg->gpu_adapter < 0) fputs("gpu-adapter = auto\n", f);
+        fprintf(f, "video-driver = %s\naudio-driver = %s\n",
+                *cfg->video_driver ? cfg->video_driver : "auto", *cfg->audio_driver ? cfg->audio_driver : "auto");
+        for (unsigned i = 0; i < cfg->core_option_count; i++)
+            fprintf(f, "%s = \"%s\"\n", cfg->core_options[i].key, cfg->core_options[i].value);
     }
-    FILE *f = fdopen(fd, "w");
-    if (!f) {
-        fprintf(stderr, "%s: %s\n", path, strerror(errno));
-        close(fd);
-        unlink(tmp);
-        return false;
-    }
-    bool ok = copy_config(f, config_load_path(), settings, count);
     for (size_t i = 0; i < count && ok; i++)
         ok = fprintf(f, "%s = %s\n", settings[i].key, settings[i].value) >= 0;
     for (unsigned i = 0; i < SDL_arraysize(cfg->video) && ok; i++) {
+        if (print) {
+            static const char *const presets[] = {
+                [VIDEO_CLASSIC] = "classic", [VIDEO_IMPROVED] = "improved", [VIDEO_MODERN] = "modern",
+                [VIDEO_REMASTERED] = "remastered", [VIDEO_RIDICULOUS] = "ridiculous", [VIDEO_CUSTOM] = "custom",
+            };
+            fprintf(f, "%c-preset = %s\n", i == TIMING_C ? 'c' : 'r', presets[video_match(&cfg->video[i], i)]);
+        }
         ok = write_video(f, i == TIMING_C ? "c-" : "r-", &cfg->video[i]);
         if (ok && cfg->has_custom[i])
             ok = write_video(f, i == TIMING_C ? "c-custom-" : "r-custom-", &cfg->custom[i]);
@@ -1230,6 +1338,37 @@ static bool write_config(const Config *cfg, const SavedSetting *settings, size_t
             if (!written && ok) ok = fprintf(f, "%s-1 = none\n", key) >= 0;
         }
     }
+    return ok;
+}
+
+void config_print(const Config *cfg, FILE *out)
+{
+    write_settings(cfg, out, true);
+}
+
+static bool write_config(const Config *cfg)
+{
+    const char *directory = config_directory();
+    if (!SDL_CreateDirectory(directory)) {
+        fprintf(stderr, "%s: %s\n", directory, SDL_GetError());
+        return false;
+    }
+    const char *path = config_default_path();
+    char tmp[1056];
+    snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        fprintf(stderr, "%s: %s\n", path, strerror(errno));
+        return false;
+    }
+    FILE *f = fdopen(fd, "w");
+    if (!f) {
+        fprintf(stderr, "%s: %s\n", path, strerror(errno));
+        close(fd);
+        unlink(tmp);
+        return false;
+    }
+    bool ok = write_settings(cfg, f, false);
     if (fclose(f) != 0) ok = false;
     if (ok && ship_file_replace(tmp, path)) return true;
     fprintf(stderr, "%s: %s\n", path, strerror(errno));
@@ -1237,41 +1376,177 @@ static bool write_config(const Config *cfg, const SavedSetting *settings, size_t
     return false;
 }
 
+static struct {
+    Config saved, launched;
+    bool active, no_save;
+} session;
+
+void config_session(const Config *saved, const Config *launched, bool no_save)
+{
+    session.no_save = no_save;
+    if (no_save) return;
+    session.saved = *saved;
+    session.launched = *launched;
+    session.active = true;
+}
+
+unsigned config_select_preset(Config *cfg, VideoPreset preset)
+{
+    const unsigned target = preset == VIDEO_CUSTOM ? timing_profile(&cfg->view) :
+                            preset <= VIDEO_IMPROVED ? TIMING_C : TIMING_R;
+    cfg->video[target] = preset == VIDEO_CUSTOM ? cfg->custom[target] : video_preset(preset);
+    if (session.active && !session.no_save) {
+        /* The menu owns every preset field, including values equal to CLI
+         * overrides. Custom recalls the last persistent user edit. */
+        session.saved.video[target] = cfg->video[target];
+        session.launched.video[target] = cfg->video[target];
+        session.saved.view.cells[0].r = target == TIMING_R;
+        session.saved.view.cells[0].classic = target == TIMING_C;
+    }
+    return target;
+}
+
+/* Only persist edits made after launch, not the command line they started from. */
+static VideoProfile edited_video(VideoProfile saved, const VideoProfile *launched, const VideoProfile *now)
+{
+#define EDIT(field) if (now->field != launched->field) saved.field = now->field
+    EDIT(fps);
+    EDIT(steps);
+    EDIT(color);
+    EDIT(aspect);
+    EDIT(vsync);
+    EDIT(input_lag_original);
+    EDIT(draw_distance);
+    EDIT(resolution);
+    EDIT(box);
+#undef EDIT
+    return saved;
+}
+
+void config_remember_custom(Config *cfg, unsigned renderer)
+{
+    VideoProfile profile = cfg->video[renderer];
+    if (session.active && !session.no_save) {
+        const VideoProfile *before = &session.launched.video[renderer];
+        if (same_video(&profile, before, renderer)) return;
+        profile = edited_video(session.saved.video[renderer], before, &profile);
+    }
+    if (video_match(&profile, renderer) == VIDEO_CUSTOM) {
+        cfg->custom[renderer] = profile;
+        cfg->has_custom[renderer] = true;
+    }
+}
+
+static void save_video_edits(Config *out, const Config *launched, const Config *now)
+{
+    for (unsigned i = 0; i < SDL_arraysize(now->video); i++) {
+        if (same_video(&now->video[i], &launched->video[i], i)) continue;
+        out->video[i] = edited_video(out->video[i], &launched->video[i], &now->video[i]);
+        /* Remember the persisted edit, never a copy of the running CLI profile. */
+        if (video_match(&out->video[i], i) == VIDEO_CUSTOM) {
+            out->custom[i] = out->video[i];
+            out->has_custom[i] = true;
+        }
+    }
+}
+
+static void save_original_edits(LinkOriginal *out, const LinkOriginal *launched, const LinkOriginal *now)
+{
+    for (unsigned i = 0; i < LINK_ORIGINAL_BUTTON; i++) {
+        const uint32_t bit = 1u << i;
+        if (now->present & bit) {
+            const bool had = (launched->present & bit) != 0;
+            if (i == LINK_ORIGINAL_MUSIC_TRACK) {
+                const uint32_t track = link_original_music_track(now);
+                if (had && track == link_original_music_track(launched)) continue;
+                link_original_set_music_track(out, track);
+            } else if (i < LINK_ORIGINAL_VALUES) {
+                if (had && now->value[i] == launched->value[i]) continue;
+                out->value[i] = now->value[i];
+            } else {
+                const unsigned p = i - LINK_ORIGINAL_NAME;
+                if (had && !strncmp(now->names[p], launched->names[p], 8)) continue;
+                memcpy(out->names[p], now->names[p], sizeof out->names[p]);
+            }
+            out->present |= bit;
+        } else if (launched->present & bit) out->present &= ~bit;
+    }
+}
+
+static bool save_mapping_edits(Config *out, const Config *launched, const Config *now)
+{
+    /* A device index freed by an override may have been reused by capture.
+     * Release all changed slots before interning their new devices by ID. */
+    for (unsigned pass = 0; pass < 2; pass++)
+        for (unsigned p = 0; p < LINK_MAP_PAGES; p++)
+            for (unsigned r = 0; r < config_map_rows(p); r++)
+                for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
+                    const InputMapping old = launched->map[p][r][s];
+                    const InputMapping *before = launched->map[p][r];
+                    InputMapping m = now->map[p][r][s];
+                    if (pass && m.device < MAP_DEVICE_FIRST) continue;
+                    if (m.device == old.device && m.code == old.code && m.device < MAP_DEVICE_FIRST) continue;
+                    /* Capture compacts rows after resolving a conflict or
+                     * dropping the oldest binding. A shifted override is
+                     * still the same binding, not a new user assignment. */
+                    unsigned source = 0;
+                    for (; m.device && source < LINK_MAP_SLOTS; source++) {
+                        if (before[source].device != m.device || before[source].code != m.code) continue;
+                        if (m.device < MAP_DEVICE_FIRST) break;
+                        const unsigned index = m.device - MAP_DEVICE_FIRST;
+                        const MapDevice *a = &launched->map_devices[index], *b = &now->map_devices[index];
+                        if (a->keyboard == b->keyboard && !strcmp(a->id, b->id)) break;
+                    }
+                    if (m.device && source < LINK_MAP_SLOTS) {
+                        out->map[p][r][s] = session.saved.map[p][r][source];
+                        continue;
+                    }
+                    if (m.device >= MAP_DEVICE_FIRST) {
+                        if (!pass) m = (InputMapping){0};
+                        else {
+                            const MapDevice *device = &now->map_devices[m.device - MAP_DEVICE_FIRST];
+                            m.device = (uint8_t)config_map_device(out, device->keyboard, device->id, device->label);
+                            if (!m.device) return false;
+                        }
+                    }
+                    out->map[p][r][s] = m;
+                }
+    return true;
+}
+
 bool config_save(const Config *cfg)
 {
-    char scale[16], language[16] = "ask", adapter[16];
-    snprintf(scale, sizeof scale, "%d", cfg->scale);
-    if (cfg->language) snprintf(language, sizeof language, "%u", cfg->language);
-    const char *const off_on[] = {"off", "on"};
-    char last_check[24];
-    snprintf(last_check, sizeof last_check, "%lld", (long long)cfg->last_update_check);
-    const char *const feedback[] = {"off", "light", "strong"};
-    const char *const touch_policies[] = {"auto", "on", "off"};
-    const SavedSetting base_settings[] = {
-        {"presentation", cfg->view.cells[0].r ? "remastered" : "original"},
-        {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale},
-        {"music", off_on[cfg->music]}, {"skip-movies", off_on[cfg->skip_movies]},
-        {"overlay", osd_modes[cfg->osd_mode]},
-        {"touch-overlay", touch_policies[cfg->touch_overlay]}, {"touch-steering", cfg->touch_digital ? "digital" : "analog"},
-        {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
-                      cfg->recording == RECORD_AUTOSAVED ? "autosaved" : "off"}, {"language", language},
-        {"startup-updates", cfg->startup_updates < 0 ? "ask" : off_on[cfg->startup_updates]},
-        {"last-update-check", last_check},
-        {"port-1-analog-airbrakes", off_on[cfg->analog_airbrakes[0]]},
-        {"port-2-analog-airbrakes", off_on[cfg->analog_airbrakes[1]]},
-        {"port-1-trigger-feedback", feedback[cfg->trigger_feedback[0]]},
-        {"port-2-trigger-feedback", feedback[cfg->trigger_feedback[1]]},
-    };
-    SavedSetting settings[SDL_arraysize(base_settings) + 1 + LINK_ORIGINAL_FIELDS];
-    memcpy(settings, base_settings, sizeof base_settings);
-    size_t count = SDL_arraysize(base_settings);
-    if (cfg->gpu_adapter >= 0) {
-        snprintf(adapter, sizeof adapter, "%d", cfg->gpu_adapter);
-        settings[count++] = (SavedSetting){"gpu-adapter", adapter};
+    if (session.no_save) return true;
+    if (!session.active) return write_config(cfg);
+    const Config *launched = &session.launched;
+    Config out = session.saved;
+#define EDIT(field) if (cfg->field != launched->field) out.field = cfg->field
+    EDIT(view.cells[0].r);
+    EDIT(fullscreen);
+    EDIT(scale);
+    EDIT(music);
+    EDIT(skip_movies);
+    EDIT(osd_mode);
+    EDIT(touch_overlay);
+    EDIT(touch_digital);
+    EDIT(recording);
+    EDIT(language);
+    EDIT(startup_updates);
+    EDIT(last_update_check);
+    EDIT(gpu_adapter);
+    for (unsigned p = 0; p < 2; p++) {
+        EDIT(analog_airbrakes[p]);
+        EDIT(trigger_feedback[p]);
     }
-    char original_keys_text[LINK_ORIGINAL_FIELDS][32], original_values[LINK_ORIGINAL_FIELDS][16];
-    for (unsigned field = 0; field < LINK_ORIGINAL_FIELDS; field++)
-        if (original_get(&cfg->original, field, original_keys_text[field], original_values[field]))
-            settings[count++] = (SavedSetting){original_keys_text[field], original_values[field]};
-    return write_config(cfg, settings, count);
+#undef EDIT
+    save_video_edits(&out, launched, cfg);
+    save_original_edits(&out.original, &launched->original, &cfg->original);
+    if (!save_mapping_edits(&out, launched, cfg)) {
+        fprintf(stderr, "Cannot save settings: too many input devices\n");
+        return false;
+    }
+    if (!write_config(&out)) return false;
+    /* Returning to a launch value after another menu edit is an edit too. */
+    config_session(&out, cfg, false);
+    return true;
 }

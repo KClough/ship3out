@@ -192,9 +192,11 @@ launch.addEventListener('submit', async event => {
             fs.chdir(saveRoot);
             const args = [root];
             if (dev) args.push('--dev', 'browser');
-            if (!await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null))
-                args.push('--presentation', 'original');
-            args.push(...query.getAll('arg'));
+            const options = query.getAll('arg');
+            if (!options.some(arg => /^--(view|preset|renderer)(=|$)/.test(arg)) &&
+                !await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null))
+                args.push('--renderer', 'classic');
+            args.push(...options);
             saved.started = playing = true;
             status.textContent = 'Running';
             updateControls();

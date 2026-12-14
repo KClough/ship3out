@@ -6,6 +6,7 @@
 #include "wipe/link.h"
 
 #include <stdbool.h>
+#include <stdio.h>
 
 #define SCALE_DEFAULT 2
 #define SCALE_MAX 4
@@ -191,6 +192,7 @@ static inline int config_update_page(const Config *cfg, int64_t now)
 
 void config_defaults(Config *cfg);
 unsigned config_map_rows(unsigned page);
+void config_print_bindings(FILE *out);
 void config_map_reset(Config *cfg, unsigned page);
 bool config_map_keyboard(const Config *cfg, unsigned device);
 /* The device entry for a keyboard name or controller identity, added if new; MAP_NONE when full. */
@@ -202,16 +204,27 @@ void config_map_delete_newest(InputMapping row[LINK_MAP_SLOTS]);
 const char *config_pad_name(uint16_t code, bool *negative);
 bool config_key_bindable(unsigned scancode);
 const char *machine_name(MachineKind kind);
-/* $XDG_CONFIG_HOME/ship3out/ship3out.cfg, else ~/.config/ship3out/ship3out.cfg. */
+/* ship3out.cfg in the selected profile, otherwise the platform config directory. */
 const char *config_default_path(void);
 const char *config_load_path(void);
+/* Set the data and config root directly, or pass NULL to restore platform defaults. */
+bool config_data_directory(const char *path);
 void config_local_directory(char *out, size_t size, const char *leaf);
 /* Resolves a completed game asset import. `out` may be `root`. */
 bool config_resolve_assets(const char *root, char *out, size_t size);
+/* Snapshot the file and launch settings before any in-game edits. */
+void config_session(const Config *saved, const Config *launched, bool no_save);
+/* An explicit menu selection edits the whole profile. The host switches to
+ * the returned renderer at the next frame boundary. */
+unsigned config_select_preset(Config *cfg, VideoPreset preset);
+void config_remember_custom(Config *cfg, unsigned renderer);
+void config_print(const Config *cfg, FILE *out);
 bool config_save(const Config *cfg);
 /* A missing file is not an error; a bad line is reported and skipped.  False
  * only when the file exists and cannot be read. */
 bool config_load(Config *cfg, const char *path);
+/* As above, but a missing explicit file is an error too. */
+bool config_load_required(Config *cfg, const char *path);
 /* One setting by its file name; false if the key or value is not one. */
 bool config_set(Config *cfg, const char *key, const char *value);
 

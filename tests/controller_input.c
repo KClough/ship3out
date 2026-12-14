@@ -778,6 +778,91 @@ static void test_config(const char *directory)
     config_defaults(&loaded);
     assert(config_load(&loaded, config_default_path()));
     assert(!loaded.has_custom[TIMING_C] && loaded.has_custom[TIMING_R]);
+
+    /* A GPU choice or menu edit should not save the launcher's temporary
+     * renderer, timing, input mapping or remembered custom profile. */
+    Config run = loaded;
+    assert(config_set(&run, "presentation", "remastered"));
+    assert(config_set(&run, "r-fps", "144"));
+    assert(config_set(&run, "port-2-map-drop-1", "key X"));
+    config_session(&loaded, &run, false);
+    run.gpu_adapter = 3;
+    run.custom[TIMING_R] = run.video[TIMING_R];
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()));
+    assert(loaded.gpu_adapter == 3 && loaded.view.cells[0].classic);
+    assert(loaded.video[TIMING_R].fps == R_FPS_120 && loaded.custom[TIMING_R].resolution == 12);
+    assert(loaded.map[1][RACE_DROP][0].device == MAP_DEVICE_FIRST + 8);
+    config_session(&loaded, &run, true);
+    run.gpu_adapter = 4;
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()) && loaded.gpu_adapter == 3);
+
+    /* A menu preset saves every field, even ones equal to a CLI override. */
+    loaded.video[TIMING_C] = video_preset(VIDEO_CLASSIC);
+    loaded.video[TIMING_C].fps = R_FPS_144;
+    loaded.music = true;
+    run = loaded;
+    run.video[TIMING_C].fps = R_FPS_DISPLAY;
+    run.music = false;
+    config_session(&loaded, &run, false);
+    assert(config_select_preset(&run, VIDEO_IMPROVED) == TIMING_C);
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()));
+    assert(video_match(&loaded.video[TIMING_C], TIMING_C) == VIDEO_IMPROVED && loaded.music);
+    /* After a change, changing back to the launch value is a user edit. */
+    run.music = true;
+    assert(config_save(&run));
+    run.music = false;
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()) && !loaded.music);
+
+    /* A renderer switch can be deferred until the destination frame is ready. */
+    run = loaded;
+    run.video[TIMING_R].steps = 8;
+    config_session(&loaded, &run, false);
+    assert(config_select_preset(&run, VIDEO_RIDICULOUS) == TIMING_R);
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()) && loaded.view.cells[0].r);
+    assert(video_match(&loaded.video[TIMING_R], TIMING_R) == VIDEO_RIDICULOUS);
+
+    /* A single menu edit must not bring a temporary CLI scale into Custom. */
+    run = loaded;
+    run.video[TIMING_R].resolution = 3;
+    config_session(&loaded, &run, false);
+    run.video[TIMING_R].steps = 5;
+    config_remember_custom(&run, TIMING_R);
+    assert(config_save(&run));
+    assert(config_select_preset(&run, VIDEO_MODERN) == TIMING_R);
+    assert(config_save(&run));
+    assert(config_select_preset(&run, VIDEO_CUSTOM) == TIMING_R);
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()));
+    assert(loaded.video[TIMING_R].steps == 5 && loaded.video[TIMING_R].resolution == R_SCALE_MAX);
+
+    /* A separate data directory owns its settings too. Selecting it again
+     * with a trailing slash must reopen the same profile, not the default. */
+    char other[256];
+    snprintf(other, sizeof other, "%s/lab", directory);
+    assert(config_data_directory(other));
+    config_defaults(&run);
+    config_session(&run, &run, false);
+    run.gpu_adapter = 7;
+    assert(config_save(&run));
+    snprintf(other, sizeof other, "%s/lab/", directory);
+    assert(config_data_directory(other));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_load_path()) && loaded.gpu_adapter == 7);
+    assert(unlink(config_default_path()) == 0 && rmdir(other) == 0);
+    assert(config_data_directory(NULL));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_load_path()) && loaded.gpu_adapter == 3);
     assert(unlink(config_default_path()) == 0);
 }
 

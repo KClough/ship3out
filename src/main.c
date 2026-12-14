@@ -6,6 +6,7 @@
  * simulations to compare against each other. */
 
 #define _GNU_SOURCE
+#include "cli.h"
 #include "host_input.h"
 #ifdef SHIP_RELEASE
 #include "update/host.h"
@@ -336,7 +337,7 @@ static double rate_hz(const RateRing *r, uint64_t now)
  * to stderr as the program stops.  It answers one question, which nothing
  * else does: how much of a frame this process spends itself and how much it
  * spends waiting.  The wait is a whole machine frame, so expect it to hold
- * almost all of the total; compare also holds the --shot-at writes, and
+ * almost all of the total; compare also holds the --screenshot-at writes, and
  * present holds the pacing sleep, so a paused or --turbo run reads nothing
  * like a paced one.  Unset, empty or "0" measures and prints nothing.
  *
@@ -612,7 +613,7 @@ static bool perf_capture_close(PerfCapture *capture)
 
 static MenuInk classic_menu, remastered_menu;
 
-/* SHIP3OUT_DECOUPLED_COMPARE: a live pad stamped with G's clock (CPU ticks). */
+/* --compare off: a live pad stamped with G's clock (CPU ticks). */
 typedef struct {
     uint64_t ticks;
     uint32_t pad, unplug;
@@ -1210,82 +1211,6 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
 
 /* ---- the window --------------------------------------------------------- */
 
-static void usage(void)
-{
-    fprintf(stderr,
-            "usage: ship3out [ASSETS] [options]\n"
-            "  ASSETS                the extracted game folder\n"
-#ifndef __EMSCRIPTEN__
-            "  --import DISC         extract a CUE/BIN, CHD or ZIP containing either into ASSETS, then exit\n"
-            "  --play-image FILE     play directly from a CUE or CHD for this session\n"
-            "  --os-file-picker      use the system folder picker for Add Music\n"
-#endif
-            "  --config FILE         settings file (default %s)\n"
-#ifndef SHIP_PROCESSES
-            "  --view l|c|r          Legacy scanout, Classic or Remastered; combine l with either\n"
-#else
-            "  --view e,l,c,r        emulator, Legacy scanout, Classic, Remastered; any subset or order\n"
-#endif
-            "  --view l,c            compare Legacy and Classic pixels before interpolation\n"
-            "  --presentation original|remastered   Classic or Remastered (default Remastered)\n"
-            "  --r-draw-distance original|full   R track visibility (default full)\n"
-            "  --r-resolution auto|1x..%dx    R raster scale (default auto)\n"
-            "  --r-box off|1x..%dx           box-filtered R output scale\n"
-            "  --c-fps, --r-fps display|pal|60|120|144|240|uncapped  cap (Classic: pal; R: display)\n"
-            "  --r-vsync on|off             display synchronization (default on)\n"
-            "  --gpu-adapter N               R's GPU adapter by index (see --list-gpu-adapters)\n"
-            "  --list-gpu-adapters           list the GPU adapters R can use, then exit\n"
-            "  --r-sim-clock                shortcut for Detached 1X\n"
-            "  --r-sim-steps N              0 stock (default), 1..%u detached steps per PAL update\n"
-            "  --r-palx4                    shortcut for --r-sim-steps %u\n"
-            "  --input-lag original|reduced Input timing in live solo play (Classic: original; Remastered: reduced)\n"
-            "  --recording enabled|autosaved|off   ask to save, save automatically, or do not capture races\n"
-            "  --no-checkpoints             skip picture verification with --play\n"
-#ifdef SHIP_PROCESSES
-            "  --disc FILE           E's content: .cue/.chd (config `disc`)\n"
-            "  --bios DIR|FILE       E's BIOS directory or BIOS file (config `bios`)\n"
-            "  --exe FILE            E's boot executable (config `exe`; default extracted)\n"
-            "  --core FILE           GooseStation debug libretro core (config `core`)\n"
-            "  --g-process           run G as its own process, as it always is beside E;\n"
-            "                        the harness's save/load need it\n"
-#endif
-            "  --color auto|16bit|16bit-dithered|32bit  default: 32bit in R, 16bit-dithered in classic\n"
-            "  --c-color MODE, --r-color MODE   set Classic or Remastered color independently\n"
-            "  --scale 1..%d         window size in multiples of 512x384\n"
-            "  --aspect 4:3|16:9|auto\n"
-            "  --fullscreen on|off\n"
-            "  --music on|off        CD music and movie sound\n"
-            "  --skip-movies on|off  skip movies and the Sony presents screen (default off)\n"
-            "  --port-N-analog-airbrakes on|off           proportional airbrakes\n"
-            "  --port-N-trigger-feedback off|light|strong  DualSense trigger resistance\n"
-            "  --overlay off|fps|graph|detailed  frame diagnostics (on is an alias for fps)\n"
-            "  --pads 1|2            emulated ports for E, comparisons and legacy runs;\n"
-            "                        playback uses the recorded count; live solo play reserves both\n"
-            "                        (choose 1 PLAYER or 2 PLAYERS in the menu)\n"
-            "  --port-N-map-ACTION-K \"DEV INPUT\"  mapping K (1-3); DEV key|pad|pad-1|pad-2|device-N,\n"
-            "                                      e.g. --port-1-map-fire-2 \"pad-1 b\"\n"
-            "  --hotkey-NAME-K \"DEV INPUT\"         e.g. --hotkey-screenshot-1 \"key F12\"\n"
-            "  --menu-NAME-K \"DEV INPUT\"           e.g. --menu-confirm-2 \"pad a\"\n"
-            "  --video-driver NAME   SDL video backend, e.g. dummy (default: SDL's choice)\n"
-            "  --audio-driver NAME   SDL audio backend, e.g. dummy (default: SDL's choice)\n"
-            "  --record FILE         record inputs and settings in live solo play\n"
-            "  --record-legacy FILE  record Stock PAL input for playback in any view\n"
-            "  --play FILE           replay recorded input, then stop\n"
-            "  --dev FIFO            take harness commands from FIFO (see include/wipe/dev.h)\n"
-            "  --frames N            stop after N frames\n"
-            "  --perf-csv FILE      capture frame timings independently of the OSD; write CSV on exit\n"
-            "  --shot FILE.png       write the last frame shown on exit\n"
-            "  --shot-at FRAMES      write the machines on view at FRAMES, e.g. 800,1000-1010\n"
-            "  --shot-dir DIR        override the user screenshots directory\n"
-            "  --desync-dir DIR      override the comparison capture directory (default: screenshots/desync)\n"
-            "  --turbo               run as fast as the host can\n"
-            "  --verbose             show extra report rows and diagnostic messages\n"
-            "keys: F7 view, P pause, N single-step while paused, Space turbo, Tab fast while held,\n"
-            "      F1 OSD: off/FPS/graph/detailed, F11 fullscreen, F12 screenshot, Esc back or pause\n",
-            config_default_path(), R_SCALE_MAX, R_SCALE_MAX,
-            LINK_RACE_MAX_STEPS, LINK_RACE_DEFAULT_STEPS, SCALE_MAX);
-}
-
 static void window_size(const Config *cfg, int *w, int *h)
 {
     *w = 512 * cfg->scale;
@@ -1626,12 +1551,12 @@ static bool write_ppm(const char *path, const Machine *m)
 static bool write_shot(const char *dir, const Machine *m, const char *name)
 {
     char path[1024];
-    snprintf(path, sizeof path, "%s/%s-%u.png", dir, name, m->last.frame);
-    if (SDL_CreateDirectory(dir) &&
+    int len = snprintf(path, sizeof path, "%s/%s-%u.png", dir, name, m->last.frame);
+    if (len >= 0 && len < (int)sizeof path && SDL_CreateDirectory(dir) &&
         ((m->kind == MACHINE_G && menu_ink_shot(&classic_menu, path, m->last.frame)) ||
          ((m->last.picture == LINK_PICTURE_RGB || m->classic_rgb) &&
           ship_shot_png(path, m->last.width, m->last.height, 3, m->rgb)))) return true;
-    log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
+    log_printf(stderr, LOG_DIFFERENCE, "cannot write %s/%s-%u.png\n", dir, name, m->last.frame);
     return false;
 }
 
@@ -1639,7 +1564,11 @@ static bool write_shot(const char *dir, const Machine *m, const char *name)
 static bool write_r_shot(RGpu *r, const char *dir, uint32_t frame)
 {
     char path[1024];
-    snprintf(path, sizeof path, "%s/r-%u.png", dir, frame);
+    int len = snprintf(path, sizeof path, "%s/r-%u.png", dir, frame);
+    if (len < 0 || len >= (int)sizeof path) {
+        log_printf(stderr, LOG_DIFFERENCE, "cannot write %s/r-%u.png: path too long\n", dir, frame);
+        return false;
+    }
     if (SDL_CreateDirectory(dir) &&
         (menu_ink_shot(&remastered_menu, path, frame) || r_gpu_shot(r, path))) return true;
     log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", path, SDL_GetError());
@@ -1764,37 +1693,6 @@ static void wipe_shots(const char *dir)
     closedir(d);
 }
 
-typedef struct { uint32_t lo, hi; } FrameRange;
-
-/* "N", "A-B", or a comma list of them. */
-static bool parse_frames(const char *spec, FrameRange **out, size_t *count)
-{
-    size_t n = 0;
-    FrameRange *r = NULL;
-    for (const char *p = spec; *p;) {
-        char *end;
-        unsigned long lo = strtoul(p, &end, 10), hi = lo;
-        if (end == p) break;
-        if (*end == '-') {
-            p = end + 1;
-            hi = strtoul(p, &end, 10);
-            if (end == p || hi < lo) break;
-        }
-        FrameRange *grown = realloc(r, (n + 1) * sizeof *r);
-        if (!grown) break;
-        r = grown;
-        r[n++] = (FrameRange){ (uint32_t)lo, (uint32_t)hi };
-        if (!*end) {
-            *out = r;
-            *count = n;
-            return true;
-        }
-        if (*end != ',') break;
-        p = end + 1;
-    }
-    free(r);
-    return false;
-}
 
 static bool in_frames(const FrameRange *r, size_t n, uint32_t frame)
 {
@@ -2274,11 +2172,11 @@ static void remove_replay_card(void)
 }
 
 /* An empty directory of its own under the system's temporary directory. */
-static bool make_replay_card(char *dir, size_t size)
+static bool make_temp_directory(char *dir, size_t size)
 {
 #ifdef _WIN32
     const char *temp = getenv("TEMP");
-    if (!temp || snprintf(dir, size, "%s\\ship3out-replay-card-XXXXXX", temp) >= (int)size)
+    if (!temp || snprintf(dir, size, "%s\\ship3out-XXXXXX", temp) >= (int)size)
         return false;
     return _mktemp(dir) && _mkdir(dir) == 0;
 #else
@@ -2288,11 +2186,27 @@ static bool make_replay_card(char *dir, size_t size)
 #elif defined(__ANDROID__)
     config_local_directory(dir, size, "replay-card-XXXXXX");
 #else
-    if (snprintf(dir, size, "/tmp/ship3out-replay-card-XXXXXX") >= (int)size) return false;
+    if (snprintf(dir, size, "/tmp/ship3out-XXXXXX") >= (int)size) return false;
 #endif
     return mkdtemp(dir) != NULL;
 #endif
 }
+
+#ifndef __EMSCRIPTEN__
+static char isolated_data[1024];
+#ifdef _WIN32
+static HANDLE instance_file = INVALID_HANDLE_VALUE;
+#endif
+
+static void remove_isolated_data(void)
+{
+#ifdef _WIN32
+    if (instance_file != INVALID_HANDLE_VALUE) CloseHandle(instance_file);
+#endif
+    if (!disc_discard_tree(isolated_data))
+        fprintf(stderr, "Could not remove temporary data in %s\n", isolated_data);
+}
+#endif
 
 static bool menu_has_back(const LinkFrame *frame)
 {
@@ -2344,14 +2258,6 @@ static void layout_touch_pad(TouchPad *pad, SDL_Renderer *renderer, const LinkFr
 }
 #endif
 
-static void remember_custom(Config *cfg, unsigned renderer)
-{
-    if (video_match(&cfg->video[renderer], renderer) == VIDEO_CUSTOM) {
-        cfg->custom[renderer] = cfg->video[renderer];
-        cfg->has_custom[renderer] = true;
-    }
-}
-
 /* A preset can select the other renderer. Never copy the departing renderer's
  * menu fields over the destination, even while its first picture is pending. */
 static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettings *edit)
@@ -2361,13 +2267,7 @@ static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettin
     const bool locked = before->input_devices & LINK_INPUT_SIM_LOCKED;
     if (!locked && edit->video_preset != before->video_preset) {
         const VideoPreset preset = (VideoPreset)(edit->video_preset & ~VIDEO_HAS_CUSTOM);
-        if (preset == VIDEO_CUSTOM) {
-            *profile = cfg->custom[renderer];
-            return renderer == TIMING_R;
-        }
-        const unsigned target = preset <= VIDEO_IMPROVED ? TIMING_C : TIMING_R;
-        cfg->video[target] = video_preset(preset);
-        return target == TIMING_R;
+        return config_select_preset(cfg, preset) == TIMING_R;
     }
     profile->aspect = (AspectMode)edit->aspect;
     profile->color = (ColourMode)edit->dither;
@@ -2380,7 +2280,7 @@ static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettin
         profile->resolution = edit->r_resolution;
         profile->box = edit->r_box;
     }
-    remember_custom(cfg, renderer);
+    config_remember_custom(cfg, renderer);
     return edit->flags & LINK_SETTINGS_PRESENTATION ? !(edit->flags & LINK_SETTINGS_PRESENTATION_ORIGINAL)
                                                     : renderer == TIMING_R;
 }
@@ -2670,20 +2570,34 @@ static void request_activation(int signal)
 #endif
 
 /* The OS releases ownership on exit, including after a crash. */
-static int claim_instance(void)
+static int claim_instance(bool activate)
 {
-#ifdef _WIN32
-    activation_event = CreateEventW(NULL, FALSE, FALSE, L"Local\\ship3out-focus");
-    if (!activation_event) return -1;
-    HANDLE instance = CreateMutexW(NULL, FALSE, L"Local\\ship3out-instance");
-    if (!instance) return -1;
-    if (GetLastError() != ERROR_ALREADY_EXISTS) return 1;
-    return SetEvent(activation_event) ? 0 : -1;
-#elif !defined(__ANDROID__) && !defined(__SWITCH__)
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     char directory[1024], lock_path[sizeof directory + sizeof "instance.lock"];
     config_local_directory(directory, sizeof directory, "");
     if (!SDL_CreateDirectory(directory)) return -1;
     SDL_snprintf(lock_path, sizeof lock_path, "%sinstance.lock", directory);
+#ifdef _WIN32
+    /* Lock the file, not the spelling of the path. Directory junctions,
+     * drive aliases and case differences must also share the focus event. */
+    wchar_t wide[sizeof lock_path];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, lock_path, -1, wide, SDL_arraysize(wide))) return -1;
+    instance_file = CreateFileW(wide, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (instance_file == INVALID_HANDLE_VALUE) return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(instance_file, &info)) return -1;
+    char name[64];
+    snprintf(name, sizeof name, "Local\\ship3out-focus-%08lx-%08lx%08lx",
+             info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow);
+    activation_event = CreateEventA(NULL, FALSE, FALSE, name);
+    if (!activation_event) return -1;
+    OVERLAPPED offset = {0};
+    if (LockFileEx(instance_file, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                   0, 1, 0, &offset)) return 1;
+    if (GetLastError() != ERROR_LOCK_VIOLATION) return -1;
+    return !activate || SetEvent(activation_event) ? 0 : -1;
+#else
     instance_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
     if (instance_fd < 0) return -1;
     struct sigaction action = {.sa_handler = request_activation, .sa_flags = SA_RESTART};
@@ -2693,6 +2607,7 @@ static int claim_instance(void)
         struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
         if (fcntl(instance_fd, F_SETLK, &lock) == 0) return 1;
         if (errno != EACCES && errno != EAGAIN) return -1;
+        if (!activate) return 0;
         if (fcntl(instance_fd, F_GETLK, &lock) < 0) return -1;
         if (lock.l_type == F_UNLCK) continue;
         if (lock.l_pid <= 0) return -1;
@@ -2705,7 +2620,9 @@ static int claim_instance(void)
         if (kill(lock.l_pid, SIGURG) == 0) return 0;
         if (errno != ESRCH) return -1;
     }
+#endif
 #else
+    (void)activate;
     return 1; /* Android uses singleTask; Switch has one foreground app. */
 #endif
 }
@@ -2713,7 +2630,7 @@ static int claim_instance(void)
 void ship_poll_activation(SDL_Window *window)
 {
 #ifdef _WIN32
-    if (WaitForSingleObject(activation_event, 0) != WAIT_OBJECT_0) return;
+    if (!activation_event || WaitForSingleObject(activation_event, 0) != WAIT_OBJECT_0) return;
 #elif !defined(__ANDROID__) && !defined(__SWITCH__)
     if (!activation_requested) return;
     activation_requested = 0;
@@ -2731,178 +2648,74 @@ void ship_poll_activation(SDL_Window *window)
 
 int main(int argc, char **argv)
 {
+    Cli cli = {0};
+    Config cfg;
+    const int status = cli_parse(&cli, &cfg, argc, argv);
+    if (status >= 0) return status;
     log_install();
 #ifndef __EMSCRIPTEN__
-    const int instance = claim_instance();
-    if (instance <= 0) {
-        if (instance < 0) log_printf(stderr, LOG_DIFFERENCE, "could not acquire or activate the Ship3out instance\n");
-        return instance < 0;
+    if (cli.isolated && !cli.data_dir && !cli.list_adapters) {
+        if (!make_temp_directory(isolated_data, sizeof isolated_data)) {
+            perror("isolated data directory");
+            return 1;
+        }
+        if (!config_data_directory(isolated_data) || atexit(remove_isolated_data)) {
+            remove_isolated_data();
+            return 1;
+        }
+    }
+    if (!cli.list_adapters) {
+        const bool activate = !cli.import_image && !cli.headless;
+        const int instance = claim_instance(activate);
+        if (instance <= 0) {
+            if (instance < 0) log_printf(stderr, LOG_DIFFERENCE, "could not acquire or activate the Ship3out instance\n");
+            else if (!activate) {
+                log_printf(stderr, LOG_DIFFERENCE, "Data directory already in use; command not run\n");
+                return 1;
+            }
+            return instance < 0;
+        }
+    }
+    const char *import_image = cli.import_image;
+    if (import_image) {
+        DiscImport job = {0};
+        job.lock = SDL_CreateMutex();
+        const bool ok = job.lock && disc_import(&job, import_image, cfg.assets);
+        if (ok) {
+            log_printf(stderr, LOG_NEUTRAL, "imported %s into %s\n", import_image, cfg.assets);
+            DiscSource source = {.mode = DISC_SOURCE_EXTRACTED};
+            if ((!job.zip && SDL_strlcpy(source.image, import_image, sizeof source.image) >= sizeof source.image) ||
+                !disc_source_save(cfg.assets, &source))
+                log_printf(stderr, LOG_WARNING, "could not remember the imported disc source\n");
+        } else log_printf(stderr, LOG_DIFFERENCE, "import failed: %s\n", job.lock ? job.error : SDL_GetError());
+        SDL_DestroyMutex(job.lock);
+        return ok ? 0 : 1;
     }
 #endif
-    const char *config_path = NULL;
-    for (int i = 1; i + 1 < argc; i++)
-        if (!strcmp(argv[i], "--config")) config_path = argv[i + 1];
-    Config cfg;
-    config_defaults(&cfg);
-    if (!config_load(&cfg, config_path ? config_path : config_load_path())) return 1;
-
+    if (*cfg.video_driver) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, cfg.video_driver);
+    if (*cfg.audio_driver) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, cfg.audio_driver);
     char screenshots[1024], recordings[1024];
     config_local_directory(screenshots, sizeof screenshots, "screenshots");
-    config_local_directory(recordings, sizeof recordings, "recordings");
-    const char *shot = NULL, *shot_dir = screenshots, *record_path = NULL, *play_path = NULL;
-    const char *perf_path = NULL;
-    const char *desync_dir = NULL;
-    const char *dev_fifo = NULL; /* dev: */
-    FrameRange *shot_frames = NULL;
-    size_t shot_frame_n = 0;
-    unsigned long frames_wanted = 0;
-    bool verbose = false, g_process = false, list_adapters = false;
-    bool force_legacy = false;
-    const char *clock_option = NULL;
+    if (cli.recordings_dir) SDL_strlcpy(recordings, cli.recordings_dir, sizeof recordings);
+    else config_local_directory(recordings, sizeof recordings, "recordings");
+    const char *shot = cli.shot, *shot_dir = cli.shot_dir ? cli.shot_dir : screenshots;
+    const char *record_path = cli.record, *play_path = cli.replay;
+    const char *perf_path = cli.perf_csv, *desync_dir = cli.desync_dir, *dev_fifo = cli.dev_fifo;
+    FrameRange *shot_frames = cli.ranges;
+    const size_t shot_frame_n = cli.range_count;
+    const unsigned long frames_wanted = cli.frames;
+    const bool verbose = cli.verbose, force_legacy = cli.legacy, no_checkpoints = cli.no_verify;
+    const unsigned race_view_defaults = cli.race_view;
     VideoProfile *const classic = &cfg.video[TIMING_C], *const r_profile = &cfg.video[TIMING_R];
-    VideoProfile named[] = {*classic, *r_profile};
-    bool fps_option = false, vsync_option = false;
-    bool classic_fps_option = false;
-    ViewList cli_view = {0};
-    bool no_checkpoints = false;
-#ifndef __EMSCRIPTEN__
-    const char *import_image = NULL, *play_image = NULL;
-    bool os_file_picker = false;
-#endif
-    for (int i = 1; i < argc; i++) {
-        const char *arg = argv[i];
-        if (!strcmp(arg, "--turbo")) {
-            cfg.turbo = true;
-            if (i + 1 < argc && (!strcmp(argv[i + 1], "on") || !strcmp(argv[i + 1], "off")))
-                cfg.turbo = !strcmp(argv[++i], "on");
-        } else if (!strcmp(arg, "--verbose")) verbose = true;
-        else if (!strcmp(arg, "--no-checkpoints")) no_checkpoints = true;
-        else if (!strcmp(arg, "--list-gpu-adapters")) list_adapters = true;
-        else if (!strcmp(arg, "--g-process")) g_process = true;
-#ifndef __EMSCRIPTEN__
-        else if (!strcmp(arg, "--os-file-picker")) os_file_picker = true;
-#endif
-        else if (!strcmp(arg, "--r-sim-clock") || !strcmp(arg, "--r-palx4")) {
-            clock_option = arg;
-            r_profile->steps = !strcmp(arg, "--r-sim-clock") ? 1 : LINK_RACE_DEFAULT_STEPS;
-        }
-        else if (arg[0] != '-') {
-            if (!config_set(&cfg, "assets", arg)) {
-                log_printf(stderr, LOG_DIFFERENCE, "bad assets path \"%s\"\n", arg);
-                return 2;
-            }
-        } else if (!strncmp(arg, "--", 2) && i + 1 < argc) {
-            const char *value = argv[++i];
-            if (!strcmp(arg, "--c-fps")) classic_fps_option = true;
-            if (!strcmp(arg, "--r-fps")) fps_option = true;
-            if (!strcmp(arg, "--r-vsync")) vsync_option = true;
-            if (!strcmp(arg, "--config")) continue;
-            else if (!strcmp(arg, "--view")) {
-                if (!view_from_text(value, &cli_view)) {
-                    log_printf(stderr, LOG_DIFFERENCE, "--view cannot be \"%s\"\n", value);
-                    usage();
-                    return 2;
-                }
-            }
-#ifndef __EMSCRIPTEN__
-            else if (!strcmp(arg, "--import")) import_image = value;
-            else if (!strcmp(arg, "--play-image")) {
-                if (!*value || !strncmp(value, "--", 2)) {
-                    log_printf(stderr, LOG_DIFFERENCE, "--play-image needs a disc image path\n");
-                    return 2;
-                }
-                play_image = value;
-            }
-#endif
-            else if (!strcmp(arg, "--frames")) frames_wanted = strtoul(value, NULL, 0);
-            else if (!strcmp(arg, "--r-sim-steps")) {
-                if (!config_set(&cfg, arg + 2, value)) {
-                    log_printf(stderr, LOG_DIFFERENCE, "%s needs 0..%u\n", arg, LINK_RACE_MAX_STEPS);
-                    return 2;
-                }
-                clock_option = arg;
-            }
-            else if (!strcmp(arg, "--shot")) shot = value;
-            else if (!strcmp(arg, "--shot-dir")) shot_dir = value;
-            else if (!strcmp(arg, "--desync-dir")) desync_dir = value;
-            else if (!strcmp(arg, "--shot-at")) {
-                free(shot_frames);
-                if (!parse_frames(value, &shot_frames, &shot_frame_n)) {
-                    log_printf(stderr, LOG_DIFFERENCE, "--shot-at cannot be \"%s\"\n", value);
-                    usage();
-                    return 2;
-                }
-            }
-            else if (!strcmp(arg, "--record") || !strcmp(arg, "--record-legacy")) {
-                const bool legacy = !strcmp(arg, "--record-legacy");
-                if (record_path && legacy != force_legacy) {
-                    log_printf(stderr, LOG_DIFFERENCE, "--record and --record-legacy are mutually exclusive\n");
-                    return 2;
-                }
-                record_path = value;
-                force_legacy = legacy;
-            }
-            else if (!strcmp(arg, "--play")) play_path = value;
-            else if (!strcmp(arg, "--perf-csv")) perf_path = value;
-            else if (!strcmp(arg, "--dev")) dev_fifo = value; /* dev: */
-            else if ((!strcmp(arg, "--overlay") && !strcmp(value, "dev")) ||
-                     !config_set(&cfg, arg + 2, value)) {
-                log_printf(stderr, LOG_DIFFERENCE, "%s cannot be \"%s\"\n", arg, value);
-                usage();
-                return 2;
-            }
-            else if ((arg[2] == 'c' || arg[2] == 'r') && arg[3] == '-') {
-                const unsigned id = arg[2] == 'c' ? TIMING_C : TIMING_R;
-                if (!strcmp(arg + 4, "color")) named[id].color = cfg.video[id].color;
-                if (!strcmp(arg + 4, "aspect")) named[id].aspect = cfg.video[id].aspect;
-                if (!strcmp(arg + 4, "input-lag")) named[id].input_lag_original = cfg.video[id].input_lag_original;
-            }
-        } else {
-            usage();
-            return 2;
-        }
-    }
-    /* Unqualified overrides follow --view regardless of argument order. */
-    if (cli_view.cell_count) cfg.view = cli_view;
-    bool shown_profile[2] = {false};
     int classic_cell = -1;
     for (unsigned i = 0; i < cfg.view.cell_count; i++) {
         if (cfg.view.cells[i].classic) classic_cell = (int)i;
-        shown_profile[cfg.view.cells[i].r ? TIMING_R : TIMING_C] = true;
-    }
-    for (unsigned id = 0; id < 2; ++id) {
-        if (shown_profile[id]) continue;
-        cfg.video[id].color = named[id].color;
-        cfg.video[id].aspect = named[id].aspect;
-        cfg.video[id].input_lag_original = named[id].input_lag_original;
     }
     VideoProfile *profile = &cfg.video[timing_profile(&cfg.view)];
-    /* The original --r-* timing switches address the selected presentation. */
-    if (profile == classic) {
-        if (fps_option) classic->fps = r_profile->fps;
-        else if (cli_view.cell_count && classic_cell >= 0 && !classic_fps_option) classic->fps = R_FPS_PAL;
-        if (clock_option) classic->steps = r_profile->steps;
-        if (vsync_option) classic->vsync = r_profile->vsync;
-        r_profile->fps = named[TIMING_R].fps;
-        r_profile->steps = named[TIMING_R].steps;
-        r_profile->vsync = named[TIMING_R].vsync;
-    }
-    remember_custom(&cfg, TIMING_C);
-    remember_custom(&cfg, TIMING_R);
     const unsigned recording_steps = profile->steps;
-    if (no_checkpoints && !play_path) {
-        log_printf(stderr, LOG_DIFFERENCE, "--no-checkpoints requires --play\n");
-        return 2;
-    }
-#ifndef __EMSCRIPTEN__
-    if (play_image && import_image) {
-        log_printf(stderr, LOG_DIFFERENCE, "--play-image and --import cannot be used together\n");
-        return 2;
-    }
-#endif
     bool turbo = cfg.turbo;
 
-    if (list_adapters) {
+    if (cli.list_adapters) {
         bool video_ready = SDL_Init(SDL_INIT_VIDEO);
 #ifndef __EMSCRIPTEN__
         if (!video_ready) {
@@ -2981,10 +2794,7 @@ int main(int argc, char **argv)
     bool semantic_pair[MAX_MACHINES] = { false };
     char comparison[MAX_MACHINES][16];
     for (int i = 0; i < count; i++) comparison[i][0] = '\0';
-    /* SHIP3OUT_DECOUPLED_COMPARE=1: any view list side by side, uncompared;
-     * live, G runs its detached race at the configured rate. */
-    const char *decouple = getenv("SHIP3OUT_DECOUPLED_COMPARE");
-    const bool decoupled = decouple && *decouple && strcmp(decouple, "0") && cfg.view.cell_count > 1;
+    const bool decoupled = cli.decoupled;
     /* Every pair the window can still make is E against G, which is compared
      * by meaning rather than by the guest's raw bytes. */
     for (int c = 1; c < count; c++) semantic_pair[c] = !decoupled;
@@ -3000,16 +2810,10 @@ int main(int argc, char **argv)
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_game && !record_legacy ? 2 : cfg.pads;
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
-    if (force_legacy && profile->steps) {
+    /* Field-indexed recordings run on PAL fields (see race_steps). Never
+     * apply this constraint to the editable renderer profile. */
+    if (force_legacy && profile->steps)
         log_printf(stderr, LOG_NEUTRAL, "--record-legacy uses Stock PAL; ignoring the detached simulation rate\n");
-        profile->steps = 0;
-    }
-    if (record_legacy && profile->steps && clock_option) {
-        log_printf(stderr, LOG_DIFFERENCE, "%s with --record needs a live solo game view (--view l, c or r)\n",
-                   clock_option);
-        demo_close(played);
-        return 2;
-    }
     if (record_legacy) {
         recording = demo_create(record_path);
         if (!recording) {
@@ -3044,13 +2848,7 @@ int main(int argc, char **argv)
     bool scene_pending = false;
     const bool r_traced = solo_game && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (clock_option && profile->steps && !solo_game && !(decoupled && sim_machine >= 0)) {
-        log_printf(stderr, LOG_DIFFERENCE,
-                   "%s needs a solo game view (--view l, c or r), or SHIP3OUT_DECOUPLED_COMPARE=1 with G\n",
-                   clock_option);
-        return 2;
-    }
-    if (solo_game && profile->steps) {
+    if (solo_game && profile->steps && !force_legacy) {
         if ((play_path && !exact_playback) || record_legacy)
             log_printf(stderr, LOG_NEUTRAL, "[G] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
         else if (verbose)
@@ -3089,7 +2887,7 @@ int main(int argc, char **argv)
     if (game_only && !play_path && !record_path) {
         char directory[1024];
         config_local_directory(directory, sizeof directory, "timetrials");
-        if (!SDL_CreateDirectory(directory) || access(directory, W_OK) != 0) {
+        if (!cli.isolated && !cli.data_dir && (!SDL_CreateDirectory(directory) || access(directory, W_OK) != 0)) {
             const char *base = SDL_GetBasePath();
             snprintf(directory, sizeof directory, "%stimetrials", base ? base : "");
         }
@@ -3112,7 +2910,7 @@ int main(int argc, char **argv)
             setenv("SHIP3OUT_MEMCARDS", card_dir, 1);
         } else log_printf(stderr, LOG_WARNING, "%s: could not prepare the memory cards\n", card_dir);
     } else if (exact_playback && (card_state & DEMO_CARD_MASK)) {
-        if (!make_replay_card(replay_card, sizeof replay_card)) {
+        if (!make_temp_directory(replay_card, sizeof replay_card)) {
             perror("native replay card");
             return 1;
         }
@@ -3158,7 +2956,8 @@ int main(int argc, char **argv)
     unsetenv("SHIP3OUT_RECORDINGS");
     if (capture_races) setenv("SHIP3OUT_RECORDINGS", recordings, 1);
     Demo *watched = NULL;
-    bool watch_stopping = false, watch_director = false, watch_hide_hud = false;
+    bool watch_stopping = false;
+    unsigned race_view = race_view_defaults;
     uint16_t watch_held = 0;
     Demo *race_rec = NULL, *completed_race = NULL;
     uint32_t save_status = 0;
@@ -3176,37 +2975,19 @@ int main(int argc, char **argv)
     if (verbose) setenv("SHIP3OUT_VERBOSE", "1", 1);
 #ifndef SHIP_PROCESSES
     const bool g_thread = true; /* no machine processes here */
-    (void)g_process;
 #else
     /* Beside E, the window renders sound for the comparison on the SPU model
      * G would share as a thread. */
-    bool g_thread = !g_process;
+    bool g_thread = !cli.g_process;
     for (int i = 0; i < count; i++)
         if (machines[i].kind == MACHINE_E) g_thread = false;
 #endif
 #ifndef __EMSCRIPTEN__
-    if (import_image) {
-        DiscImport job = {0};
-        job.lock = SDL_CreateMutex();
-        const bool ok = job.lock && disc_import(&job, import_image, cfg.assets);
-        if (ok) {
-            log_printf(stderr, LOG_NEUTRAL, "imported %s into %s\n", import_image, cfg.assets);
-            DiscSource source = {.mode = DISC_SOURCE_EXTRACTED};
-            if ((!job.zip && SDL_strlcpy(source.image, import_image, sizeof source.image) >= sizeof source.image) ||
-                !disc_source_save(cfg.assets, &source))
-                log_printf(stderr, LOG_WARNING, "could not remember the imported disc source\n");
-        } else log_printf(stderr, LOG_DIFFERENCE, "import failed: %s\n", job.lock ? job.error : SDL_GetError());
-        SDL_DestroyMutex(job.lock);
-        return ok ? 0 : 1;
-    }
-#endif
-    if (*cfg.video_driver) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, cfg.video_driver);
-    if (*cfg.audio_driver) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, cfg.audio_driver);
-#ifndef __EMSCRIPTEN__
     bool has_game = false;
     for (int i = 0; i < count; i++) has_game |= machines[i].kind == MACHINE_G;
     DiscSession disc = {0};
-    const int disc_start = disc_session_start(&disc, &cfg, has_game, e_machine >= 0, play_image);
+    const bool read_only_assets = cli.isolated || cli.headless;
+    const int disc_start = disc_session_start(&disc, &cfg, has_game, e_machine >= 0, cli.play_image, read_only_assets);
     if (disc_start <= 0) return -disc_start;
     if (*disc.image ? setenv("SHIP3OUT_GAME_IMAGE", disc.image, 1)
                     : unsetenv("SHIP3OUT_GAME_IMAGE")) {
@@ -3267,12 +3048,7 @@ int main(int argc, char **argv)
     int win_w, win_h;
     window_size(&cfg, &win_w, &win_h);
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
-#ifdef __EMSCRIPTEN__
-    /* Only a key press or click lets the page take the screen. */
-    cfg.fullscreen = false;
-#elif defined(__ANDROID__)
-    cfg.fullscreen = true;
-#endif
+    if (cli.headless) flags |= SDL_WINDOW_HIDDEN;
     if (cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
 #ifdef __SWITCH__
     /* Follow handheld/docked output, including operation-mode changes.
@@ -3294,7 +3070,7 @@ int main(int argc, char **argv)
 #endif
     if (window) set_window_title(window, machines, &cfg.view, focus);
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
-    if (window) set_window_icon(window);
+    if (window && !cli.headless) set_window_icon(window);
 #endif
     /* Both solo game presentations share the window and the same running G. */
     SDL_GPUDevice *gpu = NULL;
@@ -3352,7 +3128,7 @@ int main(int argc, char **argv)
             selected_adapter = wanted;
             const char *driver = SDL_GetGPUDeviceDriver(gpu);
             log_printf(stdout, LOG_NEUTRAL, "R GPU: %s (%s)\n", name, driver ? driver : "unknown");
-            if (first_gpu_choice && !config_path) {
+            if (first_gpu_choice && !cli.no_save) {
                 cfg.gpu_adapter = selected_adapter;
                 config_save(&cfg);
             }
@@ -3383,7 +3159,9 @@ int main(int argc, char **argv)
     HostGamepad gamepads[LINK_PAD_SLOTS] = {0};
 #ifdef SHIP_RELEASE
     StartupUpdate update = {0};
-    const bool update_supported = solo_game && !config_path && !record_path && !play_path && ship_update_supported();
+    /* The updater restarts without arguments and would switch profiles. */
+    const bool update_supported = solo_game && !cli.data_dir && !cli.no_save && !record_path && !play_path &&
+                                  ship_update_supported();
     if (update_supported) update.page = config_update_page(&cfg, time(NULL));
 #endif
     HostRoute route = {0};
@@ -3398,7 +3176,7 @@ int main(int argc, char **argv)
 #endif
 #ifndef __EMSCRIPTEN__
     MusicSetup music_setup = {0};
-    if (has_game) music_setup_init(&music_setup, disc.root, os_file_picker);
+    if (has_game && !read_only_assets) music_setup_init(&music_setup, disc.root, cli.os_file_picker);
 #endif
     InputRoute menu_route = {.port = 0};
     HostCapture capture = {0};
@@ -3421,6 +3199,7 @@ int main(int argc, char **argv)
     bool system_back_pending = false;
     MenuTouch menu_touch = {0};
     bool running = true, failed = false, paused = false, step = false;
+    bool shot_failed = false; /* Keep playing and attempt the remaining scheduled shots. */
     OsdMode osd_mode = cfg.osd_mode;
     Osd osd = {0};
     /* A split view can present different pictures from the same machine. */
@@ -3462,7 +3241,7 @@ int main(int argc, char **argv)
     phase_on = phases && *phases && strcmp(phases, "0");
 
     char default_desync_dir[1024];
-    if (pair || check_classic) {
+    if (semantic_any || check_classic) {
         if (!desync_dir) {
             if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
                 (int)sizeof default_desync_dir - 32) {
@@ -3471,7 +3250,7 @@ int main(int argc, char **argv)
             }
             desync_dir = default_desync_dir;
         }
-        if (pair) wipe_shots(desync_dir);
+        if (semantic_any) wipe_shots(desync_dir);
         if (!SDL_CreateDirectory(desync_dir))
             log_printf(stderr, LOG_DIFFERENCE, "cannot create %s: %s\n", desync_dir, SDL_GetError());
     }
@@ -3598,7 +3377,7 @@ int main(int argc, char **argv)
                                                .route = &route, .keyboards = &keyboards};
                     if (host_capture_key(&capture, &cfg, &typing, ev.key.which, key)) {
                         capture_consumed = true;
-                        if (!capture.target.op && !config_path) config_save(&cfg);
+                        if (!capture.target.op) config_save(&cfg);
                     }
                 }
             } else if (text_mode && ev.type == SDL_EVENT_TEXT_INPUT) {
@@ -3682,7 +3461,7 @@ int main(int argc, char **argv)
                 clear_sound(machines, count);
             } else if (solo_game && r_gpu) {
                 requested_r = !requested_r;
-                save_presentation = !config_path && !play_path && !record_path;
+                save_presentation = !cli.no_save && !play_path && !record_path;
             }
         }
         if (hotkey[LINK_HOTKEY_PAUSE]) {
@@ -3705,7 +3484,7 @@ int main(int argc, char **argv)
         if (hotkey[LINK_HOTKEY_TURBO]) turbo = !turbo;
         if (hotkey[LINK_HOTKEY_OSD]) {
             cfg.osd_mode = osd_mode = osd_cycle(osd_mode, 1);
-            if (!config_path && !play_path && !record_path) config_save(&cfg);
+            if (!play_path && !record_path) config_save(&cfg);
         }
         if (hotkey[LINK_HOTKEY_FULLSCREEN]) set_fullscreen(window, &cfg, !cfg.fullscreen);
         if (hotkey[LINK_HOTKEY_SCREENSHOT]) {
@@ -3801,8 +3580,8 @@ int main(int argc, char **argv)
                                                    ((int)viewport.h + height - 1) / height);
                 r_profile->resolution = r_hotkey_resolution(r_profile->resolution, r_profile->box, max, automatic, resolution_step);
             }
-            remember_custom(&cfg, TIMING_R);
-            if (!config_path && !play_path && !record_path) config_save(&cfg);
+            config_remember_custom(&cfg, TIMING_R);
+            if (!play_path && !record_path) config_save(&cfg);
         }
         const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
@@ -3818,7 +3597,7 @@ int main(int argc, char **argv)
             demo_close(watched);
             watched = NULL;
             watch_stopping = false;
-            watch_director = watch_hide_hud = false;
+            race_view = race_view_defaults;
             watch_held = 0;
             replay_host->entered = false;
             replay_host->cursor = (DemoCursor){0};
@@ -3856,13 +3635,13 @@ int main(int argc, char **argv)
             if (cancel_watch && !dev.on) paused = false;
             watch_stopping |= cancel_watch || (replay_host->entered && demo_over(watched, &replay_host->cursor));
         }
-        if (!watched && last->phase != PHASE_RACE) watch_director = watch_hide_hud = false;
+        if (!watched && last->phase != PHASE_RACE) race_view = race_view_defaults;
         const bool race_hotkeys = solo_game && last->phase == PHASE_RACE && !last->halt &&
             !(last->game_flags & LINK_GAME_RESULTS_MENU) && !capture.target.op && !capture_consumed;
         if ((watched && (watch_pressed & PAD_TRIANGLE)) || (race_hotkeys && hotkey[LINK_HOTKEY_REPLAY_CAMERA]))
-            watch_director = !watch_director;
+            race_view ^= LINK_RACE_DIRECTOR;
         if ((watched && (watch_pressed & PAD_SQUARE)) || (race_hotkeys && hotkey[LINK_HOTKEY_TOGGLE_HUD]))
-            watch_hide_hud = !watch_hide_hud;
+            race_view ^= LINK_RACE_HIDE_HUD;
         const Demo *playback = watched ? watched : dev.live ? NULL : played; /* dev: live after the CLI demo */
         const bool playing = playback != NULL;
         const bool settings_available = !playing && !record_legacy && solo_game;
@@ -3892,7 +3671,7 @@ int main(int argc, char **argv)
         if (capture.target.op && !capture.conflict && capture_now >= capture.deadline) capture = (HostCapture){0};
         if (host_capture_pads(&capture, &cfg, &inputs)) {
             capture_consumed = true;
-            if (!capture.target.op && !config_path) config_save(&cfg);
+            if (!capture.target.op) config_save(&cfg);
         }
         const bool menu_hints = settings_available &&
             ((last->phase == PHASE_MENU && (last->screen <= 3 || last->screen == 11 || last->screen == 20 ||
@@ -4360,8 +4139,7 @@ int main(int argc, char **argv)
                                     : capture_races && !playing && cfg.recording != RECORD_OFF ? LINK_RACE_CAPTURE | save_status : 0,
                                 .resume = playing && m->cursor.resume ? *m->cursor.resume : (LinkRaceResume){0},
                                 .adapters = adapter_prompt };
-                if (watch_director) ask.race_demo |= LINK_RACE_DIRECTOR;
-                if (watch_hide_hud) ask.race_demo |= LINK_RACE_HIDE_HUD;
+                ask.race_demo |= race_view;
                 dev.ask[i] = 0; /* dev: */
                 memcpy(ask.text, playing ? m->cursor.text : text, sizeof ask.text);
                 const bool enter = (ask.race_demo & LINK_RACE_ENTER) != 0;
@@ -4426,7 +4204,7 @@ int main(int argc, char **argv)
                     update_command(&update, &cfg, command.op);
 #endif
 #ifndef __EMSCRIPTEN__
-                if (settings_available && machines[i].last.phase == PHASE_MENU &&
+                if (!read_only_assets && settings_available && machines[i].last.phase == PHASE_MENU &&
                     command.op >= LINK_DISC_EXTRACT && command.op <= LINK_DISC_CLEANUP)
                     disc_session_command(&disc, command.op);
 #endif
@@ -4434,7 +4212,7 @@ int main(int argc, char **argv)
 #ifdef __EMSCRIPTEN__
                     if (command.op == LINK_MUSIC_ADD) ship_web_choose_music();
 #else
-                    music_setup_command(&music_setup, window, command);
+                    if (!read_only_assets) music_setup_command(&music_setup, window, command);
 #endif
                 }
                 if (settings_available && command.op && command.kind == LINK_BIND_MAP && command.port < LINK_MAP_PAGES &&
@@ -4462,13 +4240,13 @@ int main(int argc, char **argv)
                         break;
                     case LINK_BIND_CANCEL: capture = (HostCapture){0}; break;
                     }
-                    if (save && !config_path) config_save(&cfg);
+                    if (save) config_save(&cfg);
                 }
                 const LinkOriginal *kept = &machines[i].last.original;
                 if (settings_available && (kept->present & LINK_ORIGINAL_ALL)) {
                     cfg.original = *kept;
                     cfg.original.present &= (1u << LINK_ORIGINAL_BUTTON) - 1;
-                    if (!config_path) config_save(&cfg);
+                    config_save(&cfg);
                 }
                 const LinkSettings *edit = &machines[i].last.settings;
                 if (settings_available && (edit->flags & LINK_SETTINGS_ENABLED)) {
@@ -4502,11 +4280,11 @@ int main(int argc, char **argv)
                     if (classic->color != previous_color) machines[i].tex_display = 0;
                     if (want_remastered != cfg.view.cells[0].r) {
                         requested_r = want_remastered;
-                        save_presentation = !config_path;
+                        save_presentation = !cli.no_save;
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
                     else if (resize && !cfg.fullscreen) apply_window_size(window, &cfg);
-                    if (!config_path) config_save(&cfg);
+                    config_save(&cfg);
                 }
                 if (settings_available && i == r_machine &&
                     machines[i].last.adapter_edit != LINK_ADAPTER_NONE) {
@@ -4524,7 +4302,7 @@ int main(int argc, char **argv)
                         r_sync_requested = false;
                         if (switched && selected_adapter >= 0) {
                             cfg.gpu_adapter = selected_adapter;
-                            if (!config_path) config_save(&cfg);
+                            config_save(&cfg);
                         } else if (!switched && !r_gpu) {
                             running = false;
                             failed = true;
@@ -4755,7 +4533,7 @@ int main(int argc, char **argv)
             if (!m->asked || !picture_on_view(&cfg.view, focus, i)
                 || !in_frames(shot_frames, shot_frame_n, m->last.frame))
                 continue;
-            write_shot(shot_dir, m, scanout_name(m));
+            if (!write_shot(shot_dir, m, scanout_name(m))) shot_failed = true;
         }
 
         phase_split(PHASE_DBG_COMPARE);
@@ -5178,8 +4956,9 @@ int main(int argc, char **argv)
                 }
                 if (replay) {
                     classic_picture = m;
-                    if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame))
-                        write_shot(shot_dir, m, "c");
+                    if (advance && machines[sim_machine].asked && in_frames(shot_frames, shot_frame_n, m->last.frame)
+                        && !write_shot(shot_dir, m, "c"))
+                        shot_failed = true;
                 }
                 /* The race draws into the other page until PutDispEnv. Outside
                  * that path (notably the startup logo), VRAM can change in place. */
@@ -5309,7 +5088,7 @@ int main(int argc, char **argv)
             }
             if (advance && !race_sample && m->asked && m->last.frame != r_shot_frame && in_frames(shot_frames, shot_frame_n, m->last.frame)) {
                 r_shot_frame = m->last.frame;
-                write_r_shot(r_gpu, shot_dir, m->last.frame);
+                if (!write_r_shot(r_gpu, shot_dir, m->last.frame)) shot_failed = true;
             }
         }
         if (osd_mode == OSD_CURRENT && running) {
@@ -5538,11 +5317,15 @@ int main(int argc, char **argv)
         const ViewCell *cell = &cfg.view.cells[focus >= 0 ? focus : 0];
         const Machine *picture = cell->classic && classic_picture ? classic_picture : &machines[cell->machine];
         if (cell->r) {
-            if (r_gpu && !r_gpu_shot(r_gpu, shot))
-                log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot, SDL_GetError());
+            if (!r_gpu || !r_gpu_shot(r_gpu, shot)) {
+                log_printf(stderr, LOG_DIFFERENCE, "cannot write %s: %s\n", shot,
+                           r_gpu ? SDL_GetError() : "R is unavailable");
+                shot_failed = true;
+            }
         } else if (!((picture->last.picture == LINK_PICTURE_RGB || picture->classic_rgb) &&
                      ship_shot_png(shot, picture->last.width, picture->last.height, 3, picture->rgb))) {
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", shot);
+            shot_failed = true;
         }
     }
     for (int i = 0; i < count; i++) {
@@ -5694,5 +5477,5 @@ int main(int argc, char **argv)
         return ship_update_restart();
     }
 #endif
-    return failed || !replay_ok || classic_stats.different ? 1 : 0;
+    return failed || shot_failed || !replay_ok || classic_stats.different ? 1 : 0;
 }

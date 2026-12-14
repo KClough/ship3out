@@ -24,7 +24,7 @@ typedef struct {
 } DiscSession;
 
 /* 1 to launch, 0 on picker cancellation, -1 on a launch error. */
-int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulator, const char *override);
+int disc_session_start(DiscSession *session, Config *cfg, bool game, bool emulator, const char *override, bool read_only);
 void disc_session_tick(DiscSession *session);
 void disc_session_command(DiscSession *session, unsigned command);
 void disc_session_stop(DiscSession *session);

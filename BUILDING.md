@@ -129,8 +129,11 @@ G runs in-process unless `--g-process` is given or E is in the view. E always
 runs as a separate process. Run `make machines` to build both workers.
 Windows, Android, Switch and web builds run G as a thread without E.
 
-`--view` selects pictures, not workers. G provides Legacy framebuffer scanout
-(`l`), Classic replay (`c`) and Remastered rendering (`r`). For example:
+## Comparisons and captures
+
+`--view` selects pictures, not workers. Use `emulator` (`e`) for E. G provides
+`legacy` (`l`) framebuffer scanout, `classic` (`c`) and `remastered` (`r`).
+List each view once in any order. `--compare auto` checks compatible views:
 
 - `--view l,c` compares each new Classic race picture with Legacy before
   interpolation. A mismatch returns a nonzero status and saves the first pair
@@ -140,9 +143,26 @@ Windows, Android, Switch and web builds run G as a thread without E.
 - `--view c,r` shows both renderers. Their scene formats differ, so this
   combination requires desktop process support and a second G worker.
 
-List each view once in any order. F7 cycles focus in a multi-view run.
-`--shot-at 900,1000` saves captures by view. Set `SHIP3OUT_DECOUPLED_COMPARE=1`
-to show the panes without comparing them.
+Use `--compare off` to show multiple panes without comparing them. F7 cycles
+focus. Replay verification is separate: `--no-verify` skips picture checks
+against the recording, not comparisons between panes.
+
+For emulator vs game comparisons, `screenshots/desync` holds the first
+frame of each disagreement (`e001-E.ppm`, `e001-G.ppm`, etc.). `index.txt`
+lists each episode's race frame and both machine frame numbers. The next
+emulator comparison replaces these files. `--compare off` leaves them alone.
+
+```sh
+build/ship3out --isolated --headless --view legacy,classic --frames 1100 \
+  --screenshot-at 900,1000-1010 --screenshot-dir captures --profile-csv timings.csv
+```
+
+`--screenshot-at` takes PAL field numbers and inclusive ranges, saving each
+view separately. `--screenshot-dir` also redirects F12. `--screenshot FILE.png`
+saves the final frame of the focused view (first view when split).
+`--profile-csv` logs timings independently of the overlay. `--headless` hides
+the window and silences audio; Remastered still needs graphics support.
+Use explicit output paths to keep captures after an isolated session.
 
 Run `make check-game` after changes to the game code. Run `make check-log`
 after changes to logging.
