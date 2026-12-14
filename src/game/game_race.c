@@ -322,7 +322,6 @@ void ship_game_race_trails(ShipGame *game)
     }
     race->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->trail_models);
     if (!race->trail_models) abort();
-    static const uint8_t topology[4][4] = {{4,0,6,2}, {5,1,4,0}, {1,5,3,7}, {3,7,2,6}};
     for (unsigned i = 0; i < 15; ++i) {
         ObjectHeader *model = &race->trail_models[i];
         memcpy(model->list.name, "Trail", sizeof "Trail");
@@ -339,7 +338,7 @@ void ship_game_race_trails(ShipGame *game)
                 quad->kind = 7;
                 quad->flags = 5;
                 for (unsigned v = 0; v < 4; ++v) {
-                    quad->index[v] = (uint8_t)(segment * 4 + topology[side][v]);
+                    quad->index[v] = (uint8_t)(segment * 4 + scene_trail_faces[side][v]);
                     quad->color[v][0] = 128;
                     quad->color[v][1] = quad->color[v][2] = 64;
                 }

@@ -62,6 +62,8 @@ static uint32_t generation = 1, geometry_revision = 1, sent_generation, projecti
 static bool sent_classic_sky;
 static const ShipOrderingTag *classic_ot;
 static uintptr_t classic_before[SCENE_CLASSIC_BUCKETS];
+static struct { uintptr_t first, end; } flare_ranges[SCENE_SHIP_COUNT];
+static unsigned classic_flares, flare_count;
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -791,30 +793,61 @@ void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket)
         classic_before[SCENE_CLASSIC_BUCKETS-1]=getaddr(bucket);
 }
 
+/* Leave the original game OT intact. Only its presentation copy replaces
+ * the projected stars with fans at the live engine sockets. */
+void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end)
+{
+    classic_flares |= 1u << ship;
+    if (first == end) return;
+    flare_ranges[flare_count].first = (uintptr_t)first;
+    flare_ranges[flare_count++].end = (uintptr_t)end;
+}
+
+static bool flare_packet(uintptr_t at)
+{
+    /* The renderer allocates stars in packet order, interleaved with halos. */
+    if (!flare_count || at < flare_ranges[0].first || at >= flare_ranges[flare_count-1].end) return false;
+    for (unsigned i = 0; i < flare_count; ++i) {
+        if (at < flare_ranges[i].first) return false;
+        if (at < flare_ranges[i].end) return true;
+    }
+    return false;
+}
+
+void ship_scene_classic_shadow(const SceneClassicShadow *grid)
+{
+    SceneClassicShadow *out = scene_append(&open_scene, sizeof *out);
+    if (out) *out = *grid;
+}
+
 void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
 {
-    if (stage==SCENE_CLASSIC_EARLY) classic_ot=ot;
+    if (stage==SCENE_CLASSIC_EARLY) {
+        classic_ot=ot;
+        flare_count=classic_flares=0;
+    }
     else if (ot!=classic_ot) return;
+    SceneBuffer *target = &open_scene;
     for (unsigned i=0;i<SCENE_CLASSIC_BUCKETS;++i) {
-        const size_t start=open_scene.used;
+        const size_t start=target->used;
         const uintptr_t stop=stage!=SCENE_CLASSIC_EARLY ? classic_before[i] :
             (i ? (uintptr_t)(ot+i-1) : 0xffffff);
         uintptr_t at=getaddr(ot+i);
         while (at!=stop && at!=0xffffff) {
             const ShipOrderingTag *p=(const void *)at;
             const unsigned n=getlen(p);
-            if (n) {
-                if (open_scene.used==start && !scene_append(&open_scene,sizeof(SceneHeader))) return;
-                uint32_t *words=scene_append(&open_scene,(n+1)*sizeof *words);
+            if (n && !flare_packet(at)) {
+                if (target->used==start && !scene_append(target,sizeof(SceneHeader))) return;
+                uint32_t *words=scene_append(target,(n+1)*sizeof *words);
                 if (!words) return;
                 words[0]=n;
                 memcpy(words+1,p+1,n*sizeof *words);
             }
             at=getaddr(p);
         }
-        if (open_scene.used>start) {
-            SceneHeader *h=(void *)(open_scene.bytes+start);
-            *h=(SceneHeader){SCENE_CLASSIC_RUN,i|(stage<<11),open_scene.used-start};
+        if (target->used>start) {
+            SceneHeader *h=(void *)(target->bytes+start);
+            *h=(SceneHeader){SCENE_CLASSIC_RUN,i|(stage<<11),target->used-start};
         }
     }
     if (stage==SCENE_CLASSIC_FINAL) classic_ot=NULL;
@@ -875,6 +908,7 @@ bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool sk
             .aspect = c->aspect, .screen = c->screen, .distance = c->distance,
             .clear = { color[0], color[1], color[2] },
             .hud_flags = ui ? 0 : hud_flags,
+            .classic_flares = !ui && ship_scene_classic ? classic_flares : 0,
         };
         memcpy(view->rotation, c->rotation, sizeof view->rotation);
     }

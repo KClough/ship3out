@@ -24,6 +24,8 @@ typedef struct {
     SceneContact contacts[R_KEYED_CONTACTS]; /* see SCENE_CONTACT, in record order */
     uint16_t contact_count;
     SceneShadow shadows[SCENE_SHIP_COUNT];
+    SceneClassicShadow grids[SCENE_SHIP_COUNT];
+    unsigned grid_count;
     size_t first, sky_first, end;
     size_t instances_first, instances_end;
     size_t classic_first, classic_end;
@@ -143,6 +145,20 @@ const SceneInstance *r_scene_previous_pose(const RScene *scene, unsigned view, u
 const REffect *r_scene_previous_effect(const RScene *scene, unsigned view, uint32_t key);
 /* The ship's pose at the published substep, or NULL to use the PAL scene. */
 const SceneRacePose *r_scene_live_pose(const SceneRaceMotion *motion, unsigned ship);
+
+/* Both renderers turn the PAL footprint with the hull, not the cached
+ * gameplay direction vectors. The pose is relative to this PAL update. */
+static inline void scene_shadow_axes(float axis[2][3], const SceneShadow *shadow, const SceneRacePose *live)
+{
+    for (unsigned a = 0; a < 3; ++a) {
+        axis[0][a] = axis[1][a] = 0;
+        for (unsigned k = 0; k < 3; ++k) {
+            const float turn = live->rotation[a * 3 + k] * (1.0f / 4096);
+            axis[0][a] += turn * shadow->across[k];
+            axis[1][a] += turn * shadow->aft[k];
+        }
+    }
+}
 void r_scene_free(RScene *scene);
 
 #endif

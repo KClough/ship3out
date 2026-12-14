@@ -348,12 +348,19 @@ void ship_game_race_view_shadows(ShipGame *game)
     if (race->effects_update.debris_enabled || race_cheat_flags.boosted_handling) return;
     race->effects.camera = race->active_camera;
     race->effects.dither = game->display.dither_enabled;
+    const bool stepped = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1;
     const ShipShadowEffects shadows = {
         .shadows = race->shadows, .circuit = &race->circuit.circuit,
         .racers = race_racers, .active = race_active_racer,
         .order = race->grid_order, .phase = race->models.phases,
         .count = game->entry.entrant_count, .buffer = game->frame.index,
         .enabled = game->display.dither_bits, .phase_step = !race_countdown_state.halt,
+        .classic_grid = stepped,
     };
+    if (stepped) {
+        ship_scene_classic_runs(game->renderer.ot, SCENE_CLASSIC_MIDDLE);
+        ship_scene_classic_mark(game->renderer.ot);
+    }
     ship_effect_shadows(&race->effects, &shadows, race_ships);
+    if (stepped) ship_scene_classic_mark(game->renderer.ot);
 }

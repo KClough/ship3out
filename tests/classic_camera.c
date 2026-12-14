@@ -136,6 +136,106 @@ int main(void)
         assert(models[0].x1==models[0].x0+(i<4 ? 16 : 0) && models[0].y1==120+(i<4 ? 0 : 16));
         assert(models[1].x0==models[0].x1 && models[1].y0==models[0].y1);
     }
+    /* A moving socket and a changing, independently sampled plume. The
+     * ribbon already includes ship travel, unlike the retained flare. */
+    REffect pal[12]={0}, step[4]={0};
+    for (unsigned i=0;i<4;++i)
+        pal[i].draw=(SceneEffect){.kind=SCENE_EFFECT_FAN,.corners=3,.motion_key=SCENE_EFFECT_KEY_EXHAUST+i,
+            .sprite={.anchor={48,0,512},.offset={{0,0},{8,8},{16,-16}}},.color={{200,100,50}}};
+    decoded.effects=pal;
+    decoded.views[0].effects_end=12;
+    decoded.views[0].view.classic_flares=1 | (1u<<3);
+    for (unsigned i=0;i<4;++i) {
+        pal[8+i]=pal[i];
+        pal[8+i].draw.motion_key+=3*SCENE_EXHAUST_LAYERS<<20;
+    }
+    SceneRacePose *ai=&decoded.motion.opponent[3];
+    ai->ship=4;
+    ai->rotation[0]=ai->rotation[4]=ai->rotation[8]=4096;
+    decoded.step_effects=step;
+    decoded.step_end[0]=4;
+    ship->rotation[0]=ship->rotation[4]=4096;
+    ship->rotation[1]=ship->rotation[3]=0;
+    for (unsigned phase=0;phase<8;++phase) {
+        decoded.step_phase=decoded.motion.phase=phase;
+        ship->position[0]=2*phase;
+        REffect *faces=phase ? step : pal+4;
+        for (unsigned f=0;f<4;++f) {
+            SceneEffect *face=&faces[f].draw;
+            face->motion_key=SCENE_EFFECT_KEY_EXHAUST | (SCENE_EXHAUST_RIBBON<<20) | f;
+            face->space=phase ? 0 : SCENE_EFFECT_STEPPED;
+            face->corners=4;
+            for (unsigned k=0;k<4;++k) {
+                const unsigned vertex=scene_trail_faces[f][k];
+                face->xyz[k][0]=48+2*phase+(vertex>=4 ? 32 : 0);
+                face->xyz[k][1]=(vertex&2) ? 16 : -16;
+                face->xyz[k][2]=512;
+                face->color[k][0]=100+phase;
+            }
+        }
+        ai->position[0]=-2*(int)phase;
+        struct { POLY_G3 flare[8]; POLY_F3 hull; POLY_G4 plume[4]; } draw={0};
+        renderer.packets=(void *)&draw;
+        classic_models_submit(&decoded,0,1,false,&renderer);
+        for (unsigned i=0;i<4;++i) assert(draw.flare[i].x0==184+(int)phase);
+        for (unsigned i=4;i<8;++i) assert(draw.flare[i].x0==184-(int)phase);
+        assert(draw.plume[0].r0==100+phase);
+        assert(draw.plume[0].x0==184+(int)phase || draw.plume[0].x1==184+(int)phase);
+    }
+    decoded.effects=decoded.step_effects=NULL;
+    decoded.views[0].effects_end=decoded.step_end[0]=0;
+    decoded.views[0].view.classic_flares=decoded.step_phase=0;
+    /* Flyby: no particles or live ship pose, only the camera advances. */
+    SceneClassicShadow grid={.head={SCENE_CLASSIC_SHADOW,0,sizeof grid},.intensity=128,
+        .ship=1,.plane={0,0,512},.normal={0,0,4096},.magnitude=4096};
+    decoded.views[0].shadows[1]=(SceneShadow){.head={SCENE_SHADOW,0,sizeof(SceneShadow)},
+        .center={16,16,540},.across={16,0,0},.aft={0,16,0}};
+    decoded.views[0].grids[0]=grid;
+    decoded.views[0].grid_count=1;
+    decoded.previous=true;
+    decoded.previous_views[0]=decoded.views[0];
+    decoded.previous_views[0].view.position[0]=0;
+    struct { POLY_FT4 tiles[16]; DR_MODE modes[4]; POLY_F3 hull[2]; } projected;
+    for (unsigned phase=0;phase<8;++phase) {
+        decoded.motion.phase=phase;
+        renderer.packets=(void *)&projected;
+        classic_models_submit(&decoded,0,1,false,&renderer);
+        assert(projected.tiles[0].x0==160+(int)phase && projected.tiles[15].x3==176+(int)phase);
+    }
+    decoded.previous=false;
+    /* Fixed eye and center, only the AI hull turns. Measure the edge
+     * direction, not translation of the first corner. */
+    SceneRacePose *yaw=&decoded.motion.opponent[1];
+    yaw->ship=2;
+    yaw->floor_normal[1]=4096; /* R's normal must not change the Classic plane. */
+    int last_y=-1;
+    for (unsigned phase=0;phase<8;++phase) {
+        decoded.motion.phase=phase;
+        const float angle=phase*0.15f;
+        yaw->rotation[0]=yaw->rotation[4]=4096*SDL_cosf(angle);
+        yaw->rotation[3]=4096*SDL_sinf(angle);
+        yaw->rotation[1]=-yaw->rotation[3];
+        renderer.packets=(void *)&projected;
+        classic_models_submit(&decoded,0,1,false,&renderer);
+        const int edge_y=projected.tiles[3].y1-projected.tiles[0].y0;
+        assert(edge_y>last_y);
+        assert(abs(projected.tiles[0].x0+projected.tiles[15].x3-352)<=1);
+        assert(abs(projected.tiles[0].y0+projected.tiles[15].y3-256)<=1);
+        last_y=edge_y;
+    }
+    /* Motion parallel to the face moves the grid. Changing the ship's
+     * altitude at the same time must not lift it off the Classic floor. */
+    yaw->rotation[0]=yaw->rotation[4]=yaw->rotation[8]=4096;
+    yaw->rotation[1]=yaw->rotation[3]=0;
+    for (unsigned phase=1;phase<8;++phase) {
+        decoded.motion.phase=phase;
+        yaw->position[0]=2*phase;
+        yaw->position[2]=32*phase;
+        renderer.packets=(void *)&projected;
+        classic_models_submit(&decoded,0,1,false,&renderer);
+        assert(projected.tiles[0].x0==168+(int)phase && projected.tiles[0].r0==128);
+    }
+    decoded.views[0].grid_count=0;
     /* The previous height, not the next PAL height, owns phase zero. */
     ++decoded.held;
     ++decoded.draw_version;

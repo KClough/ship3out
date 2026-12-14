@@ -26,6 +26,8 @@ void ship_scene_classic_frustum(const ShipRenderer *renderer);
 void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage);
 void ship_scene_classic_mark(const ShipOrderingTag *ot);
 void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket);
+void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end);
+void ship_scene_classic_shadow(const SceneClassicShadow *grid);
 
 /* What ship_game_render_world draws a view's world with. */
 typedef struct {

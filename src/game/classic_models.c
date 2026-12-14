@@ -2,12 +2,180 @@
 #include "classic_camera.h"
 #include "../r/scene_pose.h"
 #include "classic_ot.h"
+#include "shadow_grid.h"
+
+/* The ribbon is already sampled at the live nozzle. Repack its rings for
+ * Classic's native clipping, shading and ordering, without moving it again. */
+static void ribbon_model(ShipModel *model, SceneInstance *pose, int16_t pairs[][6], uint8_t quads[][24],
+                         const SceneView *base, const REffect *first, const REffect *end)
+{
+    const int32_t *origin = first->draw.xyz[1];
+    *pose = (SceneInstance){.mesh=UINT32_MAX, .mode=SCENE_MODEL_ORIENTED,
+                            .rotation={4096,0,0,0,4096,0,0,0,4096}};
+    for (unsigned a=0; a<3; ++a) pose->translation[a]=(uint32_t)origin[a]-base->position[a];
+    unsigned n=0;
+    while (first+n < end && n < SCENE_MODEL_VERTICES-4 &&
+           (first[n].draw.motion_key>>20)==(first->draw.motion_key>>20)) {
+        const SceneEffect *face=&first[n].draw;
+        uint8_t *q=quads[n];
+        q[0]=7;
+        q[1]=5;
+        q[2]=q[3]=0;
+        for (unsigned k=0; k<4; ++k) {
+            const unsigned i=(n & ~3u)+scene_trail_faces[n%4][k];
+            q[4+k]=i;
+            memcpy(q+8+4*k, face->color[k], 3);
+            q[11+4*k]=0;
+            for (unsigned a=0; a<3; ++a)
+                pairs[i/2][i%2 ? 3+(a+1)%3 : a]=(uint32_t)face->xyz[k][a]-origin[a];
+        }
+        ++n;
+    }
+    model->vertices=pairs;
+    model->primitives=&quads[0][0];
+    model->primitive_count=n & ~3u;
+    model->vertex_count=model->primitive_count+4;
+}
+
+/* Move the caster with the hull. Keep Classic's PAL floor, even when
+ * it differs from the smoothed surface used by Remastered. */
+static void classic_shadows(const RScene *scene, unsigned v, const SceneView *camera, ShipRenderer *r)
+{
+    const RView *view=scene->views+v, *old=scene->previous_views+v;
+    const ViewObject eye={.x=camera->position[0],.y=camera->position[1],.z=camera->position[2]};
+    ShipEffects scratch;
+    for (unsigned i=0;i<view->grid_count;++i) {
+        const SceneClassicShadow *grid=view->grids+i;
+        const SceneRacePose *live=r_scene_live_pose(&scene->motion,grid->ship);
+        const SceneShadow *shadow=view->shadows+grid->ship;
+        const SceneShadow *before=&old->shadows[grid->ship];
+        const bool moving=live && (scene->motion.phase || live->pitch_fraction);
+        const bool blend=!live && scene->previous && scene->motion.steps>1 && before->head.type;
+        const double t=blend ? (double)scene->motion.phase/scene->motion.steps : 1;
+        float axis[2][3];
+        if (moving) scene_shadow_axes(axis,shadow,live);
+        int32_t corners[4][3];
+        for (unsigned a=0;a<3;++a) {
+            double center=shadow->center[a], across=shadow->across[a], aft=shadow->aft[a];
+            if (moving) {
+                center+=(double)live->position[a]-live->origin[a];
+                across=axis[0][a];
+                aft=axis[1][a];
+            } else if (blend) {
+                center=before->center[a]+(center-before->center[a])*t;
+                across=before->across[a]+(across-before->across[a])*t;
+                aft=before->aft[a]+(aft-before->aft[a])*t;
+            }
+            for (unsigned k=0;k<4;++k)
+                corners[k][a]=(int32_t)SDL_round(center+(k&1 ? across : -across)+(k&2 ? aft : -aft));
+        }
+        shadow_ground(corners,grid->plane,grid->normal,grid->magnitude);
+        int16_t screen[4][2];
+        int32_t depth[3];
+        if (!shadow_project(r->gte,corners,&eye,screen,depth)) continue;
+        shadow_grid(&scratch,screen);
+        POLY_FT4 *tiles=(void *)r->packets;
+        r->packets+=16*sizeof *tiles;
+        for (unsigned row=0;row<4;++row) {
+            ShipOrderingTag *bucket=r->ot+(depth[row==3 ? 2 : row]>>6);
+            DR_MODE *mode=(void *)r->packets;
+            r->packets+=sizeof *mode;
+            setlen(mode,2);
+            mode->code[0]=grid->mode;
+            mode->code[1]=0;
+            addPrim(bucket,mode);
+            shadow_row(&scratch,tiles,row);
+            for (unsigned col=0;col<4;++col) {
+                POLY_FT4 *p=tiles+row*4+col;
+                setPolyFT4(p);
+                setSemiTrans(p,1);
+                setRGB0(p,grid->intensity,grid->intensity,grid->intensity);
+                p->tpage=grid->tpage;
+                p->clut=grid->clut;
+                p->u0=p->u2=grid->u[col];
+                p->u1=p->u3=grid->u[col+1];
+                p->v0=p->v1=grid->v[row];
+                p->v2=p->v3=grid->v[row+1];
+                addPrim(bucket,p);
+            }
+        }
+    }
+}
+
+/* The fan's offsets are in view space. Rotate only its anchor with the
+ * ship, then project the triangles with Classic's GTE and depth bias. */
+static void classic_flare(const RScene *scene, unsigned v, unsigned ship, size_t first,
+                          const SceneView *camera, ShipRenderer *r)
+{
+    const RView *view=scene->views+v;
+    const uint32_t key=SCENE_EFFECT_KEY_EXHAUST | ((ship*SCENE_EXHAUST_LAYERS+SCENE_EXHAUST_FLARE)<<20);
+    const SceneRacePose *live=r_scene_live_pose(&scene->motion,ship);
+    Gte g=*r->gte;
+    int32_t x=0, y=0, z=0;
+    unsigned triangle=0;
+    for (size_t i=first; i<view->effects_end; ++i) {
+        const SceneEffect *fan=&scene->effects[i].draw;
+        if (fan->motion_key!=key+triangle || fan->kind!=SCENE_EFFECT_FAN) return;
+        const REffect *old=scene->previous && scene->motion.steps>1 ?
+            r_scene_previous_effect(scene,v,fan->motion_key) : NULL;
+        const float t=old ? (float)scene->motion.phase/scene->motion.steps : 1;
+        if (!triangle) {
+            const int32_t *anchor=fan->sprite.anchor;
+            for (unsigned a=0; a<3; ++a) {
+                double pos=(double)anchor[a]-view->view.position[a];
+                if (live && (scene->motion.phase || live->pitch_fraction)) {
+                    pos=live->position[a];
+                    for (unsigned k=0; k<3; ++k)
+                        pos+=live->rotation[3*a+k]/4096.0*
+                            ((double)anchor[k]-view->view.position[k]-live->origin[k]);
+                } else if (!live && old) {
+                    const double before=(double)old->draw.sprite.anchor[a]-scene->previous_views[v].view.position[a];
+                    pos=before+(pos-before)*t;
+                }
+                gte_write_data(&g,9+a,(int32_t)SDL_round(pos+camera->position[a]));
+            }
+            gte_execute(&g,SHIP_GTE_RTIRTR);
+            x=gte_read_data(&g,9);
+            y=gte_read_data(&g,10);
+            z=gte_read_data(&g,11);
+            if (z<=0) return;
+        }
+        uint32_t xy[3];
+        ship_gte_vector(&g,0,0,0,0);
+        for (unsigned k=0; k<3; ++k) {
+            gte_write_ctrl(&g,5,(int16_t)((uint32_t)x+fan->sprite.offset[k][0]));
+            gte_write_ctrl(&g,6,(int16_t)((uint32_t)y+fan->sprite.offset[k][1]));
+            gte_write_ctrl(&g,7,z);
+            gte_execute(&g,SHIP_GTE_RTPS);
+            if (!k && (gte_read_ctrl(&g,31)&0x80460000u)) return;
+            xy[k]=gte_read_data(&g,14);
+        }
+        POLY_G3 *p=(void *)r->packets;
+        r->packets+=sizeof *p;
+        setPolyG3(p);
+        setSemiTrans(p,1);
+        uint8_t rgb[3];
+        for (unsigned a=0; a<3; ++a) {
+            const int now=fan->color[0][a], from=old ? old->draw.color[0][a] : now;
+            rgb[a]=from+(now-from)*t+0.5f;
+        }
+        setRGB0(p,rgb[0],rgb[1],rgb[2]);
+        setRGB1(p,rgb[0],rgb[1],rgb[2]);
+        setRGB2(p,0,0,0);
+        setXY3(p,xy[0],xy[0]>>16,xy[1],xy[1]>>16,xy[2],xy[2]>>16);
+        ship_renderer_link(r->ot+5+(SDL_max(z-64,0)>>6),p);
+        if (++triangle==4) return;
+    }
+}
 
 void classic_models_submit(const RScene *scene, unsigned v, double blend, bool trackside, ShipRenderer *r)
 {
     const RView *view = &scene->views[v];
     size_t run=trackside ? view->runs_end : view->runs_first;
-    if (view->classic_first == view->classic_end && run==view->runs_end) return;
+    const bool stepped=scene->step_phase && scene->step_phase==scene->motion.phase;
+    const bool shadows=!trackside && view->grid_count;
+    if (view->classic_first == view->classic_end && run==view->runs_end && !shadows &&
+        (trackside || !view->view.classic_flares)) return;
     const SceneView *camera;
     SceneView scratch;
     double t=scene_camera_blend(scene,blend);
@@ -19,8 +187,34 @@ void classic_models_submit(const RScene *scene, unsigned v, double blend, bool t
         if (scene->previous) resolved_camera_delta(delta+1,&scene->previous_views[v].view,camera,live_eye);
     }
     classic_set_camera(r,camera,live_eye);
+    if (shadows) classic_shadows(scene,v,camera,r);
+    const REffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
+    unsigned flares=trackside ? 0 : view->view.classic_flares;
+    for (size_t i=view->effects_first; flares && i<view->effects_end; ++i) {
+        const uint32_t key=scene->effects[i].draw.motion_key;
+        if ((key & 0xf00fffffu)!=SCENE_EFFECT_KEY_EXHAUST) continue;
+        const unsigned layer=(key>>20)&255u, ship=layer/SCENE_EXHAUST_LAYERS;
+        if (ship>=SCENE_SHIP_COUNT || layer%SCENE_EXHAUST_LAYERS!=SCENE_EXHAUST_FLARE ||
+            !(flares & (1u<<ship))) continue;
+        classic_flare(scene,v,ship,i,camera,r);
+        flares &= ~(1u<<ship);
+    }
+    if (!trackside && scene->motion.steps>1) {
+        const REffect *effects=stepped ? scene->step_effects : scene->effects;
+        const size_t last=stepped ? scene->step_end[v] : view->effects_end;
+        for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
+            const SceneEffect *face=&effects[i].draw;
+            const unsigned layer=(face->motion_key>>20)&255u, id=layer/SCENE_EXHAUST_LAYERS;
+            if (face->kind==SCENE_EFFECT_POLY && (stepped || (face->space & SCENE_EFFECT_STEPPED)) &&
+                (face->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_EXHAUST &&
+                layer%SCENE_EXHAUST_LAYERS==SCENE_EXHAUST_RIBBON && id<SCENE_SHIP_COUNT && !ribbons[id])
+                ribbons[id]=effects+i;
+        }
+        if (last) end=effects+last;
+    }
     bool world_matrix=true;
     int16_t morph[SCENE_MODEL_VERTICES/2][6];
+    uint8_t quads[SCENE_MODEL_VERTICES-4][24];
     ShipModelVertex xy[SCENE_MODEL_VERTICES];
     for (size_t at=view->classic_first;;) {
         while (run<view->runs_end && scene->classic_runs[run].model_at<=at) {
@@ -61,7 +255,11 @@ void classic_models_submit(const RScene *scene, unsigned v, double blend, bool t
             shell < SCENE_SHIP_COUNT*2 ? r_scene_live_pose(&scene->motion,shell/2) :
             trail < SCENE_SHIP_COUNT ? r_scene_live_pose(&scene->motion,trail) : NULL;
         SceneInstance oriented;
-        if (inst->has_world && scene->motion.steps > 1 && (live || (obj->owner>>16)==(SCENE_OWNER_WEAPON>>16))) {
+        if (trail<SCENE_SHIP_COUNT && ribbons[trail]) {
+            ribbon_model(&model,&oriented,morph,quads,&view->view,ribbons[trail],end);
+            obj=&oriented;
+            live=NULL;
+        } else if (inst->has_world && scene->motion.steps > 1 && (live || (obj->owner>>16)==(SCENE_OWNER_WEAPON>>16))) {
             oriented=*obj;
             oriented.mode=SCENE_MODEL_ORIENTED;
             memcpy(oriented.rotation,basis->rotation,sizeof oriented.rotation);

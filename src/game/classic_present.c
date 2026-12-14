@@ -36,7 +36,9 @@ static bool prepare(ClassicPresent *p,const RScene *s)
         }
         for (size_t at=view->classic_first;at<view->classic_end;) {
             const SceneClassicInstance *inst=(const void *)(s->classic_instances+at);
-            faces+=inst->primitives;
+            /* A live ribbon can gain rings without a new PAL draw list. */
+            faces += inst->pose.owner - SCENE_OWNER_TRAIL < SCENE_SHIP_COUNT ?
+                SCENE_MODEL_VERTICES - 4 : inst->primitives;
             at+=inst->pose.head.bytes;
         }
         if (q>quads) quads=q;
@@ -44,6 +46,8 @@ static bool prepare(ClassicPresent *p,const RScene *s)
         /* Five clipping planes add at most five vertices to a convex quad.
          * The Classic clipper emits up to four packets for those nine corners. */
         size_t worst=faces*4*sizeof(POLY_GT4);
+        worst+=4*sizeof(POLY_G3)*__builtin_popcount(view->view.classic_flares);
+        worst+=view->grid_count*(16*sizeof(POLY_FT4)+4*sizeof(DR_MODE));
         if (worst>packets) packets=worst;
     }
     if (quads>p->nq) {

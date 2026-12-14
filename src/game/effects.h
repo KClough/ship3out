@@ -54,6 +54,7 @@ typedef struct {
     unsigned count, buffer;
     unsigned phase_step; /* PAL 2X-8X: the phase's advance by the next update */
     int32_t enabled;
+    bool classic_grid;
 } ShipShadowEffects;
 
 typedef struct {

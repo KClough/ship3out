@@ -663,6 +663,14 @@ bool r_scene_read(RScene *scene, const uint8_t *section, size_t bytes, uint64_t 
                 memcpy(&view.contacts[view.contact_count++], section + at, sizeof(SceneContact));
             break;
         }
+        case SCENE_CLASSIC_SHADOW: {
+            if (ui || head.bytes != sizeof(SceneClassicShadow) || view.grid_count == SCENE_SHIP_COUNT) goto invalid;
+            SceneClassicShadow *grid = &view.grids[view.grid_count++];
+            memcpy(grid, section+at, sizeof *grid);
+            if (grid->ship >= SCENE_SHIP_COUNT || grid->magnitude <= 0 ||
+                !view.shadows[grid->ship].head.type) goto invalid;
+            break;
+        }
         case SCENE_SHADOW: {
             SceneShadow shadow;
             if (head.bytes != sizeof shadow || view.has_sky) goto invalid;

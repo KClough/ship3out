@@ -323,14 +323,12 @@ static void scene_trail_ribbon(const ShipGame *game, const ViewCamera *camera, u
     const SceneInstance instance = { .owner = SCENE_OWNER_TRAIL + index, .mode = SCENE_MODEL_ORIENTED,
         .translation = {head[0], head[1], head[2]} };
     if (!ship_scene_model_begin(&instance, &packed[0][0], rings * 4)) return;
-    /* race_trail_mesh's four faces per section; 4..7 index the older ring. */
-    static const uint8_t faces[4][4] = {{4, 0, 6, 2}, {5, 1, 4, 0}, {1, 5, 3, 7}, {3, 7, 2, 6}};
     for (unsigned r = 0; r + 1 < rings; ++r)
         for (unsigned f = 0; f < 4; ++f) {
             SceneModelFace face = { .corners = 4, .flags = SCENE_DRAW_SEMI | SCENE_DRAW_CULL };
             for (unsigned k = 0; k < 4; ++k) {
-                const unsigned ring = r + faces[f][k] / 4;
-                face.indices[k] = (uint8_t)(ring * 4 + faces[f][k] % 4);
+                const unsigned ring = r + scene_trail_faces[f][k] / 4;
+                face.indices[k] = (uint8_t)(r * 4 + scene_trail_faces[f][k]);
                 memcpy(face.color[k], colors[ring], 3);
             }
             ship_scene_model_face(&face, NULL);
@@ -557,10 +555,16 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
     const bool replay = race->playback_mode == 2 || race->director;
     const unsigned output = local && !replay ? SHIP_FLARE_BOTH : SHIP_FLARE_CLASSIC;
     const bool record_flare = ship_scene_on && (output & SHIP_FLARE_SCENE);
+    /* scene_ship_exhaust already recorded the other ships' nozzle fans. */
+    const bool replace = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1 &&
+        (record_flare || (scene_trail_visible(race, index, race_active_racer->ship_index) &&
+                          (!local || (replay && !(race_ships[index].flags & 0x10000)))));
+    const uint8_t *first = game->renderer.packets;
     if (replay || (race_active_racer->destroyed && !race_split_screen)) {
         if (!ship_racer_type_zero_mode_one(race_racers, index)) {
             if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
             ship_effect_flare(&race->effects, &pos, 128, color, (uint8_t)volume, output);
+            if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
             if (record_flare) ship_scene_exhaust_end();
         } else {
             volume = ship_effect_glow_sample(&race->trail_state[index], race_racers,
@@ -569,6 +573,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
                 const int32_t half = volume >> 1;
                 if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
                 ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, output);
+                if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
                 if (record_flare) ship_scene_exhaust_end();
                 race_trail_halo(game, index, &pos, color, volume, SHIP_FLARE_CLASSIC);
             }
@@ -581,6 +586,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
         const int32_t size = local ? (volume >> 3) + 48 : 144;
         if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
         ship_effect_flare(&race->effects, &pos, size, color, (uint8_t)volume, output);
+        if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
         if (record_flare) ship_scene_exhaust_end();
     }
     race_track_glow(game, &race->effects, index, race_active_racer->ship_index, &pos, color);

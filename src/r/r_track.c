@@ -430,21 +430,18 @@ void r_track_shadows(RShadowProjection out[SCENE_SHIP_COUNT], const SceneView *p
         const SceneRacePose *live = r_scene_live_pose(motion, ship);
         const bool live_step = live && (motion->phase || live->pitch_fraction);
         float center[3], axis[2][3], normal[3];
+        if (live_step) scene_shadow_axes(axis, shadow, live);
         for (unsigned a = 0; a < 3; a++) {
             center[a] = (float)((int64_t)shadow->center[a] + projection->position[a]);
-            axis[0][a] = shadow->across[a];
-            axis[1][a] = shadow->aft[a];
-            normal[a] = shadow->normal[a];
             if (live_step) {
                 center[a] += (float)((int64_t)live->position[a] - live->origin[a]);
                 normal[a] = live->floor_normal[a];
-                axis[0][a] = axis[1][a] = 0;
-                for (unsigned k = 0; k < 3; ++k) {
-                    const float turn = live->rotation[a * 3 + k] * (1.0f / 4096);
-                    axis[0][a] += turn * shadow->across[k];
-                    axis[1][a] += turn * shadow->aft[k];
-                }
-            } else if (!live && blend < 1 && old->head.type) {
+                continue;
+            }
+            axis[0][a] = shadow->across[a];
+            axis[1][a] = shadow->aft[a];
+            normal[a] = shadow->normal[a];
+            if (!live && blend < 1 && old->head.type) {
                 center[a] -= (float)((int64_t)shadow->center[a] - old->center[a]) * (1 - blend);
                 axis[0][a] -= (axis[0][a] - old->across[a]) * (1 - blend);
                 axis[1][a] -= (axis[1][a] - old->aft[a]) * (1 - blend);

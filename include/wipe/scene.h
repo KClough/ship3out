@@ -22,10 +22,11 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_OVERLAY, SCENE_ANCHORED_OVERLAY, SCENE_TRACK_BANK, SCENE_SHIP_WALL, SCENE_SHADOW,
        SCENE_RACE_MOTION, SCENE_HUD_DIGITS, SCENE_STEP_VIEW, SCENE_SHIP_FLOOR, SCENE_CONTACT,
        SCENE_CLASSIC_FRUSTUM, SCENE_CLASSIC_MODEL, SCENE_CLASSIC_INSTANCE, SCENE_CLASSIC_SKY_BANK,
-       SCENE_CLASSIC_RUN };
+       SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
  * A RUN's flags are stage:5 | bucket:11. Payload repeats (word count, words). */
-enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL, SCENE_CLASSIC_BUCKETS = 1074 };
+enum { SCENE_CLASSIC_EARLY, SCENE_CLASSIC_MIDDLE, SCENE_CLASSIC_FINAL,
+       SCENE_CLASSIC_BUCKETS = 1074 };
 enum { SCENE_VRAM_W = 1024, SCENE_VRAM_H = 512 };
 /* The GTE distance H alone does not determine the Classic clipping planes. */
 typedef struct {
@@ -97,6 +98,7 @@ typedef struct {
     int32_t  distance;     /* twice the view-space Z translation */
     uint8_t  clear[3];     /* r, g, b */
     uint8_t  hud_flags;
+    uint32_t classic_flares; /* ship mask: replace projected triangles at live sockets */
 } SceneView;
 
 /* Destination pixels of a texture upload/copy, or the full mirror on reset.
@@ -249,13 +251,22 @@ typedef struct {
 } SceneRaceMotion;
 
 /* PAL 2X-8X: after the scene's views and before SCENE_RACE_MOTION, one per
- * world view; CONTACT, EFFECT_CAMERA and EFFECT records for that substep
- * follow. They replace the view's particle contacts and SCENE_EFFECT_STEPPED
- * effects at that phase and are relative to the PAL view, as those are. */
+ * world view; CONTACT, EFFECT_CAMERA and EFFECT for that substep follow.
+ * They replace the view's particle contacts and stepped effects at that phase. */
 typedef struct {
     SceneHeader head;
     uint32_t view, phase;
 } SceneStepView;
+
+/* The exact floor face, GTE divisor and texture grid of the PAL draw.
+ * Only the caster pose and the viewing camera move between draws. */
+typedef struct {
+    SceneHeader head;
+    int32_t plane[3], normal[3], magnitude;
+    uint16_t tpage, clut;
+    uint8_t u[5], v[5], ship, intensity;
+    uint32_t mode;
+} SceneClassicShadow;
 
 enum { SCENE_SHADOW_SECTIONS = 4 };
 /* One textured shadow per ship. Its projection is applied to the floor
@@ -352,6 +363,8 @@ enum { SCENE_PLASMA_FLOOR = 34, SCENE_PLASMA_WALLS = 35 }; /* contact-only layer
 enum { SCENE_EXHAUST_FLARE, SCENE_EXHAUST_INNER, SCENE_EXHAUST_OUTER, SCENE_EXHAUST_HOT,
        SCENE_EXHAUST_CORE, SCENE_EXHAUST_RIBBON, SCENE_EXHAUST_TIP0, SCENE_EXHAUST_TIP1,
        SCENE_EXHAUST_LAYERS };
+/* Four Classic gouraud quads between successive rings of a stepped ribbon. */
+static const uint8_t scene_trail_faces[4][4] = {{4,0,6,2}, {5,1,4,0}, {1,5,3,7}, {3,7,2,6}};
 /* Floor contacts share the flare layer; the low bits distinguish them from
  * the flare's four triangles. */
 enum { SCENE_EXHAUST_FLOOR = 16 };
@@ -429,7 +442,7 @@ typedef struct {
 
 _Static_assert(sizeof(SceneHeader) == 8, "SceneHeader must not pad");
 _Static_assert(sizeof(SceneField) == 40, "SceneField must not pad");
-_Static_assert(sizeof(SceneView) == 76, "SceneView must not pad");
+_Static_assert(sizeof(SceneView) == 80, "SceneView must not pad");
 _Static_assert(offsetof(SceneView, position) == 48, "SceneView must not pad");
 _Static_assert(sizeof(SceneTexture) == 16, "SceneTexture must not pad");
 _Static_assert(sizeof(SceneMesh) == 68, "SceneMesh must not pad");
