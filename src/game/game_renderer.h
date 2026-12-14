@@ -43,5 +43,7 @@ s32 ship_game_camera_direction(const ShipCircuitResources *resources, const View
 void ship_game_visibility(ShipGameRenderer *game, s32 first_mode, ViewCamera *first,
                          s32 second_mode, ViewCamera *second);
 void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera);
+void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,
+                            const ViewCamera *camera, bool override, const int32_t eye[3]);
 void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue);
 #endif

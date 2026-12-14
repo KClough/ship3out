@@ -20,7 +20,7 @@ struct ClassicPresent {
 
 static bool prepare(ClassicPresent *p,const RScene *s)
 {
-    if (s->held==p->serial && s->resource_epoch==p->epoch) return true;
+    if (s->draw_version==p->serial && s->resource_epoch==p->epoch) return true;
     if (!classic_circuit_prepare(p->circuit,s)) return false;
     size_t quads=0,split=0,packets=0;
     for (unsigned v=0;v<s->view_count;++v) {
@@ -65,7 +65,7 @@ static bool prepare(ClassicPresent *p,const RScene *s)
         uint8_t *buf=realloc(p->packets,n); if (!buf) return false;
         p->packets=buf; p->bytes=n;
     }
-    p->serial=s->held; p->epoch=s->resource_epoch;
+    p->serial=s->draw_version; p->epoch=s->resource_epoch;
     return true;
 }
 

@@ -40,7 +40,7 @@ int main(void)
         .glint = {.center = {0, 0, 1500}, .size_jitter = -1}};
     const SceneEffect glow = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
         .kind = SCENE_EFFECT_ROAD_GLOW, .road = {.ship = 6, .center = {0, 0, 1900}}};
-    uint8_t packet[sizeof field + sizeof step + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
+    uint8_t packet[sizeof base + sizeof step + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
     size_t at = 0;
     memcpy(packet + at, &field, sizeof field); at += sizeof field;
     memcpy(packet + at, &step, sizeof step); at += sizeof step;
@@ -49,7 +49,7 @@ int main(void)
     memcpy(packet + at, &glint, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
     memcpy(packet + at, &glow, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
     memcpy(packet + at, &motion, sizeof motion);
-    read_scene(&scene, packet, sizeof packet);
+    read_scene(&scene, packet, at + sizeof motion);
 
     /* This PAL field contains no new motion. The impact frame stays visible. */
     read_scene(&scene, &field, sizeof field);
@@ -64,12 +64,18 @@ int main(void)
     glint.glint.center[2] = 1610;
     motion.player[0] = (SceneRacePlayer){.view = 1, .camera = {0, 0, -1354},
         .camera_rotation = {4096, 0, 0, 0, 4096, 0, 0, 0, 4096}};
-    at = sizeof field;
+    /* A new visibility list must not make this a new PAL camera endpoint. */
+    const uint32_t version = scene.draw_version;
+    base.field.head.flags = SCENE_FIELD_WORLD;
+    memcpy(packet, &base, sizeof base);
+    base.field.head.flags = 0;
+    at = sizeof base;
     memcpy(packet + at, &next, sizeof next); at += sizeof next;
     memcpy(packet + at, &camera, sizeof camera); at += sizeof camera;
     memcpy(packet + at, &glint, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
     memcpy(packet + at, &motion, sizeof motion); at += sizeof motion;
     read_scene(&scene, packet, at);
+    assert(!scene.previous && scene.draw_version != version);
     read_scene(&scene, &field, sizeof field);
     assert(scene.step_phase == 2 && scene.step_end[0] - scene.step_first[0] == 1);
     assert(scene.road_previous);

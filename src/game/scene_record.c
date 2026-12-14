@@ -17,6 +17,11 @@ bool ship_scene_on;
 ShipCpuProfile ship_cpu_profile;
 
 typedef struct {
+    ShipWorldSample sample;
+    size_t first, end;
+} WorldSpan;
+
+typedef struct {
     uint8_t *bytes;
     size_t used, cap;
     uint32_t serial, views, generation;
@@ -27,6 +32,8 @@ typedef struct {
     SceneClassicSkyBank *sky_bank;
     uint32_t sky_generation;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
+    WorldSpan world[SCENE_RACE_PLAYERS];
+    bool world_changed;
 } SceneBuffer;
 
 /* Closed scenes wait in queue order for the display; the frame queue holds
@@ -206,18 +213,21 @@ bool ship_scene_original_distance(void)
     return draw_distance >= SCENE_DRAW_ORIGINAL;
 }
 
-bool ship_scene_in_range(int32_t x, int32_t y, int32_t z)
+bool ship_scene_in_range_at(const int32_t eye[3], int32_t x, int32_t y, int32_t z)
 {
-    if (!camera_set) return false;
     if (draw_distance >= SCENE_DRAW_ALL) return true;
-    const int64_t offset[3] = { (int64_t)x + camera.position[0], (int64_t)y + camera.position[1],
-                               (int64_t)z + camera.position[2] };
+    const int64_t offset[3] = { (int64_t)x + eye[0], (int64_t)y + eye[1], (int64_t)z + eye[2] };
     uint64_t squared = 0;
     for (unsigned a = 0; a < 3; a++) {
         if (offset[a] < -draw_distance || offset[a] > draw_distance) return false;
         squared += offset[a] * offset[a];
     }
     return squared <= (uint64_t)(draw_distance * draw_distance);
+}
+
+bool ship_scene_in_range(int32_t x, int32_t y, int32_t z)
+{
+    return camera_set && ship_scene_in_range_at(camera.position, x, y, z);
 }
 
 void ship_scene_track_bank(uint32_t id, const uint8_t *tiles)
@@ -732,6 +742,8 @@ static void scene_clear(SceneBuffer *scene)
     scene->skipped_draw = false;
     scene->ui = false;
     scene->classic_replay = false;
+    memset(scene->world, 0, sizeof scene->world);
+    scene->world_changed = false;
     memset(scene->banks, 0, sizeof scene->banks);
 }
 
@@ -1045,6 +1057,67 @@ const char *ship_scene_defer(uint32_t shown)
     return failed ? failure : NULL;
 }
 
+void ship_scene_world_begin(const Section *section, unsigned direction)
+{
+    if (open_scene.views >= SCENE_RACE_PLAYERS) return;
+    WorldSpan *span = &open_scene.world[open_scene.views];
+    span->first = open_scene.used;
+    span->sample.section = section;
+    span->sample.direction = direction;
+    memcpy(span->sample.eye, camera.position, sizeof span->sample.eye);
+    /* Either split view can be replaced before the first publication. */
+    if (open_scene.views) memset(open_scene.banks, 0, sizeof open_scene.banks);
+}
+
+void ship_scene_world_end(void)
+{
+    if (open_scene.views < SCENE_RACE_PLAYERS)
+        open_scene.world[open_scene.views].end = open_scene.used;
+}
+
+const ShipWorldSample *ship_scene_world_sample(uint32_t serial, unsigned view)
+{
+    if (!waiting_count || draw_distance == SCENE_DRAW_ALL || view >= SCENE_RACE_PLAYERS) return NULL;
+    const SceneBuffer *scene = &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING];
+    if (scene->serial != serial || scene->generation != generation || view >= scene->views ||
+        !scene->world[view].sample.section) return NULL;
+    return &scene->world[view].sample;
+}
+
+void ship_scene_world_replace(unsigned view, const ShipWorldSample *sample,
+                              void (*record)(const void *, const ShipWorldSample *), const void *context)
+{
+    SceneBuffer *scene = &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING];
+    WorldSpan *span = &scene->world[view];
+    /* The fixed-rate race has closed its picture and hasn't opened another.
+     * Borrow the empty recorder as scratch, never the game's packet arena. */
+    if (open_scene.used || camera_set) abort();
+    const ShipSceneCamera saved = camera;
+    memcpy(camera.position, sample->eye, sizeof camera.position);
+    camera_set = true;
+    record(context, sample);
+    camera_set = false;
+    camera = saved;
+    const size_t length = open_scene.used, old = span->end - span->first;
+    const size_t tail = scene->used - span->end;
+    if (length > old) scene_append(scene, length - old);
+    if (!failed) {
+        if (length != old) {
+            memmove(scene->bytes + span->first + length, scene->bytes + span->end, tail);
+            for (unsigned i = view + 1; i < scene->views && i < SCENE_RACE_PLAYERS; ++i) {
+                scene->world[i].first = scene->world[i].first - old + length;
+                scene->world[i].end = scene->world[i].end - old + length;
+            }
+        }
+        if (length) memcpy(scene->bytes + span->first, open_scene.bytes, length);
+        span->sample = *sample;
+        span->end = span->first + length;
+        scene->used = span->end + tail;
+        scene->world_changed = true;
+    }
+    scene_clear(&open_scene);
+}
+
 void ship_scene_drawn(uint32_t serial)
 {
     for (unsigned i = 0; i < waiting_count; i++) {
@@ -1064,7 +1137,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
         return false;
     }
     retire_scenes(shown);
-    const SceneBuffer *scene = NULL;
+    SceneBuffer *scene = NULL;
     if (shown && waiting_count && waiting[waiting_first].serial == shown) {
         scene = &waiting[waiting_first];
         *skipped_draw = scene->skipped_draw;
@@ -1074,7 +1147,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     if (sent_serial > ready) ready = sent_serial;
     if (scene && ready > shown) {
         for (unsigned i = 1; i < waiting_count; i++) {
-            const SceneBuffer *queued = &waiting[(waiting_first + i) % SCENE_WAITING];
+            SceneBuffer *queued = &waiting[(waiting_first + i) % SCENE_WAITING];
             if (queued->serial != ready) continue;
             scene = queued;
             break;
@@ -1113,7 +1186,9 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
         field->generation = scene->generation;
         field->views = scene->views;
         memcpy(field->display, scene->display, sizeof field->display);
-        if (scene->serial != sent_serial) {
+        if (scene->serial != sent_serial || scene->world_changed) {
+            if (scene->serial == sent_serial) field->head.flags |= SCENE_FIELD_WORLD;
+            scene->world_changed = false;
             if (sent_generation != scene->generation) {
                 sent_classic_sky = false;
                 memset(sent_meshes, 0, sizeof sent_meshes);

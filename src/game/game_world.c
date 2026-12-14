@@ -67,6 +67,117 @@ static void scene_strip(const ShipGameRenderer *game, const Circuit *c, const Se
     }
 }
 
+static void record_object(const TrackObject *object, unsigned index)
+{
+    const SceneInstance instance = { .mode = SCENE_MODEL_WORLD, .owner = SCENE_OWNER_TRACK + index,
+        .translation = {object->x, object->y, object->z} };
+    if (ship_scene_classic) {
+        const VariableRecordList *list = &object->list;
+        const ShipModel model = {.vertices = (s16 (*)[6])list->table, .primitives = (const u8 *)list->records,
+            .vertex_count = (unsigned)list->vertex_count + 1, .primitive_count = (u16)list->count};
+        ship_scene_classic_model(&instance, &model, &(ShipModelSettings){.depth_bias = 20}, NULL);
+    } else {
+        ship_game_model_detail(&object->list, &instance, NULL, NULL);
+    }
+}
+
+static void record_radius(const ShipGameRenderer *game, bool sampled)
+{
+    const Circuit *c = &game->circuit->circuit;
+    for (int32_t i = 0; i < c->section_count; ++i) {
+        const Section *section = &c->sections[i];
+        if (!ship_scene_in_range(section->pos[0], section->pos[1], section->pos[2])) continue;
+        scene_strip(game, c, section, 0, false, NULL);
+        ship_circuit_record_batch(game->circuit, i, game->frame, 0, NULL);
+    }
+    for (size_t i = 0; i < game->circuit->object_count; ++i) {
+        const TrackObject *object = game->circuit->objects[i];
+        if (!sampled && ship_track_object_stamp(object) == game->frame) continue;
+        if (ship_scene_in_range(object->x, object->y, object->z)) record_object(object, i);
+    }
+}
+
+static void record_sections(const ShipGameRenderer *game, const u16 *words, int count, const uint32_t *visible)
+{
+    const Circuit *c = &game->circuit->circuit;
+    uint32_t recorded[(1024 + 7 + 31) / 32] = {0};
+    for (int i = 0; i < count; ++i) {
+        const unsigned word = words[i], start = word & 1023, n = ((word >> 10) & 7) + 1;
+        for (unsigned j = start; j < start + n; ++j) {
+            if (!ship_scene_classic) {
+                const uint32_t bit = UINT32_C(1) << (j % 32);
+                if (recorded[j / 32] & bit) continue;
+                recorded[j / 32] |= bit;
+            }
+            scene_strip(game, c, &c->sections[j], word >> 13, false, NULL);
+            ship_circuit_record_batch(game->circuit, j, game->frame, word >> 13, visible);
+        }
+    }
+}
+
+/* Do not rerun ship_game_visibility or ship_game_render_world. Their stamps,
+ * transforms, ordering tables and GTE state belong to the next game update. */
+static void record_sample(const void *context, const ShipWorldSample *sample)
+{
+    const ShipGameRenderer *game = context;
+    if (!ship_scene_original_distance()) {
+        record_radius(game, true);
+        return;
+    }
+    const Circuit *c = &game->circuit->circuit;
+    const u16 *words = sample->section->visibility_lists[sample->direction];
+    const int count = sample->section->visibility_counts[sample->direction];
+    /* Section object indices are signed halfwords, often shared by neighbours. */
+    uint32_t visible[(INT16_MAX + 1) / 32];
+    memset(visible, 0, (game->circuit->object_count + 31) / 32 * sizeof *visible);
+    for (int i = 0; i < count; ++i) {
+        const unsigned word = words[i], start = word & 1023, n = ((word >> 10) & 7) + 1;
+        if (start + n > (unsigned)c->section_count) abort();
+        if (!(word >> 13)) continue;
+        for (unsigned j = start; j < start + n; ++j) {
+            const Section *section = &c->sections[j];
+            for (int k = section->object_count - 1; k >= 0; --k) {
+                const unsigned index = section->objects[k];
+                if (index >= game->circuit->object_count) abort();
+                const uint32_t bit = UINT32_C(1) << (index % 32);
+                if (visible[index / 32] & bit) continue;
+                visible[index / 32] |= bit;
+                record_object(game->circuit->objects[index], index);
+            }
+        }
+    }
+    record_sections(game, words, count, visible);
+}
+
+static bool radius_changed(const ShipCircuitResources *resources, const int32_t from[3], const int32_t to[3])
+{
+    if (!memcmp(from, to, 3 * sizeof *from)) return false;
+    for (int i = 0; i < resources->circuit.section_count; ++i) {
+        const Section *s = &resources->circuit.sections[i];
+        if (ship_scene_in_range_at(from, s->pos[0], s->pos[1], s->pos[2]) !=
+            ship_scene_in_range_at(to, s->pos[0], s->pos[1], s->pos[2])) return true;
+    }
+    for (size_t i = 0; i < resources->object_count; ++i) {
+        const TrackObject *o = resources->objects[i];
+        if (ship_scene_in_range_at(from, o->x, o->y, o->z) != ship_scene_in_range_at(to, o->x, o->y, o->z))
+            return true;
+    }
+    return false;
+}
+
+void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,
+                            const ViewCamera *camera, bool override, const int32_t eye[3])
+{
+    const ShipWorldSample *last = ship_scene_world_sample(serial, view);
+    if (!last) return;
+    ShipWorldSample sample = {.section = camera->section, .eye = {eye[0], eye[1], eye[2]}};
+    if (ship_scene_original_distance()) {
+        sample.direction = override ? 2 : ship_game_camera_direction(game->circuit, camera);
+        if (last->section == sample.section && last->direction == sample.direction) return;
+    } else if (!radius_changed(game->circuit, last->eye, eye)) return;
+    ship_scene_world_replace(view, &sample, record_sample, game);
+}
+
 void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
 {
     s32 slot=-1;
@@ -85,6 +196,7 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
         ship_scene_classic_frustum(renderer);
         ship_scene_classic_runs(renderer->ot, SCENE_CLASSIC_EARLY);
     }
+    if (ship_scene_on) ship_scene_world_begin(view, direction);
     for(s16 i=0;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1,selector=word>>13;
         if(start+n>(u32)c->section_count)abort();
@@ -122,43 +234,19 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
     memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
     renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;
-    uint32_t recorded[(1024 + 7 + 31) / 32]; /* 10-bit start, up to eight consecutive sections */
-    if (original_distance && !ship_scene_classic) memset(recorded, 0, sizeof recorded);
     for(s16 i=0;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1;
         renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
         for (unsigned j = start; j < start + n; ++j) {
             ship_circuit_draw_batch(&game->circuit->batches[j], renderer, game->frame, word >> 13);
-            if (original_distance) {
-                if (!ship_scene_classic) {
-                    const uint32_t bit = UINT32_C(1) << (j % 32);
-                    if (recorded[j / 32] & bit) continue;
-                    recorded[j / 32] |= bit;
-                }
-                const uint64_t timer = ship_scene_time();
-                scene_strip(game, c, &c->sections[j], word >> 13, false, NULL);
-                ship_circuit_record_batch(&game->circuit->batches[j], j, game->frame, word >> 13);
-                ship_scene_timed(timer);
-            }
         }
     }
-    if (ship_scene_on && !original_distance) {
+    if (ship_scene_on) {
         const uint64_t timer = ship_scene_time();
-        for (int32_t i = 0; i < c->section_count; i++) {
-            const Section *section = &c->sections[i];
-            if (!ship_scene_in_range(section->pos[0], section->pos[1], section->pos[2])) continue;
-            scene_strip(game, c, section, 0, false, NULL);
-            ship_circuit_record_batch(&game->circuit->batches[i], (unsigned)i, game->frame, 0);
-        }
+        if (original_distance) record_sections(game, words, count, NULL);
+        else record_radius(game, false);
+        ship_scene_world_end();
         ship_scene_timed(timer);
-        for (size_t i = 0; i < game->circuit->object_count; i++) {
-            const TrackObject *object = game->circuit->objects[i];
-            if (ship_track_object_stamp(object) == game->frame ||
-                !ship_scene_in_range(object->x, object->y, object->z)) continue;
-            const SceneInstance instance = { .mode = SCENE_MODEL_WORLD,
-                .owner = SCENE_OWNER_TRACK + (unsigned)i, .translation = { object->x, object->y, object->z } };
-            ship_game_model_detail(&object->list, &instance, NULL, NULL);
-        }
     }
     if (ship_scene_classic) ship_scene_classic_mark(renderer->ot);
     game->frame&=~3u;

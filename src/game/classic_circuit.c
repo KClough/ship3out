@@ -38,7 +38,7 @@ void classic_circuit_free(ClassicCircuit *c)
 
 bool classic_circuit_prepare(ClassicCircuit *c, const RScene *scene)
 {
-    if (c->serial == scene->held && c->epoch == scene->resource_epoch) return true;
+    if (c->serial == scene->draw_version && c->epoch == scene->resource_epoch) return true;
     if (!scene->track_coarse) return false;
     if (c->banks != scene->track_bank_version || c->epoch != scene->resource_epoch) {
         classic_track_materials(scene, c->materials);
@@ -92,7 +92,7 @@ bool classic_circuit_prepare(ClassicCircuit *c, const RScene *scene)
     c->range[scene->view_count]=(Range){ns,nb,nm};
     for (size_t i=0;i<nb;++i)
         for (unsigned k=0;k<3;++k) c->batches[i].triangle.point[k]=&c->batches[i].xyz[k];
-    c->epoch=scene->resource_epoch; c->serial=scene->held;
+    c->epoch=scene->resource_epoch; c->serial=scene->draw_version;
     return true;
 }
 

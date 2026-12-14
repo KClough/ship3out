@@ -55,7 +55,7 @@ typedef struct {
 typedef struct {
     SceneField field;
     SceneRaceMotion motion;
-    uint32_t held, generation, view_count;
+    uint32_t held, generation, view_count, draw_version;
     RView views[R_VIEWS_MAX];
     /* Only interpolation endpoints survive from the previous scene. */
     RView previous_views[R_VIEWS_MAX];

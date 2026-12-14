@@ -62,8 +62,9 @@ enum {
     SCENE_LAYOUT_COUNT
 };
 
-/* RESET drops retained resources; UI identifies a camera-free field. */
-enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSIC = 1u << 2 };
+/* WORLD replaces draw records without advancing the PAL interpolation endpoints. */
+enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSIC = 1u << 2,
+       SCENE_FIELD_WORLD = 1u << 3 };
 
 enum { SCENE_HUD_PRECISE = 1, SCENE_HUD_RACE_RUNNING = 2, SCENE_HUD_CHECK_RUNNING = 4 };
 /* Detached 1X still advances the game's clocks by four hundredths per tick. */
