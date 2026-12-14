@@ -3,13 +3,26 @@
 #include <stdlib.h>
 
 extern const uint8_t triangle_subdivision_levels[32], triangle_subdivision_vertex_indices[36];
-typedef struct { size_t face, point; unsigned count, selector; } Strip;
+/* Strip boundaries and visibility can change independently. A strip is
+ * identified by its first mesh and length (the rest are consecutive). */
+typedef struct Geometry {
+    struct Geometry *next;
+    unsigned first, count, view;
+    uint32_t *revisions;
+    ShipTrackFace *faces;
+    ShipTrackPoint *points;
+} Geometry;
+typedef struct { Geometry *geometry; unsigned selector; } Strip;
 typedef struct { size_t strips, batches, moving; } Range;
 typedef struct { ShipTrackPoint xyz[3]; ShipRenderTriangle triangle; uint8_t selector; } Batch;
-typedef struct { size_t point; int32_t y,delta; } MovingPoint;
+typedef struct { ShipTrackPoint *point; int32_t y,delta; } MovingPoint;
+enum { STRIP_BUCKETS = 1024 };
 struct ClassicCircuit {
-    Strip *strips; ShipTrackPoint *points; ShipTrackFace *faces; Batch *batches;
-    size_t strips_cap, points_cap, faces_cap, batch_cap, work_cap;
+    Geometry *resident[STRIP_BUCKETS];
+    uint32_t generation;
+    Strip *strips;
+    Batch *batches;
+    size_t strips_cap, batch_cap, work_cap;
     ShipTrackVertex *work;
     MovingPoint *moving;
     size_t moving_cap;
@@ -29,11 +42,60 @@ static void *grow(void *p, size_t *capacity, size_t n, size_t stride)
     return next;
 }
 
+static void clear_geometry(ClassicCircuit *c)
+{
+    for (size_t i=0;i<STRIP_BUCKETS;++i) {
+        Geometry *g=c->resident[i];
+        while (g) {
+            Geometry *next=g->next;
+            free(g);
+            g=next;
+        }
+        c->resident[i]=NULL;
+    }
+}
+
+static Geometry *strip_geometry(ClassicCircuit *c,const DecodedScene *scene,unsigned view,const SceneDraw *draw,unsigned n)
+{
+    Geometry **bucket=&c->resident[(draw->mesh>>1)%STRIP_BUCKETS];
+    Geometry *g=*bucket;
+    while (g && (g->first!=draw->mesh || g->count!=n || g->view!=view)) g=g->next;
+    bool compile=!g;
+    if (!g) {
+        const size_t points=2+2*n;
+        g=malloc(sizeof *g+points*sizeof *g->points+n*(sizeof *g->revisions+sizeof *g->faces));
+        if (!g) return NULL;
+        g->first=draw->mesh;
+        g->count=n;
+        g->view=view;
+        g->points=(void *)(g+1);
+        g->revisions=(void *)(g->points+points);
+        g->faces=(void *)(g->revisions+n);
+        g->next=*bucket;
+        *bucket=g;
+    }
+    for (unsigned j=0;j<n;++j) {
+        const uint32_t revision=scene->meshes[draw[j].mesh].revision;
+        if (compile || revision!=g->revisions[j]) {
+            g->revisions[j]=revision;
+            compile=true;
+        } else {
+            /* Pickup and pit materials are per draw, not resident geometry. */
+            g->faces[j].texture=draw[j].bank>>1;
+            g->faces[j].flags=(draw[j].bank&1)<<2;
+            memcpy(g->faces[j].color,draw[j].color[0],sizeof g->faces[j].color);
+        }
+    }
+    if (compile) classic_strip_compile(scene,draw,n,g->faces,g->points);
+    return g;
+}
+
 ClassicCircuit *classic_circuit_create(void) { return calloc(1,sizeof(ClassicCircuit)); }
 void classic_circuit_free(ClassicCircuit *c)
 {
     if (!c) return;
-    free(c->strips); free(c->points); free(c->faces); free(c->batches); free(c->work); free(c->moving); free(c);
+    clear_geometry(c);
+    free(c->strips); free(c->batches); free(c->work); free(c->moving); free(c);
 }
 
 bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
@@ -44,7 +106,11 @@ bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
         classic_track_materials(scene, c->materials);
         c->banks = scene->track_bank_version;
     }
-    size_t ns=0, nf=0, np=0, nb=0, nm=0;
+    if (c->generation!=scene->generation || c->epoch!=scene->resource_epoch) {
+        clear_geometry(c);
+        c->generation=scene->generation;
+    }
+    size_t ns=0, nb=0, nm=0;
     for (unsigned v=0; v<scene->view_count; ++v) {
         const DecodedView *view=&scene->views[v];
         c->range[v]=(Range){ns,nb,nm};
@@ -56,11 +122,10 @@ bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
                 if (n > (INT16_MAX-1)/2) return false;
 #define RESERVE(member, cap, want) do { void *p=grow(c->member,&c->cap,(want),sizeof *c->member); if (!p) return false; c->member=p; } while (0)
                 RESERVE(strips,strips_cap,ns+1);
-                RESERVE(faces,faces_cap,nf+n);
-                RESERVE(points,points_cap,np+2+2*n);
                 RESERVE(work,work_cap,13+2*n);
-                c->strips[ns++]=(Strip){nf,np,(unsigned)n,draw->strip_selector};
-                classic_strip_compile(scene,draw,(unsigned)n,c->faces+nf,c->points+np);
+                Geometry *g=strip_geometry(c,scene,v,draw,(unsigned)n);
+                if (!g) return false;
+                c->strips[ns++]=(Strip){g,draw->strip_selector};
                 /* Touch only displaced points between presentations. The
                  * circuit strip owns one shared pair, not two copies per seam. */
                 for (size_t j=0;j<n;++j) {
@@ -69,12 +134,12 @@ bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
                     for (unsigned k=j?2:0;k<4;++k) {
                         const unsigned corner=(const unsigned[]){0,2,1,3}[k];
                         if (!m->delta_y[corner]) continue;
-                        size_t index=np+2*j+k;
                         RESERVE(moving,moving_cap,nm+1);
-                        c->moving[nm++]=(MovingPoint){index,c->points[index].y,m->delta_y[corner]};
+                        ShipTrackPoint *point=g->points+2*j+k;
+                        c->moving[nm++]=(MovingPoint){point,point->y,m->delta_y[corner]};
                     }
                 }
-                nf+=n; np+=2+2*n; i+=n;
+                i+=n;
             } else {
                 RESERVE(batches,batch_cap,nb+1);
 #undef RESERVE
@@ -113,11 +178,17 @@ void classic_circuit_strips(ClassicCircuit *c,const DecodedScene *scene,unsigned
     const double prior=scene->previous ? 1-scene_camera_blend(scene,blend) : 0;
     for (size_t i=c->range[v].moving;i<c->range[v+1].moving;++i) {
         const MovingPoint *m=c->moving+i;
-        c->points[m->point].y=m->y+(int32_t)SDL_round(prior*m->delta);
+        m->point->y=m->y+(int32_t)SDL_round(prior*m->delta);
     }
     for(size_t i=c->range[v].strips;i<c->range[v+1].strips;++i){
         const Strip *s=&c->strips[i];
-        ship_renderer_track(r,c->points+s->point,c->faces+s->face,0,s->count,s->selector,(const uint8_t *)c->materials);
+        Geometry *g=s->geometry;
+        ship_renderer_track(r,g->points,g->faces,0,g->count,s->selector,(const uint8_t *)c->materials);
+    }
+    /* A different view or a later static frame can reuse these points. */
+    for (size_t i=c->range[v].moving;i<c->range[v+1].moving;++i) {
+        const MovingPoint *m=c->moving+i;
+        m->point->y=m->y;
     }
 }
 
