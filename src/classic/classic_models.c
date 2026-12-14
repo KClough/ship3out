@@ -273,6 +273,46 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
     }
 }
 
+/* Two consecutive sparks share one projection and OT bucket. A trail
+ * uses the same four points for one continuous shaded polyline. */
+static void classic_debris(ShipRenderer *r, const SceneView *base, const SceneEffect *first,
+                           const SceneEffect *second)
+{
+    uint32_t offset[3], xy[4];
+    for (unsigned a=0; a<3; ++a)
+        offset[a]=(uint32_t)r->translation[a]-base->position[a];
+    ship_gte_four(r->gte,first->xyz,second ? second->xyz : first->xyz+2,offset,xy);
+    if (gte_read_ctrl(r->gte,31) & 0x80460000u) return;
+    ShipOrderingTag *bucket=r->ot+5+(gte_read_data(r->gte,19)>>6);
+    if (second) {
+        for (unsigned i=0;i<2;++i) {
+            const uint8_t (*rgb)[3]=(i ? second : first)->color;
+            LINE_G2 *p=(void *)r->packets;
+            r->packets+=sizeof *p;
+            setLineG2(p);
+            setSemiTrans(p,1);
+            setRGB0(p,rgb[0][0],rgb[0][1],rgb[0][2]);
+            setRGB1(p,rgb[1][0],rgb[1][1],rgb[1][2]);
+            p->p1=0;
+            setXY2(p,xy[2*i],xy[2*i]>>16,xy[2*i+1],xy[2*i+1]>>16);
+            ship_renderer_link(bucket,p);
+        }
+    } else {
+        const uint8_t (*rgb)[3]=first->color;
+        LINE_G4 *p=(void *)r->packets;
+        r->packets+=sizeof *p;
+        setLineG4(p);
+        setSemiTrans(p,1);
+        setRGB0(p,rgb[0][0],rgb[0][1],rgb[0][2]);
+        setRGB1(p,rgb[1][0],rgb[1][1],rgb[1][2]);
+        setRGB2(p,rgb[2][0],rgb[2][1],rgb[2][2]);
+        setRGB3(p,rgb[3][0],rgb[3][1],rgb[3][2]);
+        p->p1=0;
+        setXY4(p,xy[0],xy[0]>>16,xy[1],xy[1]>>16,xy[2],xy[2]>>16,xy[3],xy[3]>>16);
+        ship_renderer_link(bucket,p);
+    }
+}
+
 /* The effect pass samples motion, fade and sprite corners at each step,
  * but its anchors are relative to the eye saved at the PAL draw. */
 static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const SceneView *base)
@@ -363,12 +403,27 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         submitted[part] |= 1u<<ship;
     }
     if (!trackside && (scene->motion.steps>1 || view->view.classic_particles)) {
-        unsigned particles=0;
+        unsigned particles=0, lines=0, trails=0;
         const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;
         const size_t last=stepped ? scene->step_end[v] : view->effects_end;
         for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
             const SceneEffect *face=&effects[i].draw;
             const uint32_t key=face->motion_key & 0xf0000000u;
+            if (view->view.classic_particles && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
+                if (face->corners==4 && trails<SCENE_DEBRIS_TRAILS) {
+                    classic_debris(r,&view->view,face,NULL);
+                    ++trails;
+                } else if (face->corners==2 && lines+2<=SCENE_DEBRIS_COUNT && i+1<last) {
+                    const SceneEffect *next=&effects[i+1].draw;
+                    if (next->kind==SCENE_EFFECT_LINE && next->corners==2 &&
+                        (next->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_DEBRIS) {
+                        classic_debris(r,&view->view,face,next);
+                        lines+=2;
+                        ++i;
+                    }
+                }
+                continue;
+            }
             if (view->view.classic_particles && face->kind==SCENE_EFFECT_PIXELS &&
                 (key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT) &&
                 particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {

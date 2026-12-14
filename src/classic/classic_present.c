@@ -53,6 +53,7 @@ static bool prepare(ClassicPresent *p,const DecodedScene *s)
         if (view->view.classic_particles) {
             const size_t sprite=SDL_max(sizeof(POLY_FT4),sizeof(POLY_F4)+2*sizeof(DR_MODE));
             worst+=(SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY)*sprite;
+            worst+=SCENE_DEBRIS_COUNT*sizeof(LINE_G2)+SCENE_DEBRIS_TRAILS*sizeof(LINE_G4);
         }
         if (worst>packets) packets=worst;
     }

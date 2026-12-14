@@ -32,6 +32,23 @@ static inline void ship_gte_vector(Gte *g, unsigned slot, int32_t x, int32_t y, 
     gte_write_data(g, slot * 2 + 1, (uint16_t)z);
 }
 
+/* A quad or two line segments. Retail uses the fourth vertex's depth and
+ * flags for the entire batch, not an independent depth per segment. */
+static inline void ship_gte_four(Gte *g, const int32_t first[2][3], const int32_t last[2][3],
+                                 const uint32_t offset[3], uint32_t xy[4])
+{
+    for (unsigned i = 0; i < 3; ++i) {
+        const int32_t *p = i < 2 ? first[i] : last[0];
+        ship_gte_vector(g, i, p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]);
+    }
+    gte_execute(g, SHIP_GTE_RTPT);
+    for (unsigned i = 0; i < 3; ++i)
+        xy[i] = gte_read_data(g, 12 + i);
+    ship_gte_vector(g, 0, last[1][0] + offset[0], last[1][1] + offset[1], last[1][2] + offset[2]);
+    gte_execute(g, SHIP_GTE_RTPS);
+    xy[3] = gte_read_data(g, 14);
+}
+
 /* Native matrices contain scalar halfwords, not serialized LE words. GTE's
  * fifth rotation register only consumes m[2][2], never the struct padding. */
 static inline uint32_t ship_matrix_rotation_word(const MATRIX *matrix, unsigned word)

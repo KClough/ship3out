@@ -27,7 +27,8 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage);
 void ship_scene_classic_mark(const ShipOrderingTag *ot);
 void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket);
 void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end);
-void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end);
+void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end,
+                                  const LINE_G2 *lines, const LINE_G4 *trails);
 void ship_scene_classic_glow(const SceneClassicGlow *glow);
 void ship_scene_classic_shadow(const SceneClassicShadow *grid);
 

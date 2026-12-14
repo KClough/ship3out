@@ -534,7 +534,8 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
     ship_effect_events(effects, spawn.stepped ? &race->effects_update.births : NULL);
     ship_effect_particles(effects);
     if (ship_scene_classic && !game->frame.classic_pal && spawn.stepped && effects == &race->effects)
-        ship_scene_classic_particles(first, effects->renderer->packets);
+        ship_scene_classic_particles(first, effects->renderer->packets, state->debris->lines,
+                                     state->debris->trails_enabled ? state->debris->trail_lines : NULL);
 }
 
 void ship_game_race_view_effects(ShipGame *game)
@@ -574,8 +575,8 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     static TILE weather_tiles[416], backdrop_tiles[514];
     static TILE_1 weather_dots[402];
     static POLY_G4 backdrop_quads[74];
-    static LINE_G2 lines[128 * 3];
-    static LINE_G4 trail_lines[32 * 3];
+    static LINE_G2 lines[SCENE_DEBRIS_COUNT * 3];
+    static LINE_G4 trail_lines[SCENE_DEBRIS_TRAILS * 3];
     static ShipEffects effects;
     static ShipSpawnEffects spawn;
     static ShipDebrisEffects debris;

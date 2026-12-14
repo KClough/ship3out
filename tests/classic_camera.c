@@ -289,6 +289,31 @@ int main(void)
         assert(renderer.packets==(void *)(&drop+1) && nextPrim(ot+8)==(void *)&drop);
         assert(drop.code==0x2a && drop.b0==64 && drop.x0==159+(int)phase && drop.y0==119+(int)phase);
     }
+    /* Both impact lines sort by the fourth endpoint, even though the first
+     * one is twice as far away. Their geometry and fade follow the step. */
+    struct { LINE_G2 sparks[2]; LINE_G4 trail; } debris;
+    scene.views[0].effects_end=scene.step_end[0]=3;
+    pal[0].draw=(SceneEffect){.kind=SCENE_EFFECT_LINE,.corners=2,.motion_key=SCENE_EFFECT_KEY_DEBRIS,
+        .xyz={{16,0,1024},{32,0,1024}},.color={{0},{96,64,32}}};
+    pal[1].draw=(SceneEffect){.kind=SCENE_EFFECT_LINE,.corners=2,.motion_key=SCENE_EFFECT_KEY_DEBRIS|(1u<<16),
+        .xyz={{16,0,512},{32,0,512}},.color={{0},{80,64,48}}};
+    pal[2].draw=(SceneEffect){.kind=SCENE_EFFECT_LINE,.corners=4,.motion_key=SCENE_EFFECT_KEY_DEBRIS|(1u<<23),
+        .xyz={{16,0,512},{20,8,512},{24,4,512},{28,2,512}},.color={{0},{1,2,3},{4,5,6},{7,8,9}}};
+    for (unsigned i=0;i<3;++i) step[i]=pal[i];
+    for (unsigned phase=0;phase<8;++phase) {
+        scene.step_phase=scene.motion.phase=phase;
+        live->camera[0]=2*phase;
+        step[0].draw.xyz[1][1]=4*phase;
+        step[1].draw.color[1][0]=80-8*phase;
+        step[2].draw.xyz[2][1]=4+2*phase;
+        renderer.packets=(void *)&debris;
+        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        assert(renderer.packets==(void *)(&debris+1) && nextPrim(ot+13)==&debris.trail);
+        assert(nextPrim(&debris.trail)==debris.sparks+1 && nextPrim(debris.sparks+1)==debris.sparks);
+        assert(debris.sparks[0].code==0x52 && debris.sparks[0].y1==120+(int)phase);
+        assert(debris.sparks[1].x0==160+(int)phase && debris.sparks[1].r1==80-8*phase);
+        assert(debris.trail.code==0x5e && debris.trail.y2==122+(int)phase && debris.trail.b3==9);
+    }
     scene.step_end[0]=0;
     renderer.packets=(void *)&quad;
     classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);

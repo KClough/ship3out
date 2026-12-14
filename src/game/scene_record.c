@@ -64,7 +64,7 @@ static const ShipOrderingTag *classic_ot;
 static uintptr_t classic_before[SCENE_CLASSIC_BUCKETS];
 static struct { uintptr_t first, end; } flare_ranges[SCENE_SHIP_COUNT];
 static unsigned classic_flares, flare_count;
-static uintptr_t particle_first, particle_end;
+static uintptr_t particle_first, particle_end, debris_first, trail_first;
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -804,12 +804,15 @@ void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t
     flare_ranges[flare_count++].end = (uintptr_t)end;
 }
 
-/* One contiguous batch per view. Even an empty batch can gain particles
- * before the next PAL picture. Keep the game's own ordering table intact. */
-void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end)
+/* Sprites use the packet arena; debris uses two dedicated triple-buffered
+ * pools. Even an empty PAL pass can gain particles before the next picture. */
+void ship_scene_classic_particles(const uint8_t *first, const uint8_t *end,
+                                  const LINE_G2 *lines, const LINE_G4 *trails)
 {
     particle_first = (uintptr_t)first;
     particle_end = (uintptr_t)end;
+    debris_first = (uintptr_t)lines;
+    trail_first = (uintptr_t)trails;
 }
 
 static bool flare_packet(uintptr_t at)
@@ -840,7 +843,7 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
     if (stage==SCENE_CLASSIC_EARLY) {
         classic_ot=ot;
         flare_count=classic_flares=0;
-        particle_first=particle_end=0;
+        particle_first=particle_end=debris_first=trail_first=0;
     }
     else if (ot!=classic_ot) return;
     SceneBuffer *target = &open_scene;
@@ -854,8 +857,10 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
             const unsigned n=getlen(p);
             /* The two sprite pools also emit one-shot spark lines. Those
              * have no persistent particle identity; keep their PAL packet. */
-            const bool sprite = at >= particle_first && at < particle_end && n != 3;
-            if (n && !sprite && !flare_packet(at)) {
+            const bool live = particle_first && ((at >= particle_first && at < particle_end && n != 3) ||
+                at - debris_first < SCENE_DEBRIS_COUNT * 3 * sizeof(LINE_G2) ||
+                (trail_first && at - trail_first < SCENE_DEBRIS_TRAILS * 3 * sizeof(LINE_G4)));
+            if (n && !live && !flare_packet(at)) {
                 if (target->used==start && !scene_append(target,sizeof(SceneHeader))) return;
                 uint32_t *words=scene_append(target,(n+1)*sizeof *words);
                 if (!words) return;

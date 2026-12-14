@@ -56,18 +56,7 @@ static inline uint32_t ship_effect_fade(Gte *g, uint32_t color, int32_t fade)
 static inline void ship_effect_four(ShipEffects *ctx, const int32_t points[4][3])
 {
     Gte *g = ctx->renderer->gte;
-    for (unsigned i = 0; i < 3; ++i)
-        ship_gte_vector(g, i, (uint32_t)points[i][0] + ctx->scratch[0],
-                           (uint32_t)points[i][1] + ctx->scratch[1],
-                           (uint32_t)points[i][2] + ctx->scratch[2]);
-    gte_execute(g, 0x4a280030);
-    for (unsigned i = 0; i < 3; ++i)
-        ctx->scratch[7 + i] = gte_read_data(g, 12 + i);
-    ship_gte_vector(g, 0, (uint32_t)points[3][0] + ctx->scratch[0],
-                       (uint32_t)points[3][1] + ctx->scratch[1],
-                       (uint32_t)points[3][2] + ctx->scratch[2]);
-    gte_execute(g, 0x4a180001);
-    ctx->scratch[10] = gte_read_data(g, 14);
+    ship_gte_four(g, points, points + 2, ctx->scratch, ctx->scratch + 7);
     ctx->scratch[11] = gte_read_data(g, 19);
     ctx->scratch[12] = gte_read_ctrl(g, 31);
 }
