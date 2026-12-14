@@ -53,7 +53,8 @@ typedef struct {
     size_t count, cap;
 } RStepContacts;
 
-typedef struct { size_t first; unsigned count; bool packed; } DecodedModel;
+typedef struct { int32_t lo[3], hi[3]; } ClassicBounds;
+typedef struct { size_t first; unsigned count; bool packed; ClassicBounds bounds; } DecodedModel;
 typedef struct { SceneEffect draw; uint32_t camera; } DecodedEffect;
 typedef struct { uint32_t key, index; } EffectPose;
 typedef struct {

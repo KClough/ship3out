@@ -96,8 +96,20 @@ static bool read_model(DecodedScene *scene, const SceneHeader *head, const uint8
     void *points = reserve(scene->points, &scene->point_cap, scene->point_count + vertices, sizeof *scene->points);
     if (!points) return false;
     scene->points = points;
-    scene->models[scene->model_count++] = (DecodedModel){ scene->point_count, mesh.vertices, packed };
+    DecodedModel *model=&scene->models[scene->model_count++];
+    *model=(DecodedModel){.first=scene->point_count,.count=mesh.vertices,.packed=packed};
     memcpy(scene->points + scene->point_count, data + sizeof mesh, bytes);
+    if (packed) {
+        /* Each retail pair stores X0 Y0 Z0 Z1 X1 Y1, including the pad. */
+        for (size_t i=0;i<vertices;++i) {
+            const int16_t *p=scene->points[scene->point_count+i];
+            for (unsigned a=0;a<3;++a) {
+                int32_t x=p[(i&1) ? (a+1)%3 : a];
+                if (!i || x<model->bounds.lo[a]) model->bounds.lo[a]=x;
+                if (!i || x>model->bounds.hi[a]) model->bounds.hi[a]=x;
+            }
+        }
+    }
     scene->point_count += vertices;
     return true;
 }

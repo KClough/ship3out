@@ -11,8 +11,9 @@ typedef struct Geometry {
     uint32_t *revisions;
     ShipTrackFace *faces;
     ShipTrackPoint *points;
+    ClassicBounds bounds;
 } Geometry;
-typedef struct { Geometry *geometry; unsigned selector; } Strip;
+typedef struct { Geometry *geometry; unsigned selector; bool moving; } Strip;
 typedef struct { size_t strips, batches, moving; } Range;
 typedef struct { ShipTrackPoint xyz[3]; ShipRenderTriangle triangle; uint8_t selector; } Batch;
 typedef struct { ShipTrackPoint *point; int32_t y,delta; } MovingPoint;
@@ -86,7 +87,17 @@ static Geometry *strip_geometry(ClassicCircuit *c,const DecodedScene *scene,unsi
             memcpy(g->faces[j].color,draw[j].color[0],sizeof g->faces[j].color);
         }
     }
-    if (compile) classic_strip_compile(scene,draw,n,g->faces,g->points);
+    if (compile) {
+        classic_strip_compile(scene,draw,n,g->faces,g->points);
+        for (unsigned i=0;i<2+2*n;++i) {
+            const ShipTrackPoint *p=g->points+i;
+            const int32_t xyz[]={p->x,p->y,p->z};
+            for (unsigned a=0;a<3;++a) {
+                if (!i || xyz[a]<g->bounds.lo[a]) g->bounds.lo[a]=xyz[a];
+                if (!i || xyz[a]>g->bounds.hi[a]) g->bounds.hi[a]=xyz[a];
+            }
+        }
+    }
     return g;
 }
 
@@ -125,7 +136,7 @@ bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
                 RESERVE(work,work_cap,13+2*n);
                 Geometry *g=strip_geometry(c,scene,v,draw,(unsigned)n);
                 if (!g) return false;
-                c->strips[ns++]=(Strip){g,draw->strip_selector};
+                const size_t before=nm;
                 /* Touch only displaced points between presentations. The
                  * circuit strip owns one shared pair, not two copies per seam. */
                 for (size_t j=0;j<n;++j) {
@@ -139,6 +150,7 @@ bool classic_circuit_prepare(ClassicCircuit *c, const DecodedScene *scene)
                         c->moving[nm++]=(MovingPoint){point,point->y,m->delta_y[corner]};
                     }
                 }
+                c->strips[ns++]=(Strip){g,draw->strip_selector,nm!=before};
                 i+=n;
             } else {
                 RESERVE(batches,batch_cap,nb+1);
@@ -183,6 +195,7 @@ void classic_circuit_strips(ClassicCircuit *c,const DecodedScene *scene,unsigned
     for(size_t i=c->range[v].strips;i<c->range[v+1].strips;++i){
         const Strip *s=&c->strips[i];
         Geometry *g=s->geometry;
+        if (!s->moving && classic_outside(r,&g->bounds,r->translation)) continue;
         ship_renderer_track(r,g->points,g->faces,0,g->count,s->selector,(const uint8_t *)c->materials);
     }
     /* A different view or a later static frame can reuse these points. */

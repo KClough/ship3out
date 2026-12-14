@@ -570,6 +570,8 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             world_matrix=true;
             settings.track_space=true;
             for (unsigned a=0; a<3; ++a) settings.translation[a]=(uint32_t)camera->position[a]+(uint32_t)obj->translation[a];
+            if (!inst->inline_vertices && classic_outside(r,&scene->models[obj->mesh].bounds,settings.translation))
+                continue;
             ship_renderer_model(r,&model,xy,&settings);
             continue;
         }

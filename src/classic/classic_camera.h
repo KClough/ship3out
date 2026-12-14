@@ -17,6 +17,45 @@ static inline void classic_set_camera(ShipRenderer *renderer, const SceneView *v
     memcpy(renderer->translation, view->position, sizeof renderer->translation);
 }
 
+/* Prove the native common-outcode reject before projecting any vertices.
+ * Work in the GTE's actual halved, rounded input coordinates. Leave wrapped
+ * input, near-plane intersections and uncertain edges to the native path. */
+static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *box,const int32_t offset[3])
+{
+    const Gte *g=r->gte;
+    int32_t lo[3],hi[3];
+    for (unsigned a=0;a<3;++a) {
+        int64_t first=((int64_t)box->lo[a]+offset[a])>>1;
+        int64_t last=((int64_t)box->hi[a]+offset[a])>>1;
+        if (first<INT16_MIN || last>INT16_MAX) return false;
+        lo[a]=first;
+        hi[a]=last;
+    }
+    int32_t scale=0;
+    for (int row=2;row>=0;--row) {
+        int64_t low=(int64_t)g->tr[row]*4096,high=low;
+        for (unsigned a=0;a<3;++a) {
+            const int k=g->rt[row][a];
+            low+=k*(k<0 ? hi[a] : lo[a]);
+            high+=k*(k<0 ? lo[a] : hi[a]);
+        }
+        low>>=12; high>>=12;
+        if (row==2) {
+            if (low<r->near || low<=g->h || high>UINT16_MAX) return false;
+            /* Undershoot the minimum projected scale to cover the GTE's
+             * rounded reciprocal. Its last few fixed-point bits are inexact. */
+            scale=((int64_t)g->h<<16)/high-8;
+            if (scale<=0) return false;
+        } else {
+            const int32_t center=row ? g->ofy : g->ofx;
+            const int limit=row ? r->height : r->width;
+            if (high<0 && center+scale*(high<INT16_MIN ? INT16_MIN : high)<0) return true;
+            if (low>0 && center+scale*(low>INT16_MAX ? INT16_MAX : low)>=(limit+1)*65536LL) return true;
+        }
+    }
+    return false;
+}
+
 /* The retained visibility list and backdrop cover this camera's hemisphere.
  * On a cut, change them with the camera, not a substep after it. */
 static inline const float *classic_sample_camera(const DecodedScene *scene,unsigned v,double *blend,
