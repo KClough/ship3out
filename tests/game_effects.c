@@ -357,6 +357,81 @@ static void stepped_smoke(void)
     ship_scene_on = false;
     effects.event_lifetimes = NULL;
 }
+/* All three native passes reject z=40000; a second particle wraps forward
+ * to 2048. Neither decision may control or duplicate a Full scene record. */
+static void world_effects(void)
+{
+    static const uint32_t modes[] = {SCENE_DRAW_ORIGINAL, SCENE_DRAW_ALL, SCENE_DRAW_CLASSIC_FULL};
+    const uint16_t lifetimes[255] = {7, 8};
+    const SceneWallPlane wall[31] = {{.normal = {0, 4096, 0}, .point = {3, 4, 5}}};
+    DebrisRecord records[2] = {
+        {.position = {0, 0, 4096}, .velocity = {40, 0, 0}, .lifecycle = {1}},
+        {.position = {40, 0, 40000}, .velocity = {0, 3, 0}, .tail_rgb = {8, 10, 12}, .lifecycle = {1}},
+    };
+    LINE_G2 lines[2] = {0};
+    ShipDebrisEffects debris = {.debris = {.records = records, .mask = 3, .lifetimes = {3, 4}}, .lines = lines};
+    effects.event_lifetimes = effects.particle_lifetimes = lifetimes;
+    effects.particle_walls = wall;
+    Gte original;
+    uint32_t scratch[256];
+    uint8_t native[512];
+    size_t used = 0;
+    for (unsigned m = 0; m < sizeof modes / sizeof *modes; ++m) {
+        reset(0);
+        events[0] = (EventRec48){.active = 1, .id = 4, .pad_2c = 1, .data = {80, 0, 40000},
+                                 .stack_arg2 = 40, .src_word = 0x203040, .word_24 = 2048};
+        events[1] = (EventRec48){.active = 1, .id = 1, .data = {0, 0, 4096}, .stack_arg2 = 19};
+        particles[0].body = (ParticleRecord){.active = 1, .id = 4, .kind = 3, .data2 = 40000,
+                                              .stack_arg0 = 32, .src_word = 0x1080ff};
+        particles[1].body = (ParticleRecord){.active = 1, .id = 2, .data2 = 65536 + 2048,
+                                              .stack_arg0 = 96, .rotation = 1024};
+        ship_scene_enable(modes[m]);
+        ship_scene_step_begin(1);
+        ship_scene_step_view(0, &(const ShipSceneCamera){0});
+        ship_effect_debris(&effects, &debris);
+        ship_effect_events(&effects, NULL);
+        ship_effect_particles(&effects);
+        ship_scene_step_end();
+        assert(events[0].pad_2c == 1 && !lines[0].code);
+        size_t bytes;
+        const uint8_t *block = ship_scene_step_block(1, &bytes);
+        size_t at = sizeof(SceneStepView) + sizeof(SceneEffectCamera);
+        if (!m) {
+            assert(bytes == at + 2 * SCENE_EFFECT_BASE_BYTES);
+            used = renderer.packets - packets;
+            assert(used <= sizeof native);
+            memcpy(native, packets, used);
+            original = *gte;
+            memcpy(scratch, effects.scratch, sizeof scratch);
+            continue;
+        }
+        assert(renderer.packets == packets + used && !memcmp(native, packets, used));
+        assert(!memcmp(&original, gte, sizeof original) && !memcmp(scratch, effects.scratch, sizeof scratch));
+        SceneEffect draw[7] = {0};
+        for (unsigned i = 0; i < 7; ++i) {
+            const size_t n = i == 5 ? sizeof(SceneEffect) : SCENE_EFFECT_BASE_BYTES;
+            assert(at + n <= bytes);
+            memcpy(&draw[i], block + at, n);
+            assert(draw[i].head.type == SCENE_EFFECT && draw[i].head.bytes == n);
+            at += n;
+        }
+        assert(at == bytes);
+        assert(draw[0].motion_key == (SCENE_EFFECT_KEY_DEBRIS | 3));
+        assert(draw[1].xyz[1][2] == 40000 && draw[1].xyz[1][1] == -12 && draw[1].color[1][2] == 12);
+        assert(draw[2].kind == SCENE_EFFECT_SIZED && draw[2].sprite.scale.mode == SCENE_SIZE_SMOKE);
+        assert(draw[2].sprite.anchor[0] == 97 && draw[2].sprite.scale.dqa == -50 && draw[2].color[0][0] == 32);
+        assert(draw[3].motion_key == (m == 2 ? SCENE_EFFECT_KEY_SPARK : 0) && draw[3].sprite.offset[3][1] == 1);
+        assert(draw[4].tpage == 64 && draw[4].sprite.offset[0][0] == -9);
+        assert(draw[5].sprite.anchor[2] == 40000 && draw[5].uv[0] == 19 && draw[5].wall.point[1] == 4);
+        assert(draw[5].shrink_depth == 12288 && draw[5].motion_key == (SCENE_EFFECT_KEY_PARTICLE | 7));
+        assert(draw[6].sprite.anchor[2] == 67584 && draw[6].sprite.scale.mode == SCENE_SIZE_PERSPECTIVE);
+        assert(draw[6].sprite.scale.axis[0][1] == 4096);
+    }
+    ship_scene_enable(0);
+    effects.event_lifetimes = effects.particle_lifetimes = NULL;
+    effects.particle_walls = NULL;
+}
+
 static void hull_cases(FILE *out)
 {
     for (unsigned geometry = 0; geometry < 6; ++geometry)
@@ -2561,6 +2636,7 @@ int main(int argc, char **argv)
     particle_scene_size();
     event_cases(out);
     stepped_smoke();
+    world_effects();
     stepped_weather();
     hull_cases(out);
     debris_cases(out);

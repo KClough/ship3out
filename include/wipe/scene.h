@@ -354,7 +354,8 @@ typedef struct {
 } SceneEffectCamera;
 
 enum { SCENE_EFFECT_POLY, SCENE_EFFECT_LINE, SCENE_EFFECT_PIXELS,
-       SCENE_EFFECT_BILLBOARD, SCENE_EFFECT_FAN, SCENE_EFFECT_ROAD_GLOW, SCENE_EFFECT_ROAD_GLINT };
+       SCENE_EFFECT_BILLBOARD, SCENE_EFFECT_FAN, SCENE_EFFECT_ROAD_GLOW, SCENE_EFFECT_ROAD_GLINT,
+       SCENE_EFFECT_SIZED };
 enum {
     SCENE_EFFECT_HALF = 1,     /* world inputs halved before rotation (billboards) */
     SCENE_EFFECT_DECAL = 2,    /* projected onto track; depth bias toward the eye */
@@ -398,6 +399,17 @@ typedef struct {
     uint8_t rgb[3];
 } SceneRoadGlow;
 
+/* SIZED uses the existing offset payload for unprojected sizing inputs.
+ * Rotated particles carry two 4.12 axes; smoke uses the GTE depth cue. */
+enum { SCENE_SIZE_ROTATED, SCENE_SIZE_PERSPECTIVE, SCENE_SIZE_GROW, SCENE_SIZE_SHRINK, SCENE_SIZE_SMOKE };
+typedef struct {
+    uint32_t size;
+    int16_t axis[2][2];
+    int32_t dqb;
+    int16_t dqa;
+    uint8_t mode, pad;
+} SceneSpriteScale;
+
 /* Full-width, camera-relative input, or local XYZ for resolved trail meshes.
  * Sprites and fans carry the anchor and four offsets in the picture/view plane.
  * Billboards carry authored dimensions and roll; the presenter forms the
@@ -409,7 +421,10 @@ typedef struct {
         int32_t xyz[4][3];
         SceneRoadGlow road;
         struct { int32_t center[3]; int8_t size_jitter; } glint; /* world-space sprite centre */
-        struct { int32_t anchor[3], offset[4][2]; } sprite;
+        struct {
+            int32_t anchor[3];
+            union { int32_t offset[4][2]; SceneSpriteScale scale; };
+        } sprite;
         struct {
             int32_t anchor[3];
             int16_t width, height, turn, captured_roll;

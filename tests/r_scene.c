@@ -14,8 +14,58 @@ static void read_scene(DecodedScene *scene, const void *packet, size_t bytes)
     }
 }
 
+static void sized_sprites(void)
+{
+    struct {
+        SceneField field;
+        SceneEffectCamera camera;
+        SceneEffect particle;
+        uint8_t smoke[SCENE_EFFECT_BASE_BYTES];
+        SceneView view;
+    } packet = {
+        .field = {.head = {SCENE_FIELD, SCENE_FIELD_FULL, sizeof(SceneField)}, .serial = 1,
+                  .generation = 1, .views = 1, .display = {0, 0, 320, 240}},
+        .camera = {.head = {SCENE_EFFECT_CAMERA, 0, sizeof(SceneEffectCamera)}, .screen = 160},
+        .particle = {.head = {SCENE_EFFECT, 0, sizeof(SceneEffect)}, .kind = SCENE_EFFECT_SIZED,
+            .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI,
+            .space = SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE | SCENE_EFFECT_WALL,
+            .motion_key = SCENE_EFFECT_KEY_PARTICLE | 3, .wall.normal = {4096, 0, 0},
+            .sprite = {.anchor = {0, 0, 40000}, .scale = {.size = 64, .mode = SCENE_SIZE_GROW}}},
+        .view = {.head = {SCENE_VIEW, 0, sizeof(SceneView)}, .screen = 160},
+    };
+    SceneEffect smoke = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES}, .kind = SCENE_EFFECT_SIZED,
+        .corners = 4, .flags = SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI, .space = SCENE_EFFECT_VOLUME,
+        .motion_key = SCENE_EFFECT_KEY_EVENT | 4,
+        .sprite.scale = {.size = 40, .mode = SCENE_SIZE_SMOKE, .dqa = -50, .dqb = 0x1400000}};
+    memcpy(packet.smoke, &smoke, sizeof packet.smoke);
+    DecodedScene scene = {0};
+    scene.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *scene.vram);
+    assert(scene.vram);
+    read_scene(&scene, &packet, sizeof packet);
+    ++packet.field.serial;
+    packet.particle.sprite.anchor[2] = 39000;
+    read_scene(&scene, &packet, sizeof packet);
+    const DecodedEffect *old = scene_previous_effect(&scene, 0, packet.particle.motion_key);
+    assert(old && old->draw.sprite.anchor[2] == 40000 && old->draw.wall.normal[0] == 4096);
+    assert(scene.effects[1].draw.sprite.scale.dqa == -50);
+    char error[160];
+    ++packet.field.serial;
+    packet.particle.sprite.scale.mode = SCENE_SIZE_PERSPECTIVE; /* not a volume */
+    assert(!scene_read(&scene, (void *)&packet, sizeof packet, 0, error, sizeof error));
+    packet.particle.sprite.scale.mode = SCENE_SIZE_GROW;
+    smoke.sprite.scale.mode = SCENE_SIZE_SMOKE + 1;
+    memcpy(packet.smoke, &smoke, sizeof packet.smoke);
+    assert(!scene_read(&scene, (void *)&packet, sizeof packet, 0, error, sizeof error));
+    smoke.sprite.scale.mode = SCENE_SIZE_SMOKE;
+    smoke.motion_key = SCENE_EFFECT_KEY_PARTICLE;
+    memcpy(packet.smoke, &smoke, sizeof packet.smoke);
+    assert(!scene_read(&scene, (void *)&packet, sizeof packet, 0, error, sizeof error));
+    scene_free(&scene);
+}
+
 int main(void)
 {
+    sized_sprites();
     DecodedScene scene = {0};
     /* VRAM is already resident; these replies contain no texture updates. */
     scene.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *scene.vram);

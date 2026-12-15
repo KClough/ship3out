@@ -1,12 +1,58 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "effects_internal.h"
+#include "effect_scene_sprite.h"
 #include "effect_simulation.h"
+
+static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const POLY_FT4 *texture,
+                        uint32_t color, int32_t size, const uint32_t *xy)
+{
+    const unsigned id = ctx->events[i].id;
+    const Gte *g = ctx->renderer->gte;
+    SceneEffect draw;
+    if (!xy && id == 4) {
+        draw = (SceneEffect){.kind = SCENE_EFFECT_SIZED, .corners = 4,
+            .sprite.scale = {.mode = SCENE_SIZE_SMOKE, .size = size, .dqa = g->dqa, .dqb = g->dqb}};
+        memcpy(draw.sprite.anchor, anchor, sizeof draw.sprite.anchor);
+    } else {
+        const int32_t offset = -(size >> 1);
+        draw = ship_scene_effect_rect(anchor, offset, offset, size, size);
+    }
+    if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
+    if (ctx->event_lifetimes || !xy)
+        draw.motion_key = SCENE_EFFECT_KEY_EVENT | (i << 16) |
+                          (ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0);
+    if (texture) {
+        ship_effect_sprite_material(&draw, texture, color);
+    } else {
+        draw.flags = SCENE_DRAW_SEMI;
+        draw.tpage = (id == 1 ? 2u : 1u) << 5;
+        if (id == 1 && ship_scene_classic && ctx->dither) draw.tpage |= 0x200;
+        ship_scene_effect_flat(&draw, color);
+    }
+    ship_scene_effect_gte(g, &draw, xy, "event sprite");
+}
+
+static void scene_spark(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const uint32_t *xy)
+{
+    SceneEffect draw = ship_scene_effect_rect(anchor, 0, 0, 1, 1);
+    draw.flags = SCENE_DRAW_SEMI;
+    draw.tpage = 1u << 5;
+    if (ship_scene_classic) draw.motion_key = SCENE_EFFECT_KEY_SPARK | i;
+    ship_scene_effect_flat(&draw, 0xffffff);
+    ship_scene_effect_gte(ctx->renderer->gte, &draw, xy, "event spark");
+}
 
 void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
 {
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
     POLY_FT4 templates[2] = {0};
+    const bool observe = ship_scene_on;
+    const bool full = observe && (ship_scene_classic_full || ship_scene_full_world());
+    const bool verify = full && ship_scene_check_projection();
+    /* DPCS needs only the black far colour. Never advance the game's colour
+     * FIFO for a sprite that failed native projection. */
+    Gte fade_gte;
+    if (full) gte_reset(&fade_gte);
     ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
@@ -25,6 +71,18 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
         const bool remastered = ship_scene_on && !ship_scene_classic;
         if (extra && !remastered)
             continue;
+        int32_t anchor[3];
+        if (observe)
+            for (unsigned a = 0; a < 3; ++a) anchor[a] = record->data[a] + ctx->scratch[a];
+        const uint32_t tint = smoke && !extra ? SHIP_SMOKE_RGB : record->src_word;
+        if (full) {
+            if (id < 6) {
+                const uint32_t color = ship_effect_fade(&fade_gte, remastered ? record->src_word : tint,
+                                                        record->word_24);
+                scene_event(ctx, i, anchor, id < 2 ? NULL : &templates[id == 4], color, record->stack_arg2, NULL);
+            }
+            if (record->pad_2c) scene_spark(ctx, i, anchor, NULL);
+        }
         /* Retail outcomes: 0-2 axis out of range, 3 culled, 4 drawn. */
         unsigned outcome = 0, line_outcome = 0;
         if (id < 6) {
@@ -40,8 +98,7 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                     id == 4 ? (int32_t)ctx->scratch[4] > 0 : !(ctx->scratch[5] & 0x80460000u);
                 outcome += visible;
                 if (visible) {
-                    uint32_t color = ship_effect_fade(g, smoke && !extra ? SHIP_SMOKE_RGB : record->src_word,
-                                                      record->word_24);
+                    uint32_t color = ship_effect_fade(g, tint, record->word_24);
                     int32_t sx = (uint16_t)ctx->scratch[3], sy = ctx->scratch[3] >> 16;
                     int32_t size = record->stack_arg2, half = size >> 1;
                     if (id == 4) {
@@ -81,25 +138,12 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                         } else
                             ship_renderer_link(bucket, p);
                     }
-                    if (ship_scene_on) {
-                        const int32_t anchor[3] = { record->data[0] + ctx->scratch[0],
-                            record->data[1] + ctx->scratch[1], record->data[2] + ctx->scratch[2] };
-                        SceneEffect draw = ship_scene_effect_rect(anchor, -half, -half, size, size);
-                        if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
-                        if (ctx->event_lifetimes)
-                            draw.motion_key = SCENE_EFFECT_KEY_EVENT | (i << 16) | ctx->event_lifetimes[i];
-                        if (textured) {
-                            ship_scene_effect_ft4(&draw, packet);
-                            if (smoke && !extra && remastered)
-                                ship_scene_effect_flat(&draw, ship_effect_fade(g, record->src_word, record->word_24));
-                        } else {
-                            draw.flags = SCENE_DRAW_SEMI;
-                            draw.tpage = (id == 1 ? 2u : 1u) << 5;
-                            if (id == 1 && ship_scene_classic && ctx->dither) draw.tpage |= 0x200;
-                            ship_scene_effect_flat(&draw, color);
-                        }
-                        ship_scene_effect_gte(g, &draw, ctx->scratch + 3, "event sprite");
-                    }
+                    if (smoke && !extra && remastered)
+                        color = ship_effect_fade(g, record->src_word, record->word_24);
+                    if (observe && !full)
+                        scene_event(ctx, i, anchor, textured ? packet : NULL, color, size, ctx->scratch + 3);
+                    else if (verify)
+                        ship_effect_sprite_check(ctx, anchor, "event sprite");
                 }
             }
         }
@@ -117,16 +161,8 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                     line->x0 = line->x1 = ctx->scratch[3];
                     line->y0 = line->y1 = ctx->scratch[3] >> 16;
                     ship_renderer_link(renderer->ot + (ctx->scratch[4] >> 6), line);
-                    if (ship_scene_on) {
-                        const int32_t anchor[3] = { record->data[0] + ctx->scratch[0],
-                            record->data[1] + ctx->scratch[1], record->data[2] + ctx->scratch[2] };
-                        SceneEffect draw = ship_scene_effect_rect(anchor, 0, 0, 1, 1);
-                        draw.flags = SCENE_DRAW_SEMI;
-                        draw.tpage = 1u << 5;
-                        if (ship_scene_classic) draw.motion_key = SCENE_EFFECT_KEY_SPARK | i;
-                        ship_scene_effect_flat(&draw, 0xffffff);
-                        ship_scene_effect_gte(g, &draw, ctx->scratch + 3, "event spark");
-                    }
+                    if (observe && !full) scene_spark(ctx, i, anchor, ctx->scratch + 3);
+                    else if (verify) ship_effect_sprite_check(ctx, anchor, "event spark");
                     record->pad_2c = 0;
                 }
             }

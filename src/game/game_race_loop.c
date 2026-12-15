@@ -581,7 +581,7 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
     const uint8_t *first = effects->renderer->packets;
     ship_effect_events(effects, spawn.stepped ? &race->effects_update.births : NULL);
     ship_effect_particles(effects);
-    if (ship_scene_classic_live) {
+    if (!state->saved && (ship_scene_classic_live || ship_scene_classic_full)) {
         /* Sprites use the packet arena; debris uses triple-buffered banks. */
         ship_scene_classic_replace(first, effects->renderer->packets);
         const ShipDebrisEffects *d = state->debris;

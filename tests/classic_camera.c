@@ -11,11 +11,64 @@
 #include "classic_wake.inc"
 #include "classic_instruments.inc"
 
+static void test_full_effects(void)
+{
+    static DecodedScene scene;
+    SceneView *view=&scene.views[0].view;
+    *view=(SceneView){.aspect=256,.screen=256,.geometry={160,120},.classic_full=1,
+                      .rotation={4096,0,0,0,4096,0,0,0,4096}};
+    DecodedEffect pool[5]={0};
+    scene.effects=pool;
+    scene.views[0].effects_end=5;
+    pool[0].draw=(SceneEffect){.kind=SCENE_EFFECT_SIZED,.corners=4,.motion_key=SCENE_EFFECT_KEY_PARTICLE,
+        .flags=SCENE_DRAW_TEXTURED|SCENE_DRAW_SEMI,.space=SCENE_EFFECT_VOLUME|SCENE_EFFECT_PARTICLE,
+        .sprite={.anchor={16384,0,65536},.scale={.size=32,.mode=SCENE_SIZE_SHRINK}}};
+    /* 65536 to the right must not reappear at x=0 in camera space. */
+    pool[1]=pool[0];
+    pool[1].draw.sprite.anchor[0]=65536;
+    pool[1].draw.sprite.anchor[2]=1024;
+    pool[2].draw=(SceneEffect){.kind=SCENE_EFFECT_SIZED,.corners=4,.motion_key=SCENE_EFFECT_KEY_EVENT,
+        .flags=SCENE_DRAW_TEXTURED|SCENE_DRAW_SEMI,.space=SCENE_EFFECT_VOLUME,
+        .sprite={.anchor={0,0,40000},.scale={.size=32,.mode=SCENE_SIZE_SMOKE,.dqb=2048<<12}}};
+    pool[3].draw=(SceneEffect){.kind=SCENE_EFFECT_LINE,.corners=2,.motion_key=SCENE_EFFECT_KEY_DEBRIS,
+        .xyz={{0,0,40000},{5000,0,40000}},.color={{0},{96,64,32}}};
+    pool[4].draw=(SceneEffect){.kind=SCENE_EFFECT_LINE,.corners=2,.motion_key=SCENE_EFFECT_KEY_DEBRIS|(1u<<16),
+        .xyz={{0,0,-65535},{32,0,-65535}}};
+    Gte gte={0};
+    ClassicGlow glow={0};
+    ShipOrderingTag ot[SCENE_CLASSIC_BUCKETS]={0};
+    struct { POLY_FT4 particle, smoke; LINE_G2 line; POLY_FT4 spare[2]; } result;
+    ShipRenderer r={.gte=&gte,.ot=ot,.packets=(void *)&result};
+    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    assert(r.packets==(uint8_t *)result.spare);
+    assert(nextPrim(ot+511)==&result.particle && result.particle.x0==220 && result.particle.x3==228);
+    assert(nextPrim(ot+625)==&result.smoke && result.smoke.x0==152 && result.smoke.x3==168);
+    assert(nextPrim(ot+630)==&result.line && result.line.x0==160 && result.line.x1==192);
+    /* A matching empty substep clears live sprites, but not the PAL pool
+     * retained when presentation is fixed to the PAL update. */
+    scene.motion.steps=8;
+    scene.motion.phase=scene.step_phase=1;
+    scene.views[0].effects_end=1;
+    pool[0].draw.sprite.scale.mode=SCENE_SIZE_GROW;
+    pool[0].draw.sprite.anchor[0]=0;
+    pool[0].draw.sprite.anchor[2]=1024;
+    memset(ot,0,sizeof ot);
+    r.packets=(void *)&result;
+    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    assert(nextPrim(ot+8)==&result.particle && result.particle.x0==152 && result.particle.x3==168);
+    view->classic_live=1;
+    memset(ot,0,sizeof ot);
+    r.packets=(void *)&result;
+    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    assert(r.packets==(uint8_t *)&result && !nextPrim(ot+8));
+}
+
 /* A moving eye on a flat road strip, with one half-pixel-free screen-space
  * displacement per world unit. Inspect OT-linked PS1 packets, not submissions. */
 int main(void)
 {
     test_live_packets();
+    test_full_effects();
     test_billboards();
     test_wake();
     test_instruments();

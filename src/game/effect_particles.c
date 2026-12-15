@@ -1,12 +1,49 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "effects_internal.h"
+#include "effect_scene_sprite.h"
+
+static void scene_particle(const ShipEffects *ctx, const ParticleRecord *record, unsigned i,
+                           SceneEffect *draw, const uint32_t *xy)
+{
+    draw->sprite.anchor[0] = record->data0 + ctx->scratch[0];
+    draw->sprite.anchor[1] = record->data1 + ctx->scratch[1];
+    draw->sprite.anchor[2] = record->data2 + ctx->scratch[2];
+    if (ctx->particle_lifetimes || !xy)
+        draw->motion_key = SCENE_EFFECT_KEY_PARTICLE | i << 16 |
+                           (ctx->particle_lifetimes ? ctx->particle_lifetimes[i] : 0);
+    const SceneWallPlane *wall = ctx->particle_walls ? &ctx->particle_walls[i] : NULL;
+    if (wall && (wall->normal[0] || wall->normal[1] || wall->normal[2])) {
+        draw->space |= SCENE_EFFECT_WALL;
+        draw->wall = *wall;
+    }
+    if (record->id != 2) {
+        /* A type 4 particle stops shrinking at 8 pixels, from depth
+         * ceil((size - 8) * 16384 / size). */
+        draw->space |= SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE;
+        const uint64_t a = record->stack_arg0;
+        draw->shrink_depth = record->id == 4 && a > 8 ? (int32_t)((((a - 8) << 14) + a - 1) / a) : 0;
+        if (draw->motion_key) ship_scene_floor_contacts(draw->motion_key, record->section, ctx->circuit);
+    }
+    ship_scene_effect_gte(ctx->renderer->gte, draw, xy, "particle");
+}
+
+static void particle_axes(int16_t axis[2][2], uint32_t rotation)
+{
+    for (unsigned k = 0; k < 2; ++k) {
+        axis[k][0] = rcos(rotation + k * 1024);
+        axis[k][1] = rsin(rotation + k * 1024);
+    }
+}
 
 void ship_effect_particles(ShipEffects *ctx)
 {
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
     POLY_FT4 templates[2] = {0};
-    const bool observe = ship_scene_on;
+    const bool full = ship_scene_on && (ship_scene_classic_full || ship_scene_full_world());
+    const bool observe = ship_scene_on && !full;
+    const bool verify = full && ship_scene_check_projection();
+    Gte fade_gte;
+    if (full) gte_reset(&fade_gte);
     ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->particle_texture, 1);
     ship_effect_texture(&templates[1], ctx->particle_texture, 2);
@@ -14,6 +51,19 @@ void ship_effect_particles(ShipEffects *ctx)
         const ParticleRecord *record = &ctx->particles[i].body;
         if (!record->active || record->id > 4)
             continue;
+        const POLY_FT4 *source = record->id < 3
+                                     ? &templates[record->id == 1]
+                                     : &ctx->particle_templates[record->id - 3][record->kind];
+        SceneEffect draw;
+        if (full) {
+            static const uint8_t mode[] = {SCENE_SIZE_ROTATED, SCENE_SIZE_ROTATED, SCENE_SIZE_PERSPECTIVE,
+                                           SCENE_SIZE_GROW, SCENE_SIZE_SHRINK};
+            draw = (SceneEffect){.kind = SCENE_EFFECT_SIZED, .corners = 4,
+                .sprite.scale = {.size = record->stack_arg0, .mode = mode[record->id]}};
+            if (record->id < 3) particle_axes(draw.sprite.scale.axis, record->rotation);
+            ship_effect_sprite_material(&draw, source, ship_effect_fade(&fade_gte, record->src_word, record->progress));
+            scene_particle(ctx, record, i, &draw, NULL);
+        }
         ship_gte_vector(g, 0, record->data0 + (uint16_t)ctx->scratch[0],
                            record->data1 + (uint16_t)ctx->scratch[1],
                            record->data2 + (uint16_t)ctx->scratch[2]);
@@ -24,9 +74,6 @@ void ship_effect_particles(ShipEffects *ctx)
             continue;
         POLY_FT4 *poly = (void *)renderer->packets;
         renderer->packets += sizeof *poly;
-        const POLY_FT4 *source = record->id < 3
-                                     ? &templates[record->id == 1]
-                                     : &ctx->particle_templates[record->id - 3][record->kind];
         ship_effect_uv(poly, source);
         uint32_t color = ship_effect_fade(g, record->src_word, record->progress);
         setRGB0(poly, color, color >> 8, color >> 16);
@@ -47,14 +94,14 @@ void ship_effect_particles(ShipEffects *ctx)
                 size = 8;
         }
         int32_t sx = (uint16_t)ctx->scratch[3], sy = ctx->scratch[3] >> 16;
-        SceneEffect draw;
         if (record->id < 3) {
-            int32_t x = (int32_t)((uint32_t)rcos(record->rotation) * (uint32_t)size) >> 12;
-            int32_t y = (int32_t)((uint32_t)rsin(record->rotation) * (uint32_t)size) >> 12;
-            int32_t x2 =
-                (int32_t)((uint32_t)rcos(record->rotation + 1024) * (uint32_t)size) >> 12;
-            int32_t y2 =
-                (int32_t)((uint32_t)rsin(record->rotation + 1024) * (uint32_t)size) >> 12;
+            int16_t axes[2][2];
+            if (!full) particle_axes(axes, record->rotation);
+            const int16_t (*axis)[2] = full ? draw.sprite.scale.axis : axes;
+            int32_t x = (int32_t)((uint32_t)axis[0][0] * (uint32_t)size) >> 12;
+            int32_t y = (int32_t)((uint32_t)axis[0][1] * (uint32_t)size) >> 12;
+            int32_t x2 = (int32_t)((uint32_t)axis[1][0] * (uint32_t)size) >> 12;
+            int32_t y2 = (int32_t)((uint32_t)axis[1][1] * (uint32_t)size) >> 12;
             setXY4(poly, sx - x2, sy - y2, sx + x, sy + y, sx - x, sy - y, sx + x2, sy + y2);
             if (observe) {
                 draw = (SceneEffect){ .kind = SCENE_EFFECT_PIXELS, .corners = 4,
@@ -85,28 +132,10 @@ void ship_effect_particles(ShipEffects *ctx)
         setcode(poly, 0x2e);
         ship_renderer_link(renderer->ot + (depth >> 7), poly);
         if (observe) {
-            draw.sprite.anchor[0] = record->data0 + ctx->scratch[0];
-            draw.sprite.anchor[1] = record->data1 + ctx->scratch[1];
-            draw.sprite.anchor[2] = record->data2 + ctx->scratch[2];
             ship_scene_effect_ft4(&draw, poly);
-            if (ctx->particle_lifetimes)
-                draw.motion_key = SCENE_EFFECT_KEY_PARTICLE | i << 16 | ctx->particle_lifetimes[i];
-            const SceneWallPlane *wall = ctx->particle_walls ? &ctx->particle_walls[i] : NULL;
-            if (wall && (wall->normal[0] || wall->normal[1] || wall->normal[2])) {
-                draw.space |= SCENE_EFFECT_WALL;
-                draw.wall = *wall;
-            }
-            if (record->id != 2) {
-                /* A type 4 particle stops shrinking at 8 pixels, from depth
-                 * ceil((size - 8) * 16384 / size). */
-                draw.space |= SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE;
-                const uint64_t a = record->stack_arg0;
-                draw.shrink_depth = record->id == 4 && a > 8 ? (int32_t)((((a - 8) << 14) + a - 1) / a) : 0;
-            }
-            /* R stands it off its section's floor (and its wall, above). */
-            if (draw.motion_key && (draw.space & SCENE_EFFECT_VOLUME))
-                ship_scene_floor_contacts(draw.motion_key, record->section, ctx->circuit);
-            ship_scene_effect_gte(g, &draw, ctx->scratch + 3, "particle");
+            scene_particle(ctx, record, i, &draw, ctx->scratch + 3);
+        } else if (verify) {
+            ship_effect_sprite_check(ctx, draw.sprite.anchor, "particle");
         }
     }
 }

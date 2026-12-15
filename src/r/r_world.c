@@ -1,4 +1,5 @@
 #include "../scene/scene_camera.h"
+#include "../scene/scene_sprite.h"
 #include "r_world.h"
 #include "r_track.h"
 #include "r_models.h"
@@ -459,7 +460,8 @@ static void billboard_offsets(float xy[4][2], const SceneEffect *effect, float r
 }
 
 static void effect_corner(float out[3], const EffectProjection *view, const SceneEffect *effect,
-                          const float p[3], unsigned k, const float offset[2], float pixel, float depth_scale)
+                          const float p[3], unsigned k, const float offset[2], const int32_t pixels[4][2],
+                          float pixel, float depth_scale)
 {
     float z = p[2] * depth_scale;
     if ((effect->space & SCENE_EFFECT_DECAL) && z > 1.0f)
@@ -467,8 +469,8 @@ static void effect_corner(float out[3], const EffectProjection *view, const Scen
     for (unsigned a = 0; a < 2; a++) {
         float n = p[a] * view->magnify + p[2] * view->origin[a];
         if (offset) n += offset[a] * view->magnify;
-        else if (effect->kind >= SCENE_EFFECT_PIXELS) n += effect->sprite.offset[k][a] *
-            (effect->kind == SCENE_EFFECT_PIXELS ? p[2] * pixel : view->magnify);
+        else if (pixels) n += pixels[k][a] * (p[2] * pixel);
+        else if (effect->kind == SCENE_EFFECT_FAN) n += effect->sprite.offset[k][a] * view->magnify;
         out[a] = z == p[2] * depth_scale ? n * depth_scale : n * (z / p[2]);
     }
     out[2] = z;
@@ -749,6 +751,8 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
         float p[3], depth = 0;
         float front_z = INFINITY, radius_sq = 0;
         float shape[4][2];
+        int32_t sized[4][2];
+        const int32_t (*pixels)[2] = src->kind == SCENE_EFFECT_PIXELS ? src->sprite.offset : NULL;
         /* Only the hot fan pulses with PAL page parity. Blend matching rim
          * vertices in fan space, independently of the live nozzle and lens. */
         const bool pulse = stepped && old && engine && sub == SCENE_EXHAUST_HOT && src->kind == SCENE_EFFECT_FAN;
@@ -780,14 +784,23 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
                 } else {
                     effect_camera_point(p, &projection, point, input_scale);
                 }
+                if (src->kind == SCENE_EFFECT_SIZED) {
+                    /* Size follows the same interpolated eye and anchor as
+                     * the quad. A sprite behind the near plane has no size. */
+                    if (p[2] * depth_scale < 1.0f) break;
+                    const int32_t z = p[2] >= (float)INT32_MAX ? INT32_MAX : (int32_t)p[2];
+                    scene_sprite_offsets(sized, &src->sprite.scale, z, view->screen, -1);
+                    pixels = sized;
+                }
             }
-            effect_corner(corner[k].xyz, project, src, p, k, billboard || pulse ? shape[k] : NULL, pixel, depth_scale);
+            effect_corner(corner[k].xyz, project, src, p, k, billboard || pulse ? shape[k] : NULL,
+                          pixels, pixel, depth_scale);
             const float z = corner[k].xyz[2];
             if (volume && z > 1.0f) {
                 const float x = billboard ? shape[k][0] * project->magnify * depth_scale :
-                    src->sprite.offset[k][0] * z * pixel;
+                    pixels[k][0] * z * pixel;
                 const float y = billboard ? shape[k][1] * project->magnify * depth_scale :
-                    src->sprite.offset[k][1] * z * pixel;
+                    pixels[k][1] * z * pixel;
                 front_z = z;
                 radius_sq = SDL_max(radius_sq, x * x + y * y);
                 corner[k].volume[0] = x;

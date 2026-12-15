@@ -2,6 +2,7 @@
 #include "classic_camera.h"
 #include "classic_instruments.h"
 #include "../scene/scene_pose.h"
+#include "../scene/scene_sprite.h"
 #include "classic_ot.h"
 #include "shadow_grid.h"
 #include "effects.h"
@@ -282,19 +283,87 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
     }
 }
 
+/* Keep the GTE reciprocal, rounding and depth cue where representable.
+ * Outside its input or accumulator range, rotate before narrowing and
+ * project in whole pixels. The GP0 coordinates are signed 11-bit. */
+static int32_t classic_effect_point(ShipRenderer *r, const SceneView *base, const int32_t anchor[3],
+                                    uint32_t *xy, const SceneSpriteScale *smoke, int *cue)
+{
+    Gte *g=r->gte;
+    int64_t point[3];
+    bool fits=true;
+    for (unsigned a=0; a<3; ++a) {
+        point[a]=(int64_t)anchor[a]-base->position[a]+r->translation[a];
+        fits &= point[a]>=INT16_MIN && point[a]<=INT16_MAX;
+    }
+    int64_t p[3];
+    if (fits) {
+        const int16_t dqa=g->dqa;
+        const int32_t dqb=g->dqb;
+        if (smoke) {
+            g->dqa=smoke->dqa;
+            g->dqb=smoke->dqb;
+        }
+        ship_gte_vector(g,0,point[0],point[1],point[2]);
+        gte_execute(g,SHIP_GTE_RTPS);
+        if (smoke) {
+            g->dqa=dqa;
+            g->dqb=dqb;
+        }
+        if (g->mac[3]<=0) return 0;
+        if (g->mac[3]<=UINT16_MAX && g->mac[1]==g->ir[1] && g->mac[2]==g->ir[2]) {
+            if (smoke) *cue=g->ir[0];
+            *xy=gte_read_data(g,14);
+            return g->mac[3];
+        }
+        for (unsigned a=0; a<3; ++a) p[a]=g->mac[a+1];
+    } else {
+        for (unsigned a=0; a<3; ++a) {
+            int64_t dot=0;
+            for (unsigned k=0; k<3; ++k) dot+=point[k]*g->rt[a][k];
+            p[a]=(dot>>12)+g->tr[a];
+        }
+        if (p[2]<=0) return 0;
+    }
+    uint32_t result=0;
+    for (unsigned a=0; a<2; ++a) {
+        const int64_t n=p[a]*g->h;
+        const int64_t pixel=((a ? g->ofy : g->ofx)>>16)+(n<0 ? n-p[2]+1 : n)/p[2];
+        if (pixel < -1024 || pixel > 1023) return 0;
+        result|=(uint32_t)(uint16_t)pixel<<(a*16);
+    }
+    *xy=result;
+    return p[2]>INT32_MAX ? INT32_MAX : (int32_t)p[2];
+}
+
 /* Two consecutive sparks share one projection and OT bucket. A trail
  * uses the same four points for one continuous shaded polyline. */
 static void classic_debris(ShipRenderer *r, const SceneView *base, const SceneEffect *first,
                            const SceneEffect *second)
 {
-    uint32_t offset[3], xy[4];
-    for (unsigned a=0; a<3; ++a)
-        offset[a]=(uint32_t)r->translation[a]-base->position[a];
-    ship_gte_four(r->gte,first->xyz,second ? second->xyz : first->xyz+2,offset,xy);
-    if (gte_read_ctrl(r->gte,31) & 0x80460000u) return;
-    ShipOrderingTag *bucket=r->ot+5+(gte_read_data(r->gte,19)>>6);
+    uint32_t xy[4];
+    unsigned visible=3, depth;
+    if (base->classic_full) {
+        const int32_t (*last)[3]=second ? second->xyz : first->xyz+2;
+        int32_t z[4];
+        for (unsigned k=0;k<4;++k)
+            z[k]=classic_effect_point(r,base,k<2 ? first->xyz[k] : last[k-2],xy+k,NULL,NULL);
+        /* A missing partner must not hide the surviving impact line. */
+        visible=(z[0] && z[1]) | ((z[2] && z[3])<<1);
+        if (!visible || (!second && visible!=3)) return;
+        depth=SDL_min(visible&2 ? z[3] : z[1],UINT16_MAX);
+    } else {
+        uint32_t offset[3];
+        for (unsigned a=0; a<3; ++a)
+            offset[a]=(uint32_t)r->translation[a]-base->position[a];
+        ship_gte_four(r->gte,first->xyz,second ? second->xyz : first->xyz+2,offset,xy);
+        if (gte_read_ctrl(r->gte,31) & 0x80460000u) return;
+        depth=gte_read_data(r->gte,19);
+    }
+    ShipOrderingTag *bucket=r->ot+5+(depth>>6);
     if (second) {
         for (unsigned i=0;i<2;++i) {
+            if (!(visible & (1u<<i))) continue;
             const uint8_t (*rgb)[3]=(i ? second : first)->color;
             LINE_G2 *p=(void *)r->packets;
             r->packets+=sizeof *p;
@@ -322,25 +391,34 @@ static void classic_debris(ShipRenderer *r, const SceneView *base, const SceneEf
     }
 }
 
-/* The effect pass samples motion, fade and sprite corners at each step,
- * but its anchors are relative to the eye saved at the PAL draw. */
+/* Anchors are relative to the PAL eye. Full evaluates size at the actual
+ * depth, not at the possibly wrapped native packet's SZ. */
 static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const SceneView *base)
 {
     const unsigned key=draw->motion_key & 0xf0000000u;
     const bool event=key==SCENE_EFFECT_KEY_EVENT || key==SCENE_EFFECT_KEY_SPARK;
     const int32_t *anchor=draw->sprite.anchor;
-    int32_t point[3];
-    for (unsigned a=0; a<3; ++a) {
-        point[a]=(uint32_t)anchor[a]-base->position[a]+r->translation[a];
-        if (event && (point[a]<INT16_MIN || point[a]>INT16_MAX)) return;
+    uint32_t xy;
+    int32_t depth;
+    int cue=-1;
+    const bool sized=draw->kind==SCENE_EFFECT_SIZED;
+    if (base->classic_full) {
+        depth=classic_effect_point(r,base,anchor,&xy,sized && event ? &draw->sprite.scale : NULL,&cue);
+        if (!depth) return;
+    } else {
+        int32_t point[3];
+        for (unsigned a=0; a<3; ++a) {
+            point[a]=(uint32_t)anchor[a]-base->position[a]+r->translation[a];
+            if (event && (point[a]<INT16_MIN || point[a]>INT16_MAX)) return;
+        }
+        ship_gte_vector(r->gte,0,point[0],point[1],point[2]);
+        gte_execute(r->gte,SHIP_GTE_RTPS);
+        depth=gte_read_data(r->gte,19);
+        if (!depth) return;
+        if (event && !(draw->space & SCENE_EFFECT_VOLUME) && (gte_read_ctrl(r->gte,31) & 0x80460000u)) return;
+        xy=gte_read_data(r->gte,14);
     }
-    ship_gte_vector(r->gte,0,point[0],point[1],point[2]);
-    gte_execute(r->gte,SHIP_GTE_RTPS);
-    const unsigned depth=gte_read_data(r->gte,19);
-    if (!depth) return;
-    if (event && !(draw->space & SCENE_EFFECT_VOLUME) && (gte_read_ctrl(r->gte,31) & 0x80460000u)) return;
-    ShipOrderingTag *bucket=r->ot+(depth>>(event ? 6 : 7));
-    const uint32_t xy=gte_read_data(r->gte,14);
+    ShipOrderingTag *bucket=r->ot+(SDL_min(depth,UINT16_MAX)>>(event ? 6 : 7));
     const int x=(int16_t)xy, y=(int16_t)(xy>>16);
     if (key==SCENE_EFFECT_KEY_SPARK) {
         LINE_F2 *p=(void *)r->packets;
@@ -353,6 +431,14 @@ static void classic_particle(ShipRenderer *r, const SceneEffect *draw, const Sce
         return;
     }
     const int32_t (*o)[2]=draw->sprite.offset;
+    int32_t offsets[4][2];
+    if (sized) {
+        scene_sprite_offsets(offsets,&draw->sprite.scale,depth,r->gte->h,cue);
+        o=offsets;
+    }
+    if (base->classic_full)
+        for (unsigned k=0; k<4; ++k)
+            if ((uint32_t)o[k][0]+x+1024u>=2048 || (uint32_t)o[k][1]+y+1024u>=2048) return;
     if (event && !(draw->flags & SCENE_DRAW_TEXTURED)) {
         POLY_F4 *p=(void *)r->packets;
         r->packets+=sizeof *p;
@@ -497,12 +583,16 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         classic_flares(scene,v,camera,glow,r);
         flares=false;
     }
-    if (!trackside && (scene->motion.steps>1 || view->view.classic_live)) {
+    const bool world_effects=view->view.classic_live || view->view.classic_full;
+    if (!trackside && (scene->motion.steps>1 || world_effects)) {
         unsigned particles=0, sparks=0, lines=0, trails=0;
-        const DecodedEffect *effects=stepped ? scene->step_effects : scene->effects;
-        const size_t last=stepped ? scene->step_end[v] : view->effects_end;
+        /* PAL presentation can have substepped simulation, but it replaces
+         * the packets from the PAL draw, not a different phase's pool. */
+        const bool use_step=stepped && (view->view.classic_live || !view->view.classic_full);
+        const DecodedEffect *effects=use_step ? scene->step_effects : scene->effects;
+        const size_t last=use_step ? scene->step_end[v] : view->effects_end;
         unsigned fans=0, glints=0;
-        for (size_t i=stepped ? scene->step_first[v] : view->effects_first; i<last; ++i) {
+        for (size_t i=use_step ? scene->step_first[v] : view->effects_first; i<last; ++i) {
             const SceneEffect *face=&effects[i].draw;
             const uint32_t key=face->motion_key & 0xf0000000u;
             if (view->view.classic_live && face->kind==SCENE_EFFECT_ROAD_GLOW && fans<SCENE_SHIP_COUNT) {
@@ -518,7 +608,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 ++glints;
                 continue;
             }
-            if (view->view.classic_live && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
+            if (world_effects && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
                 if (face->corners==4 && trails<SCENE_DEBRIS_TRAILS) {
                     classic_debris(r,&view->view,face,NULL);
                     ++trails;
@@ -533,20 +623,24 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 }
                 continue;
             }
-            if (view->view.classic_live && face->kind==SCENE_EFFECT_PIXELS &&
+            if (world_effects && face->kind==SCENE_EFFECT_PIXELS &&
                 key==SCENE_EFFECT_KEY_SPARK && sparks<SCENE_EVENT_CAPACITY) {
                 classic_particle(r,face,&view->view);
                 ++sparks;
                 continue;
             }
-            if (view->view.classic_live && face->kind==SCENE_EFFECT_PIXELS &&
+            if (world_effects && (face->kind==SCENE_EFFECT_PIXELS || face->kind==SCENE_EFFECT_SIZED) &&
                 (key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT) &&
                 particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {
                 classic_particle(r,face,&view->view);
                 ++particles;
             }
+            /* Full also visits this pool at a fixed PAL display flip. Its
+             * queued ribbon already has the right pose; only live views
+             * replace that mesh with the detached substep history. */
+            if (!view->view.classic_live && scene->motion.steps<=1) continue;
             const unsigned layer=(face->motion_key>>20)&255u, id=layer/SCENE_EXHAUST_LAYERS;
-            if (face->kind==SCENE_EFFECT_POLY && (stepped || (face->space & SCENE_EFFECT_STEPPED)) &&
+            if (face->kind==SCENE_EFFECT_POLY && (use_step || (face->space & SCENE_EFFECT_STEPPED)) &&
                 (face->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_EXHAUST &&
                 layer%SCENE_EXHAUST_LAYERS==SCENE_EXHAUST_RIBBON && id<SCENE_SHIP_COUNT && !ribbons[id])
                 ribbons[id]=effects+i;

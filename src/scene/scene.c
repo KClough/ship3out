@@ -237,24 +237,39 @@ static bool read_effect(DecodedScene *scene, const uint8_t *data, size_t bytes, 
     SceneEffect effect = {0};
     memcpy(&effect, data, bytes);
     const uint8_t space = effect.space & ~SCENE_EFFECT_STEPPED;
+    const bool pixels = effect.kind == SCENE_EFFECT_PIXELS || effect.kind == SCENE_EFFECT_SIZED;
     if (!!(effect.space & (SCENE_EFFECT_WALL | SCENE_EFFECT_PARTICLE)) != (bytes == sizeof effect)) return false;
-    if (effect.kind > SCENE_EFFECT_ROAD_GLINT || (step && (effect.space & SCENE_EFFECT_STEPPED)) ||
+    if (effect.kind > SCENE_EFFECT_SIZED || (step && (effect.space & SCENE_EFFECT_STEPPED)) ||
         (effect.flags & ~(SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI | SCENE_DRAW_CULL)) ||
         (effect.space & ~(SCENE_EFFECT_DECAL | SCENE_EFFECT_HALF | SCENE_EFFECT_WALL |
                           SCENE_EFFECT_FLARE | SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE |
                           SCENE_EFFECT_STEPPED | SCENE_EFFECT_SOCKET)) ||
         ((effect.space & SCENE_EFFECT_PARTICLE) && (!(effect.space & SCENE_EFFECT_VOLUME) ||
-         effect.kind != SCENE_EFFECT_PIXELS || effect.shrink_depth < 0)) ||
+         !pixels || effect.shrink_depth < 0)) ||
         ((effect.space & SCENE_EFFECT_FLARE) &&
          effect.kind != SCENE_EFFECT_FAN && effect.kind != SCENE_EFFECT_POLY) ||
         ((effect.space & SCENE_EFFECT_SOCKET) && ((effect.space & SCENE_EFFECT_HALF) ||
          (effect.kind != SCENE_EFFECT_FAN && effect.kind != SCENE_EFFECT_POLY))) ||
         ((effect.space & SCENE_EFFECT_VOLUME) &&
-         effect.kind != SCENE_EFFECT_PIXELS && effect.kind != SCENE_EFFECT_BILLBOARD) ||
+         !pixels && effect.kind != SCENE_EFFECT_BILLBOARD) ||
         ((effect.space & SCENE_EFFECT_WALL) &&
          ((space & ~(SCENE_EFFECT_VOLUME | SCENE_EFFECT_PARTICLE)) != SCENE_EFFECT_WALL ||
-          (effect.kind != SCENE_EFFECT_PIXELS && (effect.kind != SCENE_EFFECT_LINE || effect.corners != 2))))) return false;
-    if (effect.kind == SCENE_EFFECT_ROAD_GLOW) {
+          (!pixels && (effect.kind != SCENE_EFFECT_LINE || effect.corners != 2))))) return false;
+    if (effect.kind == SCENE_EFFECT_SIZED) {
+        const SceneSpriteScale *scale = &effect.sprite.scale;
+        const unsigned group = effect.motion_key & 0xf0000000u;
+        if (effect.corners != 4 || effect.flags != (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI) ||
+            scale->mode > SCENE_SIZE_SMOKE) return false;
+        if (scale->mode == SCENE_SIZE_SMOKE) {
+            if (group != SCENE_EFFECT_KEY_EVENT || scale->size > UINT8_MAX || space != SCENE_EFFECT_VOLUME)
+                return false;
+        } else {
+            const unsigned expected = scale->mode == SCENE_SIZE_PERSPECTIVE ? 0 :
+                                      SCENE_EFFECT_PARTICLE | SCENE_EFFECT_VOLUME;
+            if (group != SCENE_EFFECT_KEY_PARTICLE || (space & ~SCENE_EFFECT_WALL) != expected)
+                return false;
+        }
+    } else if (effect.kind == SCENE_EFFECT_ROAD_GLOW) {
         if (effect.corners || space || effect.flags || effect.motion_key ||
             effect.road.ship >= SCENE_SHIP_COUNT) return false;
     } else if (effect.kind == SCENE_EFFECT_ROAD_GLINT) {

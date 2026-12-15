@@ -51,11 +51,13 @@ static bool prepare(ClassicPresent *p,const DecodedScene *s)
         worst+=(4+3*8+2*12)*sizeof(POLY_G3)*__builtin_popcount(view->view.classic_flares);
         worst+=view->classic.grid_count*(16*sizeof(POLY_FT4)+4*sizeof(DR_MODE));
         if (view->view.classic_full) worst+=(view->effects_end-view->effects_first)*sizeof(POLY_FT4);
-        if (view->view.classic_live) {
+        if (view->view.classic_live || view->view.classic_full) {
             const size_t sprite=SDL_max(sizeof(POLY_FT4),sizeof(POLY_F4)+2*sizeof(DR_MODE));
             worst+=(SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY)*sprite;
             worst+=SCENE_EVENT_CAPACITY*sizeof(LINE_F2);
             worst+=SCENE_DEBRIS_COUNT*sizeof(LINE_G2)+SCENE_DEBRIS_TRAILS*sizeof(LINE_G4);
+        }
+        if (view->view.classic_live) {
             worst+=48*sizeof(POLY_FT4)+4*SCENE_RACE_WEAPONS*sizeof(POLY_G3);
             worst+=SCENE_SHIP_COUNT*(4*sizeof(POLY_G3)+SCENE_ROAD_GLINTS*sizeof(POLY_FT4)
                                      +2*6*4*sizeof(POLY_G4));
