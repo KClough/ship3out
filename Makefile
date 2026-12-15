@@ -1078,6 +1078,13 @@ include src/windows/build.mk
 include src/switch/build.mk
 include src/android/build.mk
 
+# Optional Linux recorder. Only this executable wraps SDL and links FFmpeg.
+VIDEO_LIBS := libavcodec libavformat libavutil libswscale
+$(BUILD)/ship3out-video: src/video.c Makefile $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(WINDOW_OBJS) $(UPDATE_OBJ) | $(R_PROFILE_LIBRARY)
+	$(CC) $(WARN) $(CFLAGS) $(LDFLAGS) $(SDL_CFLAGS) $(shell pkg-config --cflags $(VIDEO_LIBS)) -pthread -o $@ $< \
+	    -Wl,--wrap=SDL_RenderPresent,--wrap=SDL_OpenAudioDevice,--wrap=SDL_Quit \
+	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(SDL_LIBS) $(UPDATE_LIBS) $(ACTIVATION_LIBS) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) $(shell pkg-config --libs $(VIDEO_LIBS)) -lm
+
 .PHONY: all clean check-game game-checks check-game-graphics check-game-renderer check-game-math check-game-text
 -include $(WINDOW_OBJS:.o=.d) $(BUILD)/game/events.d
 
