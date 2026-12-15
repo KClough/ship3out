@@ -3,6 +3,7 @@
 #include "output_list.h"
 #include "asset.h"
 #include "racer_state.h"
+#include "scene_record.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,6 +92,39 @@ int main(int argc,char **argv)
             }else word(data);
             word(gte_read_ctrl(gte,i));
         }
+    }
+    /* An unstamped launch is visible only in Full, without a native draw. */
+    memset(rows,0,7*sizeof *rows);
+    rows[0].kind=3; rows[0].position[2]=4096; list.count=1;
+    *view=(ViewObject){0}; section->visibility_stamp=0; racer->local_view_slot=1;
+    gte_reset(gte); gte->rt[0][0]=gte->rt[1][1]=gte->rt[2][2]=4096;
+    gte_write_ctrl(gte,26,256);
+    const Gte saved=*gte;
+    renderer.packets=packets;
+    const uint32_t modes[]={SCENE_DRAW_ORIGINAL,SCENE_DRAW_ALL,SCENE_DRAW_CLASSIC,SCENE_DRAW_CLASSIC_FULL};
+    for(unsigned pass=0;pass<4;pass++){
+        ship_scene_enable(modes[pass]); ship_scene_discard();
+        ship_scene_camera(&(ShipSceneCamera){.aspect=256,.screen=256});
+        ship_output_render(&list,&effects,camera,racer,0);
+        assert(renderer.packets==packets&&!memcmp(&saved,gte,sizeof saved));
+        ship_scene_view(&(DRAWENV){0},(uint8_t[3]){0},false,false);
+        uint32_t serial=ship_scene_close(&(DISPENV){0});
+        SceneField field; const uint8_t *records; size_t bytes; bool skipped; char detail[256];
+        assert(serial&&ship_scene_take(serial,0,&field,&records,&bytes,&skipped,detail,sizeof detail));
+        unsigned runs=0,sprites=0;
+        for(size_t at=0;at<bytes;){
+            const SceneHeader *head=(const void *)(records+at);
+            assert(head->bytes&&head->bytes<=bytes-at);
+            runs+=head->type==SCENE_CLASSIC_RUN;
+            if(head->type==SCENE_EFFECT){
+                const SceneEffect *sprite=(const void *)head;
+                assert(sprite->sprite.anchor[2]==4096);
+                ++sprites;
+            }
+            at+=head->bytes;
+        }
+        assert(runs==(pass==3)&&sprites==(pass%2?3:0));
+        ship_scene_enable(0);
     }
     pid_t child=fork(); assert(child>=0);
     if(!child){

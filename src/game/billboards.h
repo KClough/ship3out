@@ -24,6 +24,10 @@ typedef struct {
     MATRIX matrix;
     ShipBillboardProjection projected[49];
     uint32_t transient_keys[64];
+    /* Two lights per checkpoint, outside the native transient pool. */
+    QuadRecord extra_lights[6];
+    uint32_t light_keys[6];
+    unsigned light_count;
     /* The 64 transient slots can fill before a charging burst inserts its core. */
     int32_t burst_origin[SCENE_RACE_WEAPONS][3];
 } ShipBillboards;

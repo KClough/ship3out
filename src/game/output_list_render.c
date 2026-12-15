@@ -10,11 +10,9 @@ static const uint8_t colors[2][4][3] = {
     {{128,96,192},{192,192,128},{192,192,0},{0,0,0}}
 };
 
-void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
-                         const ViewCamera *camera, const Racer *racer, uint32_t state)
+static void render_entries(const ShipOutputList *list, ShipEffects *effects,
+                           const ViewCamera *camera, bool extra)
 {
-    if (list->count <= 0)
-        return;
     uint16_t vertex[3];
     uint32_t relative[3];
     const bool observe = ship_scene_on;
@@ -27,8 +25,6 @@ void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
         const OutputListEntry *entry = &list->records[i];
         unsigned kind = entry->kind;
         if (kind != 3 && kind != 5 && kind != 6 && kind != 7)
-            continue;
-        if (!ship_effect_eligible(racer, list->section->visibility_stamp, state))
             continue;
         if (kind == 7 && !assigned) {
             fputs("ship_output_render: kind 7 precedes any assigned vertex\n", stderr);
@@ -43,10 +39,13 @@ void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
             }
         }
         assigned = true;
+        if (extra && ship_scene_classic_full &&
+            ((int32_t)relative[0] != (int16_t)vertex[0] || (int32_t)relative[1] != (int16_t)vertex[1] ||
+             (int32_t)relative[2] != (int16_t)vertex[2])) continue;
         ship_gte_vector(gte, 0, vertex[0], vertex[1], vertex[2]);
         gte_execute(gte, 0x4a180001);
         int32_t xy = gte_read_data(gte, 14), depth = gte_read_data(gte, 19);
-        if (gte_read_ctrl(gte, 31) & 0x80460000u)
+        if ((!extra || ship_scene_classic_full) && (gte_read_ctrl(gte, 31) & 0x80460000u))
             continue;
         int32_t x = (int16_t)xy, y = (int16_t)(xy >> 16);
         int32_t anchor[3];
@@ -90,4 +89,29 @@ void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
                 ship_effect_screen_sprite(effects,x,y,depth,fade >> 5,(CVECTOR){128,128,32,0},fade >> 1,observe ? anchor : NULL);
         }
     }
+}
+
+void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
+                         const ViewCamera *camera, const Racer *racer, uint32_t state)
+{
+    if (list->count <= 0 || !list->section) return;
+    if (ship_effect_eligible(racer, list->section->visibility_stamp, state)) {
+        render_entries(list, effects, camera, false);
+        return;
+    }
+    if (!ship_scene_on || !(ship_scene_classic_full || ship_scene_full_world())) return;
+    int32_t i = 0;
+    while (i < list->count && !list->records[i].kind) ++i;
+    if (i == list->count) return;
+
+    /* Reuse native materials, fades and flare geometry without touching the
+     * game's GTE, packet allocator or ordering table. At most 127 entries. */
+    static _Alignas(OT_TYPE) uint8_t packets[127 * (3 * sizeof(POLY_FT4) + 4 * sizeof(POLY_G3))];
+    ShipOrderingTag ot[SCENE_CLASSIC_BUCKETS] = {0};
+    Gte gte = *effects->renderer->gte;
+    ShipRenderer renderer = {.gte = &gte, .ot = ot, .packets = packets};
+    ShipEffects copy = *effects;
+    copy.renderer = &renderer;
+    render_entries(list, &copy, camera, true);
+    if (ship_scene_classic_full) ship_scene_classic_extra(ot);
 }

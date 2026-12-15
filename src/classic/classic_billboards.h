@@ -103,7 +103,7 @@ static void classic_billboards_submit(const DecodedScene *scene, unsigned v, con
     /* The owner stamp and insertion flags were applied before recording.
      * Feed the native projector all eligible records, not just PAL hits:
      * it clips in the new eye and rejects the entire batch on the 49th hit. */
-    QuadRecord quads[511 + 64];
+    QuadRecord quads[511 + 64 + 6];
     unsigned count = 0;
     const DecodedEffect *boards = scene->effects + first;
     while (first + count < view->effects_end && count < SDL_arraysize(quads)) {

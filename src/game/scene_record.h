@@ -31,6 +31,7 @@ void ship_scene_classic_digits(const void *packet, unsigned index, unsigned extr
 unsigned ship_scene_overlay_count(void);
 void ship_scene_classic_frustum(const ShipRenderer *renderer);
 void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage);
+void ship_scene_classic_extra(const ShipOrderingTag *ot);
 void ship_scene_classic_mark(const ShipOrderingTag *ot);
 void ship_scene_classic_mark_sky(const ShipOrderingTag *bucket);
 void ship_scene_classic_flare(unsigned ship, const uint8_t *first, const uint8_t *end);

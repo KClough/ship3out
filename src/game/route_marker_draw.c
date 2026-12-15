@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "route_markers.h"
+#include "game_renderer_internal.h"
 
 void ship_route_marker_draw(ShipGameRenderer *game, ShipModelQueue *queue, int32_t mode,
                             const RouteMarker *marker, ObjectHeader *node,
@@ -7,10 +8,19 @@ void ship_route_marker_draw(ShipGameRenderer *game, ShipModelQueue *queue, int32
 {
     const uint32_t ignored = mode == 1 ? 2u : 1u, slot = mode == 1 ? 1u : 2u;
     const bool shown = (marker->section->visibility_stamp & ~ignored) == (game->frame | slot);
-    if (!shown)
-        return;
-    node->transform->parent = draw->parent;
-    ship_model_queue_push(game, queue, node, 0, 0, SCENE_OWNER_MARKER + slot_index);
+    const uint32_t owner = SCENE_OWNER_MARKER + slot_index;
+    if (shown) {
+        node->transform->parent = draw->parent;
+        ship_model_queue_push(game, queue, node, 0, 0, owner);
+    } else {
+        if (!ship_scene_on || !(ship_scene_classic_full || ship_scene_full_world())) return;
+        const MATRIX *pose = &marker->transform;
+        SceneInstance instance = {.owner = owner, .mode = SCENE_MODEL_ORIENTED,
+            .translation = {pose->t[0], pose->t[1], pose->t[2]}};
+        for (unsigned k = 0; k < 9; ++k) instance.rotation[k] = pose->m[k / 3][k % 3];
+        if (ship_scene_classic_full) ship_game_classic_detail(&node->list, &instance, NULL, 0);
+        else ship_game_model_detail(&node->list, &instance, NULL, NULL);
+    }
     if (draw->disabled != 0)
         return;
     const bool lit = (marker->state & 1) != 0;
@@ -33,6 +43,18 @@ void ship_route_marker_draw(ShipGameRenderer *game, ShipModelQueue *queue, int32
     /* A sweep restarts when the phase wraps; its count ends the blend there. */
     const uint32_t key = SCENE_EFFECT_KEY_MARKER | (slot_index & 4095u) << 16 |
                          ((uint32_t)draw->control >> 7 & 32767u);
-    ship_billboards_insert(draw->billboards, first, width, height, 1, 0, 1, rgb, key);
-    ship_billboards_insert(draw->billboards, second, width, height, 1, 0, 1, rgb, key | 1u << 15);
+    ShipBillboards *boards = draw->billboards;
+    for (unsigned side = 0; side < 2; ++side) {
+        const s32 *pos = side ? second : first;
+        const uint32_t id = key | side << 15;
+        if (shown) {
+            ship_billboards_insert(boards, pos, width, height, 1, 0, 1, rgb, id);
+        } else if (!boards->block_insertion) {
+            const unsigned i = boards->light_count++;
+            boards->light_keys[i] = id;
+            boards->extra_lights[i] = (QuadRecord){.pos = {pos[0], pos[1], pos[2]},
+                .unk0c = width, .unk0e = height, .flags = 0x8001, .unk14 = 1,
+                .unk15 = rgb[0], .unk16 = rgb[1], .unk17 = rgb[2]};
+        }
+    }
 }

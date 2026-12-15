@@ -1029,6 +1029,14 @@ void ship_scene_classic_shadow(const SceneClassicShadow *grid)
     if (out) *out = *grid;
 }
 
+static void capture_runs(const ShipOrderingTag *ot, unsigned stage, SceneBuffer *target, bool scratch);
+
+/* A zero-terminated presentation-only OT has no native patches or spans. */
+void ship_scene_classic_extra(const ShipOrderingTag *ot)
+{
+    capture_runs(ot, SCENE_CLASSIC_MIDDLE, &open_scene, true);
+}
+
 void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
 {
     if (stage==SCENE_CLASSIC_EARLY) {
@@ -1039,7 +1047,13 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
     }
     const bool scratch = stage == SCENE_CLASSIC_POOL && effect_target == &step_block;
     if (!scratch && ot!=classic_ot) return;
-    SceneBuffer *target = scratch ? &step_block : &open_scene;
+    capture_runs(ot, stage, scratch ? &step_block : &open_scene, scratch);
+    if (!scratch) span_count = 0;
+    if (stage==SCENE_CLASSIC_FINAL) classic_ot=NULL;
+}
+
+static void capture_runs(const ShipOrderingTag *ot, unsigned stage, SceneBuffer *target, bool scratch)
+{
     for (unsigned i=0;i<SCENE_CLASSIC_BUCKETS;++i) {
         const size_t start=target->used;
         const uintptr_t stop=scratch ? 0 : stage!=SCENE_CLASSIC_EARLY ? classic_before[i] :
@@ -1063,8 +1077,6 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
             *h=(SceneHeader){SCENE_CLASSIC_RUN,i|(stage<<11),target->used-start};
         }
     }
-    if (!scratch) span_count = 0;
-    if (stage==SCENE_CLASSIC_FINAL) classic_ot=NULL;
 }
 
 void ship_scene_classic_frustum(const ShipRenderer *r)
