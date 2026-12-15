@@ -272,7 +272,7 @@ static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
 bool r_models_prepare(RModels *r, const DecodedScene *scene)
 {
     const bool reset = r->generation != scene->generation || r->resource_epoch != scene->resource_epoch;
-    const bool invalidate = r->scenery.cap && (!scene->full_world || r->scenery.fade != (scene->motion.steps > 1));
+    const bool invalidate = r->scenery.cap && (!scene->resident_world || r->scenery.fade != (scene->motion.steps > 1));
     const bool fresh = reset || invalidate || r->serial != scene->draw_version;
     if (reset) r->point_count = 0;
     ModelScenery *s = &r->scenery;
@@ -296,7 +296,7 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
         uint32_t faces = scene->remastered.model_faces;
         r->face_first = s->faces;
         r->pose_count = scene->remastered.model_instances;
-        if (scene->full_world && scene->remastered.scenery_cap) {
+        if (scene->resident_world && scene->remastered.scenery_cap) {
             ++s->frame;
             s->fade = scene->motion.steps > 1;
             if (!plan_scenery(r, scene, &faces)) return false;

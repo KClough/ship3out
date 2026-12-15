@@ -125,7 +125,7 @@ typedef struct {
     SceneField field;
     SceneRaceMotion motion;
     uint32_t held, generation, view_count, draw_version;
-    bool full_world;
+    bool resident_world, full_world;
     DecodedView views[SCENE_VIEWS_MAX];
     /* Only interpolation endpoints survive from the previous scene. */
     DecodedView previous_views[SCENE_VIEWS_MAX];

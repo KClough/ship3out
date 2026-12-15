@@ -198,7 +198,7 @@ static bool read_instance(DecodedScene *scene, const SceneHeader *head, const ui
     r->model_semis += semis;
     r->screen_faces |= screen;
     unsigned index = instance.owner - SCENE_OWNER_TRACK;
-    if (scene->full_world && instance.mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
+    if (scene->resident_world && instance.mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
         if (r->scenery_bytes + head->bytes > LINK_MAX_SCENE) return false;
         size_t old = r->scenery_cap;
         ResidentScenery *p = reserve(r->scenery, &r->scenery_cap, index + 1, sizeof *p);
@@ -506,7 +506,9 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     const bool ui = head.flags & SCENE_FIELD_UI;
     const bool world = head.flags & SCENE_FIELD_WORLD;
     if (head.type != SCENE_FIELD || head.bytes != sizeof field ||
-        (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC | SCENE_FIELD_WORLD | SCENE_FIELD_FULL))
+        (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC | SCENE_FIELD_WORLD |
+                        SCENE_FIELD_FULL | SCENE_FIELD_RETAIL)) ||
+        ((head.flags & SCENE_FIELD_FULL) && (head.flags & SCENE_FIELD_RETAIL))
         || (field.serial ? !field.generation || !field.views || field.views > SCENE_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;
@@ -548,10 +550,11 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         scene->resource_epoch++;
         if (scene->meshes) memset(scene->meshes, 0, sizeof(*scene->meshes) * SCENE_MESH_LIMIT);
     }
-    const size_t prior_draws = !reset && scene->full_world && field.generation == scene->generation ?
+    const size_t prior_draws = !reset && scene->resident_world && field.generation == scene->generation ?
         scene->draw_count : 0;
     if (rebuild) {
         scene->full_world = (field.head.flags & SCENE_FIELD_FULL) != 0;
+        scene->resident_world = scene->full_world || (field.head.flags & SCENE_FIELD_RETAIL);
         scene->view_count = 0;
         scene->draw_count = 0;
         r->sky_vertices = r->world_semis = 0;
@@ -699,7 +702,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         }
         case SCENE_TRACK_REPEAT: {
             const size_t end = scene->draw_count + head.flags;
-            if (!scene->full_world || view.has_sky || head.bytes != sizeof head || !head.flags ||
+            if (!scene->resident_world || view.has_sky || head.bytes != sizeof head || !head.flags ||
                 end > prior_draws) goto invalid;
             while (scene->draw_count < end) {
                 const SceneDraw *draw = &scene->draws[scene->draw_count++];
@@ -747,7 +750,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             if (view.has_sky || !read_model(scene, &head, section + at)) goto invalid;
             break;
         case SCENE_SCENERY_REF: {
-            if (!scene->full_world || view.has_sky || head.bytes != sizeof head ||
+            if (!scene->resident_world || view.has_sky || head.bytes != sizeof head ||
                 head.flags >= r->scenery_cap) goto invalid;
             const ResidentScenery *item = &r->scenery[head.flags];
             if (!item->instance || !append_instance(r, item->instance)) goto invalid;

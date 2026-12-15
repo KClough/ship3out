@@ -33,6 +33,7 @@ typedef struct {
     uint32_t sky_generation;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
     struct StaticWorld *resident;
+    bool full_world;
     WorldSpan world[SCENE_RACE_PLAYERS];
     bool world_changed;
 } SceneBuffer;
@@ -1212,13 +1213,15 @@ const char *ship_scene_defer(uint32_t shown)
 void ship_scene_world_begin(const Section *section, unsigned direction)
 {
     if (open_scene.views >= SCENE_RACE_PLAYERS) return;
-    if (!ship_scene_classic && draw_distance == SCENE_DRAW_ALL && !open_scene.resident) {
+    if (!ship_scene_classic && (draw_distance == SCENE_DRAW_ALL || ship_scene_original_distance()) &&
+        !open_scene.resident) {
         if (!world) {
             world = calloc(1, sizeof *world);
             if (!world) abort();
             world->refs = 1;
         }
         open_scene.resident = world;
+        open_scene.full_world = draw_distance == SCENE_DRAW_ALL;
         ++world->refs;
     }
     WorldSpan *span = &open_scene.world[open_scene.views];
@@ -1254,6 +1257,10 @@ void ship_scene_world_replace(unsigned view, const ShipWorldSample *sample,
     /* The fixed-rate race has closed its picture and hasn't opened another.
      * Borrow the empty recorder as scratch, never the game's packet arena. */
     if (open_scene.used || camera_set) abort();
+    /* A retail section/direction change can reveal new scenery between
+     * PAL pictures. Resolve it against the queued picture's dictionary. */
+    open_scene.resident = scene->resident;
+    if (open_scene.resident) ++open_scene.resident->refs;
     const ShipSceneCamera saved = camera;
     memcpy(camera.position, sample->eye, sizeof camera.position);
     camera_set = true;
@@ -1343,7 +1350,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     }
     if (scene) {
         if (scene->ui) field->head.flags |= SCENE_FIELD_UI;
-        if (scene->resident) field->head.flags |= SCENE_FIELD_FULL;
+        if (scene->resident) field->head.flags |= scene->full_world ? SCENE_FIELD_FULL : SCENE_FIELD_RETAIL;
         if (scene->classic_replay) field->head.flags |= SCENE_FIELD_CLASSIC;
         field->serial = scene->serial;
         field->generation = scene->generation;

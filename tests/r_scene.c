@@ -143,6 +143,24 @@ int main(void)
     assert(scene.remastered.model_semis == 1 && scene.remastered.world_semis == 1);
     assert(scene.remastered.instance_bytes == full.object.head.bytes);
     assert(!memcmp(scene.remastered.instances, &full.object, sizeof full.object));
+
+    /* A retail visibility change on the held field may omit everything,
+     * then return to this object with a new subdivision selector. */
+    base.field = reuse.field;
+    base.field.head.flags = SCENE_FIELD_RETAIL | SCENE_FIELD_WORLD;
+    read_scene(&scene, &base, sizeof base);
+    assert(!scene.draw_count && !scene.remastered.model_instances);
+    struct { SceneField field; SceneHeader ref; SceneDraw draw; SceneView view; } retail = {
+        base.field, reuse.ref, full.draw, full.view,
+    };
+    retail.draw.batch_selector = 6;
+    read_scene(&scene, &retail, sizeof retail);
+    assert(scene.draws[0].batch_selector == 6 && scene.remastered.model_semis == 1);
+    assert(!memcmp(scene.remastered.instances, &full.object, sizeof full.object));
+    reuse.field = retail.field;
+    read_scene(&scene, &reuse, sizeof reuse);
+    assert(scene.draws[0].batch_selector == 6 && scene.remastered.world_semis == 1);
+    reuse.field.head.flags = SCENE_FIELD_RETAIL;
     char error[160];
     reuse.field.generation++;
     reuse.field.serial++;
