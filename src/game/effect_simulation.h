@@ -104,6 +104,17 @@ void ship_effect_debris_camera(DebrisRing *, int32_t previous[3],
 /* 80140e00. Exact low-side-bit masking/equality against the caller's state;
  * only racer.local_view_slot ==1 chooses the alternate side. Other bits count. */
 bool ship_effect_eligible(const Racer *, uint32_t word, uint32_t state);
+
+/* Only bypass the stamp and range tests of ship_view_proximity. A missing
+ * cockpit, inactive viewer or eliminated AI is not a distance omission. */
+static inline bool ship_full_effect_view(const Ship *ship, const Racer *racers,
+                                         int32_t source, int32_t viewer, int32_t mode)
+{
+    return (unsigned)viewer < 15 && racers[viewer].local_view_slot &&
+           (mode == 2 || source != viewer || (ship->flags & 0x10004) != 4) &&
+           (!(ship->flags_ec & 0x8000) || !racers[source].control_type);
+}
+
 typedef struct {
     const Ship *ships;
     const Racer *racers;
@@ -111,6 +122,8 @@ typedef struct {
     uint8_t mode;
     ShipMotionStep step;
     ShipPitSpark *pit; /* native anchors, indexed by the debris ring slot */
+    struct ShipFullEffects *full;
+    int32_t visibility_mode;
 } ShipDebrisBurst;
 /* 8013ca90. source_index names a readable Ship and Racer; side lookups use
  * ship_racer_effect_bit's -1/readable-index contract. Exact original admission,
@@ -146,9 +159,14 @@ typedef struct {
     bool trails_enabled;               /* 80176280 */
     int32_t random_a, random_b;        /* 80173a8c, 80173aec */
     uint32_t *random_state;            /* 80173a94 */
+    struct ShipFullEffects *full;
+    int32_t visibility_mode;
 } ShipWreckSmoke;
+/* Bounded selection for the private ring; viewed-model order entries may
+ * lie outside the smaller wreck model. */
+void ship_full_trail_burst(const ShipWreckSmoke *, int32_t index);
 /* 80139148. index names a readable Ship and Racer. Pure RNG peeks gate and
- * jitter the point (each axis truncated to 16 bits, as retail's SVECTOR); the
+ * jitter the point (only native births narrow to retail's SVECTOR); the
  * viewed racer's effect bit admits it. Flag 0x8000 emits one smoke particle;
  * otherwise the trail burst (when enabled), then unless the racer's ship has
  * flag 4: a glow event, an optional short glow sequence, a smoke particle and

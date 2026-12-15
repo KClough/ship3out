@@ -30,6 +30,8 @@ typedef struct {
     uint32_t *random_state;
     int32_t mode, walk_mode;
     int32_t timer_step; /* event_script_timer advance per PAL update; PAL 2X-8X fades */
+    struct ShipFullEffects *full; /* Shared across advancing Full views only. */
+    bool last_view;
 } ShipEventFrame;
 
 /* 800ef038. One real caller visit, not a PAL scheduler. Dispatch precedes

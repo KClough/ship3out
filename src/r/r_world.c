@@ -658,6 +658,8 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
         past_offset[a] = (float)((int64_t)view->position[a] - past->position[a]);
     }
     const bool steps_live = scene->step_phase && scene->step_phase == scene->motion.phase;
+    const RStepContacts *floors = &scene->remastered.private_floors[block][rv->view.view];
+    size_t floor_at = 0;
     for (size_t i = first; i < end; i++) {
         const DecodedEffect *record = &effects[i];
         const SceneEffect *src = &record->draw;
@@ -695,10 +697,15 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
                     old->draw.space != src->space)) old = NULL;
         const bool wall_effect = src->space & SCENE_EFFECT_WALL;
         const bool volume = src->space & SCENE_EFFECT_VOLUME;
-        /* The surfaces it touches, besides its own wall (SCENE_CONTACT). */
+        /* Full emits particles and their floors in ascending slot order.
+         * They only affect CPU stand-off, never the GPU's shared planes. */
+        const bool supplemental = group == SCENE_EFFECT_KEY_PARTICLE && (src->motion_key & SCENE_EFFECT_PRIVATE);
+        if (supplemental)
+            while (floor_at < floors->count && floors->planes[floor_at].key < src->motion_key) ++floor_at;
+        const bool has_floor = supplemental && floor_at < floors->count && floors->planes[floor_at].key == src->motion_key;
         const uint32_t keyed = plasma ?
             r_contact_range(&draw->contact_ranges, (src->motion_key & ~63u) | SCENE_PLASMA_WALLS) :
-            src->motion_key && group != SCENE_EFFECT_KEY_EXHAUST ?
+            src->motion_key && !supplemental && group != SCENE_EFFECT_KEY_EXHAUST ?
                 r_contact_range(&draw->contact_ranges, src->motion_key) : 0;
         const uint32_t floor = plasma ?
             r_contact_range(&draw->contact_ranges, (src->motion_key & ~63u) | SCENE_PLASMA_FLOOR) : 0;
@@ -906,7 +913,7 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
          * what it leaves past the surface. Depth and the fade do the rest. */
         enum { STAND_OFF_REACH = 150 }; /* half-scale units */
         const bool walled = wall_effect && wall.distance < 0;
-        if (walled || keyed) {
+        if (walled || keyed || has_floor) {
             float centre[3] = { 0, 0, 0 }, shift[3] = { 0, 0, 0 }, size_sq = 0;
             for (unsigned k = 0; k < src->corners; k++)
                 for (unsigned a = 0; a < 3; a++) centre[a] += corner[k].xyz[a] / src->corners;
@@ -922,6 +929,12 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
             if (walled) stand_off(shift, centre, &wall, size, size / 3);
             for (uint32_t t = keyed & 65535u; t < (keyed & 65535u) + (keyed >> 16); t++)
                 stand_off(shift, centre, &draw->contacts.plane[t], size, size / 3);
+            if (has_floor) {
+                do {
+                    const RWallPlane plane = scene_wall_plane(&floors->planes[floor_at++].plane, view, rotation);
+                    if (plane.distance < 0) stand_off(shift, centre, &plane, size, size / 3);
+                } while (floor_at < floors->count && floors->planes[floor_at].key == src->motion_key);
+            }
             const float moved = SDL_sqrtf(shift[0] * shift[0] + shift[1] * shift[1] + shift[2] * shift[2]);
             const float keep = moved > STAND_OFF_REACH ? STAND_OFF_REACH / moved : 1;
             for (unsigned a = 0; a < 3; a++) shift[a] *= keep;

@@ -1264,6 +1264,9 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             const bool was_on = ship_scene_on;
             scene_distance = ask.scene_distance;
             ship_scene_enable(scene_distance);
+            /* A field boundary can fall between two race substeps. Never
+             * carry supplemental births into an Original scene. */
+            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.full_effects = NULL;
             if (ship_scene_on != was_on) {
                 gpu_texture_hook = ship_scene_on ? ship_scene_texture : NULL;
                 if (ship_scene_on) {

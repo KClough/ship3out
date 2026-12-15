@@ -7,12 +7,20 @@
 #include "gte_native.h"
 #include "scene_effect.h"
 
-static inline void ship_effect_camera(ShipEffects *ctx)
+void ship_full_particles(ShipEffects *);
+void ship_full_trails(ShipEffects *, const ShipDebrisEffects *);
+
+static inline void ship_effect_translation(ShipEffects *ctx)
 {
     const ViewObject *camera = ctx->camera->object;
     ctx->scratch[0] = camera->x;
     ctx->scratch[1] = camera->y;
     ctx->scratch[2] = camera->z;
+}
+
+static inline void ship_effect_camera(ShipEffects *ctx)
+{
+    ship_effect_translation(ctx);
     for (unsigned i = 21; i < 24; ++i)
         gte_write_ctrl(ctx->renderer->gte, i, 0);
 }

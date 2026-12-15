@@ -378,7 +378,10 @@ enum {
     SCENE_EFFECT_KEY_MARKER = 9u << 28, /* checkpoint lights: slot, side, sweep */
     SCENE_EFFECT_KEY_PLASMA = 10u << 28, /* flying core */
     SCENE_EFFECT_KEY_GLINT = 11u << 28, /* low bits: ship * SCENE_ROAD_GLINTS + glint */
-    SCENE_EFFECT_KEY_SPARK = 12u << 28, /* Classic one-shot line, never interpolated */
+    SCENE_EFFECT_KEY_SPARK = 12u << 28, /* one-shot line: slot only, never interpolated */
+    /* Event, particle, debris and spark pools only. Except for one-shots,
+     * bits 16..26 hold the slot (including the trail bit), 0..15 its generation. */
+    SCENE_EFFECT_PRIVATE = 1u << 27,
 };
 enum { SCENE_PLASMA_FLOOR = 34, SCENE_PLASMA_WALLS = 35 }; /* contact-only layers */
 /* TIP0/TIP1 are the player's wing-tip strips, ship_tips[0] and [1]. */

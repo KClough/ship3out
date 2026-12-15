@@ -122,7 +122,7 @@ Neither option changes your normal settings. Both skip startup update checks.
 
 In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps stock PAL simulation but smooths the picture and reduces input lag. **Modern** switches to high resolution with original draw distance and detached 1× timing. **Remastered** uses full draw distance and stock PAL simulation with reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.
 
-In **Video Options → Draw Distance**, choose **Original** for the original visibility limits or **Full** to see farther without changing the simulation. Classic and Improved default to Original. For demo playback, use `--draw-distance original` or `--draw-distance full`.
+In **Video Options → Draw Distance**, choose **Original** for the original visibility limits or **Full** to see farther without changing the simulation. In Classic and Remastered, Full also extends fountain spray, chimney smoke, wreck effects, pit-lane sparks and ship collision sparks. Switching to Full mid-race shows new emissions, not particles from before the switch. Classic and Improved default to Original. For demo playback, use `--draw-distance original` or `--draw-distance full`.
 
 **Simulation Rate** changes how the race feels, not just how often frames are drawn. For smoother motion without changing the original simulation, keep Stock PAL and raise **FPS Limit**. Named recordings lock the simulation rate and preset.
 

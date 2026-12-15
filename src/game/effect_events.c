@@ -3,7 +3,7 @@
 #include "effect_simulation.h"
 
 static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const POLY_FT4 *texture,
-                        uint32_t color, int32_t size, const uint32_t *xy)
+                        uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
 {
     const unsigned id = ctx->events[i].id;
     const Gte *g = ctx->renderer->gte;
@@ -18,7 +18,7 @@ static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor
     }
     if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
     if (ctx->event_lifetimes || !xy)
-        draw.motion_key = SCENE_EFFECT_KEY_EVENT | (i << 16) |
+        draw.motion_key = SCENE_EFFECT_KEY_EVENT | pool | (i << 16) |
                           (ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0);
     if (texture) {
         ship_effect_sprite_material(&draw, texture, color);
@@ -31,17 +31,18 @@ static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor
     ship_scene_effect_gte(g, &draw, xy, "event sprite");
 }
 
-static void scene_spark(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const uint32_t *xy)
+static void scene_spark(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const uint32_t *xy,
+                        uint32_t pool)
 {
     SceneEffect draw = ship_scene_effect_rect(anchor, 0, 0, 1, 1);
     draw.flags = SCENE_DRAW_SEMI;
     draw.tpage = 1u << 5;
-    if (ship_scene_classic) draw.motion_key = SCENE_EFFECT_KEY_SPARK | i;
+    if (ship_scene_classic || pool) draw.motion_key = SCENE_EFFECT_KEY_SPARK | pool | i;
     ship_scene_effect_flat(&draw, 0xffffff);
     ship_scene_effect_gte(ctx->renderer->gte, &draw, xy, "event spark");
 }
 
-void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
+static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32_t pool)
 {
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
@@ -53,7 +54,7 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
      * FIFO for a sprite that failed native projection. */
     Gte fade_gte;
     if (full) gte_reset(&fade_gte);
-    ship_effect_camera(ctx);
+    if (!pool) ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
     for (unsigned i = 0; i < *ctx->event_mask; ++i) {
@@ -79,10 +80,11 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
             if (id < 6) {
                 const uint32_t color = ship_effect_fade(&fade_gte, remastered ? record->src_word : tint,
                                                         record->word_24);
-                scene_event(ctx, i, anchor, id < 2 ? NULL : &templates[id == 4], color, record->stack_arg2, NULL);
+                scene_event(ctx, i, anchor, id < 2 ? NULL : &templates[id == 4], color, record->stack_arg2, NULL, pool);
             }
-            if (record->pad_2c) scene_spark(ctx, i, anchor, NULL);
+            if (record->pad_2c) scene_spark(ctx, i, anchor, NULL, pool);
         }
+        if (pool) continue;
         /* Retail outcomes: 0-2 axis out of range, 3 culled, 4 drawn. */
         unsigned outcome = 0, line_outcome = 0;
         if (id < 6) {
@@ -141,7 +143,7 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                     if (smoke && !extra && remastered)
                         color = ship_effect_fade(g, record->src_word, record->word_24);
                     if (observe && !full)
-                        scene_event(ctx, i, anchor, textured ? packet : NULL, color, size, ctx->scratch + 3);
+                        scene_event(ctx, i, anchor, textured ? packet : NULL, color, size, ctx->scratch + 3, 0);
                     else if (verify)
                         ship_effect_sprite_check(ctx, anchor, "event sprite");
                 }
@@ -161,11 +163,24 @@ void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
                     line->x0 = line->x1 = ctx->scratch[3];
                     line->y0 = line->y1 = ctx->scratch[3] >> 16;
                     ship_renderer_link(renderer->ot + (ctx->scratch[4] >> 6), line);
-                    if (observe && !full) scene_spark(ctx, i, anchor, ctx->scratch + 3);
+                    if (observe && !full) scene_spark(ctx, i, anchor, ctx->scratch + 3, 0);
                     else if (verify) ship_effect_sprite_check(ctx, anchor, "event spark");
                     record->pad_2c = 0;
                 }
             }
         }
     }
+}
+
+void ship_effect_events(ShipEffects *ctx, const ShipEffectBirths *births)
+{
+    draw_events(ctx, births, 0);
+}
+
+void ship_full_sprites(ShipEffects *ctx)
+{
+    if (!ship_scene_on || !(ship_scene_classic_full || ship_scene_full_world())) return;
+    ship_effect_translation(ctx);
+    draw_events(ctx, NULL, SCENE_EFFECT_PRIVATE);
+    ship_full_particles(ctx);
 }

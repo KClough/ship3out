@@ -16,6 +16,7 @@
 #include "render_resources.h"
 #include "race_timing.h"
 #include "effect_simulation.h"
+#include "full_effects.h"
 #include "scene_record.h"
 #include "camera_update.h"
 #include "gate_hazard.h"
@@ -264,6 +265,7 @@ typedef struct {
     Position gate;
     ShipEffects effects;
     ShipEffectUpdate effects_update;
+    ShipFullEffects full_storage, *full_effects;
     ShipRaceStepView step_views[2];
     uint8_t step_view_count;
     ObjectHeader *debris_models[15];

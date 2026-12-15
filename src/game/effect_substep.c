@@ -23,6 +23,7 @@
  * or at the record's own step; the cosmetic random stream (80104aa0) is
  * drawn by step where a draw shapes a step's picture (sparkle, jitter). */
 #include "effect_simulation.h"
+#include "full_effects.h"
 #include "weather_simulation.h"
 #include "backdrop_simulation.h"
 #include "backdrop_storage.h"
@@ -159,9 +160,8 @@ static void event_step(ShipEventStorage *storage, uint32_t *random_state, ShipEf
     }
 }
 
-static void debris_step(ShipEffects *ctx, ShipDebrisEffects *state, ShipEffectBirths *births, ShipMotionStep step)
+static void debris_step(Gte *g, ShipDebrisEffects *state, ShipEffectBirths *births, ShipMotionStep step)
 {
-    Gte *g = ctx->renderer->gte;
     for (int32_t i = 0; i < state->debris.mask; ++i) {
         DebrisRecord *record = &state->debris.records[i];
         if (!record->lifecycle[0])
@@ -266,9 +266,9 @@ static void transform_direction(Gte *g, const VariableRecordList *model, const M
 
 /* Trails sit on their ship: every step re-reads its pose and jitters them;
  * only their lives count by update. */
-static void trail_step(ShipEffects *ctx, ShipDebrisEffects *state, ShipEffectBirths *births, ShipMotionStep step)
+static void trail_step(Gte *g, ShipDebrisEffects *state, ShipEffectBirths *births, ShipMotionStep step,
+                       bool supplemental)
 {
-    Gte *g = ctx->renderer->gte;
     bool started = false;
     int32_t offset[3] = {0};
     for (int32_t i = 0; i < state->trails.mask; ++i) {
@@ -282,12 +282,16 @@ static void trail_step(ShipEffects *ctx, ShipDebrisEffects *state, ShipEffectBir
         }
         const bool counted = tick(&births->trail_seen[i], &births->trail[i], state->trails.lifetimes[i], step);
         ObjectHeader *model = state->models[ship_index];
-        MATRIX *light = (MATRIX *)(void *)model->transform;
+        MATRIX rotation;
+        ViewObject object;
+        MATRIX *light = supplemental ? &rotation : (MATRIX *)(void *)model->transform;
         const Ship *ship = &state->ships[ship_index];
-        if (!started) {
+        /* Retail reuses the first owner's offset and writes the model. Extra
+         * trails can belong to several distant wrecks in the same update. */
+        if (supplemental || !started) {
             started = true;
-            ship_effect_rotation(light, (ViewObject *)(void *)model->transform, ship->angle[0], ship->angle[1],
-                                 ship->angle[2]);
+            ship_effect_rotation(light, supplemental ? &object : (ViewObject *)(void *)model->transform,
+                                 ship->angle[0], ship->angle[1], ship->angle[2]);
             offset[0] = ship->pos.vx;
             offset[1] = ship->pos.vy;
             offset[2] = ship->pos.vz;
@@ -548,10 +552,59 @@ void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
             }
         }
     }
-    debris_step(effects, state->debris, births, step);
+    debris_step(effects->renderer->gte, state->debris, births, step);
     if (state->debris->trails_enabled)
-        trail_step(effects, state->debris, births, step);
+        trail_step(effects->renderer->gte, state->debris, births, step, false);
     event_step(state->events, random_state, births, step);
     particle_step(state->particles, births, step);
     spawn_step(state->spawns, random_state, births, step);
+}
+
+void ship_full_effects_init(ShipFullEffects *full, const ShipDebrisEffects *native, uint32_t seed)
+{
+    memset(full, 0, sizeof *full);
+    full->random = seed;
+    full->particles.records = full->puffs;
+    full->events.mask = SHIP_EVENT_CAPACITY - 1;
+    ShipDebrisEffects *d = &full->debris;
+    d->random_state = &full->random;
+    d->debris.mask = SCENE_DEBRIS_COUNT - 1;
+    d->debris.records = full->sparks;
+    d->debris.walls = d->walls;
+    d->trails.mask = SCENE_DEBRIS_TRAILS - 1;
+    d->trails.records = full->trails;
+    d->trails_enabled = native->trails_enabled;
+    d->models = native->models;
+    d->ships = native->ships;
+}
+
+void ship_full_effects_update(ShipFullEffects *full, ShipMotionStep step)
+{
+    ShipEffectBirths *births = &full->update.births;
+    if (!step.count) step.count = 1;
+    const unsigned previous = full->update.step.count;
+    if (previous && previous != step.count) {
+        /* Only contacts can be born on arbitrary phases. Pit sparks carry
+         * their original clock in ShipPitSpark and remap it in debris_step. */
+        for (unsigned i = 0; i < SCENE_DEBRIS_COUNT; ++i)
+            births->debris[i] = births->debris[i] * step.count / previous;
+    }
+    full->update.step = step;
+    if (step.phase == 1) {
+        /* Scenery births in the view tail belong to phase zero, even
+         * though they first move in phase one. No private weapon spawns. */
+        for (unsigned i = 0; i < full->events.mask; ++i)
+            if (full->events.records[i].active)
+                mark(&births->event_seen[i], &births->event[i], full->events.lifetimes[i], 0);
+        for (unsigned i = 0; i < SCENE_PARTICLE_COUNT; ++i)
+            if (full->puffs[i].body.active)
+                mark(&births->particle_seen[i], &births->particle[i], full->particles.lifetimes[i], 0);
+    }
+    Gte g;
+    gte_reset(&g);
+    debris_step(&g, &full->debris, births, step);
+    if (full->debris.trails_enabled)
+        trail_step(&g, &full->debris, births, step, true);
+    event_step(&full->events, &full->random, births, step);
+    particle_step(&full->particles, births, step);
 }

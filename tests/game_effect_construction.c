@@ -3,6 +3,7 @@
 #include "backdrop_storage.h"
 #include "weather_simulation.h"
 #include "effect_simulation.h"
+#include "full_effects.h"
 #include "racer_effects.h"
 #include "racer_state.h"
 #include "ship.h"
@@ -799,6 +800,151 @@ static void wreck_cases(void)
            wreck_calls,wreck_particles,wreck_events,wreck_trails);
 }
 
+static void full_ship_cases(void)
+{
+    static ShipFullEffects full;
+    Ship ships[2] = {0};
+    Racer racers[2] = {{.local_view_slot = 1}, {.local_view_slot = 2, .ship_index = 1}};
+    ShipDebrisEffects native = {.ships = ships, .trails_enabled = true};
+    DebrisRecord records[128] = {0};
+    DebrisRing ring = {.mask = 127, .records = records};
+    uint32_t rng = 991;
+    ShipDebrisBurst burst = {.ships = ships, .racers = racers, .secondary_index = 1, .full = &full};
+    ship_full_effects_init(&full, &native, 123);
+    ships[0].flags = 4; /* Own cockpit is not a distance miss. */
+    ship_effect_debris_burst(&ring, &rng, &burst, 0);
+    burst.visibility_mode = 2;
+    burst.mode = 2;
+    racers[0].participant_enabled = 1;
+    ship_effect_debris_burst(&ring, &rng, &burst, 0);
+    assert(full.random == 123 && !full.debris.debris.index);
+    burst.mode = 0;
+    for (unsigned phase = 0; phase < 8; ++phase) {
+        burst.step = (ShipMotionStep){8, phase};
+        ships[0].pos.vx = 90000 + phase * 100;
+        ship_full_effects_update(&full, burst.step);
+        ship_effect_debris_burst(&ring, &rng, &burst, 0);
+        assert(full.debris.debris.index == (int)(phase + 1) * 12);
+        assert(full.sparks[1].position[0] == ships[0].pos.vx + full.update.births.pit[1].x);
+    }
+    assert(rng == 991 && !ring.index);
+    ship_full_effects_update(&full, (ShipMotionStep){8, 0});
+    assert(!full.sparks[1].lifecycle[0] && full.sparks[13].lifecycle[0]);
+    ship_full_effects_update(&full, (ShipMotionStep){0});
+    assert(!full.sparks[96].lifecycle[0]);
+    burst.step = (ShipMotionStep){0};
+    burst.alternate_mode = 1;
+    ships[0].view_mask = 0x10;
+    ship_effect_debris_burst(&ring, &rng, &burst, 0);
+    assert(ring.index == 24 && full.debris.debris.index == 96);
+    ships[0].view_mask = 0;
+    ship_effect_debris_burst(&ring, &rng, &burst, 0);
+    assert(ring.index == 24 && full.debris.debris.index == 120);
+
+    /* A larger viewed hull has invalid order entries for this wreck.
+     * Only one pair is usable and repeated random selection can cycle. */
+    const ObjectHeader model = {.list.vertex_count = 8};
+    const int16_t order[] = {8, 3, 6, 0, 5, 4, 2, 1, 7};
+    const uint8_t spans[] = {1, 1, 0, 0, 0, 0, 0, 0, 0};
+    static ShipEventStorage events;
+    events.mask = 255;
+    ShipParticleStorage particles = {0}; /* exhausted native pool */
+    DebrisRecord native_arcs[64] = {0};
+    DebrisTrailRing native_trails = {.records = native_arcs, .mask = 31};
+    ShipWreckSmoke smoke = {.ships = ships, .racers = racers, .viewed = racers,
+        .trails = &native_trails,
+        .particles = &particles, .events = &events, .random_state = &rng, .full = &full,
+        .trail_choices = &model, .trail_count = 9, .trail_order = order, .trail_spans = spans,
+        .trails_enabled = true};
+    ships[1].pos = (VECTOR){90000, -80000, 70000, 0};
+    ships[1].section = &sections[3];
+    ship_full_effects_init(&full, &native, 123);
+    ship_effect_particle_rebuild(&full.particles);
+    const uint32_t before = rng;
+    ships[1].flags_ec = 4;
+    ship_effect_wreck_smoke(&smoke, 1);
+    assert(!full.events.index && full.trails[2].lifecycle[0]);
+    assert(full.trails[2].head_rgb[0] == 1 && full.trails[2].lifecycle[1] == 60);
+    assert(full.trails[2].fade_span_or_direction == 3 && full.trails[3].fade_span_or_direction == 6);
+    ships[1].flags_ec = 0;
+    ship_effect_wreck_smoke(&smoke, 1);
+    assert(rng == before && !events.index && full.events.index == 1);
+    assert(full.debris.trails.lifetimes[1] == 2 && !full.trails[0].lifecycle[0]);
+    const EventRec48 *glow = &full.events.records[1];
+    assert(glow->id == 3 && glow->data[0] == 90000 - 63 && (int32_t)glow->data[1] == -80000);
+    unsigned ids = 0;
+    for (unsigned i = 0; i < 31; ++i) {
+        const ParticleRecord *p = &full.puffs[i].body;
+        if (!p->active) continue;
+        assert(p->section == ships[1].section && p->data0 == glow->data[0] && p->data2 == glow->data[2]);
+        ids |= 1u << p->id;
+    }
+    assert(ids == ((1u << 3) | 1) || ids == ((1u << 4) | (1u << 3) | 2));
+    const uint32_t remaining = full.particles.free_count, private_rng = full.random;
+    smoke.trails_enabled = false;
+    ships[1].view_mask = 1;
+    ship_effect_wreck_smoke(&smoke, 1);
+    assert(events.index == 1 && (int32_t)events.records[1].data[0] == (int16_t)glow->data[0]);
+    assert(full.random == private_rng && full.particles.free_count == remaining);
+    ships[1].view_mask = 0;
+    ships[1].flags_ec = 0x8000;
+    smoke.random_a = 2;
+    ship_effect_wreck_smoke(&smoke, 1);
+    assert(full.random == private_rng);
+    smoke.random_a = 0;
+    ship_effect_wreck_smoke(&smoke, 1);
+    assert(full.particles.free_count == remaining - 1 && full.events.index == 1);
+}
+
+static void full_clock_cases(void)
+{
+    static ShipFullEffects full;
+    Ship ships[2] = {0};
+    VariableRecordTableEntry vertices[2] = {0};
+    TransformObject transform = {0};
+    ObjectHeader model = {.list.table = vertices, .transform = &transform};
+    ObjectHeader *hulls[] = {&model, &model};
+    ShipDebrisEffects native = {.models = hulls, .ships = ships, .trails_enabled = true};
+    for (unsigned steps = 1; steps <= 8; steps *= 8) {
+        ship_full_effects_init(&full, &native, 123);
+        ship_full_effects_update(&full, (ShipMotionStep){steps, 0});
+        /* A fountain born in the view tail moves on the following step,
+         * but only counts its lifetime on phase zero. */
+        const VECTOR origin = {.vx = 90000}, velocity = {.vy = 19}, zero = {0};
+        ship_effect_event_spawn(&full.events, 0, &origin, &velocity, &zero, 0, 63, 2);
+        EventRec48 *drop = &full.events.records[1];
+        for (unsigned tick = 1; tick <= 66 * steps; ++tick) {
+            ship_full_effects_update(&full, (ShipMotionStep){steps, tick % steps});
+            if (tick == steps) assert(drop->data[0] == 90000 && drop->data[1] == 19 && drop->word_24 == 63);
+            assert(!!drop->active == (tick < 66 * steps));
+        }
+    }
+    /* Both wrecks use the same model, but not the same world origin.
+     * The model's native matrix and dirty bit must remain untouched. */
+    for (unsigned owner = 0; owner < 2; ++owner) {
+        ships[owner].pos.vx = owner ? -70000 : 80000;
+        for (unsigned i = 0; i < 2; ++i) {
+            DebrisRecord *point = &full.trails[2 * owner + i];
+            *point = (DebrisRecord){.lifecycle = {1, 60, 3}, .head_rgb = {owner},
+                                    .fade_span_or_direction = (int)i};
+        }
+    }
+    ship_full_effects_update(&full, (ShipMotionStep){8, 0});
+    assert(full.trails[0].position[0] == 80000 && full.trails[2].position[0] == -70000);
+    const TransformObject untouched = {0};
+    assert(!memcmp(&transform, &untouched, sizeof transform));
+
+    /* A contact on the last phase must still expire after switching to PAL. */
+    const VECTOR zero = {0};
+    ship_effect_debris_spawn(&full.debris.debris, &full.random, 8, &zero, &zero, NULL);
+    ship_full_effects_update(&full, (ShipMotionStep){8, 7});
+    assert(full.sparks[1].lifecycle[1] == 7);
+    for (unsigned i = 0; i < 7; ++i) ship_full_effects_update(&full, (ShipMotionStep){0});
+    assert(!full.sparks[1].lifecycle[0]);
+    ship_full_effects_init(&full, &native, 123);
+    assert(!full.trails[0].lifecycle[0] && !full.events.index && !full.debris.debris.index);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==3); output=fopen(argv[1],"wb"); update_codes=fopen(argv[2],"wb");
@@ -816,6 +962,8 @@ int main(int argc,char **argv)
     simulation_setup(); update_cases(); bank_cases(); camera_debris_cases(); debris_cases(); section_cases(); eligible_cases();
     printf("camera debris: %u original/native visits; wrapped motion/brightness, history resets, life wrap/expiry, mask boundaries, full common record/RNG/GTE and separate padding profiles\n",camera_debris_calls);
     burst_setup(); racer_predicate_cases(); burst_cases(); dispatcher_cases(); wreck_cases();
+    full_clock_cases();
+    full_ship_cases();
     printf("burst: %u zero-type, %u mode-one, %u bit, %u paired-bit, %u full ship bursts; full retained backing/RNG/GTE\n",type_calls,mode_calls,bit_calls,pair_calls,burst_calls);
     printf("simulation: %u weather updates, %u bank selections, %u debris insertions, %u section producers, %u eligibility queries; full scalar/backing/RNG/GTE\n",update_calls,bank_calls,debris_calls,section_calls,eligible_calls);
     printf("construction: %u TANK bounds, %u full backdrop constructors/reentries, %u directions, %u point respawns, %u lane constructors; scalar/backing/RNG/payload/full GTE\n",bound_calls,init_calls,direction_calls,point_calls,lane_calls);

@@ -343,6 +343,10 @@ void ship_effect_events(ShipEffects *, const struct ShipEffectBirths *births);
 void ship_effect_debris_update(ShipEffects *, ShipDebrisEffects *);
 void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *);
 void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *);
+/* Submit the Full-only pool to the current view without retail projection,
+ * packet allocation or consuming one-shot flags. Scratch is private. */
+void ship_full_sprites(ShipEffects *);
+void ship_full_lines(ShipEffects *, const ShipDebrisEffects *);
 void ship_effect_backdrop(ShipEffects *, const ShipBackdropEffects *);
 void ship_effect_backdrop_quads(ShipEffects *, const ShipBackdropEffects *);
 void ship_effect_drawmode(ShipRenderer *, int32_t dither, uint8_t blend, int32_t depth);

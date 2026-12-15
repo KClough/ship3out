@@ -20,6 +20,8 @@ static void sized_sprites(void)
         SceneField field;
         SceneEffectCamera camera;
         SceneEffect particle;
+        SceneContact floor;
+        SceneEffect extra;
         uint8_t smoke[SCENE_EFFECT_BASE_BYTES];
         SceneView view;
     } packet = {
@@ -38,6 +40,11 @@ static void sized_sprites(void)
         .motion_key = SCENE_EFFECT_KEY_EVENT | 4,
         .sprite.scale = {.size = 40, .mode = SCENE_SIZE_SMOKE, .dqa = -50, .dqb = 0x1400000}};
     memcpy(packet.smoke, &smoke, sizeof packet.smoke);
+    packet.extra = packet.particle;
+    packet.extra.motion_key |= SCENE_EFFECT_PRIVATE;
+    packet.extra.sprite.anchor[2] = 70000;
+    packet.floor = (SceneContact){.head = {SCENE_CONTACT, 0, sizeof(SceneContact)},
+        .key = packet.extra.motion_key, .plane.normal = {0, -4096, 0}};
     DecodedScene scene = {0};
     scene.vram = calloc(SCENE_VRAM_W * SCENE_VRAM_H, sizeof *scene.vram);
     assert(scene.vram);
@@ -47,7 +54,11 @@ static void sized_sprites(void)
     read_scene(&scene, &packet, sizeof packet);
     const DecodedEffect *old = scene_previous_effect(&scene, 0, packet.particle.motion_key);
     assert(old && old->draw.sprite.anchor[2] == 40000 && old->draw.wall.normal[0] == 4096);
-    assert(scene.effects[1].draw.sprite.scale.dqa == -50);
+    old = scene_previous_effect(&scene, 0, packet.extra.motion_key);
+    assert(old && old->draw.sprite.anchor[2] == 70000);
+    assert(scene.effects[2].draw.sprite.scale.dqa == -50);
+    assert(!scene.views[0].remastered.contact_count && scene.remastered.private_floors[0][0].count == 1);
+    assert(scene.remastered.private_floors[0][0].planes[0].key == packet.extra.motion_key);
     char error[160];
     ++packet.field.serial;
     packet.particle.sprite.scale.mode = SCENE_SIZE_PERSPECTIVE; /* not a volume */
@@ -92,10 +103,19 @@ int main(void)
         .glint = {.center = {0, 0, 1500}, .size_jitter = -1}};
     const SceneEffect glow = {.head = {SCENE_EFFECT, 0, SCENE_EFFECT_BASE_BYTES},
         .kind = SCENE_EFFECT_ROAD_GLOW, .road = {.ship = 6, .center = {0, 0, 1900}}};
-    uint8_t packet[sizeof base + sizeof step + sizeof floor + sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
+    uint8_t packet[sizeof base + sizeof step + (R_KEYED_CONTACTS + 1) * sizeof floor +
+                   sizeof camera + 3 * SCENE_EFFECT_BASE_BYTES + sizeof motion];
     size_t at = 0;
     memcpy(packet + at, &field, sizeof field); at += sizeof field;
     memcpy(packet + at, &step, sizeof step); at += sizeof step;
+    /* Even with more planes than fit the shader, the native contact below
+     * survives. The supplemental planes belong only to this step. */
+    SceneContact extra = floor;
+    extra.key |= SCENE_EFFECT_PRIVATE;
+    for (unsigned i = 0; i < R_KEYED_CONTACTS; ++i) {
+        extra.plane.point[1] = i;
+        memcpy(packet + at, &extra, sizeof extra); at += sizeof extra;
+    }
     memcpy(packet + at, &floor, sizeof floor); at += sizeof floor;
     memcpy(packet + at, &camera, sizeof camera); at += sizeof camera;
     memcpy(packet + at, &fire, SCENE_EFFECT_BASE_BYTES); at += SCENE_EFFECT_BASE_BYTES;
@@ -111,6 +131,8 @@ int main(void)
     assert(scene.step_effects[scene.step_first[0]].draw.clut == fire.clut);
     assert(!scene.views[0].remastered.contact_count && scene.remastered.step_contacts[0].count == 1);
     assert(scene.remastered.step_contacts[0].planes[0].key == fire.motion_key);
+    assert(scene.remastered.private_floors[1][0].count == R_KEYED_CONTACTS);
+    assert(scene.remastered.private_floors[1][0].planes[R_KEYED_CONTACTS-1].plane.point[1] == R_KEYED_CONTACTS-1);
 
     /* The next substep moves the reflection along the track but drops the
      * impact. A field-only reply must not lose either interpolation endpoint. */
@@ -134,6 +156,7 @@ int main(void)
     read_scene(&scene, &field, sizeof field);
     assert(scene.step_phase == 2 && scene.step_end[0] - scene.step_first[0] == 1);
     assert(!scene.remastered.step_contacts[0].count);
+    assert(!scene.remastered.private_floors[1][0].count);
     assert(scene.remastered.road_previous);
     const RRoadSample *current = &scene.remastered.road_samples[scene.remastered.road_sample][0];
     const RRoadSample *prior = &scene.remastered.road_samples[scene.remastered.road_sample ^ 1u][0];

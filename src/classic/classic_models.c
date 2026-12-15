@@ -585,7 +585,8 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     }
     const bool world_effects=view->view.classic_live || view->view.classic_full;
     if (!trackside && (scene->motion.steps>1 || world_effects)) {
-        unsigned particles=0, sparks=0, lines=0, trails=0;
+        /* A full supplemental pool must never crowd out retail slots. */
+        struct { unsigned particles, sparks, lines, trails; } pools[2]={{0}};
         /* PAL presentation can have substepped simulation, but it replaces
          * the packets from the PAL draw, not a different phase's pool. */
         const bool use_step=stepped && (view->view.classic_live || !view->view.classic_full);
@@ -608,32 +609,37 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 ++glints;
                 continue;
             }
+            const unsigned pool=!!(face->motion_key & SCENE_EFFECT_PRIVATE);
+            if (pool && !view->view.classic_full &&
+                (key==SCENE_EFFECT_KEY_DEBRIS || key==SCENE_EFFECT_KEY_SPARK ||
+                 key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT)) continue;
             if (world_effects && key==SCENE_EFFECT_KEY_DEBRIS && face->kind==SCENE_EFFECT_LINE) {
-                if (face->corners==4 && trails<SCENE_DEBRIS_TRAILS) {
+                if (face->corners==4 && pools[pool].trails<SCENE_DEBRIS_TRAILS) {
                     classic_debris(r,&view->view,face,NULL);
-                    ++trails;
-                } else if (face->corners==2 && lines+2<=SCENE_DEBRIS_COUNT && i+1<last) {
+                    ++pools[pool].trails;
+                } else if (face->corners==2 && pools[pool].lines+2<=SCENE_DEBRIS_COUNT && i+1<last) {
                     const SceneEffect *next=&effects[i+1].draw;
                     if (next->kind==SCENE_EFFECT_LINE && next->corners==2 &&
-                        (next->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_DEBRIS) {
+                        (next->motion_key & 0xf0000000u)==SCENE_EFFECT_KEY_DEBRIS &&
+                        !((next->motion_key ^ face->motion_key) & SCENE_EFFECT_PRIVATE)) {
                         classic_debris(r,&view->view,face,next);
-                        lines+=2;
+                        pools[pool].lines+=2;
                         ++i;
                     }
                 }
                 continue;
             }
             if (world_effects && face->kind==SCENE_EFFECT_PIXELS &&
-                key==SCENE_EFFECT_KEY_SPARK && sparks<SCENE_EVENT_CAPACITY) {
+                key==SCENE_EFFECT_KEY_SPARK && pools[pool].sparks<SCENE_EVENT_CAPACITY) {
                 classic_particle(r,face,&view->view);
-                ++sparks;
+                ++pools[pool].sparks;
                 continue;
             }
             if (world_effects && (face->kind==SCENE_EFFECT_PIXELS || face->kind==SCENE_EFFECT_SIZED) &&
                 (key==SCENE_EFFECT_KEY_PARTICLE || key==SCENE_EFFECT_KEY_EVENT) &&
-                particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {
+                pools[pool].particles<SCENE_PARTICLE_COUNT+SCENE_EVENT_CAPACITY) {
                 classic_particle(r,face,&view->view);
-                ++particles;
+                ++pools[pool].particles;
             }
             /* Full also visits this pool at a fixed PAL display flip. Its
              * queued ribbon already has the right pose; only live views

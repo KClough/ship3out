@@ -391,6 +391,16 @@ static void world_effects(void)
         ship_effect_debris(&effects, &debris);
         ship_effect_events(&effects, NULL);
         ship_effect_particles(&effects);
+        /* Same slots and lifetimes in the private pool, with no packet
+         * memory or OT. A second eye must still see the one-shot spark. */
+        ShipRenderer observer = {.gte = gte};
+        ShipEffects extra = effects;
+        extra.renderer = &observer;
+        ShipDebrisEffects full = {.debris = debris.debris, .trails_enabled = true,
+            .trails = {.records = records, .mask = 2, .lifetimes = {3}}};
+        ship_full_lines(&extra, &full);
+        ship_full_sprites(&extra);
+        assert(!observer.packets);
         ship_scene_step_end();
         assert(events[0].pad_2c == 1 && !lines[0].code);
         size_t bytes;
@@ -414,6 +424,33 @@ static void world_effects(void)
             memcpy(&draw[i], block + at, n);
             assert(draw[i].head.type == SCENE_EFFECT && draw[i].head.bytes == n);
             at += n;
+        }
+        for (unsigned i = 0; i < 8; ++i) {
+            SceneEffect other = {0};
+            const size_t n = i == 6 ? sizeof other : SCENE_EFFECT_BASE_BYTES;
+            assert(at + n <= bytes);
+            memcpy(&other, block + at, n);
+            at += n;
+            if (i == 2) {
+                assert(other.motion_key == (SCENE_EFFECT_KEY_DEBRIS | SCENE_EFFECT_PRIVATE | (1u << 23) | 3));
+                assert(other.corners == 4 && other.xyz[2][2] == 40000 && other.color[3][2] == 12);
+            } else {
+                const SceneEffect *expected = &draw[i - (i > 2)];
+                uint32_t key = i == 4 ? SCENE_EFFECT_KEY_SPARK : expected->motion_key;
+                assert(other.motion_key == (key | SCENE_EFFECT_PRIVATE));
+                assert(other.kind == expected->kind && other.space == expected->space);
+                assert(!memcmp(other.color, expected->color, other.corners * sizeof other.color[0]));
+                if (i < 2) {
+                    assert(!memcmp(other.xyz, expected->xyz, 2 * sizeof other.xyz[0]));
+                } else {
+                    assert(!memcmp(other.sprite.anchor, expected->sprite.anchor, sizeof other.sprite.anchor));
+                    assert(other.tpage == expected->tpage && other.clut == expected->clut);
+                    if (other.kind == SCENE_EFFECT_SIZED) {
+                        assert(other.sprite.scale.mode == expected->sprite.scale.mode);
+                        assert(other.sprite.scale.size == expected->sprite.scale.size);
+                    }
+                }
+            }
         }
         assert(at == bytes);
         assert(draw[0].motion_key == (SCENE_EFFECT_KEY_DEBRIS | 3));

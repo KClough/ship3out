@@ -2,6 +2,7 @@
  * Only the two source colour-code bytes intentionally depart from retail's
  * unwritten stack inputs: G defines them as zero, by explicit approval. */
 #include "event_scene.h"
+#include "full_effects.h"
 #include "game_renderer_internal.h"
 #include "event_core.h"
 #include "event_data.h"
@@ -175,7 +176,9 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
         const uint32_t owner = SCENE_OWNER_ANIMATION + (unsigned)i;
         ShipModelLater later;
         const bool fades = record && ramp_later(script, (unsigned)i, frame, &later);
-        if (actual != expected) {
+        const bool visible = actual == expected;
+        ShipFullEffects *full = frame->full;
+        if (!visible) {
             if (record && (!ship_scene_classic || ship_scene_classic_full)) {
                 const MATRIX *pose = (const MATRIX *)transform;
                 SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
@@ -184,32 +187,42 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
                 if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
                 else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
             }
-            continue;
+            if (!full || !frame->last_view) continue;
+        } else {
+            ship_model_queue_push(frame->game, frame->models, object, 2, 0, record ? owner : 0);
+            if (fades) ship_model_queue_later(frame->models, &later);
         }
-        ship_model_queue_push(frame->game, frame->models, object, 2, 0, record ? owner : 0);
-        if (fades) ship_model_queue_later(frame->models, &later);
         for (int32_t j = 0; j < scene->emitters.count; ++j) {
             const ShipEventEmitter *emitter = &scene->emitters.entries[j];
             if (emitter->script != script)
                 continue;
+            /* A native visit owns even a failed smoke roll or exhausted pool.
+             * Keep both native visits in split; fill only a shared miss. */
+            const uint16_t bit = (uint16_t)(1u << j);
+            if (visible) {
+                if (full) full->seen_emitters |= bit;
+            } else if (full->seen_emitters & bit) {
+                continue;
+            }
+            uint32_t *random = visible ? frame->random_state : &full->random;
             if ((emitter->kind == 1 || emitter->kind == 3) && frame->dispatch->track_kind == 3) {
                 /* setup[5]; the retail outer gate makes its other-kind branch dead. */
                 VECTOR origin = {
                     .vx = (int32_t)((uint32_t)object->transform->local_tx + emitter->offset[0]),
                     .vy = (int32_t)((uint32_t)object->transform->local_ty + emitter->offset[1]),
                     .vz = (int32_t)((uint32_t)object->transform->local_tz + emitter->offset[2])};
-                if ((ship_effect_random(frame->random_state) & 7) == 0) {
+                if ((ship_effect_random(random) & 7) == 0) {
                     VECTOR zero = {0};
                     VECTOR velocity;
-                    velocity.vx = (int32_t)(ship_effect_random(frame->random_state) & 63) - 32;
-                    velocity.vy = -(int32_t)(ship_effect_random(frame->random_state) & 127) - 128;
-                    velocity.vz = (int32_t)(ship_effect_random(frame->random_state) & 63) - 32;
-                    uint32_t color = (ship_effect_random(frame->random_state) & 31) + 64;
-                    color |= ((ship_effect_random(frame->random_state) & 31) + 64) << 8;
-                    color |= ((ship_effect_random(frame->random_state) & 31) + 64) << 16;
-                    int32_t life = (int32_t)(ship_effect_random(frame->random_state) & 127) + 189;
-                    int32_t spin = (int32_t)(ship_effect_random(frame->random_state) & 31) - 16;
-                    ship_effect_particle_spawn(frame->particles, frame->random_state, 2,
+                    velocity.vx = (int32_t)(ship_effect_random(random) & 63) - 32;
+                    velocity.vy = -(int32_t)(ship_effect_random(random) & 127) - 128;
+                    velocity.vz = (int32_t)(ship_effect_random(random) & 63) - 32;
+                    uint32_t color = (ship_effect_random(random) & 31) + 64;
+                    color |= ((ship_effect_random(random) & 31) + 64) << 8;
+                    color |= ((ship_effect_random(random) & 31) + 64) << 16;
+                    int32_t life = (int32_t)(ship_effect_random(random) & 127) + 189;
+                    int32_t spin = (int32_t)(ship_effect_random(random) & 31) - 16;
+                    ship_effect_particle_spawn(visible ? frame->particles : &full->particles, random, 2,
                         &origin, &velocity, &zero, color, 127, (uint32_t)life, 16,
                         (uint32_t)spin, NULL);
                 }
@@ -221,20 +234,20 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
                 for (unsigned k = 0; k < 3; ++k) {
                     VECTOR zero = {0};
                     VECTOR velocity;
-                    velocity.vx = (int32_t)(ship_effect_random(frame->random_state) & 15) - 7;
-                    velocity.vy = (int32_t)(ship_effect_random(frame->random_state) & 63) + 32;
-                    velocity.vz = (int32_t)(ship_effect_random(frame->random_state) & 15) - 7;
+                    velocity.vx = (int32_t)(ship_effect_random(random) & 15) - 7;
+                    velocity.vy = (int32_t)(ship_effect_random(random) & 63) + 32;
+                    velocity.vz = (int32_t)(ship_effect_random(random) & 15) - 7;
                     VECTOR jitter = {.vx = (int32_t)((uint32_t)origin.vx +
-                        (ship_effect_random(frame->random_state) & 127) - 63), .vy = origin.vy};
+                        (ship_effect_random(random) & 127) - 63), .vy = origin.vy};
                     jitter.vz = (int32_t)((uint32_t)origin.vz +
-                        (ship_effect_random(frame->random_state) & 127) - 63);
-                    uint32_t color = ((ship_effect_random(frame->random_state) & 63) + 32) >> 2;
-                    color |= (((ship_effect_random(frame->random_state) & 63) + 48) >> 2) << 8;
+                        (ship_effect_random(random) & 127) - 63);
+                    uint32_t color = ((ship_effect_random(random) & 63) + 32) >> 2;
+                    color |= (((ship_effect_random(random) & 63) + 48) >> 2) << 8;
                     color |= 32u << 16;
-                    uint8_t size = (uint8_t)((ship_effect_random(frame->random_state) & 1) + 1);
-                    size += (uint8_t)(ship_effect_random(frame->random_state) & 1);
-                    ship_effect_event_spawn(frame->events, 0, &jitter, &velocity, &zero,
-                                             color, 63, size);
+                    uint8_t size = (uint8_t)((ship_effect_random(random) & 1) + 1);
+                    size += (uint8_t)(ship_effect_random(random) & 1);
+                    ship_effect_event_spawn(visible ? frame->events : &full->events, 0,
+                                             &jitter, &velocity, &zero, color, 63, size);
                 }
             }
         }

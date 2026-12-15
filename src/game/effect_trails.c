@@ -1,10 +1,10 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
-void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
+static void draw_trails(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool)
 {
-    ship_effect_camera(ctx);
-    LINE_G4 *line = state->trail_lines + state->buffer * state->trails.mask;
+    if (!pool) ship_effect_camera(ctx);
+    LINE_G4 *line = pool ? NULL : state->trail_lines + state->buffer * state->trails.mask;
     for (int32_t i = 0; i < state->trails.mask - 1; ++i) {
         const DebrisRecord *record = &state->trails.records[i * 2];
         if (!record->lifecycle[0])
@@ -20,17 +20,19 @@ void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
         ctx->scratch[4] = ship_asset_u32(record->tail_rgb);
         ctx->scratch[5] = ship_asset_u32(record[1].head_rgb);
         ctx->scratch[6] = ship_asset_u32(record[1].tail_rgb);
-        ship_effect_four(ctx, points);
+        if (!pool) ship_effect_four(ctx, points);
         if (ship_scene_on) {
             SceneEffect draw = { .kind = SCENE_EFFECT_LINE, .corners = 4, .flags = SCENE_DRAW_SEMI };
-            draw.motion_key = SCENE_EFFECT_KEY_DEBRIS | (1u << 23) | (uint32_t)i << 16 | state->trails.lifetimes[i];
+            draw.motion_key = SCENE_EFFECT_KEY_DEBRIS | pool | (1u << 23) |
+                              (uint32_t)i << 16 | state->trails.lifetimes[i];
             for (unsigned k = 0; k < 4; k++) {
                 for (unsigned a = 0; a < 3; a++) draw.xyz[k][a] = (uint32_t)points[k][a] + ctx->scratch[a];
                 ship_scene_effect_rgb(&draw, k, ctx->scratch[3 + k]);
             }
             ship_scene_effect_gte(ctx->renderer->gte, &draw,
-                ctx->scratch[12] & 0x80460000u ? NULL : ctx->scratch + 7, "debris trail");
+                pool || (ctx->scratch[12] & 0x80460000u) ? NULL : ctx->scratch + 7, "debris trail");
         }
+        if (pool) continue;
         if (ctx->scratch[12] & 0x80460000u)
             continue;
         ship_asset_put32(&line->r0, ctx->scratch[3]);
@@ -53,4 +55,14 @@ void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
         ship_renderer_link(ctx->renderer->ot + (ctx->scratch[11] >> 6) + 5, line);
         ++line;
     }
+}
+
+void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
+{
+    draw_trails(ctx, state, 0);
+}
+
+void ship_full_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
+{
+    draw_trails(ctx, state, SCENE_EFFECT_PRIVATE);
 }

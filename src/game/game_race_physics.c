@@ -200,6 +200,7 @@ static void race_weapons_bind(RacePhysics *x, ShipGame *game)
     race_contact_bind(game, &x->damage, &x->physics);
     const ViewCamera *first = x->physics.wall.response.first, *second = x->physics.wall.response.second;
     x->collision = (ShipCollision){.response = &x->physics.wall.response,
+        .full = r->full_effects, .visibility_mode = r->playback_mode,
         .models = r->models.markers, /* 8017bee0 collision hulls, not visual chains. */
         .probes = &r->collision_probes, .gte = gte,
         .viewed = race_primary_racer_index, .other_viewed = race_secondary_racer_index, .pushed = r->contact_pushed};
@@ -749,6 +750,18 @@ void ship_game_race_frame_ships(ShipGame *game)
     }
     const CountdownState *countdown = &race_countdown_state;
     game->race.replay.checkpoint_running = (countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on;
+    ShipGameRace *race = &game->race;
+    if (ship_scene_classic_full || ship_scene_full_world()) {
+        if (!race->full_effects) {
+            race->full_effects = &race->full_storage;
+            ship_full_effects_init(race->full_effects, &race->debris, 0x6d2b79f5u ^ game->entry.track_id);
+        }
+        race->full_effects->seen_emitters = 0;
+        ship_effect_particle_rebuild(&race->full_effects->particles);
+    } else {
+        /* A late switch to Full starts cold, never resurrects old history. */
+        race->full_effects = NULL;
+    }
     if (!game->race.replay.checkpoint_running) return;
     RacePhysics physics;
     race_physics_bind(&physics, game);
@@ -768,7 +781,6 @@ void ship_game_race_frame_ships(ShipGame *game)
     }
     /* Start a new residual when a ship rejoins player motion after a
      * countdown, rescue, or a switch from the stock solver. */
-    ShipGameRace *race = &game->race;
     uint16_t precise = 0;
     if (physics.physics.pitch_fractions)
         for (uint16_t m = game->motion_players; m; m &= m - 1)
@@ -819,6 +831,7 @@ static void race_pit_lane(ShipGame *game, const ShipDamage *damage)
     ShipGameRace *race = &game->race;
     const CountdownState *countdown = &race_countdown_state;
     const ShipDebrisBurst burst = {.ships = race_ships, .racers = race_racers,
+        .full = race->full_effects, .visibility_mode = race->playback_mode,
         .primary_index = race_primary_racer_index, .secondary_index = race_secondary_racer_index,
         .alternate_mode = race_split_screen, .mode = race_link_mode,
         .step = race->effects_update.step, .pit = race->effects_update.births.pit};
@@ -1021,6 +1034,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         effects->step.phase = phase;
         if (!effects->suppressed && effects->debris_enabled) race_streak_camera(game, effects);
         ship_effect_update(&race->effects, effects);
+        if (race->full_effects) ship_full_effects_update(race->full_effects, effects->step);
         race_pit_lane(game, &ai.damage);
     }
     /* The next fire edge sees the sections reached in this step. */
@@ -1488,6 +1502,7 @@ static void race_wreck_update(ShipGame *game, const ShipWeapons *weapons, unsign
         const ShipTrailTables *own = &race->own_trails[index];
         const bool fits = model->list.vertex_count <= race->trail_choices;
         const ShipWreckSmoke smoke = {.ships = ships, .racers = race_racers, .viewed = race_active_racer,
+            .full = race->full_effects, .visibility_mode = race->playback_mode,
             .particles = &race->particles, .events = race->event_records, .trails = &race->debris.trails,
             .trail_choices = model, .trail_order = fits ? race->trail_order : own->order,
             .trail_spans = fits ? race->trail_spans : own->spans,
@@ -1585,6 +1600,7 @@ void ship_game_race_frame_effects(ShipGame *game)
         }
     }
     ship_effect_update(&race->effects, update);
+    if (race->full_effects) ship_full_effects_update(race->full_effects, update->step);
 }
 
 void ship_game_race_frame_world(ShipGame *game)

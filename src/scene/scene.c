@@ -17,6 +17,27 @@ static void *reserve(void *array, size_t *capacity, size_t want, size_t stride)
     return out;
 }
 
+static bool read_contact(RemasteredSceneData *r, RemasteredViewData *pal, unsigned view, const uint8_t *src)
+{
+    SceneContact contact;
+    memcpy(&contact, src, sizeof contact);
+    RStepContacts *list;
+    if ((contact.key & 0xf8000000u) == (SCENE_EFFECT_KEY_PARTICLE | SCENE_EFFECT_PRIVATE)) {
+        list = &r->private_floors[!pal][view];
+    } else if (pal) {
+        if (pal->contact_count < R_KEYED_CONTACTS) pal->contacts[pal->contact_count++] = contact;
+        return true;
+    } else {
+        list = &r->step_contacts[view];
+        if (list->count == R_KEYED_CONTACTS) return true;
+    }
+    SceneContact *planes = reserve(list->planes, &list->cap, list->count + 1, sizeof *planes);
+    if (!planes) return false;
+    list->planes = planes;
+    planes[list->count++] = contact;
+    return true;
+}
+
 static bool read_classic_run(ClassicSceneData *classic, ClassicPackets *s, SceneHeader h, const uint8_t *src)
 {
     const unsigned bucket=h.flags&2047, stage=h.flags>>11;
@@ -399,7 +420,8 @@ static bool remember_poses(DecodedScene *scene)
         scene->effect_pose_end[v] = effect_count;
         for (size_t i = view->effects_first; i < view->effects_end; i++) {
             const DecodedEffect *effect = &scene->effects[i];
-            if (!effect->draw.motion_key || effect->draw.kind == SCENE_EFFECT_ROAD_GLINT) continue;
+            if (!effect->draw.motion_key || effect->draw.kind == SCENE_EFFECT_ROAD_GLINT ||
+                (effect->draw.motion_key & 0xf0000000u) == SCENE_EFFECT_KEY_SPARK) continue;
             EffectPose *poses = reserve(scene->previous_effects, &scene->effect_pose_cap,
                                          effect_count + 1, sizeof *poses);
             if (!poses) return false;
@@ -469,6 +491,7 @@ static void clear_step_effects(DecodedScene *scene)
     memset(scene->step_end, 0, sizeof scene->step_end);
     for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) {
         scene->remastered.step_contacts[v].count = 0;
+        scene->remastered.private_floors[1][v].count = 0;
         scene->classic.step[v].run_count = scene->classic.step[v].packet_bytes = 0;
     }
 }
@@ -586,6 +609,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         scene->full_world = (field.head.flags & SCENE_FIELD_FULL) != 0;
         scene->resident_world = scene->full_world || (field.head.flags & SCENE_FIELD_RETAIL);
         scene->view_count = 0;
+        for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) r->private_floors[0][v].count = 0;
         scene->draw_count = 0;
         r->sky_vertices = r->world_semis = 0;
         r->instance_bytes = r->model_faces = 0;
@@ -659,13 +683,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
                 if ((head.flags>>11)!=SCENE_CLASSIC_POOL || !scene->views[step_view].view.classic_live ||
                     !read_classic_run(c,&c->step[step_view],head,section+at)) goto invalid;
             } else if (head.type == SCENE_CONTACT) {
-                if (head.bytes != sizeof(SceneContact)) goto invalid;
-                RStepContacts *contacts = &r->step_contacts[step_view];
-                if (contacts->count == R_KEYED_CONTACTS) continue;
-                SceneContact *planes = reserve(contacts->planes, &contacts->cap, contacts->count + 1, sizeof *planes);
-                if (!planes) goto invalid;
-                contacts->planes = planes;
-                memcpy(&planes[contacts->count++], section + at, sizeof *planes);
+                if (head.bytes != sizeof(SceneContact) || !read_contact(r, NULL, step_view, section + at)) goto invalid;
             } else if (head.type == SCENE_EFFECT_CAMERA) {
                 SceneEffectCamera camera;
                 if (head.bytes != sizeof camera) goto invalid;
@@ -810,9 +828,8 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             break;
         }
         case SCENE_CONTACT: {
-            if (head.bytes != sizeof(SceneContact) || view.has_sky) goto invalid;
-            if (view.remastered.contact_count < R_KEYED_CONTACTS)
-                memcpy(&view.remastered.contacts[view.remastered.contact_count++], section + at, sizeof(SceneContact));
+            if (head.bytes != sizeof(SceneContact) || view.has_sky ||
+                !read_contact(r, &view.remastered, scene->view_count, section + at)) goto invalid;
             break;
         }
         case SCENE_CLASSIC_GLOW: {
@@ -1014,6 +1031,10 @@ void scene_free(DecodedScene *scene)
     free(scene->effects);
     free(scene->step_effect_cameras);
     free(scene->step_effects);
-    for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) free(scene->remastered.step_contacts[v].planes);
+    for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v) {
+        free(scene->remastered.step_contacts[v].planes);
+        free(scene->remastered.private_floors[0][v].planes);
+        free(scene->remastered.private_floors[1][v].planes);
+    }
     free(scene->remastered.overlays);
 }

@@ -1,5 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "effect_simulation.h"
+#include "full_effects.h"
 #include "racer_effects.h"
 #include "racer_state.h"
 #include "effects.h"
@@ -8,28 +8,20 @@ void ship_effect_debris_burst(DebrisRing *ring, uint32_t *random_state,
                               const ShipDebrisBurst *context, int32_t index)
 {
     const Ship *ship = &context->ships[index];
-    uint32_t word = ship->view_mask;
-    /* Retail's path: 1 alternate, 2 held, 4 mode 2, 8 type zero mode one,
-     * 16 flagged, 32 effect bit. */
-    uint32_t path = context->alternate_mode ? 1u : 0;
-    if (ship_racer_button_held((int32_t)word, context->primary_index == -1 ? NULL : &context->racers[context->primary_index]))
-        path |= 2;
-    if (!context->alternate_mode) {
-        if (path & 2 && context->mode == 2) {
-            path |= 4;
-            if (ship_racer_type_zero_mode_one(context->racers, index)) {
-                path |= 8;
-                if (ship->flags & 0x10004) path |= 16;
-            }
-        }
-        if (!(path & 2) || path & 16) {
-            return;
-        }
-    } else if (!(path & 2)) {
-        if (ship_racer_effect_bit(context->racers, context->secondary_index, word)) path |= 32;
-        else {
-            return;
-        }
+    const Racer *primary = context->primary_index == -1 ? NULL : &context->racers[context->primary_index];
+    const bool visible = ship_racer_button_held(ship->view_mask, primary) ||
+        (context->alternate_mode && ship_racer_effect_bit(context->racers, context->secondary_index, ship->view_mask));
+    if (!visible && !context->full) return;
+    if (!context->alternate_mode && context->mode == 2 && ship_racer_type_zero_mode_one(context->racers, index) &&
+        (ship->flags & 0x10004)) return;
+    ShipPitSpark *pit = context->pit;
+    if (!visible) {
+        if (!ship_full_effect_view(ship, context->racers, index, context->primary_index, context->visibility_mode) &&
+            !(context->alternate_mode && ship_full_effect_view(ship, context->racers, index,
+                                                              context->secondary_index, context->visibility_mode))) return;
+        ring = &context->full->debris.debris;
+        random_state = &context->full->random;
+        pit = context->full->update.births.pit;
     }
     const int32_t count = ship_racer_type_zero(context->racers, index) && !context->alternate_mode ? 32 : 8;
     const ShipMotionStep step = context->step;
@@ -51,7 +43,7 @@ void ship_effect_debris_burst(DebrisRing *ring, uint32_t *random_state,
         record->head_rgb[2] = ship_effect_random(random_state) | 192;
         record->tail_rgb[0] = record->tail_rgb[1] = record->tail_rgb[2] = 0;
         record->fade_span_or_direction = 0;
-        if (context->pit)
-            context->pit[ring->index] = (ShipPitSpark){x, z, (uint8_t)index, (uint8_t)step.phase, (uint8_t)step.count};
+        if (pit)
+            pit[ring->index] = (ShipPitSpark){x, z, (uint8_t)index, (uint8_t)step.phase, (uint8_t)step.count};
     }
 }

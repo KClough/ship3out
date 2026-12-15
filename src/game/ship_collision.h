@@ -29,6 +29,8 @@ typedef struct {
     ShipMotionStep step;
     uint16_t substepped;
     uint16_t *pushed;    /* dev: [15] partner masks pushed apart, for the lab trace */
+    struct ShipFullEffects *full;
+    int32_t visibility_mode;
 } ShipCollision;
 
 /* Squared proximity with retail's trapping signed ADDs, the first eligible

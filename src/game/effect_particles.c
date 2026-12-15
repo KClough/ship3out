@@ -2,13 +2,13 @@
 #include "effect_scene_sprite.h"
 
 static void scene_particle(const ShipEffects *ctx, const ParticleRecord *record, unsigned i,
-                           SceneEffect *draw, const uint32_t *xy)
+                           SceneEffect *draw, const uint32_t *xy, uint32_t pool)
 {
     draw->sprite.anchor[0] = record->data0 + ctx->scratch[0];
     draw->sprite.anchor[1] = record->data1 + ctx->scratch[1];
     draw->sprite.anchor[2] = record->data2 + ctx->scratch[2];
     if (ctx->particle_lifetimes || !xy)
-        draw->motion_key = SCENE_EFFECT_KEY_PARTICLE | i << 16 |
+        draw->motion_key = SCENE_EFFECT_KEY_PARTICLE | pool | i << 16 |
                            (ctx->particle_lifetimes ? ctx->particle_lifetimes[i] : 0);
     const SceneWallPlane *wall = ctx->particle_walls ? &ctx->particle_walls[i] : NULL;
     if (wall && (wall->normal[0] || wall->normal[1] || wall->normal[2])) {
@@ -34,7 +34,7 @@ static void particle_axes(int16_t axis[2][2], uint32_t rotation)
     }
 }
 
-void ship_effect_particles(ShipEffects *ctx)
+static void draw_particles(ShipEffects *ctx, uint32_t pool)
 {
     ShipRenderer *renderer = ctx->renderer;
     Gte *g = renderer->gte;
@@ -44,7 +44,7 @@ void ship_effect_particles(ShipEffects *ctx)
     const bool verify = full && ship_scene_check_projection();
     Gte fade_gte;
     if (full) gte_reset(&fade_gte);
-    ship_effect_camera(ctx);
+    if (!pool) ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->particle_texture, 1);
     ship_effect_texture(&templates[1], ctx->particle_texture, 2);
     for (unsigned i = 0; i < SCENE_PARTICLE_COUNT; ++i) {
@@ -62,8 +62,9 @@ void ship_effect_particles(ShipEffects *ctx)
                 .sprite.scale = {.size = record->stack_arg0, .mode = mode[record->id]}};
             if (record->id < 3) particle_axes(draw.sprite.scale.axis, record->rotation);
             ship_effect_sprite_material(&draw, source, ship_effect_fade(&fade_gte, record->src_word, record->progress));
-            scene_particle(ctx, record, i, &draw, NULL);
+            scene_particle(ctx, record, i, &draw, NULL, pool);
         }
+        if (pool) continue;
         ship_gte_vector(g, 0, record->data0 + (uint16_t)ctx->scratch[0],
                            record->data1 + (uint16_t)ctx->scratch[1],
                            record->data2 + (uint16_t)ctx->scratch[2]);
@@ -133,9 +134,19 @@ void ship_effect_particles(ShipEffects *ctx)
         ship_renderer_link(renderer->ot + (depth >> 7), poly);
         if (observe) {
             ship_scene_effect_ft4(&draw, poly);
-            scene_particle(ctx, record, i, &draw, ctx->scratch + 3);
+            scene_particle(ctx, record, i, &draw, ctx->scratch + 3, 0);
         } else if (verify) {
             ship_effect_sprite_check(ctx, draw.sprite.anchor, "particle");
         }
     }
+}
+
+void ship_effect_particles(ShipEffects *ctx)
+{
+    draw_particles(ctx, 0);
+}
+
+void ship_full_particles(ShipEffects *ctx)
+{
+    draw_particles(ctx, SCENE_EFFECT_PRIVATE);
 }

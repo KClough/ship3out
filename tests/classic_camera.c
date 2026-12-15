@@ -44,6 +44,28 @@ static void test_full_effects(void)
     assert(nextPrim(ot+511)==&result.particle && result.particle.x0==220 && result.particle.x3==228);
     assert(nextPrim(ot+625)==&result.smoke && result.smoke.x0==152 && result.smoke.x3==168);
     assert(nextPrim(ot+630)==&result.line && result.line.x0==160 && result.line.x1==192);
+    /* An orphan from the other pool cannot steal the first partner, and a
+     * saturated private pool cannot consume the native pair's budget. */
+    static DecodedEffect lines[SCENE_DEBRIS_COUNT+3];
+    for (unsigned i=0; i<SCENE_DEBRIS_COUNT; ++i) {
+        lines[i]=pool[4]; /* behind the camera */
+        lines[i].draw.motion_key=SCENE_EFFECT_KEY_DEBRIS|SCENE_EFFECT_PRIVATE|(i<<16);
+    }
+    lines[SCENE_DEBRIS_COUNT]=pool[3];
+    lines[SCENE_DEBRIS_COUNT].draw.motion_key|=SCENE_EFFECT_PRIVATE;
+    lines[SCENE_DEBRIS_COUNT+1]=pool[3];
+    lines[SCENE_DEBRIS_COUNT+2]=pool[4];
+    scene.effects=lines;
+    for (unsigned first=0; first<=SCENE_DEBRIS_COUNT; first+=SCENE_DEBRIS_COUNT) {
+        scene.views[0].effects_first=first;
+        scene.views[0].effects_end=SCENE_DEBRIS_COUNT+3;
+        memset(ot,0,sizeof ot);
+        r.packets=(void *)&result;
+        classic_models_submit(&scene,0,1,false,glow.view,&r);
+        assert(r.packets==(uint8_t *)&result+sizeof(LINE_G2) && nextPrim(ot+630)==&result);
+    }
+    scene.views[0].effects_first=0;
+    scene.effects=pool;
     /* A matching empty substep clears live sprites, but not the PAL pool
      * retained when presentation is fixed to the PAL update. */
     scene.motion.steps=8;

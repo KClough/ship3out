@@ -2,6 +2,7 @@
  * HAL overrides, guest-stack seeds or acceptance-mask changes. The approved
  * colour-code departure has separate native emission expectations. */
 #include "event_scene.h"
+#include "full_effects.h"
 #include "rescue_droid.h"
 #include "event_data.h"
 #include "asset.h"
@@ -19,6 +20,7 @@ static ShipClipInput clip;
 static ShipGameRenderer game;
 static ShipModelQueue models;
 static Gte native_gte;
+static ShipFullEffects full;
 
 enum { COUNT=20, SECTION_COUNT=4 };
 static EventScript *scripts;
@@ -187,13 +189,85 @@ static void emission_cases(void)
         else if(c==4)expected_random=0x98b898fc;
         ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
             .particles=&particles,.events=&events,.random_state=&random};
+        const ShipParticleStorage initial_particles=particles;
+        const ShipEventStorage initial_events=events;
+        const uint32_t seed=random;
         assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
         assert(random==expected_random);assert(memcmp(&events,&expected_events,sizeof events)==0);
         assert(memcmp(records,expected_records,sizeof records)==0);
         assert(particles.index==0 && particles.free_count==((c==1||c==2||c==3||c==9)?0u:1u));
         assert(particles.free_indices[0]==5);
+
+        /* Repeat the golden case as a shared miss. A native rejection on
+         * the first view must not earn a second roll on the hidden view. */
+        if(c==7)continue;
+        ParticlePoolRecord private_records[32];
+        memset(private_records,0x5b,sizeof private_records);
+        full.particles=initial_particles;
+        full.particles.records=private_records;
+        full.events=initial_events;
+        full.random=seed;
+        full.seen_emitters=0;
+        frame.full=&full;
+        for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0;
+        assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+        assert(full.random==seed);
+        frame.last_view=true;
+        assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+        assert(full.random==expected_random && full.particles.free_count==particles.free_count);
+        assert(!memcmp(private_records,expected_records,sizeof private_records));
+        assert(!memcmp(&full.events,&expected_events,sizeof expected_events));
+        assert(random==expected_random && !memcmp(records,expected_records,sizeof records));
+        assert(!memcmp(&events,&expected_events,sizeof events));
+        if(c==3||c==4){
+            full.random=0x12345670;
+            full.particles.free_count=1;
+            random=seed;
+            frame.last_view=false;
+            for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0x102;
+            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            frame.last_view=true;
+            for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0;
+            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            assert(random==expected_random && full.random==0x12345670 && full.particles.free_count==1);
+        }
     }
     puts("native emission: exact original-derived RGB/motion/life/spin/RNG, approved CODE=0, ring wrap, free-pool exhaustion, visibility/track/identity gates and untouched record bytes");
+}
+static void split_fountains(void)
+{
+    /* Two offsets on one stationary object. Switch which camera sees it,
+     * lose both, then regain both. Private records survive the handoff. */
+    setup(2,0,0,0,0,0,0);
+    scene.emitters.count=16;
+    scene.emitters.entries[0]=(ShipEventEmitter){.script=&scripts[1],.kind=2};
+    scene.emitters.entries[15]=(ShipEventEmitter){.script=&scripts[1],.kind=2,.offset={0,999,0}};
+    ShipEventStorage events={.mask=255};
+    uint32_t random=0x12345670;
+    full.events=events;
+    full.random=random;
+    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
+        .events=&events,.random_state=&random,.full=&full};
+    const unsigned masks[]={1,0,2,3};
+    unsigned native=0;
+    for(unsigned i=0;i<4;++i){
+        full.seen_emitters=0;
+        for(unsigned view=0;view<2;++view){
+            frame.mode=view?2:1;
+            frame.last_view=view==1;
+            bool visible=(masks[i]&(1u<<view))!=0;
+            ship_track_object_set_stamp(&tracks[1],visible?0x100|view:0);
+            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            if(visible)native+=6;
+            assert((unsigned)events.index==native);
+            assert(full.events.index==((i>1||(i==1&&view))?6:0));
+        }
+        if(i==1)assert(random==full.random);
+    }
+    for(unsigned j=1;j<=6;++j){
+        assert(full.events.records[j].data[1]==(uint32_t)transforms[1].local_ty);
+        assert(!memcmp(&events.records[j],&full.events.records[j],sizeof(EventRec48)));
+    }
 }
 int main(int argc,char **argv)
 {
@@ -227,6 +301,7 @@ int main(int argc,char **argv)
     printf("event scene step: %u real original/native coupled visits, source positions, section walks, full queue/transform/script/GTE state and partial BREAK-7 effects\n",cases);
     assert(fclose(output)==0);
     emission_cases();
+    split_fountains();
     free(streams);free(tracks);free(sections);free(states);free(transforms);free(objects);free(scripts);
     return 0;
 }

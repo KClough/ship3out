@@ -2,7 +2,7 @@
 #include "ship_collision.h"
 #include "ship_geometry.h"
 #include "ship_neighbor.h"
-#include "effect_simulation.h"
+#include "full_effects.h"
 #include "gte_native.h"
 #include "gte_state.h"
 #include "racer_effects.h"
@@ -153,11 +153,16 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
         const VECTOR velocity = {a->vel.vx >> 6,a->vel.vy >> 6,a->vel.vz >> 6,0};
         const Racer *viewed = NULL, *other = NULL;
         if (in->viewed != -1) { check_index(in->viewed); viewed=&racers[in->viewed]; }
-        if (ship_racer_button_held(a->view_mask,viewed)) {
-            if (response->second && in->other_viewed != -1) { check_index(in->other_viewed); other=&racers[in->other_viewed]; }
-            if (!response->second || ship_racer_button_held(a->view_mask,other)) {
-                ship_effect_debris_spawn(response->debris,response->random,8,&midpoint,&velocity,NULL);
-            }
+        bool visible = ship_racer_button_held(a->view_mask,viewed);
+        if (visible && response->second) {
+            if (in->other_viewed != -1) { check_index(in->other_viewed); other=&racers[in->other_viewed]; }
+            visible = ship_racer_button_held(a->view_mask,other);
+        }
+        if (visible) {
+            ship_effect_debris_spawn(response->debris,response->random,8,&midpoint,&velocity,NULL);
+        } else if (in->full && ship_full_effect_view(a, racers, first, in->viewed, in->visibility_mode) &&
+                   (!response->second || ship_full_effect_view(a, racers, first, in->other_viewed, in->visibility_mode))) {
+            ship_effect_debris_spawn(&in->full->debris.debris, &in->full->random, 8, &midpoint, &velocity, NULL);
         }
     }
     a->flags |= 0x80; b->flags |= 0x80;

@@ -86,6 +86,7 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
         .particles = &race->particles,
     };
     ship_race_restart(&restart);
+    race->full_effects = NULL;
     ship_animations_restore(&race->animations, &game->spatial, &game->sound_geometry, race->events.sources,
                             race->events.source_count, game->entry.track_id);
     ship_droid_animation_reset(&game->droid);
@@ -581,6 +582,26 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
     const uint8_t *first = effects->renderer->packets;
     ship_effect_events(effects, spawn.stepped ? &race->effects_update.births : NULL);
     ship_effect_particles(effects);
+    if (race->full_effects && ship_scene_on) {
+        /* Record only. Never allocate packets or touch the live GTE/shared
+         * scratch, including when replaying the pool for another view. */
+        ShipFullEffects *full = race->full_effects;
+        Gte gte = *effects->renderer->gte;
+        ShipRenderer renderer = *effects->renderer;
+        ShipEffects extra = {
+            .renderer = &renderer, .camera = effects->camera, .dither = effects->dither,
+            .particle_texture = effects->particle_texture, .event_texture = effects->event_texture,
+            .event_texture_two = effects->event_texture_two, .circuit = effects->circuit,
+            .particle_templates = {effects->particle_templates[0], effects->particle_templates[1]},
+            .particles = full->puffs, .particle_lifetimes = full->particles.lifetimes,
+            .particle_walls = full->particles.walls, .events = full->events.records,
+            .event_lifetimes = full->events.lifetimes, .event_mask = &full->events.mask,
+        };
+        renderer.gte = &gte;
+        renderer.shared = extra.scratch;
+        ship_full_lines(&extra, &full->debris);
+        ship_full_sprites(&extra);
+    }
     if (!state->saved && (ship_scene_classic_live || ship_scene_classic_full)) {
         /* Sprites use the packet arena; debris uses triple-buffered banks. */
         ship_scene_classic_replace(first, effects->renderer->packets);
@@ -799,6 +820,9 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
         .track_kind = game->entry.track_id,
     };
     const ShipEventFrame frame = {
+        .full = race->replay.checkpoint_running ? race->full_effects : NULL,
+        .last_view = !race_split_screen ||
+                     (index >= race_primary_racer_index && index >= race_secondary_racer_index),
         .dispatch = &dispatch, .sound_geometry = &game->sound_geometry,
         .game = &game->game_renderer, .models = &race->model_queue,
         .particles = &race->particles, .events = race->event_records,

@@ -109,6 +109,9 @@ typedef struct {
     bool screen_faces;
     size_t effect_faces, step_effect_faces;
     RStepContacts step_contacts[SCENE_VIEWS_MAX];
+    /* CPU-only Full particle floors, [PAL/substep][view]. They must not
+     * consume the native keyed contact or shader uniform budgets. */
+    RStepContacts private_floors[2][SCENE_VIEWS_MAX];
     RRoadSample road_samples[2][SCENE_VIEWS_MAX];
     unsigned road_sample;
     bool road_previous; /* the adjacent phase (or PAL update) is available */
