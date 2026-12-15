@@ -1162,6 +1162,9 @@ static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionSte
         memcpy(w->views, race->camera_views, sizeof w->views);
         /* Joining mid-race must not start the grid flyby over again. */
         w->views[0].limit = 0;
+        /* The timed grid shot uses the authored path, not the trackside
+         * distance pull. Only hold its last eye at launch if we saw it. */
+        w->blend.blend_mode = w->views[0].mode != 1 || race_countdown_state.started;
         w->tracking[port].camera_mode = -2;
     }
     ShipCameraRoute route = race->camera_route;
@@ -1174,7 +1177,7 @@ static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionSte
     w->blend.selected = race_primary_racer_index;
     w->blend.step = step;
     w->blend.timer_delta = race_ships[race_primary_racer_index].handler == ship_start_control ? race->speed_scale : 0;
-    w->blend.blend_mode = 1; /* evaluate the current shot even when selected after the grid */
+    w->blend.replay = race_countdown_state.started;
     ShipCameraUpdate update = {.blend = &w->blend, .circuit = &race->circuit, .tracking = w->tracking,
         .route_modes = race->camera_modes, .route_count = CIRCUIT_ROUTE_MODE_COUNT, .rotation = w->basis,
         .section_mode = game->frontend_result,

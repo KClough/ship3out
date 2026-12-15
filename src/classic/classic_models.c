@@ -203,7 +203,7 @@ static void classic_screen_glow(ShipRenderer *r, const ClassicViewData *view, un
 
 /* Disc vertices turn with the hull. Screen fans rotate only their anchor. */
 static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, unsigned layer,
-                         size_t first, const SceneView *camera, ClassicGlowView *glow, ShipRenderer *r)
+                         size_t first, const SceneView *camera, double blend, ClassicGlowView *glow, ShipRenderer *r)
 {
     const DecodedView *view=scene->views+v;
     const uint32_t key=scene->effects[first].draw.motion_key;
@@ -216,9 +216,8 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
         const size_t i=first+triangle;
         const SceneEffect *fan=&scene->effects[i].draw;
         if (fan->motion_key!=key+triangle || fan->kind!=(disc ? SCENE_EFFECT_POLY : SCENE_EFFECT_FAN)) return;
-        const DecodedEffect *old=!live && scene->previous && scene->motion.steps>1 ?
+        const DecodedEffect *old=!live && scene->previous && blend<1 && (disc || !triangle) ?
             scene_previous_effect(scene,v,fan->motion_key) : NULL;
-        const float t=old ? (float)scene->motion.phase/scene->motion.steps : 1;
         uint32_t xy[3];
         for (unsigned j=0; j<(disc ? 3 : !triangle); ++j) {
             const int32_t *anchor=disc ? fan->xyz[j] : fan->sprite.anchor;
@@ -230,10 +229,10 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
                     for (unsigned k=0; k<3; ++k)
                         pos+=live->rotation[3*a+k]/4096.0*
                             ((double)anchor[k]-view->view.position[k]-live->origin[k]);
-                } else if (!live && old) {
+                } else if (old) {
                     const int32_t *prior=disc ? old->draw.xyz[j] : old->draw.sprite.anchor;
                     const double before=(double)prior[a]-scene->previous_views[v].view.position[a];
-                    pos=before+(pos-before)*t;
+                    pos=before+(pos-before)*blend;
                 }
                 point[a]=(int32_t)SDL_round(pos+camera->position[a]);
                 if (view->view.classic_full && point[a]!=(int16_t)point[a]) return;
@@ -528,7 +527,7 @@ static void classic_patches(const DecodedScene *scene, unsigned v, Gte *g, const
     }
 }
 
-static void classic_flares(const DecodedScene *scene, unsigned v, const SceneView *camera,
+static void classic_flares(const DecodedScene *scene, unsigned v, const SceneView *camera, double blend,
                            ClassicGlowView *glow, ShipRenderer *r)
 {
     const DecodedView *view=scene->views+v;
@@ -541,7 +540,7 @@ static void classic_flares(const DecodedScene *scene, unsigned v, const SceneVie
         const unsigned part=layer%SCENE_EXHAUST_LAYERS;
         if (ship>=SCENE_SHIP_COUNT || part>SCENE_EXHAUST_CORE ||
             !(flares & ~submitted[part] & (1u<<ship))) continue;
-        classic_glow(scene,v,ship,part,i,camera,glow,r);
+        classic_glow(scene,v,ship,part,i,camera,blend,glow,r);
         submitted[part] |= 1u<<ship;
     }
 }
@@ -561,9 +560,18 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     const float *live_eye = classic_sample_camera(scene,v,&t,&scratch,&camera);
     if (t==1) blend=1;
     ResolvedView delta[2];
-    if (live_eye && !trackside) {
-        resolved_camera_delta(delta,&view->view,camera,live_eye);
-        if (scene->previous) resolved_camera_delta(delta+1,&scene->previous_views[v].view,camera,live_eye);
+    /* A turning PAL eye needs the same rebasing as a live one. Otherwise
+     * resolved hulls blend in two different camera spaces while the nozzle
+     * and the circuit are projected through the sampled eye. */
+    const bool rebase=!trackside && (live_eye || (scene->previous && blend<1 &&
+        memcmp(view->view.rotation,scene->previous_views[v].view.rotation,sizeof camera->rotation)));
+    if (rebase) {
+        float rotation[9];
+        if (!live_eye)
+            for (unsigned k=0;k<9;++k) rotation[k]=camera->rotation[k];
+        const float *eye=live_eye ? live_eye : rotation;
+        resolved_camera_delta(delta,&view->view,camera,eye);
+        if (scene->previous) resolved_camera_delta(delta+1,&scene->previous_views[v].view,camera,eye);
     }
     classic_set_camera(r,camera,live_eye);
     if (!trackside && view->classic.patches_first!=view->classic.patches_end)
@@ -580,7 +588,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     const DecodedEffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
     bool flares=!trackside && view->view.classic_flares;
     if (flares && view->view.classic_live) {
-        classic_flares(scene,v,camera,glow,r);
+        classic_flares(scene,v,camera,t,glow,r);
         flares=false;
     }
     const bool world_effects=view->view.classic_live || view->view.classic_full;
@@ -672,7 +680,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
          * glow after them but before queued models: equal-depth buckets
          * draw last-in first, and saturated blends don't commute. */
         if (flares && (!inst || inst->pose.mode!=SCENE_MODEL_WORLD)) {
-            classic_flares(scene,v,camera,glow,r);
+            classic_flares(scene,v,camera,t,glow,r);
             flares=false;
         }
         if (!inst) break;
@@ -730,7 +738,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             memcpy(matrix.translation,obj->translation,sizeof matrix.translation);
         } else {
             ModelPose pose;
-            pose_model(&pose,scene,camera,obj,live,live_eye ? delta : NULL,blend,ship);
+            pose_model(&pose,scene,camera,obj,live,rebase ? delta : NULL,blend,ship);
             if (pose.previous != UINT32_MAX) {
                 /* Only the bird morphs between two resident meshes. Keep its
                  * scratch packed so Classic clipping sees the very same points. */

@@ -310,6 +310,49 @@ int main(void)
         assert(draw.star[0].r0==254 && draw.halo[0].x0==184+(int)phase);
         assert(draw.disc[0].x0==draw.halo[0].x0 && draw.disc[0].r0==254);
     }
+    /* Stock demo: no motion packet. During paced playback the camera
+     * turns and the hull travels between PAL endpoints. The recorded
+     * star, regenerated halo and core must stay on hull vertex 1. */
+    DecodedScene playback=decoded;
+    playback.motion=(SceneRaceMotion){0};
+    playback.previous=true;
+    playback.previous_views[0].view=packet.view;
+    SceneView *past=&playback.previous_views[0].view;
+    past->position[0]=0;
+    past->rotation[0]=past->rotation[4]=0;
+    past->rotation[1]=-4096;
+    past->rotation[3]=4096;
+    SceneInstance prior=packet.ship.pose;
+    memcpy(prior.rotation,past->rotation,sizeof prior.rotation);
+    prior.translation[0]=0;
+    prior.translation[1]=-96;
+    playback.previous_poses=&prior;
+    playback.pose_end[1]=1;
+    playback.views[0].effects_first=0;
+    playback.views[0].view.classic_flares=1;
+    DecodedEffect previous[52];
+    EffectPose keys[52];
+    for (unsigned i=0;i<52;++i) {
+        previous[i]=pal[i<4 ? i : i+8]; /* skip the ribbon and opponent */
+        keys[i]=(EffectPose){previous[i].draw.motion_key,i};
+        if (i<28) previous[i].draw.sprite.anchor[0]=-64;
+        else for (unsigned j=0;j<3;++j) previous[i].draw.xyz[j][0]-=112;
+    }
+    playback.previous_effects=keys;
+    playback.previous_effect_draws=previous;
+    playback.effect_pose_end[1]=52;
+    playback.views[0].classic.instances_end=packet.ship.pose.head.bytes;
+    for (unsigned i=0;i<=4;++i) {
+        struct { POLY_G3 flare[4], fans[24], star[4], halo[24], disc[24]; POLY_F3 hull; } draw;
+        renderer.packets=(void *)&draw;
+        classic_models_submit(&playback,0,i/4.0,false,&glow.view[0],&renderer);
+        assert(renderer.packets==(uint8_t *)(&draw+1));
+        assert(draw.flare[0].x0==draw.hull.x1 && draw.flare[0].y0==draw.hull.y1);
+        assert(draw.fans[0].x0==draw.hull.x1 && draw.fans[0].y0==draw.hull.y1);
+        assert(draw.halo[0].x0==draw.hull.x1 && draw.halo[0].y0==draw.hull.y1);
+        assert(draw.disc[0].x0==draw.hull.x1 && draw.disc[0].y0==draw.hull.y1);
+        assert(draw.disc[0].x1==draw.hull.x1+2*(int)i);
+    }
     /* Half the distance in one PAL interval, irrespective of cadence.
      * Only the last projected nozzle is lit, not the recorded PAL box. */
     for (unsigned steps=2;steps<=8;steps*=2) {
