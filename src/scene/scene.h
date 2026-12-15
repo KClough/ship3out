@@ -107,8 +107,6 @@ typedef struct {
     size_t instance_bytes, instance_cap, model_faces;
     size_t model_instances, model_semis;
     bool screen_faces;
-    ResidentScenery *scenery;
-    size_t scenery_cap, scenery_bytes;
     size_t effect_faces, step_effect_faces;
     RStepContacts step_contacts[SCENE_VIEWS_MAX];
     RRoadSample road_samples[2][SCENE_VIEWS_MAX];
@@ -146,6 +144,8 @@ typedef struct {
     size_t draw_count, draw_cap;
     DecodedModel *models;
     size_t model_count, model_cap;
+    ResidentScenery *scenery;
+    size_t scenery_cap, scenery_bytes;
     int16_t (*points)[3];
     size_t point_count, point_cap;
     SceneEffectCamera *effect_cameras;

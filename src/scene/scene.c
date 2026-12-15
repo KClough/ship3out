@@ -113,6 +113,39 @@ static bool read_model(DecodedScene *scene, const SceneHeader *head, const uint8
     return true;
 }
 
+static bool store_scenery(DecodedScene *scene, const SceneInstance *pose, size_t semis, bool screen)
+{
+    const unsigned index = pose->owner - SCENE_OWNER_TRACK;
+    if (!scene->resident_world || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX) return true;
+    if (scene->scenery_bytes + pose->head.bytes > LINK_MAX_SCENE) return false;
+    const size_t old = scene->scenery_cap;
+    ResidentScenery *p = reserve(scene->scenery, &scene->scenery_cap, index + 1, sizeof *p);
+    if (!p) return false;
+    scene->scenery = p;
+    if (old != scene->scenery_cap) memset(p + old, 0, (scene->scenery_cap - old) * sizeof *p);
+    if (p[index].instance) return false;
+    SceneInstance *copy = malloc(pose->head.bytes);
+    if (!copy) return false;
+    memcpy(copy, pose, pose->head.bytes);
+    p[index] = (ResidentScenery){copy, semis, screen};
+    scene->scenery_bytes += pose->head.bytes;
+    return true;
+}
+
+/* Expand at the original submission point: retained GP0 runs are anchored
+ * to the number of decoded model bytes preceding them, not wire offsets. */
+static bool append_classic_instance(ClassicSceneData *c, const SceneInstance *pose)
+{
+    const size_t bytes = pose->head.bytes;
+    if (c->instance_bytes + bytes > LINK_MAX_SCENE) return false;
+    uint8_t *p = reserve(c->instances, &c->instance_cap, c->instance_bytes + bytes, 1);
+    if (!p) return false;
+    memcpy(p + c->instance_bytes, pose, bytes);
+    c->instances = p;
+    c->instance_bytes += bytes;
+    return true;
+}
+
 static bool read_classic_instance(DecodedScene *scene, const SceneHeader *head, const uint8_t *data)
 {
     if (head->bytes < sizeof(SceneClassicInstance)) return false;
@@ -139,20 +172,16 @@ static bool read_classic_instance(DecodedScene *scene, const SceneHeader *head, 
         at += ship_model_stride[kind];
     }
     if (at != head->bytes) return false;
-    uint8_t *p = reserve(scene->classic.instances,&scene->classic.instance_cap,scene->classic.instance_bytes+at,1);
-    if (!p) return false;
-    memcpy(p+scene->classic.instance_bytes,data,at);
-    scene->classic.instances=p;
-    scene->classic.instance_bytes+=at;
-    return true;
+    const SceneInstance *pose = (const void *)data;
+    return store_scenery(scene, pose, 0, false) && append_classic_instance(&scene->classic, pose);
 }
 
-static void clear_scenery(RemasteredSceneData *r)
+static void clear_scenery(DecodedScene *scene)
 {
-    for (size_t i = 0; i < r->scenery_cap; ++i) free(r->scenery[i].instance);
-    free(r->scenery);
-    r->scenery = NULL;
-    r->scenery_cap = r->scenery_bytes = 0;
+    for (size_t i = 0; i < scene->scenery_cap; ++i) free(scene->scenery[i].instance);
+    free(scene->scenery);
+    scene->scenery = NULL;
+    scene->scenery_cap = scene->scenery_bytes = 0;
 }
 
 static bool append_instance(RemasteredSceneData *r, const SceneInstance *instance)
@@ -197,22 +226,8 @@ static bool read_instance(DecodedScene *scene, const SceneHeader *head, const ui
     RemasteredSceneData *r = &scene->remastered;
     r->model_semis += semis;
     r->screen_faces |= screen;
-    unsigned index = instance.owner - SCENE_OWNER_TRACK;
-    if (scene->resident_world && instance.mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
-        if (r->scenery_bytes + head->bytes > LINK_MAX_SCENE) return false;
-        size_t old = r->scenery_cap;
-        ResidentScenery *p = reserve(r->scenery, &r->scenery_cap, index + 1, sizeof *p);
-        if (!p) return false;
-        r->scenery = p;
-        if (old != r->scenery_cap) memset(p + old, 0, (r->scenery_cap - old) * sizeof *p);
-        if (p[index].instance) return false;
-        SceneInstance *copy = malloc(head->bytes);
-        if (!copy) return false;
-        memcpy(copy, data, head->bytes);
-        p[index] = (ResidentScenery){copy, semis, screen};
-        r->scenery_bytes += head->bytes;
-    }
-    return append_instance(r, (const void *)data);
+    const SceneInstance *pose = (const void *)data;
+    return store_scenery(scene, pose, semis, screen) && append_instance(r, pose);
 }
 
 /* Into the scene's effects, or with `step` into its substep block's. */
@@ -566,7 +581,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         scene->effect_count = r->effect_faces = scene->effect_camera_count = 0;
         r->overlay_count = r->overlay_quads = 0;
         if (field.generation != scene->generation) {
-            clear_scenery(r);
+            clear_scenery(scene);
             c->sky_generation=0;
             scene->model_count = scene->point_count = 0;
             memset(scene->bank_present, 0, sizeof scene->bank_present);
@@ -751,9 +766,14 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             break;
         case SCENE_SCENERY_REF: {
             if (!scene->resident_world || view.has_sky || head.bytes != sizeof head ||
-                head.flags >= r->scenery_cap) goto invalid;
-            const ResidentScenery *item = &r->scenery[head.flags];
-            if (!item->instance || !append_instance(r, item->instance)) goto invalid;
+                head.flags >= scene->scenery_cap) goto invalid;
+            const ResidentScenery *item = &scene->scenery[head.flags];
+            if (!item->instance) goto invalid;
+            if (item->instance->head.type == SCENE_CLASSIC_INSTANCE) {
+                if (!append_classic_instance(c, item->instance)) goto invalid;
+                break;
+            }
+            if (!append_instance(r, item->instance)) goto invalid;
             r->model_semis += item->semis;
             r->screen_faces |= item->screen;
             break;
@@ -966,7 +986,7 @@ void scene_free(DecodedScene *scene)
     free(scene->models);
     free(scene->points);
     free(scene->remastered.instances);
-    clear_scenery(&scene->remastered);
+    clear_scenery(scene);
     free(scene->classic.instances);
     free(scene->classic.sky_bank);
     free_packets(&scene->classic.retained);

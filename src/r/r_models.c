@@ -127,12 +127,12 @@ static bool plan_scenery(RModels *r, const DecodedScene *scene, uint32_t *faces)
 {
     const RemasteredSceneData *data = &scene->remastered;
     ModelScenery *s = &r->scenery;
-    if (data->scenery_cap > s->cap) {
-        SceneryModel (*models)[SCENE_VIEWS_MAX] = realloc(s->models, data->scenery_cap * sizeof *models);
+    if (scene->scenery_cap > s->cap) {
+        SceneryModel (*models)[SCENE_VIEWS_MAX] = realloc(s->models, scene->scenery_cap * sizeof *models);
         if (!models) return SDL_OutOfMemory();
-        memset(models + s->cap, 0, (data->scenery_cap - s->cap) * sizeof *models);
+        memset(models + s->cap, 0, (scene->scenery_cap - s->cap) * sizeof *models);
         s->models = models;
-        s->cap = data->scenery_cap;
+        s->cap = scene->scenery_cap;
     }
     for (unsigned v = 0; v < scene->view_count; ++v) {
         const RemasteredViewData *view = &scene->views[v].remastered;
@@ -145,7 +145,7 @@ static bool plan_scenery(RModels *r, const DecodedScene *scene, uint32_t *faces)
             *faces -= count;
             --r->pose_count;
             if (!model->indices.count && model->frame != s->frame) {
-                const ResidentScenery *item = &data->scenery[instance->owner - SCENE_OWNER_TRACK];
+                const ResidentScenery *item = &scene->scenery[instance->owner - SCENE_OWNER_TRACK];
                 model->face = s->faces;
                 model->pose = s->poses++;
                 model->semis = (RModelRange){s->semis, item->semis};
@@ -233,7 +233,7 @@ static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
                 ++gap_base;
                 uint32_t *corners = s->indices + model->face * 6;
                 if (!model->indices.count) {
-                    const ResidentScenery *item = &scene->remastered.scenery[instance->owner - SCENE_OWNER_TRACK];
+                    const ResidentScenery *item = &scene->scenery[instance->owner - SCENE_OWNER_TRACK];
                     uint32_t dst = model->semis.first;
                     model->indices.count = pack_model(r, item->instance, s->fade, model->pose, model->face,
                                                       corners, 0, &dst);
@@ -296,7 +296,7 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
         uint32_t faces = scene->remastered.model_faces;
         r->face_first = s->faces;
         r->pose_count = scene->remastered.model_instances;
-        if (scene->resident_world && scene->remastered.scenery_cap) {
+        if (scene->resident_world && scene->scenery_cap) {
             ++s->frame;
             s->fade = scene->motion.steps > 1;
             if (!plan_scenery(r, scene, &faces)) return false;

@@ -161,6 +161,38 @@ int main(void)
     read_scene(&scene, &reuse, sizeof reuse);
     assert(scene.draws[0].batch_selector == 6 && scene.remastered.world_semis == 1);
     reuse.field.head.flags = SCENE_FIELD_RETAIL;
+
+    /* Switching from expanded R to packed Classic replaces the bank.
+     * A reference still occupies a whole model before the next GP0 run. */
+    struct {
+        SceneField field;
+        SceneModel mesh;
+        int16_t pairs[12];
+        SceneClassicInstance object;
+        uint8_t triangle[12];
+        SceneView view;
+    } classic = {
+        .field = reuse.field,
+        .mesh = {.head = {SCENE_CLASSIC_MODEL, 0, sizeof(SceneModel) + 24}, .vertices = 3},
+        .object = {.pose = {.head = {SCENE_CLASSIC_INSTANCE, 0, sizeof(SceneClassicInstance) + 12},
+                            .mode = SCENE_MODEL_WORLD, .owner = SCENE_OWNER_TRACK + 7},
+                   .primitives = 1, .depth_bias = 20},
+        .triangle = {1, 0, 0, 0, 0, 1, 2, 0, 55, 66, 77, 0},
+        .view = full.view,
+    };
+    classic.field.head.flags |= SCENE_FIELD_CLASSIC;
+    ++classic.field.generation;
+    ++classic.field.serial;
+    read_scene(&scene, &classic, sizeof classic);
+    struct { SceneField field; SceneHeader ref, run; uint32_t descriptor, word; SceneView view; } native = {
+        classic.field, reuse.ref, {SCENE_CLASSIC_RUN, SCENE_CLASSIC_MIDDLE << 11, sizeof(SceneHeader) + 8},
+        1, 0xe1000000, classic.view,
+    };
+    ++native.field.serial;
+    read_scene(&scene, &native, sizeof native);
+    assert(scene.classic.retained.runs[0].model_at == classic.object.pose.head.bytes);
+    assert(!memcmp(scene.classic.instances, &classic.object, classic.object.pose.head.bytes));
+    reuse.field = native.field;
     char error[160];
     reuse.field.generation++;
     reuse.field.serial++;

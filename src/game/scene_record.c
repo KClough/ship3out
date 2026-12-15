@@ -439,10 +439,39 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
     ship_scene_effect_verify(view, effect, classic_xy, site);
 }
 
+/* Track objects have a circuit-stable pose and primitives. Their packed
+ * Classic and expanded R snapshots share a lifetime, not a byte format. */
+static bool reuse_scenery(const SceneInstance *pose)
+{
+    const unsigned index = pose->owner - SCENE_OWNER_TRACK;
+    if (!open_scene.resident || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX ||
+        !open_scene.resident->offsets[index]) return false;
+    SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
+    if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
+    return true;
+}
+
+static void retain_scenery(const SceneInstance *pose, size_t start)
+{
+    StaticWorld *w = open_scene.resident;
+    const unsigned index = pose->owner - SCENE_OWNER_TRACK;
+    if (!w || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX) return;
+    if (!w->offsets[index]) {
+        const size_t bytes = open_scene.used - start;
+        w->offsets[index] = w->models.used + 1;
+        void *dst = scene_append(&w->models, bytes);
+        if (!dst) return;
+        memcpy(dst, open_scene.bytes + start, bytes);
+    }
+    open_scene.used = start;
+    SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
+    if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
+}
+
 void ship_scene_classic_model(const SceneInstance *pose, const ShipModel *model, const ShipModelSettings *settings,
                              const MATRIX *world)
 {
-    if (!camera_set) return;
+    if (!camera_set || reuse_scenery(pose)) return;
     if (!model->vertex_count || model->vertex_count > SCENE_MODEL_VERTICES) abort();
     unsigned count = 0;
     size_t bytes = 0;
@@ -459,6 +488,7 @@ void ship_scene_classic_model(const SceneInstance *pose, const ShipModel *model,
     const bool transient = !pose->owner || (pose->owner >> 16) == (SCENE_OWNER_TRAIL >> 16);
     const size_t draw_bytes = sizeof(SceneClassicInstance) + (world ? sizeof(SceneClassicBasis) : 0) +
                               (transient ? pairs : 0) + bytes;
+    const size_t start = open_scene.used;
     uint8_t *p = scene_append(&open_scene, (transient ? 0 : sizeof(SceneModel)+pairs) + draw_bytes);
     if (!p) return;
     if (!transient) {
@@ -486,20 +516,13 @@ void ship_scene_classic_model(const SceneInstance *pose, const ShipModel *model,
         p+=pairs;
     }
     memcpy(p,model->primitives,bytes);
+    retain_scenery(pose, start);
 }
 
 bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed, unsigned vertices)
 {
     if (!camera_set || !instance->owner) return false;
-    if (open_scene.resident && !check_projection && instance->mode == SCENE_MODEL_WORLD &&
-        instance->owner - SCENE_OWNER_TRACK < INT16_MAX) {
-        const unsigned index = instance->owner - SCENE_OWNER_TRACK;
-        if (open_scene.resident->offsets[index]) {
-            SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
-            if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
-            return false;
-        }
-    }
+    if (!check_projection && reuse_scenery(instance)) return false;
     if (!vertices || vertices > SCENE_MODEL_VERTICES) {
         failed = true;
         snprintf(failure, sizeof failure, "model owner %u: %u vertices", instance->owner, vertices);
@@ -622,20 +645,7 @@ void ship_scene_model_end(void)
     }
     SceneInstance *instance = (void *)(open_scene.bytes + instance_at);
     instance->head = (SceneHeader){ SCENE_INSTANCE, 0, open_scene.used - instance_at };
-    StaticWorld *w = open_scene.resident;
-    const unsigned index = instance->owner - SCENE_OWNER_TRACK;
-    if (w && instance->mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
-        if (!w->offsets[index]) {
-            const size_t bytes = open_scene.used - model_start;
-            w->offsets[index] = w->models.used + 1;
-            void *dst = scene_append(&w->models, bytes);
-            if (!dst) return;
-            memcpy(dst, open_scene.bytes + model_start, bytes);
-        }
-        open_scene.used = model_start;
-        SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
-        if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
-    }
+    retain_scenery(instance, model_start);
 }
 
 static SceneWallPlane face_plane(const TrackFace *face, const TrackPoint *points)
@@ -828,6 +838,10 @@ void ship_scene_enable(uint32_t distance)
     classic_ot = NULL;
     scene_clear(&open_scene);
     waiting_clear();
+    if (bank_format_changed) {
+        release_world(world);
+        world = NULL;
+    }
     camera_set = false;
     ui_set = false;
     open_partial = on;
@@ -1213,8 +1227,7 @@ const char *ship_scene_defer(uint32_t shown)
 void ship_scene_world_begin(const Section *section, unsigned direction)
 {
     if (open_scene.views >= SCENE_RACE_PLAYERS) return;
-    if (!ship_scene_classic && (draw_distance == SCENE_DRAW_ALL || ship_scene_original_distance()) &&
-        !open_scene.resident) {
+    if ((draw_distance == SCENE_DRAW_ALL || ship_scene_original_distance()) && !open_scene.resident) {
         if (!world) {
             world = calloc(1, sizeof *world);
             if (!world) abort();
