@@ -18,6 +18,7 @@
 #include "weapon_dispatch.h"
 #include "route_markers.h"
 #include "birds.h"
+#include "scene_record.h"
 #include "random_records.h"
 #include "race_timing.h"
 #include "race_rules.h"
@@ -951,6 +952,67 @@ static unsigned bird_model_cases(FILE *out)
   for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}
  }
  return calls;
+}
+/* At the point LOD, beyond the depth cutoff, and beyond proximity with
+ * three lifecycles: still flying, frozen, and deactivated by proximity. */
+static void bird_scene_cases(void)
+{
+ arenas();
+ Gte g;gte_reset(&g);
+ TransformObject root={0};
+ ShipBirdFrames frames;
+ BirdRecord record={.seed=7,.model=ship_bird_model_build(&g,ship_temp_heap,&root,"SGull",
+  (const u8 [2][3]){{40,50,60},{180,190,200}},20,120,&frames)};
+ VariableRecordTableEntry body[8];memcpy(body,record.model->list.table,sizeof body);
+ const struct {u32 distance,owners,points;} cases[]={
+  {SCENE_DRAW_CLASSIC,0,1},{SCENE_DRAW_CLASSIC_FULL,7,0},
+  {SCENE_DRAW_ORIGINAL,3,0},{SCENE_DRAW_ALL,7,0}};
+ for(unsigned pass=0;pass<sizeof cases/sizeof *cases;++pass){
+  BirdEntry flock[5];
+  for(unsigned i=0;i<5;++i)flock[i]=(BirdEntry){.active=1,.bird_id=i,.group_id=-1,
+   .near_depth=0x3000,.far_depth=0x6000,.depth_class=2,.update_offscreen=i==2||i==4,
+   .deactivate_out_of_range=i==4,.z=i==0?0x3000:i==1?0x6000:0x11000,
+   .state=(u8 *)&record,.wing_frames=&frames};
+  ShipBirds birds={.entries=flock,.count=5,.gte=&g};
+  ViewObject view={0};
+  ship_bird_proximity(&birds,&view);
+  gte_reset(&g);g.rt[0][0]=g.rt[1][1]=g.rt[2][2]=4096;
+  ShipHudPackets points={.display=&display};
+  ship_hud_points_init(&points);
+  ClearOTagR(display.ot[0],1074);
+  ShipModelQueue queue={0};
+  ship_scene_enable(cases[pass].distance);ship_scene_discard();
+  ship_scene_camera(&(ShipSceneCamera){.aspect=256,.screen=256});
+  if(ship_scene_classic){
+   ship_scene_classic_runs(display.ot[0],SCENE_CLASSIC_EARLY);
+   ship_scene_classic_mark(display.ot[0]);
+  }
+  ship_bird_project(&birds,0,&view,&points,&game,&queue);
+  assert(points.point_count==1&&!queue.count&&gte_read_data(&g,19)==0x6000);
+  assert(flock[0].shown&&flock[0].depth_class==1&&!flock[1].shown&&!flock[1].depth_class);
+  for(unsigned i=2;i<5;++i)assert(!flock[i].shown&&flock[i].active==(i!=4)&&flock[i].depth_class==2);
+  assert(!memcmp(body,record.model->list.table,sizeof body));
+  if(ship_scene_classic)ship_scene_classic_runs(display.ot[0],SCENE_CLASSIC_FINAL);
+  ship_scene_view(&(DRAWENV){0},(u8[3]){0},false,false);
+  u32 serial=ship_scene_close(&(DISPENV){0});
+  SceneField field;const u8 *records;size_t bytes;bool skipped;char detail[256];
+  assert(serial&&ship_scene_take(serial,0,&field,&records,&bytes,&skipped,detail,sizeof detail));
+  unsigned owners=0,runs=0;
+  for(size_t at=0;at<bytes;){
+   const SceneHeader *head=(const void *)(records+at);
+   assert(head->bytes&&head->bytes<=bytes-at);
+   if(head->type==SCENE_INSTANCE||head->type==SCENE_CLASSIC_INSTANCE){
+    const SceneInstance *pose=(const void *)head;
+    unsigned i=pose->owner-SCENE_OWNER_BIRD;
+    assert(i<3&&!(owners&(1u<<i))&&pose->translation[2]==flock[i].z);
+    owners|=1u<<i;
+   }
+   if(head->type==SCENE_CLASSIC_RUN&&head->flags>>11==SCENE_CLASSIC_FINAL)++runs;
+   at+=head->bytes;
+  }
+  assert(owners==cases[pass].owners&&runs==cases[pass].points);
+  ship_scene_enable(0);
+ }
 }
 /* The callback set: 0 none, 1 gulls, 2 bbirds. */
 static u32 bird_species(const BirdEntry *e,const ShipBirdFrames *gulls,const ShipBirdFrames *bbirds)
@@ -3242,6 +3304,7 @@ int main(int argc,char **argv){
  unsigned bird_calls=bird_leaf_cases(out);
  unsigned bird_motion_calls=bird_motion_cases(out);
  for(unsigned selector=0;selector<8;++selector)world_case(out,selector,2);
+ bird_scene_cases();
  unsigned bird_model_calls=bird_model_cases(out);
  unsigned bird_place_calls=bird_place_cases(out);
  unsigned bird_setup_calls=bird_setup_cases(out);

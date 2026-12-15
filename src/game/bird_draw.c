@@ -9,18 +9,18 @@
 void ship_bird_draw(ShipGameRenderer *game, ShipModelQueue *queue, const BirdEntry *bird,
                     const ShipBirdFrames *frames, unsigned slot, bool record_scene)
 {
-    if (!queue && ship_scene_classic) return;
     const ShipBirdRecord *record = (const ShipBirdRecord *)bird->state;
     ObjectHeader *model = record->model;
     if (record->seed < 0 || record->seed > 31)
         abort(); /* the original reads past the 32 frames */
     VariableRecordTableEntry *table = model->list.table;
-    VariableRecordTableEntry posed[9];
+    VariableRecordTableEntry posed[10];
     if (!queue) {
-        /* G uses a point at this distance. Animate a private copy of the
-         * same wing geometry without touching the live asset or bird. */
+        /* Preserve the live asset. Only the four body vertices are fixed;
+         * Classic packs the unused ninth vertex with a partner. */
         if (model->list.vertex_count != 8) abort();
-        memcpy(posed, table, sizeof posed);
+        memcpy(posed, table, 4 * sizeof *posed);
+        posed[8] = posed[9] = (VariableRecordTableEntry){0};
         table = posed;
     }
     const ShipBirdFrame *left = &frames->left[record->seed];
@@ -43,6 +43,9 @@ void ship_bird_draw(ShipGameRenderer *game, ShipModelQueue *queue, const BirdEnt
         SceneInstance instance = { .owner = SCENE_OWNER_BIRD + slot, .mode = SCENE_MODEL_ORIENTED,
             .translation = { bird->x, bird->y, bird->z } };
         for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
-        ship_game_model_detail(&list, &instance, NULL, NULL);
+        if (ship_scene_classic_full)
+            ship_game_classic_detail(&list, &instance, NULL, 0);
+        else
+            ship_game_model_detail(&list, &instance, NULL, NULL);
     }
 }

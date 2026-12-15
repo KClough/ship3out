@@ -3,6 +3,16 @@
 #include "gte_native.h"
 #include "scene_record.h"
 #include "ship_abort.h"
+
+static bool bird_detail(ShipGameRenderer *game, const BirdEntry *bird, unsigned slot)
+{
+    if (!ship_scene_on || (ship_scene_classic && !ship_scene_classic_full) || !bird->wing_frames ||
+        !ship_scene_in_range(bird->x, bird->y, bird->z))
+        return false;
+    ship_bird_draw(game, NULL, bird, bird->wing_frames, slot, true);
+    return true;
+}
+
 void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *view, ShipHudPackets *hud,
                         ShipGameRenderer *game, ShipModelQueue *queue)
 {
@@ -11,8 +21,15 @@ void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *vi
     Gte *gte = birds->gte;
     for (int32_t i = 0; i < birds->count; ++i) {
         BirdEntry *bird = &birds->entries[i];
-        if (bird->active == 0 || bird->shown == 0)
+        if (!bird->active)
             continue;
+        if (!bird->shown) {
+            /* Only birds still stepped by ship_bird_update have a live pose.
+             * Bypass RTPS entirely: the relative coordinates may not fit. */
+            if (bird->update_offscreen && (ship_scene_classic_full || ship_scene_full_world()))
+                bird_detail(game, bird, (unsigned)i);
+            continue;
+        }
         ship_gte_vector(gte, 0, (int32_t)((uint32_t)bird->x + (uint32_t)view->x),
                         (int32_t)((uint32_t)bird->y + (uint32_t)view->y),
                         (int32_t)((uint32_t)bird->z + (uint32_t)view->z));
@@ -28,12 +45,17 @@ void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *vi
             else
                 bird->shown = 0;
         }
-        if (bird->depth_class != 2 && bird->wing_frames && ship_scene_on &&
-            ship_scene_in_range(bird->x, bird->y, bird->z))
-            ship_bird_draw(game, NULL, bird, bird->wing_frames, (unsigned)i, true);
-        if (bird->depth_class == 1)
+        const bool detailed = bird->depth_class != 2 && bird_detail(game, bird, (unsigned)i);
+        if (bird->depth_class == 1) {
+            const int32_t point = hud->point_count;
             ship_hud_point(hud, (int16_t)sxy, (int16_t)(sxy >> 16), bird->point_red, bird->point_green,
                            bird->point_blue, depth, 0);
+            /* Keep the native packet and its place in the 32-point budget. */
+            if (ship_scene_classic_full && detailed && hud->point_count != point) {
+                const TILE_1 *tile = &hud->points[point][hud->buffer];
+                ship_scene_classic_replace(tile, tile + 1);
+            }
+        }
     }
     for (int32_t i = 0; i < birds->count; ++i) {
         BirdEntry *bird = &birds->entries[i];
