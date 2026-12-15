@@ -442,6 +442,24 @@ static void classic_patches(const DecodedScene *scene, unsigned v, Gte *g, const
     }
 }
 
+static void classic_flares(const DecodedScene *scene, unsigned v, const SceneView *camera,
+                           ClassicGlowView *glow, ShipRenderer *r)
+{
+    const DecodedView *view=scene->views+v;
+    const unsigned flares=view->view.classic_flares;
+    unsigned submitted[SCENE_EXHAUST_CORE+1]={0};
+    for (size_t i=view->effects_first; flares && i<view->effects_end; ++i) {
+        const uint32_t key=scene->effects[i].draw.motion_key;
+        if ((key & 0xf00fffffu)!=SCENE_EFFECT_KEY_EXHAUST) continue;
+        const unsigned layer=(key>>20)&255u, ship=layer/SCENE_EXHAUST_LAYERS;
+        const unsigned part=layer%SCENE_EXHAUST_LAYERS;
+        if (ship>=SCENE_SHIP_COUNT || part>SCENE_EXHAUST_CORE ||
+            !(flares & ~submitted[part] & (1u<<ship))) continue;
+        classic_glow(scene,v,ship,part,i,camera,glow,r);
+        submitted[part] |= 1u<<ship;
+    }
+}
+
 void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
                            ClassicGlowView *glow, ShipRenderer *r)
 {
@@ -474,17 +492,10 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             if (pool->runs[i].stage==SCENE_CLASSIC_POOL) classic_link_run(pool,pool->runs+i,r->ot);
     }
     const DecodedEffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
-    unsigned flares=trackside ? 0 : view->view.classic_flares;
-    unsigned submitted[SCENE_EXHAUST_CORE+1]={0};
-    for (size_t i=view->effects_first; flares && i<view->effects_end; ++i) {
-        const uint32_t key=scene->effects[i].draw.motion_key;
-        if ((key & 0xf00fffffu)!=SCENE_EFFECT_KEY_EXHAUST) continue;
-        const unsigned layer=(key>>20)&255u, ship=layer/SCENE_EXHAUST_LAYERS;
-        const unsigned part=layer%SCENE_EXHAUST_LAYERS;
-        if (ship>=SCENE_SHIP_COUNT || part>SCENE_EXHAUST_CORE ||
-            !(flares & ~submitted[part] & (1u<<ship))) continue;
-        classic_glow(scene,v,ship,part,i,camera,glow,r);
-        submitted[part] |= 1u<<ship;
+    bool flares=!trackside && view->view.classic_flares;
+    if (flares && view->view.classic_live) {
+        classic_flares(scene,v,camera,glow,r);
+        flares=false;
     }
     if (!trackside && (scene->motion.steps>1 || view->view.classic_live)) {
         unsigned particles=0, sparks=0, lines=0, trails=0;
@@ -555,8 +566,16 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             const ClassicRun *layer=&retained->runs[run++];
             if (layer->stage==SCENE_CLASSIC_MIDDLE) classic_link_run(retained,layer,r->ot);
         }
-        if (at==view->classic.instances_end) break;
-        const SceneClassicInstance *inst = (const void *)(scene->classic.instances+at);
+        const SceneClassicInstance *inst = at==view->classic.instances_end ? NULL :
+            (const void *)(scene->classic.instances+at);
+        /* PAL retains the subtractive shadows in the middle runs. Insert
+         * glow after them but before queued models: equal-depth buckets
+         * draw last-in first, and saturated blends don't commute. */
+        if (flares && (!inst || inst->pose.mode!=SCENE_MODEL_WORLD)) {
+            classic_flares(scene,v,camera,glow,r);
+            flares=false;
+        }
+        if (!inst) break;
         const SceneInstance *obj = &inst->pose;
         at += obj->head.bytes;
         if ((obj->mode == SCENE_MODEL_WORLD) != trackside) continue;
