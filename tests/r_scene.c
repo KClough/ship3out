@@ -106,6 +106,47 @@ int main(void)
     base.field.serial++;
     read_scene(&scene, &base, sizeof base);
     assert(scene.previous);
+
+    /* A Full publication may be skipped. The next one refers to the
+     * last delivered slots, including their transparent draw counts. */
+    struct {
+        SceneField field;
+        SceneMesh mesh;
+        SceneDraw draw;
+        SceneModel model;
+        int16_t vertices[10];
+        SceneInstance object;
+        SceneModelFace face;
+        SceneView view;
+    } full = {
+        .field = base.field,
+        .mesh = {.head = {SCENE_MESH, 0, sizeof(SceneMesh)}, .id = SCENE_MESH_BATCH,
+                 .generation = 1, .revision = 1},
+        .draw = {.head = {SCENE_TRACK, 0, sizeof(SceneDraw)}, .mesh = SCENE_MESH_BATCH,
+                 .corners = 3, .flags = SCENE_DRAW_SEMI, .color = {{91}}},
+        .model = {.head = {SCENE_MODEL, 0, sizeof(SceneModel) + 20}, .vertices = 3},
+        .object = {.head = {SCENE_INSTANCE, 0, sizeof(SceneInstance) + sizeof(SceneModelFace)},
+                   .owner = SCENE_OWNER_TRACK + 7, .mode = SCENE_MODEL_WORLD, .translation = {123}},
+        .face = {.corners = 3, .indices = {0, 1, 2}, .flags = SCENE_DRAW_SEMI},
+        .view = base.view,
+    };
+    full.field.head.flags = SCENE_FIELD_FULL;
+    full.field.serial++;
+    read_scene(&scene, &full, sizeof full);
+    struct { SceneField field; SceneHeader repeat, ref; SceneView view; } reuse = {
+        full.field, {SCENE_TRACK_REPEAT, 1, sizeof(SceneHeader)},
+        {SCENE_SCENERY_REF, 7, sizeof(SceneHeader)}, full.view,
+    };
+    reuse.field.serial += 2;
+    read_scene(&scene, &reuse, sizeof reuse);
+    assert(scene.draw_count == 1 && scene.draws[0].color[0][0] == 91);
+    assert(scene.remastered.model_semis == 1 && scene.remastered.world_semis == 1);
+    assert(scene.remastered.instance_bytes == full.object.head.bytes);
+    assert(!memcmp(scene.remastered.instances, &full.object, sizeof full.object));
+    char error[160];
+    reuse.field.generation++;
+    reuse.field.serial++;
+    assert(!scene_read(&scene, (const void *)&reuse, sizeof reuse, 0, error, sizeof error));
     scene_free(&scene);
     puts("R scene: substep effects expire; road light endpoints survive a field-only reply");
 }

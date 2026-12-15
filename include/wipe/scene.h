@@ -22,7 +22,10 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_OVERLAY, SCENE_ANCHORED_OVERLAY, SCENE_TRACK_BANK, SCENE_SHIP_WALL, SCENE_SHADOW,
        SCENE_RACE_MOTION, SCENE_HUD_DIGITS, SCENE_STEP_VIEW, SCENE_SHIP_FLOOR, SCENE_CONTACT,
        SCENE_CLASSIC_FRUSTUM, SCENE_CLASSIC_MODEL, SCENE_CLASSIC_INSTANCE, SCENE_CLASSIC_SKY_BANK,
-       SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW, SCENE_CLASSIC_GLOW };
+       SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW, SCENE_CLASSIC_GLOW,
+       /* Full world: header-only references. Flags are the zero-based
+        * scenery owner, or a count of unchanged draws at the same offset. */
+       SCENE_SCENERY_REF, SCENE_TRACK_REPEAT };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
  * A RUN's flags are stage:5 | bucket:11. Payload repeats (descriptor, words).
  * Descriptor: view-local patch index:16 | spare digits:2 | patch kind:6 | word count:8.
@@ -69,7 +72,7 @@ enum {
 
 /* WORLD replaces draw records without advancing the PAL interpolation endpoints. */
 enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSIC = 1u << 2,
-       SCENE_FIELD_WORLD = 1u << 3 };
+       SCENE_FIELD_WORLD = 1u << 3, SCENE_FIELD_FULL = 1u << 4 };
 
 enum { SCENE_HUD_PRECISE = 1, SCENE_HUD_RACE_RUNNING = 2, SCENE_HUD_CHECK_RUNNING = 4 };
 /* Detached 1X still advances the game's clocks by four hundredths per tick. */

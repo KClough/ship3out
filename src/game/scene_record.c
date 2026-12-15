@@ -32,6 +32,7 @@ typedef struct {
     SceneClassicSkyBank *sky_bank;
     uint32_t sky_generation;
     uint32_t banks[SCENE_TRACK_BANKS / 32];
+    struct StaticWorld *resident;
     WorldSpan world[SCENE_RACE_PLAYERS];
     bool world_changed;
 } SceneBuffer;
@@ -41,6 +42,25 @@ typedef struct {
 enum { SCENE_WAITING = 8 };
 
 static SceneBuffer open_scene, waiting[SCENE_WAITING];
+
+/* A queued picture can outlive the circuit, or be the first one delivered
+ * after a link reset. Keep immutable scenery snapshots until both let go. */
+typedef struct StaticWorld {
+    unsigned refs;
+    SceneBuffer models;
+    uint32_t offsets[INT16_MAX];
+} StaticWorld;
+static StaticWorld *world;
+static bool sent_objects[INT16_MAX];
+static SceneBuffer sent_draws;
+
+static void release_world(StaticWorld *w)
+{
+    if (w && !--w->refs) {
+        free(w->models.bytes);
+        free(w);
+    }
+}
 static unsigned waiting_first, waiting_count;
 static bool open_partial;         /* recording began inside the open scene */
 static bool camera_set;
@@ -204,6 +224,8 @@ static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
 void ship_scene_circuit(void)
 {
     if (++generation == 0) abort();
+    release_world(world);
+    world = NULL;
     geometry_revision = 1;
     memset(track_pulses, 0, sizeof track_pulses);
 }
@@ -468,6 +490,15 @@ void ship_scene_classic_model(const SceneInstance *pose, const ShipModel *model,
 bool ship_scene_model_begin(const SceneInstance *instance, const int16_t *packed, unsigned vertices)
 {
     if (!camera_set || !instance->owner) return false;
+    if (open_scene.resident && !check_projection && instance->mode == SCENE_MODEL_WORLD &&
+        instance->owner - SCENE_OWNER_TRACK < INT16_MAX) {
+        const unsigned index = instance->owner - SCENE_OWNER_TRACK;
+        if (open_scene.resident->offsets[index]) {
+            SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
+            if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
+            return false;
+        }
+    }
     if (!vertices || vertices > SCENE_MODEL_VERTICES) {
         failed = true;
         snprintf(failure, sizeof failure, "model owner %u: %u vertices", instance->owner, vertices);
@@ -590,6 +621,20 @@ void ship_scene_model_end(void)
     }
     SceneInstance *instance = (void *)(open_scene.bytes + instance_at);
     instance->head = (SceneHeader){ SCENE_INSTANCE, 0, open_scene.used - instance_at };
+    StaticWorld *w = open_scene.resident;
+    const unsigned index = instance->owner - SCENE_OWNER_TRACK;
+    if (w && instance->mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
+        if (!w->offsets[index]) {
+            const size_t bytes = open_scene.used - model_start;
+            w->offsets[index] = w->models.used + 1;
+            void *dst = scene_append(&w->models, bytes);
+            if (!dst) return;
+            memcpy(dst, open_scene.bytes + model_start, bytes);
+        }
+        open_scene.used = model_start;
+        SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
+        if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
+    }
 }
 
 static SceneWallPlane face_plane(const TrackFace *face, const TrackPoint *points)
@@ -748,6 +793,8 @@ void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const ch
 static void scene_clear(SceneBuffer *scene)
 {
     scene->used = 0;
+    release_world(scene->resident);
+    scene->resident = NULL;
     if (scene == &open_scene) overlay_count = 0;
     scene->classic.count = scene->classic.skies = 0;
     scene->views = 0;
@@ -1165,6 +1212,15 @@ const char *ship_scene_defer(uint32_t shown)
 void ship_scene_world_begin(const Section *section, unsigned direction)
 {
     if (open_scene.views >= SCENE_RACE_PLAYERS) return;
+    if (!ship_scene_classic && draw_distance == SCENE_DRAW_ALL && !open_scene.resident) {
+        if (!world) {
+            world = calloc(1, sizeof *world);
+            if (!world) abort();
+            world->refs = 1;
+        }
+        open_scene.resident = world;
+        ++world->refs;
+    }
     WorldSpan *span = &open_scene.world[open_scene.views];
     span->first = open_scene.used;
     span->sample.section = section;
@@ -1287,6 +1343,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     }
     if (scene) {
         if (scene->ui) field->head.flags |= SCENE_FIELD_UI;
+        if (scene->resident) field->head.flags |= SCENE_FIELD_FULL;
         if (scene->classic_replay) field->head.flags |= SCENE_FIELD_CLASSIC;
         field->serial = scene->serial;
         field->generation = scene->generation;
@@ -1299,15 +1356,28 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 sent_classic_sky = false;
                 memset(sent_meshes, 0, sizeof sent_meshes);
                 memset(sent_banks, 0, sizeof sent_banks);
+                memset(sent_objects, 0, sizeof sent_objects);
+                sent_draws.used = 0;
                 published_models.used = 0;
                 memset(model_buckets, 0, sizeof model_buckets);
                 model_count = 0;
                 sent_generation = scene->generation;
             }
             uint32_t model = 0;
+            size_t draw_at = 0, repeat_end = 0;
             for (size_t at = 0; !failed && at < scene->used;) {
                 const SceneHeader *head = (const void *)(scene->bytes + at);
                 at += head->bytes;
+                if (head->type == SCENE_SCENERY_REF) {
+                    const unsigned index = head->flags;
+                    if (!sent_objects[index]) {
+                        const StaticWorld *w = scene->resident;
+                        const SceneModel *snapshot = (const void *)(w->models.bytes + w->offsets[index] - 1);
+                        model = publish_model(snapshot);
+                        head = (const void *)((const uint8_t *)snapshot + snapshot->head.bytes);
+                        sent_objects[index] = true;
+                    }
+                }
                 if (head->type == SCENE_MODEL || head->type == SCENE_CLASSIC_MODEL) {
                     model = publish_model((const void *)head);
                     continue;
@@ -1342,6 +1412,31 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                     if (sent_banks[bank->bank]) continue;
                     sent_banks[bank->bank] = true;
                 }
+                /* Reuse draw slots in place, not by mesh id: split views
+                 * and sky draws can shift the following view's offsets. */
+                if (scene->resident && head->type == SCENE_TRACK) {
+                    const size_t end = draw_at + sizeof(SceneDraw);
+                    const bool known = end <= sent_draws.used;
+                    if (!known && !scene_append(&sent_draws, end - sent_draws.used)) break;
+                    void *prior = sent_draws.bytes + draw_at;
+                    const bool same = known &&
+                        ((const SceneDraw *)head)->mesh < SCENE_MESH_SKY &&
+                        !memcmp(prior, head, sizeof(SceneDraw));
+                    draw_at = end;
+                    if (same) {
+                        SceneHeader *run = repeat_end && repeat_end == publication.used ?
+                            (void *)(publication.bytes + repeat_end - sizeof *run) : NULL;
+                        if (run && run->flags < UINT16_MAX) ++run->flags;
+                        else {
+                            run = scene_append(&publication, sizeof *run);
+                            if (!run) break;
+                            *run = (SceneHeader){SCENE_TRACK_REPEAT, 1, sizeof *run};
+                            repeat_end = publication.used;
+                        }
+                        continue;
+                    }
+                    memcpy(prior, head, sizeof(SceneDraw));
+                }
                 void *out = scene_append(&publication, head->bytes);
                 if (out) {
                     memcpy(out, head, head->bytes);
@@ -1350,6 +1445,7 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                         ((SceneInstance *)out)->mesh = model;
                 }
             }
+            sent_draws.used = draw_at;
             sent_serial = scene->serial;
         }
     }

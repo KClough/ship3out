@@ -95,12 +95,20 @@ typedef struct {
 } ClassicSceneData;
 
 typedef struct {
+    SceneInstance *instance;
+    size_t semis;
+    bool screen;
+} ResidentScenery;
+
+typedef struct {
     uint32_t hud_clock_ms; /* display offset within the current detached 1X tick */
     size_t sky_vertices, world_semis;
     uint8_t *instances;
     size_t instance_bytes, instance_cap, model_faces;
     size_t model_instances, model_semis;
     bool screen_faces;
+    ResidentScenery *scenery;
+    size_t scenery_cap, scenery_bytes;
     size_t effect_faces, step_effect_faces;
     RStepContacts step_contacts[SCENE_VIEWS_MAX];
     RRoadSample road_samples[2][SCENE_VIEWS_MAX];
@@ -117,6 +125,7 @@ typedef struct {
     SceneField field;
     SceneRaceMotion motion;
     uint32_t held, generation, view_count, draw_version;
+    bool full_world;
     DecodedView views[SCENE_VIEWS_MAX];
     /* Only interpolation endpoints survive from the previous scene. */
     DecodedView previous_views[SCENE_VIEWS_MAX];

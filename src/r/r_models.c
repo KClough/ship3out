@@ -19,6 +19,22 @@ typedef struct { const SceneModelFace *face; uint32_t pose, first; } ModelSemi;
 typedef struct { RModelDraws draws; uint32_t pose, semi_first, semi_end; } ModelView;
 typedef struct { SDL_GPUBuffer *buffer; uint32_t cap; } ModelBuffer;
 
+/* A scenery face embeds a pose index, so each view needs its own slot.
+ * Faces and poses have stable prefixes; only the index stream is in draw
+ * order. Keep the expanded corners to splice a moved object back into it. */
+typedef struct {
+    uint32_t face, pose, frame;
+    RModelRange indices, semis;
+} SceneryModel;
+
+typedef struct {
+    SceneryModel (*models)[SCENE_VIEWS_MAX];
+    size_t cap;
+    uint32_t *indices;
+    uint32_t faces, poses, semis, frame;
+    bool fade;
+} ModelScenery;
+
 _Static_assert(sizeof(ModelPoint) == 8 && sizeof(ModelFace) == 48 && sizeof(ModelPose) == 64 &&
                sizeof(RWallPlane) == 16 && offsetof(RModelCamera, pal_phase) == 64 && sizeof(RContacts) <= 4096 &&
                R_CONTACT_PLANES < 256,
@@ -27,12 +43,16 @@ _Static_assert(sizeof(ModelPoint) == 8 && sizeof(ModelFace) == 48 && sizeof(Mode
 struct RModels {
     SDL_GPUDevice *device;
     ModelBuffer points, faces, indices, poses;
-    SDL_GPUBuffer *old_points;
+    SDL_GPUBuffer *old_points, *old_faces;
     SDL_GPUTransferBuffer *staging;
     uint32_t staging_cap;
     uint8_t *mapped;
     uint32_t pose_offset, face_offset, point_offset, face_bytes, index_bytes;
     uint32_t point_first, point_count, point_bytes, pose_count;
+    uint32_t face_first;
+    ModelScenery scenery;
+    RModelRange *edits;
+    size_t edit_count, edit_cap;
     uint32_t serial, generation;
     uint64_t resource_epoch;
     ModelView view[SCENE_VIEWS_MAX];
@@ -54,9 +74,13 @@ void r_models_destroy(RModels *r)
     if (r->points.buffer) SDL_ReleaseGPUBuffer(r->device, r->points.buffer);
     if (r->old_points) SDL_ReleaseGPUBuffer(r->device, r->old_points);
     if (r->faces.buffer) SDL_ReleaseGPUBuffer(r->device, r->faces.buffer);
+    if (r->old_faces) SDL_ReleaseGPUBuffer(r->device, r->old_faces);
     if (r->indices.buffer) SDL_ReleaseGPUBuffer(r->device, r->indices.buffer);
     if (r->poses.buffer) SDL_ReleaseGPUBuffer(r->device, r->poses.buffer);
     if (r->staging) SDL_ReleaseGPUTransferBuffer(r->device, r->staging);
+    free(r->scenery.models);
+    free(r->scenery.indices);
+    free(r->edits);
     free(r->semis);
     free(r);
 }
@@ -87,65 +111,168 @@ static bool cockpit_owner(uint32_t owner)
     return part < SCENE_SHIP_COUNT * 4 && part % 4 == 3;
 }
 
-/* Generate the ordered face/corner draw once per scene, not per interpolated
- * presentation. An index identifies a corner (face * 4 + corner), so a quad's
- * two triangles share shader work without reading unused triangle corners. */
-static void stage_faces(RModels *r, const DecodedScene *scene)
+static SceneryModel *scenery_model(ModelScenery *s, const SceneInstance *instance, unsigned view)
+{
+    const uint32_t id = instance->owner - SCENE_OWNER_TRACK;
+    if (instance->mode != SCENE_MODEL_WORLD || id >= s->cap || id >= INT16_MAX) return NULL;
+    return &s->models[id][view];
+}
+
+/* Reserve the resident prefix before packing this scene's dynamic suffix.
+ * Only walk instance headers here; a referenced model's faces are immutable
+ * for the lifetime of the decoder's scenery bank. */
+static bool plan_scenery(RModels *r, const DecodedScene *scene, uint32_t *faces)
+{
+    const RemasteredSceneData *data = &scene->remastered;
+    ModelScenery *s = &r->scenery;
+    if (data->scenery_cap > s->cap) {
+        SceneryModel (*models)[SCENE_VIEWS_MAX] = realloc(s->models, data->scenery_cap * sizeof *models);
+        if (!models) return SDL_OutOfMemory();
+        memset(models + s->cap, 0, (data->scenery_cap - s->cap) * sizeof *models);
+        s->models = models;
+        s->cap = data->scenery_cap;
+    }
+    for (unsigned v = 0; v < scene->view_count; ++v) {
+        const RemasteredViewData *view = &scene->views[v].remastered;
+        for (size_t at = view->instances_first; at < view->instances_end;) {
+            const SceneInstance *instance = (const void *)(data->instances + at);
+            at += instance->head.bytes;
+            SceneryModel *model = scenery_model(s, instance, v);
+            if (!model) continue;
+            const uint32_t count = (instance->head.bytes - sizeof *instance) / sizeof(SceneModelFace);
+            *faces -= count;
+            --r->pose_count;
+            if (!model->indices.count && model->frame != s->frame) {
+                const ResidentScenery *item = &data->scenery[instance->owner - SCENE_OWNER_TRACK];
+                model->face = s->faces;
+                model->pose = s->poses++;
+                model->semis = (RModelRange){s->semis, item->semis};
+                model->frame = s->frame;
+                s->faces += count;
+                s->semis += item->semis;
+            }
+        }
+    }
+    *faces += s->faces;
+    r->pose_count += s->poses;
+    if (s->faces > r->face_first) {
+        uint32_t *indices = realloc(s->indices, s->faces * 6 * sizeof *indices);
+        if (!indices) return SDL_OutOfMemory();
+        s->indices = indices;
+    }
+    if (data->model_instances > r->edit_cap) {
+        RModelRange *edits = realloc(r->edits, data->model_instances * sizeof *edits);
+        if (!edits) return SDL_OutOfMemory();
+        r->edits = edits;
+        r->edit_cap = data->model_instances;
+    }
+    return true;
+}
+
+/* An index identifies a corner (face * 4 + corner), so a quad's two
+ * triangles share shader work without reading unused triangle corners. */
+static uint32_t pack_model(RModels *r, const SceneInstance *instance, bool interpolate, uint32_t pose,
+                           uint32_t first_face, uint32_t *indices, uint32_t first_index, uint32_t *semi)
 {
     static const uint8_t order[6] = { 0, 1, 2, 1, 3, 2 };
-    uint32_t *indices = (void *)r->mapped;
     ModelFace *faces = (void *)(r->mapped + r->face_offset);
-    uint32_t face_count = 0, index_count = 0, pose = 0, semi = 0;
+    const SceneModelFace *src = (const void *)(instance + 1);
+    const size_t count = (instance->head.bytes - sizeof *instance) / sizeof *src;
+    const uint32_t shell = instance->owner - SCENE_OWNER_SHIP_EFFECT;
+    const bool reflector = shell < SCENE_SHIP_COUNT * 2 && shell % 2 == SCENE_SHIP_EFFECT_REFLECTOR;
+    uint32_t index_count = 0;
+    for (size_t f = 0; f < count; f++, src++) {
+        ModelFace *out = &faces[first_face - r->face_first + f];
+        out->pose = pose;
+        out->material = (src->tpage & 511u) | (src->clut & 32767u) << 9 |
+                        (uint32_t)(src->flags & ~(SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) << 24;
+        if (r_screen_material(src)) out->material |= 1u << 30;
+        const bool ramp = src->flags & SCENE_DRAW_RAMP;
+        for (unsigned k = 0; k < src->corners; k++) {
+            const uint8_t *rgb = src->color[k];
+            out->corner[k] = src->indices[k] | (uint32_t)src->uv[k] << 8;
+            out->color[k] = rgb[0] | (uint32_t)rgb[1] << 8 | (uint32_t)rgb[2] << 16 | (ramp ? 1u << 24 : 0);
+        }
+        if (ramp)
+            for (unsigned a = 0; a < 3; a++) out->corner[a] |= (uint32_t)src->next_rgb[a] << 24;
+        const bool fade = (src->flags & SCENE_DRAW_FADE) && interpolate;
+        out->fade_material = (src->next_tpage & 511u) | (src->next_clut & 32767u) << 9 |
+                             (reflector && fade ? MODEL_REFLECTOR_SWEEP : 0);
+        out->fade = fade ? src->done | (uint32_t)src->total << 8 |
+            (uint32_t)src->next_shift[0] << 16 | (uint32_t)src->next_shift[1] << 24 : 0;
+        if (src->flags & SCENE_DRAW_SEMI)
+            r->semis[(*semi)++] = (ModelSemi){ src, pose, first_index + index_count };
+        const unsigned n = src->corners == 4 ? 6 : 3;
+        for (unsigned k = 0; k < n; k++) indices[index_count++] = (first_face + f) * 4 + order[k];
+    }
+    return index_count;
+}
+
+static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
+{
+    ModelScenery *s = &r->scenery;
+    uint32_t *indices = (void *)r->mapped;
+    uint32_t face = s->faces, index = 0, pose = s->poses, semi = s->semis;
     for (unsigned v = 0; v < scene->view_count; v++) {
         const DecodedView *view = &scene->views[v];
         ModelView *gpu = &r->view[v];
-        *gpu = (ModelView){ .draws.all.first = index_count, .pose = pose, .semi_first = semi };
-        for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end; pose++) {
+        *gpu = (ModelView){ .draws.all.first = index, .pose = pose, .semi_first = semi };
+        for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
             const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
             at += instance->head.bytes;
-            const SceneModelFace *src = (const void *)(instance + 1);
-            const size_t count = (instance->head.bytes - sizeof *instance) / sizeof *src;
-            const uint32_t shell = instance->owner - SCENE_OWNER_SHIP_EFFECT;
-            const bool reflector = shell < SCENE_SHIP_COUNT * 2 && shell % 2 == SCENE_SHIP_EFFECT_REFLECTOR;
-            const uint32_t first = index_count;
-            for (size_t f = 0; f < count; f++, src++, face_count++) {
-                ModelFace *out = &faces[face_count];
-                out->pose = pose;
-                out->material = (src->tpage & 511u) | (src->clut & 32767u) << 9 |
-                                (uint32_t)(src->flags & ~(SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) << 24;
-                if (r_screen_material(src)) out->material |= 1u << 30;
-                const bool ramp = src->flags & SCENE_DRAW_RAMP;
-                for (unsigned k = 0; k < src->corners; k++) {
-                    const uint8_t *rgb = src->color[k];
-                    out->corner[k] = src->indices[k] | (uint32_t)src->uv[k] << 8;
-                    out->color[k] = rgb[0] | (uint32_t)rgb[1] << 8 | (uint32_t)rgb[2] << 16 | (ramp ? 1u << 24 : 0);
+            const uint32_t first = index;
+            SceneryModel *model = scenery_model(s, instance, v);
+            if (model) {
+                uint32_t *corners = s->indices + model->face * 6;
+                if (!model->indices.count) {
+                    const ResidentScenery *item = &scene->remastered.scenery[instance->owner - SCENE_OWNER_TRACK];
+                    uint32_t dst = model->semis.first;
+                    model->indices.count = pack_model(r, item->instance, s->fade, model->pose, model->face,
+                                                      corners, 0, &dst);
                 }
-                if (ramp)
-                    for (unsigned a = 0; a < 3; a++) out->corner[a] |= (uint32_t)src->next_rgb[a] << 24;
-                const bool fade = (src->flags & SCENE_DRAW_FADE) && scene->motion.steps > 1;
-                out->fade_material = (src->next_tpage & 511u) | (src->next_clut & 32767u) << 9 |
-                                     (reflector && fade ? MODEL_REFLECTOR_SWEEP : 0);
-                out->fade = fade ? src->done | (uint32_t)src->total << 8 |
-                    (uint32_t)src->next_shift[0] << 16 | (uint32_t)src->next_shift[1] << 24 : 0;
-                if (src->flags & SCENE_DRAW_SEMI)
-                    r->semis[semi++] = (ModelSemi){ src, pose, index_count };
-                const unsigned n = src->corners == 4 ? 6 : 3;
-                for (unsigned k = 0; k < n; k++) indices[index_count++] = face_count * 4 + order[k];
+                /* Semi keys follow the current submission order. The cached
+                 * faces point into the resident bank, not a recycled scene. */
+                for (uint32_t i = 0; i < model->semis.count; ++i) {
+                    ModelSemi draw = r->semis[model->semis.first + i];
+                    draw.first += index;
+                    r->semis[semi++] = draw;
+                }
+                index += model->indices.count;
+                const bool retained = !new_indices && model->frame + 1 == s->frame && model->indices.first == first;
+                model->frame = s->frame;
+                model->indices.first = first;
+                if (retained) continue;
+                memcpy(indices + first, corners, model->indices.count * sizeof *indices);
+            } else {
+                index += pack_model(r, instance, scene->motion.steps > 1, pose++, face, indices + first, first, &semi);
+                face += (instance->head.bytes - sizeof *instance) / sizeof(SceneModelFace);
+                if (cockpit_owner(instance->owner))
+                    gpu->draws.cockpit = (RModelRange){ first, index - first };
             }
-            if (cockpit_owner(instance->owner))
-                gpu->draws.cockpit = (RModelRange){first, index_count - first};
+            if (s->faces) {
+                RModelRange *last = r->edit_count ? &r->edits[r->edit_count - 1] : NULL;
+                if (last && last->first + last->count == first) last->count += index - first;
+                else r->edits[r->edit_count++] = (RModelRange){first, index - first};
+            }
         }
-        gpu->draws.all.count = index_count - gpu->draws.all.first;
+        gpu->draws.all.count = index - gpu->draws.all.first;
         gpu->semi_end = semi;
     }
-    r->index_bytes = index_count * sizeof(uint32_t);
+    if (!s->faces) r->index_bytes = index * sizeof(uint32_t);
 }
 
 bool r_models_prepare(RModels *r, const DecodedScene *scene)
 {
     const bool reset = r->generation != scene->generation || r->resource_epoch != scene->resource_epoch;
-    const bool fresh = reset || r->serial != scene->draw_version;
+    const bool invalidate = r->scenery.cap && (!scene->full_world || r->scenery.fade != (scene->motion.steps > 1));
+    const bool fresh = reset || invalidate || r->serial != scene->draw_version;
     if (reset) r->point_count = 0;
+    ModelScenery *s = &r->scenery;
+    if (reset || invalidate) {
+        free(s->models);
+        free(s->indices);
+        *s = (ModelScenery){0};
+    }
     r->generation = scene->generation;
     r->resource_epoch = scene->resource_epoch;
     r->serial = scene->draw_version;
@@ -155,19 +282,29 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
     }
 
     const SDL_GPUBufferUsageFlags storage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ;
-    r->face_bytes = r->index_bytes = r->point_bytes = 0;
+    r->face_bytes = r->index_bytes = r->point_bytes = r->edit_count = 0;
+    bool new_indices = false;
     if (fresh) {
+        uint32_t faces = scene->remastered.model_faces;
+        r->face_first = s->faces;
         r->pose_count = scene->remastered.model_instances;
-        if (scene->remastered.model_semis > r->semi_cap) {
-            ModelSemi *semis = realloc(r->semis, scene->remastered.model_semis * sizeof *semis);
+        if (scene->full_world && scene->remastered.scenery_cap) {
+            ++s->frame;
+            s->fade = scene->motion.steps > 1;
+            if (!plan_scenery(r, scene, &faces)) return false;
+        }
+        const size_t semis_needed = s->semis + scene->remastered.model_semis;
+        if (semis_needed > r->semi_cap) {
+            ModelSemi *semis = realloc(r->semis, semis_needed * sizeof *semis);
             if (!semis) return SDL_OutOfMemory();
             r->semis = semis;
-            r->semi_cap = scene->remastered.model_semis;
+            r->semi_cap = semis_needed;
         }
-        r->face_bytes = scene->remastered.model_faces * sizeof(ModelFace);
+        r->face_bytes = (faces - r->face_first) * sizeof(ModelFace);
         const uint32_t max_indices = scene->remastered.model_faces * 6 * sizeof(uint32_t);
+        new_indices = max_indices > r->indices.cap;
         if (!reserve(r, &r->indices, max_indices, SDL_GPU_BUFFERUSAGE_INDEX, NULL) ||
-            !reserve(r, &r->faces, r->face_bytes, storage, NULL) ||
+            !reserve(r, &r->faces, faces * sizeof(ModelFace), storage, &r->old_faces) ||
             !reserve(r, &r->poses, r->pose_count * sizeof(ModelPose), storage, NULL) ||
             !reserve(r, &r->points, scene->point_count * sizeof(ModelPoint), storage, &r->old_points))
             return false;
@@ -192,7 +329,7 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
     }
     r->mapped = SDL_MapGPUTransferBuffer(r->device, r->staging, true);
     if (!r->mapped) return false;
-    if (fresh) stage_faces(r, scene);
+    if (fresh) stage_faces(r, scene, new_indices);
     ModelPoint *points = (void *)(r->mapped + r->point_offset);
     for (uint32_t i = 0; i < r->point_bytes / sizeof(ModelPoint); i++) {
         const int16_t *p = scene->points[r->point_first + i];
@@ -287,10 +424,12 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
     WreckSupport supports[SCENE_SHIP_COUNT];
     if (view->remastered.supported_wrecks) support_wrecks(supports, scene, view, projection, live_poses, blend);
     ModelPose *poses = (void *)(r->mapped + r->pose_offset);
-    uint32_t pose = gpu->pose, i = gpu->semi_first;
-    for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end; pose++) {
+    uint32_t dynamic_pose = gpu->pose, i = gpu->semi_first;
+    for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
         const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
         at += instance->head.bytes;
+        const SceneryModel *model = scenery_model(&r->scenery, instance, projection->view);
+        const uint32_t pose = model ? model->pose : dynamic_pose++;
         ModelPose transform;
         /* Fourth slot is cockpit geometry, not an exterior hull part. */
         const uint32_t part = instance->owner - SCENE_OWNER_SHIP;
@@ -344,7 +483,20 @@ void r_models_upload(RModels *r, SDL_GPUCopyPass *copy)
     }
     if (r->point_bytes) upload(r, copy, r->points, r->point_offset, prefix, r->point_bytes, false);
     if (r->index_bytes) upload(r, copy, r->indices, 0, 0, r->index_bytes, true);
-    if (r->face_bytes) upload(r, copy, r->faces, r->face_offset, 0, r->face_bytes, true);
+    for (size_t i = 0; i < r->edit_count; ++i) {
+        const RModelRange edit = r->edits[i];
+        const uint32_t offset = edit.first * sizeof(uint32_t);
+        upload(r, copy, r->indices, offset, offset, edit.count * sizeof(uint32_t), false);
+    }
+    const uint32_t face_prefix = r->face_first * sizeof(ModelFace);
+    if (r->old_faces) {
+        if (face_prefix)
+            SDL_CopyGPUBufferToBuffer(copy, &(SDL_GPUBufferLocation){ .buffer = r->old_faces },
+                &(SDL_GPUBufferLocation){ .buffer = r->faces.buffer }, face_prefix, false);
+        SDL_ReleaseGPUBuffer(r->device, r->old_faces);
+        r->old_faces = NULL;
+    }
+    if (r->face_bytes) upload(r, copy, r->faces, r->face_offset, face_prefix, r->face_bytes, !face_prefix);
     upload(r, copy, r->poses, r->pose_offset, 0, r->pose_count * sizeof(ModelPose), true);
 }
 

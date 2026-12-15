@@ -1,5 +1,6 @@
 /* Decode the game stream once for Classic or Remastered presentation. */
 #include "scene.h"
+#include "wipe/link.h"
 #include "wipe/model_record.h"
 
 #include <stdio.h>
@@ -148,6 +149,28 @@ static bool read_classic_instance(DecodedScene *scene, const SceneHeader *head, 
     return true;
 }
 
+static void clear_scenery(RemasteredSceneData *r)
+{
+    for (size_t i = 0; i < r->scenery_cap; ++i) free(r->scenery[i].instance);
+    free(r->scenery);
+    r->scenery = NULL;
+    r->scenery_cap = r->scenery_bytes = 0;
+}
+
+static bool append_instance(RemasteredSceneData *r, const SceneInstance *instance)
+{
+    size_t bytes = instance->head.bytes;
+    if (r->instance_bytes + bytes > LINK_MAX_SCENE) return false;
+    uint8_t *instances = reserve(r->instances, &r->instance_cap, r->instance_bytes + bytes, 1);
+    if (!instances) return false;
+    r->instances = instances;
+    memcpy(instances + r->instance_bytes, instance, bytes);
+    r->instance_bytes += bytes;
+    r->model_faces += (bytes - sizeof *instance) / sizeof(SceneModelFace);
+    r->model_instances++;
+    return true;
+}
+
 static bool read_instance(DecodedScene *scene, const SceneHeader *head, const uint8_t *data)
 {
     if (head->bytes < sizeof(SceneInstance) + sizeof(SceneModelFace)) return false;
@@ -158,6 +181,8 @@ static bool read_instance(DecodedScene *scene, const SceneHeader *head, const ui
         || scene->models[instance.mesh].packed || instance.owner < SCENE_OWNER_TRACK ||
            instance.owner >= SCENE_OWNER_SHIP_EFFECT + SCENE_SHIP_COUNT * 2)
         return false;
+    size_t semis = 0;
+    bool screen = false;
     for (size_t at = sizeof instance; at < head->bytes; at += sizeof(SceneModelFace)) {
         SceneModelFace face;
         memcpy(&face, data + at, sizeof face);
@@ -168,17 +193,28 @@ static bool read_instance(DecodedScene *scene, const SceneHeader *head, const ui
             return false;
         for (unsigned k = 0; k < face.corners; k++)
             if (face.indices[k] >= scene->models[instance.mesh].count) return false;
-        if (face.flags & SCENE_DRAW_SEMI) scene->remastered.model_semis++;
-        scene->remastered.screen_faces |= r_screen_material(&face);
+        if (face.flags & SCENE_DRAW_SEMI) ++semis;
+        screen |= r_screen_material(&face);
     }
-    uint8_t *instances = reserve(scene->remastered.instances, &scene->remastered.instance_cap, scene->remastered.instance_bytes + head->bytes, 1);
-    if (!instances) return false;
-    scene->remastered.instances = instances;
-    memcpy(instances + scene->remastered.instance_bytes, data, head->bytes);
-    scene->remastered.instance_bytes += head->bytes;
-    scene->remastered.model_faces += bytes / sizeof(SceneModelFace);
-    scene->remastered.model_instances++;
-    return true;
+    RemasteredSceneData *r = &scene->remastered;
+    r->model_semis += semis;
+    r->screen_faces |= screen;
+    unsigned index = instance.owner - SCENE_OWNER_TRACK;
+    if (scene->full_world && instance.mode == SCENE_MODEL_WORLD && index < INT16_MAX) {
+        if (r->scenery_bytes + head->bytes > LINK_MAX_SCENE) return false;
+        size_t old = r->scenery_cap;
+        ResidentScenery *p = reserve(r->scenery, &r->scenery_cap, index + 1, sizeof *p);
+        if (!p) return false;
+        r->scenery = p;
+        if (old != r->scenery_cap) memset(p + old, 0, (r->scenery_cap - old) * sizeof *p);
+        if (p[index].instance) return false;
+        SceneInstance *copy = malloc(head->bytes);
+        if (!copy) return false;
+        memcpy(copy, data, head->bytes);
+        p[index] = (ResidentScenery){copy, semis, screen};
+        r->scenery_bytes += head->bytes;
+    }
+    return append_instance(r, (const void *)data);
 }
 
 /* Into the scene's effects, or with `step` into its substep block's. */
@@ -472,7 +508,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     const bool ui = head.flags & SCENE_FIELD_UI;
     const bool world = head.flags & SCENE_FIELD_WORLD;
     if (head.type != SCENE_FIELD || head.bytes != sizeof field ||
-        (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC | SCENE_FIELD_WORLD))
+        (head.flags & ~(SCENE_FIELD_RESET | SCENE_FIELD_UI | SCENE_FIELD_CLASSIC | SCENE_FIELD_WORLD | SCENE_FIELD_FULL))
         || (field.serial ? !field.generation || !field.views || field.views > SCENE_VIEWS_MAX
                          || field.display[2] <= 0 || field.display[3] <= 0
                          : field.views || field.generation || ui)) goto invalid;
@@ -514,7 +550,10 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         scene->resource_epoch++;
         if (scene->meshes) memset(scene->meshes, 0, sizeof(*scene->meshes) * SCENE_MESH_LIMIT);
     }
+    const size_t prior_draws = !reset && scene->full_world && field.generation == scene->generation ?
+        scene->draw_count : 0;
     if (rebuild) {
+        scene->full_world = (field.head.flags & SCENE_FIELD_FULL) != 0;
         scene->view_count = 0;
         scene->draw_count = 0;
         r->sky_vertices = r->world_semis = 0;
@@ -526,6 +565,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         scene->effect_count = r->effect_faces = scene->effect_camera_count = 0;
         r->overlay_count = r->overlay_quads = 0;
         if (field.generation != scene->generation) {
+            clear_scenery(r);
             c->sky_generation=0;
             scene->model_count = scene->point_count = 0;
             memset(scene->bank_present, 0, sizeof scene->bank_present);
@@ -545,7 +585,8 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     for (at = sizeof field; at < bytes; at += head.bytes) {
         if (bytes - at < sizeof head) goto invalid;
         memcpy(&head, section + at, sizeof head);
-        if ((head.flags && head.type!=SCENE_CLASSIC_RUN) || head.bytes < sizeof head ||
+        if ((head.flags && head.type != SCENE_CLASSIC_RUN && head.type != SCENE_SCENERY_REF &&
+             head.type != SCENE_TRACK_REPEAT) || head.bytes < sizeof head ||
             head.bytes % 4 || head.bytes > bytes - at) goto invalid;
         if (head.type == SCENE_TEXTURE) {
             if (scene_started || !read_texture(scene, &head, section + at, reset)) goto invalid;
@@ -658,6 +699,18 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             scene->track_bank_version++;
             break;
         }
+        case SCENE_TRACK_REPEAT: {
+            const size_t end = scene->draw_count + head.flags;
+            if (!scene->full_world || view.has_sky || head.bytes != sizeof head || !head.flags ||
+                end > prior_draws) goto invalid;
+            while (scene->draw_count < end) {
+                const SceneDraw *draw = &scene->draws[scene->draw_count++];
+                if (draw->mesh >= SCENE_MESH_SKY) goto invalid;
+                if (draw->mesh < SCENE_MESH_BATCH) scene->track_motion[draw->mesh].seen = field.serial;
+                if (draw->flags & SCENE_DRAW_SEMI) r->world_semis++;
+            }
+            break;
+        }
         case SCENE_TRACK: {
             SceneDraw draw;
             if (head.bytes != sizeof draw) goto invalid;
@@ -695,6 +748,15 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         case SCENE_MODEL:
             if (view.has_sky || !read_model(scene, &head, section + at)) goto invalid;
             break;
+        case SCENE_SCENERY_REF: {
+            if (!scene->full_world || view.has_sky || head.bytes != sizeof head ||
+                head.flags >= r->scenery_cap) goto invalid;
+            const ResidentScenery *item = &r->scenery[head.flags];
+            if (!item->instance || !append_instance(r, item->instance)) goto invalid;
+            r->model_semis += item->semis;
+            r->screen_faces |= item->screen;
+            break;
+        }
         case SCENE_INSTANCE:
             if (view.has_sky || !read_instance(scene, &head, section + at)) goto invalid;
             break;
@@ -903,6 +965,7 @@ void scene_free(DecodedScene *scene)
     free(scene->models);
     free(scene->points);
     free(scene->remastered.instances);
+    clear_scenery(&scene->remastered);
     free(scene->classic.instances);
     free(scene->classic.sky_bank);
     free_packets(&scene->classic.retained);
