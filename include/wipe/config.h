@@ -121,8 +121,8 @@ typedef struct {
     ColourMode color;
     AspectMode aspect;
     bool vsync, input_lag_original;
-    /* R only */
     unsigned draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
+    /* R only */
     unsigned resolution;    /* 0 auto, or render scale relative to 512x384 */
     unsigned box;           /* 0 off, or box-filtered output scale */
 } VideoProfile;

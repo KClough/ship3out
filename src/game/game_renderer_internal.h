@@ -4,6 +4,9 @@
 #include "game_renderer.h"
 #include "scene_record.h"
 #include "ship_abort.h"
+/* Run the native queue entry but omit its presentation copy. Owner zero
+ * cannot express this: Classic also records anonymous transient models. */
+#define SHIP_MODEL_QUEUE_ONLY UINT32_MAX
 /* Both object families begin with the loader's native VariableRecordList.
  * Model matrices are unpacked native scalars, never little-endian wire words. */
 static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordList *list,
@@ -18,7 +21,7 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
     ShipModel model={.vertices=(s16 (*)[6])list->table,.primitives=(const u8 *)list->records,
         .matrix=matrix?&packed:NULL,.vertex_count=(unsigned)list->vertex_count+1,
         .primitive_count=(u16)list->count};
-    if (ship_scene_on && (scene_owner || ship_scene_classic)) {
+    if (ship_scene_on && scene_owner != SHIP_MODEL_QUEUE_ONLY && (scene_owner || ship_scene_classic)) {
         SceneInstance instance = { .owner = scene_owner,
             .mode = matrix ? SCENE_MODEL_RESOLVED : SCENE_MODEL_WORLD };
         if (matrix) {
@@ -43,6 +46,8 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
 
 void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
                             const ShipModelLater *later);
+void ship_game_classic_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
+                              unsigned bias);
 /* A copy of `list` with private records, for an in-place colour writer to
  * advance one PAL update (scene ramps). Valid until `scratch` is reused. */
 typedef struct { uint8_t *bytes; size_t cap; } ShipModelScratch;

@@ -77,6 +77,18 @@ class CliTests(unittest.TestCase):
         r = self.settings('--renderer', 'remastered', '--resolution=32x', '--downsample', '2x')
         self.assertEqual((r['r-resolution'], r['r-box']), ('32x', '2x'))
 
+    def test_draw_distance_per_renderer(self):
+        cfg = self.root / 'settings.cfg'
+        cfg.write_text('r-draw-distance = original\n')
+        classic = self.settings('--config', cfg, '--preset', 'classic', '--draw-distance', 'full')
+        self.assertEqual((classic['c-preset'], classic['c-draw-distance']), ('custom', 'full'))
+        self.assertEqual(classic['r-draw-distance'], 'original')
+        dual = self.settings('--config', cfg, '--view', 'c,r', '--draw-distance', 'full')
+        self.assertEqual((dual['c-draw-distance'], dual['r-draw-distance']), ('full', 'full'))
+        legacy = self.settings('--config', cfg, '--view', 'l,r', '--draw-distance', 'full')
+        self.assertEqual((legacy['c-draw-distance'], legacy['r-draw-distance']), ('original', 'full'))
+        self.launch('--print-config', '--view', 'l', '--draw-distance', 'full', status=2)
+
     def test_invalid_combinations_and_counts(self):
         for args in [('--view', 'classic', '--resolution', '2x'), ('--compare', 'off'),
                      ('--preset', 'improved', '--renderer', 'remastered'),

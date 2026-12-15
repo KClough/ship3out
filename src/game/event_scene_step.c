@@ -176,12 +176,13 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
         ShipModelLater later;
         const bool fades = record && ramp_later(script, (unsigned)i, frame, &later);
         if (actual != expected) {
-            if (record && !ship_scene_classic) {
+            if (record && (!ship_scene_classic || ship_scene_classic_full)) {
                 const MATRIX *pose = (const MATRIX *)transform;
                 SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
                     .translation = { pose->t[0], pose->t[1], pose->t[2] } };
                 for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
-                ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
+                if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
+                else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
             }
             continue;
         }

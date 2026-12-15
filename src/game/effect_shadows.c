@@ -118,7 +118,9 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
         }
         POLY_FT4 *quads = shadow->quads[state->buffer];
         if (record) scene_shadow(state->circuit, ship, quads, id, intensity, later);
-        if (!classic) continue;
+        /* Full adds only the replayable floor grid for missing casters.
+         * Do not touch the game's GTE, packet arena or ordering table. */
+        if (!classic && !ship_scene_classic_full) continue;
         const TrackFace *face = floor_face(state->circuit, ship->section);
         int32_t corners[4][3];
         const int32_t side[3] = {ship->lateral_x, ship->lateral_y, ship->lateral_z};
@@ -132,20 +134,22 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
             corners[3][a] = position[a] - forward + across;
         }
         const int32_t normal[3] = {face->normal.vx, face->normal.vy, face->normal.vz};
+        Gte scratch;
+        Gte *projection = classic ? g : &scratch;
+        if (!classic) scratch = *g;
         for (unsigned a = 0; a < 3; ++a)
-            gte_write_data(g, 9 + a, (uint16_t)normal[a]);
-        gte_execute(g, 0x4aa80428);
-        int32_t magnitude = gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27);
+            gte_write_data(projection, 9 + a, (uint16_t)normal[a]);
+        gte_execute(projection, 0x4aa80428);
+        int32_t magnitude = gte_read_data(projection, 25) + gte_read_data(projection, 26) + gte_read_data(projection, 27);
         if (!magnitude)
             magnitude = 1;
         const TrackPoint *origin = &state->circuit->points[face->point[0]];
         const int32_t plane[3] = {origin->vx, origin->vy, origin->vz};
-        shadow_ground(corners, plane, normal, magnitude);
-        if (state->classic_grid) {
+        if (state->classic_grid || !classic) {
             SceneClassicShadow grid = {
                 .head = {SCENE_CLASSIC_SHADOW, 0, sizeof grid}, .ship = id,
                 .tpage = quads[0].tpage, .clut = quads[0].clut,
-                .intensity = quads[0].r0, .mode = state->enabled | 0xe1000420u,
+                .intensity = intensity >= 0 ? intensity : quads[0].r0, .mode = state->enabled | 0xe1000420u,
             };
             memcpy(grid.plane, plane, sizeof plane);
             memcpy(grid.normal, normal, sizeof normal);
@@ -158,6 +162,8 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
             grid.v[4] = quads[15].v3;
             ship_scene_classic_shadow(&grid);
         }
+        if (!classic) continue;
+        shadow_ground(corners, plane, normal, magnitude);
         int16_t screen[4][2];
         int32_t depth[3];
         const ViewObject *camera = ctx->camera->object;

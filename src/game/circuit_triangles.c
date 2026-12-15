@@ -86,7 +86,7 @@ void ship_circuit_record_batch(const ShipCircuitResources *resources, unsigned s
     const ShipCircuitBatch *batch = &resources->batches[section];
     for (unsigned i = 0; i < batch->count; i++) {
         const u32 *owner = batch->triangles[i].owner_frame;
-        if (ship_scene_classic && owner) {
+        if (ship_scene_classic && !ship_scene_classic_full && owner) {
             if (visible) {
                 size_t id = 0;
                 while (id < resources->object_count && (const void *)resources->objects[id] != owner) ++id;

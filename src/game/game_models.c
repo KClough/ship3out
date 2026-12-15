@@ -59,13 +59,22 @@ void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later)
 void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
                             const ShipModelLater *later)
 {
-    /* Classic replays only the geometry that reached the game's model queue. */
+    /* Classic needs the native packed records, not expanded scene faces. */
     if (ship_scene_classic) return;
     if (!ship_scene_model_begin(instance, (const int16_t *)list->table, (unsigned)list->vertex_count + 1)) return;
     const ShipModelSettings settings = { .override_color = tint != NULL, .color = tint ? *tint : 0,
                                         .later = later, .observe = ship_scene_model_face };
     ship_renderer_model_faces((const uint8_t *)list->records, (uint16_t)list->count, &settings);
     ship_scene_model_end();
+}
+
+void ship_game_classic_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
+                              unsigned bias)
+{
+    const ShipModel model = {.vertices = (s16 (*)[6])list->table, .primitives = (const u8 *)list->records,
+        .vertex_count = (unsigned)list->vertex_count + 1, .primitive_count = (u16)list->count};
+    const ShipModelSettings settings = {.depth_bias = bias, .override_color = tint != NULL, .color = tint ? *tint : 0};
+    ship_scene_classic_model(instance, &model, &settings, NULL);
 }
 
 VariableRecordList ship_model_records_scratch(const VariableRecordList *list, ShipModelScratch *scratch)

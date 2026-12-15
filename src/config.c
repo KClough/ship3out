@@ -57,8 +57,8 @@ static bool same_video(const VideoProfile *a, const VideoProfile *b, unsigned re
 {
     return a->fps == b->fps && a->steps == b->steps && a->color == b->color &&
            a->aspect == b->aspect && a->vsync == b->vsync && a->input_lag_original == b->input_lag_original &&
-           (renderer != TIMING_R || (a->draw_distance == b->draw_distance &&
-            a->resolution == b->resolution && a->box == b->box));
+           a->draw_distance == b->draw_distance &&
+           (renderer != TIMING_R || (a->resolution == b->resolution && a->box == b->box));
 }
 
 VideoPreset video_match(const VideoProfile *profile, unsigned renderer)
@@ -815,13 +815,13 @@ static bool set_video(VideoProfile *profile, unsigned renderer, const char *key,
         profile->steps = (unsigned)steps;
         return true;
     }
-    if (renderer != TIMING_R) return false;
     if (!strcmp(key, "draw-distance")) {
         if (!strcmp(value, "full") || !strcmp(value, "all")) profile->draw_distance = SCENE_DRAW_ALL;
         else if (!strcmp(value, "original")) profile->draw_distance = SCENE_DRAW_ORIGINAL;
         else return false;
         return true;
     }
+    if (renderer != TIMING_R) return false;
     if (!strcmp(key, "resolution") || !strcmp(key, "box")) {
         const bool box = !strcmp(key, "box");
         unsigned *scale = box ? &profile->box : &profile->resolution;
@@ -1236,13 +1236,13 @@ static bool write_video(FILE *f, const char *prefix, const VideoProfile *p)
                 prefix, colors[p->color], prefix, aspect, prefix, r_fps_names[p->fps], prefix, p->steps,
                 prefix, p->vsync ? "on" : "off", prefix, p->input_lag_original ? "original" : "reduced") < 0)
         return false;
+    if (fprintf(f, "%sdraw-distance = %s\n", prefix,
+                p->draw_distance == SCENE_DRAW_ORIGINAL ? "original" : "full") < 0) return false;
     if (*prefix != 'r') return true;
     char resolution[16] = "auto", box[16] = "off";
     if (p->resolution) snprintf(resolution, sizeof resolution, "%ux", p->resolution);
     if (p->box) snprintf(box, sizeof box, "%ux", p->box);
-    const char *distance = p->draw_distance == SCENE_DRAW_ORIGINAL ? "original" : "full";
-    return fprintf(f, "%sdraw-distance = %s\n%sresolution = %s\n%sbox = %s\n",
-                   prefix, distance, prefix, resolution, prefix, box) >= 0;
+    return fprintf(f, "%sresolution = %s\n%sbox = %s\n", prefix, resolution, prefix, box) >= 0;
 }
 
 static bool write_settings(const Config *cfg, FILE *f, bool print)

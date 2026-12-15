@@ -37,6 +37,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "wipe/gpu.h"
+#include "wipe/scene.h"
 #include "wipe/spu.h"
 #include "game_main.h"
 #ifndef __EMSCRIPTEN__
@@ -842,14 +843,24 @@ static void frontend_video_check(void)
     split_menu_frame(PAD_LEFT, 0, 11);
     assert(s->values.video_preset == (VIDEO_CUSTOM | VIDEO_HAS_CUSTOM));
 
-    /* The focused simulation rate must survive F7 removing three earlier rows. */
+    /* The focused simulation rate must survive F7 removing the R-only rows. */
     split_menu_frame(0, tap + 12, 11);
     s->values.flags &= ~LINK_SETTINGS_R_PROJECTION;
     s->values.flags |= LINK_SETTINGS_PRESENTATION_ORIGINAL;
-    s->values.draw_distance = s->values.r_box_limit = 0;
+    s->values.draw_distance = SCENE_DRAW_ORIGINAL;
+    s->values.r_box_limit = 0;
     split_menu_frame(PAD_RIGHT, 0, 11);
     assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
-    assert(!menu->targets[4].w && menu->targets[11].w);
+    assert(!menu->targets[4].w && !menu->targets[5].w && menu->targets[8].w && menu->targets[11].w);
+    split_menu_frame(0, tap + 9, 11);
+    s->changed = false;
+    split_menu_frame(PAD_RIGHT, 0, 11);
+    assert(s->changed && s->values.draw_distance == SCENE_DRAW_ALL);
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    /* Classic recordings from before the option keep their old navigation. */
+    s->values.draw_distance = 0;
+    split_menu_frame(0, tap + 12, 11);
+    assert(!menu->targets[8].w);
     s->values.input_devices |= LINK_INPUT_SIM_LOCKED;
     s->changed = false;
     split_menu_frame(0, tap + 1, 11);

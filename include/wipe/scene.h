@@ -47,8 +47,9 @@ enum { SCENE_TRACK_BANKS = 2 * 256, SCENE_TRACK_TILES = 16 };
  * ALL skips the radius cutoff and submits the full track. */
 enum { SCENE_DRAW_ALL = INT32_MAX };
 #define SCENE_DRAW_ORIGINAL (UINT32_C(1) << 31)
-/* Internal capture: retail visibility, with all Classic track texture levels. */
+/* Internal capture modes. Both carry all Classic texture levels. */
 #define SCENE_DRAW_CLASSIC (SCENE_DRAW_ORIGINAL | UINT32_C(1))
+#define SCENE_DRAW_CLASSIC_FULL (SCENE_DRAW_ORIGINAL | UINT32_C(2))
 enum {
     SCENE_DRAW_TEXTURED = 1, SCENE_DRAW_SEMI = 2, SCENE_DRAW_CULL = 4,
     SCENE_DRAW_FLOOR = 8, /* strip surface may receive projected shadows */
@@ -102,7 +103,8 @@ typedef struct {
     uint8_t  clear[3];     /* r, g, b */
     uint8_t  hud_flags;
     uint16_t classic_flares; /* ship mask: replace projected triangles at live sockets */
-    uint16_t classic_live; /* packets delegated to phase-aware Classic passes */
+    uint8_t classic_live; /* packets delegated to phase-aware Classic passes */
+    uint8_t classic_full; /* include world outside the retail visibility lists */
 } SceneView;
 
 /* Destination pixels of a texture upload/copy, or the full mirror on reset.

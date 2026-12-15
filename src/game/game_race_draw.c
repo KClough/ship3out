@@ -143,8 +143,9 @@ static void scene_ship_full(ShipGame *game, unsigned index)
         ship_colour(ship, race->wrecks[index], race->models.phases[index], race->timing.ticks, rgb);
         /* PAL 2X-8X: the cloak (flags_ec 0x10000) and status pulses ramp to the
          * next update's phase (to be validated). Tick-driven steps keep this update's tick. */
-        ship_colour(ship, race->wrecks[index], (int16_t)(race->models.phases[index] + !race_countdown_state.halt),
-                    race->timing.ticks, later);
+        if (!ship_scene_classic)
+            ship_colour(ship, race->wrecks[index], (int16_t)(race->models.phases[index] + !race_countdown_state.halt),
+                        race->timing.ticks, later);
     }
     uint32_t tint, next;
     memcpy(&tint, rgb, sizeof tint);
@@ -181,7 +182,10 @@ static void scene_ship_full(ShipGame *game, unsigned index)
                     instance.rotation[a * 3 + k] = (product.m[a][0] * local.m[0][k] +
                         product.m[a][1] * local.m[1][k] + product.m[a][2] * local.m[2][k]) >> 12;
         }
-        ship_game_model_detail(&slot->model->list, &instance, &tint, &(ShipModelLater){ .color = next });
+        if (ship_scene_classic)
+            ship_game_classic_detail(&slot->model->list, &instance, &tint, 5);
+        else
+            ship_game_model_detail(&slot->model->list, &instance, &tint, &(ShipModelLater){ .color = next });
     }
 }
 
@@ -216,6 +220,7 @@ static void race_ship_distant(ShipGame *game, unsigned index)
         memcpy(&tint, rgb, 4);
     }
     ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint,
+                          ship_scene_classic_full ? SHIP_MODEL_QUEUE_ONLY :
                           ship_scene_classic ? SCENE_OWNER_SHIP + index * 4 : 0);
 }
 
@@ -296,7 +301,8 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
             race->models.phases[index] = (int16_t)((uint16_t)race->models.phases[index] + 1u);
         const bool presentation = !(ship->flags_ec & 0x10000) || index == view;
         const bool record = ship_scene_on && presentation &&
-            (ship_scene_classic || ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
+            ((ship_scene_classic && !ship_scene_classic_full) ||
+            ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
         const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
         const bool world_pose = game->motion_step.count > 1 || wreck_on_track;
@@ -315,9 +321,13 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
             } else race_ship_distant(game, (unsigned)index);
         }
         const bool hide_own = race->playback_mode != 2 && index == view && (ship->flags & 0x10004) == 4;
-        if (record && !ship_scene_classic && !(ship->flags & 0x10000) && (classic_full ? world_pose : !hide_own)) {
+        /* Full replaces only the distant pulse and omitted exteriors. Keep
+         * a queued close ship's exact PAL transform and submission order. */
+        const bool exterior = ship_scene_classic ? ship_scene_classic_full && !classic_full && !hide_own :
+            classic_full ? world_pose : !hide_own;
+        if (record && exterior && !(ship->flags & 0x10000)) {
             scene_ship_full(game, (unsigned)index);
-            if (wreck_on_track)
+            if (!ship_scene_classic && wreck_on_track)
                 ship_scene_ship_contact(SCENE_SHIP_FLOOR, (unsigned)index, race_ship_face(race, ship),
                                         race->circuit.circuit.points);
         }

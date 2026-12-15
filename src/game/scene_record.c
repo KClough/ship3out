@@ -52,6 +52,7 @@ static ShipSceneCamera camera;
 static uint8_t hud_flags;
 static int64_t draw_distance;
 bool ship_scene_classic;
+bool ship_scene_classic_full;
 bool ship_scene_classic_live;
 static uint32_t next_serial = 1;
 static uint32_t sent_serial;      /* the scene whose records the window holds */
@@ -70,7 +71,7 @@ typedef struct { uintptr_t first, end; uint32_t patch; } ClassicSpan;
 static ClassicSpan *classic_spans;
 static size_t span_count, span_capacity;
 static unsigned classic_flares;
-static bool classic_live_view; /* final frame submission can follow the race draw */
+static bool classic_live_view, classic_full_view; /* frame submission can follow the race draw */
 static bool check_projection;
 static Gte projection_gte;
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
@@ -243,7 +244,7 @@ void ship_scene_track_bank(uint32_t id, const uint8_t *tiles)
 {
     const uint32_t mask = 1u << (id % 32);
     if (open_scene.banks[id / 32] & mask) return;
-    const bool classic = draw_distance == SCENE_DRAW_CLASSIC;
+    const bool classic = ship_scene_classic;
     const size_t bytes = classic ? sizeof(SceneClassicTrackBank) : sizeof(SceneTrackBank);
     SceneTrackBank *out = scene_append(&open_scene, bytes);
     if (!out) return;
@@ -767,11 +768,13 @@ static void waiting_clear(void)
 
 void ship_scene_enable(uint32_t distance)
 {
-    if (distance > SCENE_DRAW_ALL && distance != SCENE_DRAW_ORIGINAL && distance != SCENE_DRAW_CLASSIC) abort();
+    const bool classic = distance == SCENE_DRAW_CLASSIC || distance == SCENE_DRAW_CLASSIC_FULL;
+    if (distance > SCENE_DRAW_ALL && distance != SCENE_DRAW_ORIGINAL && !classic) abort();
     const bool on = distance != 0;
-    const bool bank_format_changed = (distance == SCENE_DRAW_CLASSIC) != (draw_distance == SCENE_DRAW_CLASSIC);
-    draw_distance = distance;
-    ship_scene_classic = distance == SCENE_DRAW_CLASSIC;
+    const bool bank_format_changed = classic != ship_scene_classic;
+    ship_scene_classic = classic;
+    ship_scene_classic_full = distance == SCENE_DRAW_CLASSIC_FULL;
+    draw_distance = ship_scene_classic_full ? SCENE_DRAW_ALL : distance;
     if (on == ship_scene_on && !bank_format_changed) return;
     ship_scene_on = on;
     classic_ot = NULL;
@@ -886,6 +889,7 @@ void ship_scene_classic_runs(const ShipOrderingTag *ot, unsigned stage)
         classic_ot=ot;
         span_count=classic_flares=0;
         classic_live_view=ship_scene_classic_live;
+        classic_full_view=ship_scene_classic_full;
     }
     const bool scratch = stage == SCENE_CLASSIC_POOL && effect_target == &step_block;
     if (!scratch && ot!=classic_ot) return;
@@ -974,6 +978,7 @@ bool ship_scene_view(const DRAWENV *environment, const uint8_t color[3], bool sk
             .hud_flags = ui ? 0 : hud_flags,
             .classic_flares = !ui && ship_scene_classic ? classic_flares : 0,
             .classic_live = !ui && ship_scene_classic && classic_live_view,
+            .classic_full = !ui && ship_scene_classic && classic_full_view,
         };
         memcpy(view->rotation, c->rotation, sizeof view->rotation);
     }
@@ -1177,7 +1182,8 @@ void ship_scene_world_end(void)
 
 const ShipWorldSample *ship_scene_world_sample(uint32_t serial, unsigned view)
 {
-    if (!waiting_count || draw_distance == SCENE_DRAW_ALL || view >= SCENE_RACE_PLAYERS) return NULL;
+    if (!waiting_count || (draw_distance == SCENE_DRAW_ALL && !ship_scene_classic) ||
+        view >= SCENE_RACE_PLAYERS) return NULL;
     const SceneBuffer *scene = &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING];
     if (scene->serial != serial || scene->generation != generation || view >= scene->views ||
         !scene->world[view].sample.section) return NULL;

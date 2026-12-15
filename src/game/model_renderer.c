@@ -134,7 +134,10 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
         gte_execute(g, 0x4a180001u);
         uint32_t xy = gte_read_data(g, 14);
         workspace[i].sx = (int16_t)xy; workspace[i].sy = (int16_t)(xy >> 16);
-        workspace[i].depth = (uint16_t)(gte_read_data(g, 19) << settings->track_space);
+        const uint32_t depth = gte_read_data(g, 19) << settings->track_space;
+        if (depth > UINT16_MAX && settings->reject_depth_wrap && i < model->vertex_count)
+            return model->primitives[0];
+        workspace[i].depth = (uint16_t)depth;
         workspace[i].outside = model_outside(ctx, workspace[i].sx, workspace[i].sy);
         common &= workspace[i].outside;
     }

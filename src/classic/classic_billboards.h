@@ -86,6 +86,7 @@ static void classic_billboards_submit(const DecodedScene *scene, unsigned v, con
     for (; first < view->effects_end; ++first) {
         const DecodedEffect *fan = scene->effects + first;
         if (fan->draw.kind == SCENE_EFFECT_BILLBOARD) break;
+        if (!view->view.classic_live) continue; /* PAL retains the native plasma fan. */
         const uint32_t key = fan->draw.motion_key;
         if ((key & 0xf000003fu) != (SCENE_EFFECT_KEY_WEAPON | 36u) || first + 3 >= view->effects_end) continue;
         unsigned i = 0;
@@ -136,9 +137,14 @@ static void classic_billboards_submit(const DecodedScene *scene, unsigned v, con
     ShipRenderer projection = {.gte = &g, .width = r->width, .height = r->height};
     memcpy(projection.translation, camera->position, sizeof projection.translation);
     ShipBillboardProjection projected[49];
-    const int hits = ship_renderer_billboards(&projection, quads, sizeof *quads, count, -roll, camera->aspect, projected);
-    for (int i = 0; i < hits; ++i) {
-        const SceneEffect *draw = &boards[projected[i].index].draw;
+    /* Only Full expands the billboard set beyond the retail budget. Keep
+     * input order across chunks so equal-depth insertion stays LIFO. */
+    const unsigned batch = view->view.classic_full ? 48 : count;
+    for (unsigned start=0;start<count;start+=batch) {
+      const int hits = ship_renderer_billboards(&projection, quads+start, sizeof *quads,
+                                                 SDL_min(count-start,batch), -roll, camera->aspect, projected);
+      for (int i = 0; i < hits; ++i) {
+        const SceneEffect *draw = &boards[start+projected[i].index].draw;
         const uint32_t *xy = projected[i].sxy;
         POLY_FT4 *poly = (void *)r->packets;
         r->packets += sizeof *poly;
@@ -151,6 +157,7 @@ static void classic_billboards_submit(const DecodedScene *scene, unsigned v, con
         poly->clut = draw->clut;
         poly->tpage = draw->tpage;
         ship_renderer_link(r->ot + projected[i].depth, poly);
+      }
     }
 }
 

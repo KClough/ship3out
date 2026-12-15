@@ -2276,8 +2276,8 @@ static bool edit_video(Config *cfg, const LinkSettings *before, const LinkSettin
     profile->vsync = R_VSYNC_REQUIRED || !(edit->flags & LINK_SETTINGS_R_VSYNC_OFF);
     profile->input_lag_original = (edit->flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL) != 0;
     if (!locked) profile->steps = (edit->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+    if (edit->draw_distance) profile->draw_distance = edit->draw_distance;
     if (renderer == TIMING_R) {
-        profile->draw_distance = edit->draw_distance;
         profile->resolution = edit->r_resolution;
         profile->box = edit->r_box;
     }
@@ -2326,7 +2326,7 @@ static LinkSettings game_settings(const Config *cfg, unsigned box_limit, OsdMode
                          LINK_SETTINGS_INPUT_LAG |
                          (profile->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = profile->aspect, .dither = profile->color,
-        .draw_distance = box_limit ? profile->draw_distance : 0,
+        .draw_distance = cfg->view.cells[0].classic || box_limit ? profile->draw_distance : 0,
         .r_resolution = profile->resolution, .r_box = profile->box,
         .r_fps = profile->fps, .r_box_limit = box_limit,
         .video_preset = video_match(profile, renderer) | (cfg->has_custom[renderer] ? VIDEO_HAS_CUSTOM : 0),
@@ -2839,7 +2839,8 @@ int main(int argc, char **argv)
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     DecodedScene r_scene = { 0 };
-    const bool check_classic = classic_cell >= 0 && picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
+    const bool check_classic = classic_cell >= 0 && classic->draw_distance == SCENE_DRAW_ORIGINAL &&
+                               picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
     ClassicComparison classic_stats = {0};
     ClassicCache classic_cache = {0};
     DecodedScene *classic_scene = dual_scene ? calloc(1, sizeof *classic_scene) : &r_scene;
@@ -4041,6 +4042,8 @@ int main(int argc, char **argv)
         const bool blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
         const bool scene_publish = r_diagnostic || (independent && !blind_idle);
+        const uint32_t classic_distance = classic->draw_distance == SCENE_DRAW_ALL
+            ? SCENE_DRAW_CLASSIC_FULL : SCENE_DRAW_CLASSIC;
         /* The recording browser doesn't verify CLI picture checks. */
         const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
             !solo_game || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
@@ -4114,7 +4117,7 @@ int main(int argc, char **argv)
                                 .hold = pass && holding[i] && !release[i],
                                 .e_digital = i == e_machine ? e_digital : 0,
                                 .scene_distance = scene_capture && i == scene_machine ?
-                                    (use_classic && !dual_scene ? SCENE_DRAW_CLASSIC : r_profile->draw_distance) : 0,
+                                    (use_classic && !dual_scene ? classic_distance : r_profile->draw_distance) : 0,
                                 .scene_picture = scene_picture,
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
@@ -4149,11 +4152,11 @@ int main(int argc, char **argv)
                 for (unsigned copy = 0; copy <= (unsigned)mirror; copy++) {
                     Machine *target = copy ? classic_output : m;
                     if (copy) {
-                        ask.scene_distance = SCENE_DRAW_CLASSIC;
+                        ask.scene_distance = classic_distance;
                         ask.scene_picture = LINK_PICTURE_NONE;
                         ask.spu_state = 0;
                     }
-                    if (ask.scene_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL)
+                    if (ask.scene_distance == classic_distance && classic->fps == R_FPS_PAL)
                         ask.scene_flags |= LINK_SCENE_CLASSIC_PAL;
                     if (!io_full(target, &ask, sizeof ask, true) ||
                         (enter && (!io_full(target, (void *)setup, sizeof *setup, true) ||

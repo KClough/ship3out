@@ -22,6 +22,7 @@
 
 extern bool ship_scene_on;
 extern bool ship_scene_classic; /* capture the geometry Classic actually submits */
+extern bool ship_scene_classic_full; /* extend presentation only, never retail stamps */
 extern bool ship_scene_classic_live; /* a race view with substep presentation */
 /* Annotate only the presentation copy. Packet addresses never cross the link. */
 void ship_scene_classic_replace(const void *first, const void *end);

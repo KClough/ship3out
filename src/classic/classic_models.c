@@ -74,6 +74,11 @@ static void classic_shadows(const DecodedScene *scene, unsigned v, const SceneVi
                 corners[k][a]=(int32_t)SDL_round(center+(k&1 ? across : -across)+(k&2 ? aft : -aft));
         }
         shadow_ground(corners,grid->plane,grid->normal,grid->magnitude);
+        if (view->view.classic_full) {
+            bool fits=true;
+            for (unsigned k=0;k<4;++k) fits &= classic_effect_fits(corners[k],camera->position,0);
+            if (!fits) continue;
+        }
         int16_t screen[4][2];
         int32_t depth[3];
         if (!shadow_project(r->gte,corners,&eye,screen,depth)) continue;
@@ -230,6 +235,7 @@ static void classic_glow(const DecodedScene *scene, unsigned v, unsigned ship, u
                     pos=before+(pos-before)*t;
                 }
                 point[a]=(int32_t)SDL_round(pos+camera->position[a]);
+                if (view->view.classic_full && point[a]!=(int16_t)point[a]) return;
             }
             if (disc && !triangle && !j && glow->volume[ship])
                 classic_screen_glow(r,&view->classic,ship,point,glow->volume[ship]);
@@ -444,7 +450,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     const bool stepped=scene->step_phase && scene->step_phase==scene->motion.phase;
     const bool shadows=!trackside && view->classic.grid_count;
     if (view->classic.instances_first == view->classic.instances_end && run==view->classic.runs_end && !shadows &&
-        (trackside || (!view->view.classic_flares && !view->view.classic_live))) return;
+        (trackside || (!view->view.classic_flares && !view->view.classic_live && !view->view.classic_full))) return;
     const SceneView *camera;
     SceneView scratch;
     double t=scene_camera_blend(scene,blend);
@@ -489,13 +495,15 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             const SceneEffect *face=&effects[i].draw;
             const uint32_t key=face->motion_key & 0xf0000000u;
             if (view->view.classic_live && face->kind==SCENE_EFFECT_ROAD_GLOW && fans<SCENE_SHIP_COUNT) {
-                classic_road_fan(r,&face->road);
+                if (!view->view.classic_full || classic_effect_fits(face->road.center,r->translation,1280))
+                    classic_road_fan(r,&face->road);
                 ++fans;
                 continue;
             }
             if (view->view.classic_live && face->kind==SCENE_EFFECT_ROAD_GLINT &&
                 glints<SCENE_SHIP_COUNT*SCENE_ROAD_GLINTS) {
-                classic_road_glint(r,face);
+                if (!view->view.classic_full || classic_effect_fits(face->glint.center,r->translation,0))
+                    classic_road_glint(r,face);
                 ++glints;
                 continue;
             }
@@ -534,9 +542,9 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         }
         if (last) end=effects+last;
     }
-    if (!trackside && view->view.classic_live) {
+    if (!trackside && (view->view.classic_live || view->view.classic_full)) {
         classic_billboards_submit(scene,v,camera,r,live_eye);
-        classic_wings_submit(scene,v,camera,r);
+        if (view->view.classic_live) classic_wings_submit(scene,v,camera,r);
     }
     bool world_matrix=true;
     int16_t morph[SCENE_MODEL_VERTICES/2][6];
@@ -569,8 +577,10 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
             if (!world_matrix) classic_set_camera(r,camera,live_eye);
             world_matrix=true;
             settings.track_space=true;
+            settings.reject_depth_wrap=view->view.classic_full;
             for (unsigned a=0; a<3; ++a) settings.translation[a]=(uint32_t)camera->position[a]+(uint32_t)obj->translation[a];
-            if (!inst->inline_vertices && classic_outside(r,&scene->models[obj->mesh].bounds,settings.translation))
+            if (!inst->inline_vertices && classic_outside(r,&scene->models[obj->mesh].bounds,settings.translation,
+                                                          view->view.classic_full))
                 continue;
             ship_renderer_model(r,&model,xy,&settings);
             continue;
@@ -625,6 +635,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
                 }
             }
         }
+        if (view->view.classic_full && matrix.translation[2]>UINT16_MAX) continue;
         for (unsigned i=0;i<5;++i) matrix.rotation[i]=ship_matrix_rotation_word(&m,i);
         model.matrix=&matrix;
         world_matrix=false;

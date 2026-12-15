@@ -18,16 +18,16 @@ static inline void classic_set_camera(ShipRenderer *renderer, const SceneView *v
 }
 
 /* Prove the native common-outcode reject before projecting any vertices.
- * Work in the GTE's actual halved, rounded input coordinates. Leave wrapped
- * input, near-plane intersections and uncertain edges to the native path. */
-static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *box,const int32_t offset[3])
+ * Original preserves even the game's narrowing. Full rejects geometry
+ * beyond that range instead of letting distant vertices wrap into view. */
+static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *box,const int32_t offset[3],bool full)
 {
     const Gte *g=r->gte;
     int32_t lo[3],hi[3];
     for (unsigned a=0;a<3;++a) {
         int64_t first=((int64_t)box->lo[a]+offset[a])>>1;
         int64_t last=((int64_t)box->hi[a]+offset[a])>>1;
-        if (first<INT16_MIN || last>INT16_MAX) return false;
+        if (first<INT16_MIN || last>INT16_MAX) return full;
         lo[a]=first;
         hi[a]=last;
     }
@@ -41,6 +41,8 @@ static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *bo
         }
         low>>=12; high>>=12;
         if (row==2) {
+            /* World-model depth is doubled into a uint16_t. */
+            if (full && (high<=0 || low>INT16_MAX)) return true;
             if (low<r->near || low<=g->h || high>UINT16_MAX) return false;
             /* Undershoot the minimum projected scale to cover the GTE's
              * rounded reciprocal. Its last few fixed-point bits are inexact. */
@@ -54,6 +56,16 @@ static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *bo
         }
     }
     return false;
+}
+
+/* Effects use full-size signed coordinates, not the circuit's half units. */
+static inline bool classic_effect_fits(const int32_t point[3],const int32_t eye[3],int radius)
+{
+    for (unsigned a=0;a<3;++a) {
+        int64_t x=(int64_t)point[a]+eye[a];
+        if (x<INT16_MIN+radius || x>INT16_MAX-radius) return false;
+    }
+    return true;
 }
 
 /* The retained visibility list and backdrop cover this camera's hemisphere.

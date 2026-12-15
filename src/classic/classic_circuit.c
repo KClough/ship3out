@@ -183,9 +183,20 @@ static void camera(ShipRenderer *r, const DecodedScene *scene, unsigned v, doubl
     classic_world_camera(r,scene,v,blend);
 }
 
+static bool points_fit(const ShipTrackPoint *p,unsigned count,const int32_t eye[3])
+{
+    for (unsigned i=0;i<count;++i) {
+        if ((uint32_t)p[i].x+eye[0]+65536u>=131072u ||
+            (uint32_t)p[i].y+eye[1]+65536u>=131072u ||
+            (uint32_t)p[i].z+eye[2]+65536u>=131072u) return false;
+    }
+    return true;
+}
+
 void classic_circuit_strips(ClassicCircuit *c,const DecodedScene *scene,unsigned v,double blend,ShipRenderer *r)
 {
     camera(r,scene,v,blend);
+    const bool full=scene->views[v].view.classic_full;
     r->track_workspace=c->work;
     const double prior=scene->previous ? 1-scene_camera_blend(scene,blend) : 0;
     for (size_t i=c->range[v].moving;i<c->range[v+1].moving;++i) {
@@ -195,7 +206,8 @@ void classic_circuit_strips(ClassicCircuit *c,const DecodedScene *scene,unsigned
     for(size_t i=c->range[v].strips;i<c->range[v+1].strips;++i){
         const Strip *s=&c->strips[i];
         Geometry *g=s->geometry;
-        if (!s->moving && classic_outside(r,&g->bounds,r->translation)) continue;
+        if (s->moving ? full && !points_fit(g->points,2+2*g->count,r->translation) :
+            classic_outside(r,&g->bounds,r->translation,full)) continue;
         ship_renderer_track(r,g->points,g->faces,0,g->count,s->selector,(const uint8_t *)c->materials);
     }
     /* A different view or a later static frame can reuse these points. */
@@ -213,6 +225,7 @@ void classic_circuit_batches(const ClassicCircuit *c,const DecodedScene *scene,u
     r->clip->mode=2; r->clip->depth_bias=20; r->clip->count=3;
     for(size_t i=c->range[v].batches;i<c->range[v+1].batches;++i){
         const Batch *b=&c->batches[i];
+        if (scene->views[v].view.classic_full && !points_fit(b->xyz,3,r->translation)) continue;
         ship_renderer_triangle(r,&b->triangle,b->selector);
     }
 }

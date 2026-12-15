@@ -71,14 +71,8 @@ static void record_object(const TrackObject *object, unsigned index)
 {
     const SceneInstance instance = { .mode = SCENE_MODEL_WORLD, .owner = SCENE_OWNER_TRACK + index,
         .translation = {object->x, object->y, object->z} };
-    if (ship_scene_classic) {
-        const VariableRecordList *list = &object->list;
-        const ShipModel model = {.vertices = (s16 (*)[6])list->table, .primitives = (const u8 *)list->records,
-            .vertex_count = (unsigned)list->vertex_count + 1, .primitive_count = (u16)list->count};
-        ship_scene_classic_model(&instance, &model, &(ShipModelSettings){.depth_bias = 20}, NULL);
-    } else {
-        ship_game_model_detail(&object->list, &instance, NULL, NULL);
-    }
+    if (ship_scene_classic) ship_game_classic_detail(&object->list, &instance, NULL, 20);
+    else ship_game_model_detail(&object->list, &instance, NULL, NULL);
 }
 
 static void record_radius(const ShipGameRenderer *game, bool sampled)
@@ -104,14 +98,29 @@ static void record_sections(const ShipGameRenderer *game, const u16 *words, int 
     for (int i = 0; i < count; ++i) {
         const unsigned word = words[i], start = word & 1023, n = ((word >> 10) & 7) + 1;
         for (unsigned j = start; j < start + n; ++j) {
-            if (!ship_scene_classic) {
+            if (!ship_scene_classic || ship_scene_classic_full) {
                 const uint32_t bit = UINT32_C(1) << (j % 32);
-                if (recorded[j / 32] & bit) continue;
+                if (!ship_scene_classic && (recorded[j / 32] & bit)) continue;
                 recorded[j / 32] |= bit;
             }
             scene_strip(game, c, &c->sections[j], word >> 13, false, NULL);
             ship_circuit_record_batch(game->circuit, j, game->frame, word >> 13, visible);
         }
+    }
+    if (!ship_scene_classic_full) return;
+    /* Keep the exact selector and order for every authored strip. Only
+     * append the missing sections, at native coarse detail. */
+    for (int j = 0; j < c->section_count; ++j) {
+        if ((unsigned)j / 32 < sizeof recorded / sizeof *recorded && (recorded[j / 32] & (1u << (j % 32))))
+            continue;
+        scene_strip(game, c, &c->sections[j], 0, false, NULL);
+        ship_circuit_record_batch(game->circuit, j, game->frame, 0, NULL);
+    }
+    for (size_t i = 0; i < game->circuit->object_count; ++i) {
+        const TrackObject *object = game->circuit->objects[i];
+        if (visible ? (visible[i / 32] & (1u << (i % 32))) != 0 : ship_track_object_stamp(object) == game->frame)
+            continue;
+        record_object(object, i);
     }
 }
 
@@ -120,7 +129,7 @@ static void record_sections(const ShipGameRenderer *game, const u16 *words, int 
 static void record_sample(const void *context, const ShipWorldSample *sample)
 {
     const ShipGameRenderer *game = context;
-    if (!ship_scene_original_distance()) {
+    if (!ship_scene_original_distance() && !ship_scene_classic) {
         record_radius(game, true);
         return;
     }
@@ -171,7 +180,7 @@ void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsig
     const ShipWorldSample *last = ship_scene_world_sample(serial, view);
     if (!last) return;
     ShipWorldSample sample = {.section = camera->section, .eye = {eye[0], eye[1], eye[2]}};
-    if (ship_scene_original_distance()) {
+    if (ship_scene_original_distance() || ship_scene_classic) {
         sample.direction = override ? 2 : ship_game_camera_direction(game->circuit, camera);
         if (last->section == sample.section && last->direction == sample.direction) return;
     } else if (!radius_changed(game->circuit, last->eye, eye)) return;
@@ -191,7 +200,7 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     if(direction>=3)abort();
     const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];
     Circuit *c=&game->circuit->circuit;ShipRenderer *renderer=game->renderer;
-    const bool original_distance = ship_scene_on && ship_scene_original_distance();
+    const bool use_selectors = ship_scene_classic || ship_scene_original_distance();
     if (ship_scene_classic) {
         ship_scene_classic_frustum(renderer);
         ship_scene_classic_runs(renderer->ot, SCENE_CLASSIC_EARLY);
@@ -243,7 +252,7 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     }
     if (ship_scene_on) {
         const uint64_t timer = ship_scene_time();
-        if (original_distance) record_sections(game, words, count, NULL);
+        if (use_selectors) record_sections(game, words, count, NULL);
         else record_radius(game, false);
         ship_scene_world_end();
         ship_scene_timed(timer);

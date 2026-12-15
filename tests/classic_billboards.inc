@@ -17,7 +17,7 @@ static void test_billboards(void)
     gte_reset(&gte);
     ShipOrderingTag ot[1074] = {0};
     ClassicGlow glow = {0};
-    struct { POLY_G3 fan[4]; POLY_FT4 boards[48]; } packets;
+    struct { POLY_G3 fan[4]; POLY_FT4 boards[49]; } packets;
     POLY_FT4 *out = packets.boards;
     ShipRenderer r = {.gte=&gte, .ot=ot, .width=319, .height=239, .packets=(void *)out};
     DecodedEffect draws[49] = {0};
@@ -68,6 +68,15 @@ static void test_billboards(void)
     r.packets = (void *)out;
     classic_models_submit(&scene, 0, 1, false, glow.view, &r);
     assert(r.packets == (void *)out);
+    /* Full can expose more than 48 static lights. A second batch must not
+     * erase the first or reuse its material. */
+    view->view.classic_full = 1;
+    draws[48].draw.tpage = 23;
+    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    assert(r.packets == (void *)(out+49) && nextPrim(ot+8) == out+48 && nextPrim(out+48) == out+47);
+    assert(out[48].tpage == 23 && out[47].tpage == 37 && out[48].x0 > out[47].x0);
+    view->view.classic_full = 0;
+    r.packets = (void *)out;
     eye->camera[0] = 0;
 
     /* A truncated burst still follows its owner without collapsing into

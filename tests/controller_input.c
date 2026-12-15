@@ -813,6 +813,15 @@ static void test_config(const char *directory)
     config_defaults(&loaded);
     assert(config_load_required(&loaded, config_default_path()));
     assert(video_match(&loaded.video[TIMING_C], TIMING_C) == VIDEO_IMPROVED && loaded.music);
+    /* A distance-only edit creates a Classic custom profile independent of R. */
+    assert(config_set(&run, "c-draw-distance", "full"));
+    config_remember_custom(&run, TIMING_C);
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()));
+    assert(video_match(&loaded.video[TIMING_C], TIMING_C) == VIDEO_CUSTOM);
+    assert(loaded.custom[TIMING_C].draw_distance == video_preset(VIDEO_REMASTERED).draw_distance);
+    assert(loaded.custom[TIMING_R].draw_distance == video_preset(VIDEO_MODERN).draw_distance);
     /* After a change, changing back to the launch value is a user edit. */
     run.music = true;
     assert(config_save(&run));

@@ -23,7 +23,7 @@ You can also select a ZIP containing one CHD or one CUE alongside all its BIN fi
 
 ## Renderers
 
-**Classic** reproduces the original PlayStation look. **Remastered** supports higher resolutions, ultrawide displays and extended draw distance.
+**Classic** reproduces the original PlayStation look. **Remastered** supports higher resolutions and ultrawide displays. Both renderers offer extended draw distance.
 
 Choose a renderer in **Video Options** or press **F7** to switch without leaving the race.
 
@@ -71,6 +71,7 @@ one topic or `ship3out --help-all` for the full list.
 
 ```sh
 ship3out --disc-image game.chd --preset improved -f
+ship3out --renderer classic --draw-distance full
 ship3out --renderer remastered --resolution 4x --downsample 2x --draw-distance full
 ship3out --preset classic --fps 120 --sim-rate stock -w --window-scale 2
 ship3out --sim-rate 4x --record race.dmo
@@ -120,6 +121,8 @@ report a busy directory instead.
 Neither option changes your normal settings. Both skip startup update checks.
 
 In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps stock PAL simulation but smooths the picture and reduces input lag. **Modern** switches to high resolution with original draw distance and detached 1× timing. **Remastered** uses full draw distance and stock PAL simulation with reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.
+
+In **Video Options → Draw Distance**, choose **Original** for the original visibility limits or **Full** to see farther without changing the simulation. Classic and Improved default to Original. For demo playback, use `--draw-distance original` or `--draw-distance full`.
 
 **Simulation Rate** changes how the race feels, not just how often frames are drawn. For smoother motion without changing the original simulation, keep Stock PAL and raise **FPS Limit**. Named recordings lock the simulation rate and preset.
 

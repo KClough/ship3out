@@ -290,7 +290,10 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
         return ship_settings_game_available(game, (ShipGameOption)(row - GAME_FIRST), paused);
     if (row == FPS || row == VSYNC) {
         if (!(values->flags & LINK_SETTINGS_SIM_RATE) && !values->r_box_limit) return false;
-    } else if (row >= RESOLUTION && row <= VSYNC && !values->draw_distance) return false;
+    } else if (row == RESOLUTION || row == BOX) {
+        if (values->video_preset ? !(values->flags & LINK_SETTINGS_R_PROJECTION) : !values->draw_distance)
+            return false;
+    } else if (row == DISTANCE && !values->draw_distance) return false;
     if (section == SHIP_SETTINGS_GAME && values->video_preset && (row == SIM_RATE || row == INPUT_LAG)) return false;
     if (row == INPUT_LAG && !(values->flags & LINK_SETTINGS_INPUT_LAG)) return false;
     if (row == SIM_RATE && !(values->flags & LINK_SETTINGS_SIM_RATE)) return false;
@@ -322,7 +325,7 @@ static unsigned focused_row(const uint8_t *rows, const ShipGame *game, ShipSetti
 }
 
 /* Keep focus and tap IDs tied to the setting, not the visible line: F7 can
- * remove the three Remastered rows between drawing the menu and handling input.
+ * remove Remastered-only rows between drawing the menu and handling input.
  * A zero step resolves the current focus, skipping hidden or locked rows. */
 static unsigned video_focus(const ShipGame *game, bool paused, unsigned index, int step)
 {

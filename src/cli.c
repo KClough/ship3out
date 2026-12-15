@@ -63,7 +63,7 @@ static const Option options[] = {
     SET(GRAPHICS, "window-scale", "1..4", "Window size in multiples of 512x384"),
     OPT(GRAPHICS, REMASTERED, "resolution", "auto|1x..32x", "Remastered internal resolution"),
     OPT(GRAPHICS, REMASTERED, "downsample", "off|1x..32x", "Remastered output scale after box filtering"),
-    OPT(GRAPHICS, REMASTERED, "draw-distance", "original|full", "Remastered track visibility"),
+    OPT(GRAPHICS, VIDEO, "draw-distance", "original|full", "Classic and Remastered track visibility"),
     OPT(GRAPHICS, VIDEO, "aspect", ASPECT, "Display aspect ratio"),
     OPT(GRAPHICS, VIDEO, "color", COLOR, "Color depth and dithering"),
     OPT(GRAPHICS, VIDEO, "fps", FPS, "Presentation frame limit"),
@@ -479,7 +479,11 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     }
     if (view.cell_count) cfg->view = view;
     bool shown[2] = {false};
-    for (unsigned i = 0; i < cfg->view.cell_count; i++) shown[cfg->view.cells[i].r ? TIMING_R : TIMING_C] = true;
+    bool classic_shown = false;
+    for (unsigned i = 0; i < cfg->view.cell_count; i++) {
+        shown[cfg->view.cells[i].r ? TIMING_R : TIMING_C] = true;
+        classic_shown |= cfg->view.cells[i].classic;
+    }
     if (cli->decoupled && cfg->view.cell_count < 2) return error("--compare off requires multiple views");
     const bool solo_game = cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_G;
     if (cli->race_view && !solo_game)
@@ -510,6 +514,9 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         if (!strcmp(key, "window-scale")) key = "scale";
         if (o->kind == VIDEO || o->kind == REMASTERED) {
             const bool timing = !strcmp(key, "fps") || !strcmp(key, "vsync") || !strcmp(key, "sim-rate");
+            const bool distance_option = !strcmp(key, "draw-distance");
+            if (distance_option && !classic_shown && !shown[TIMING_R])
+                return error("--draw-distance requires Classic or Remastered");
             if (o->kind == REMASTERED && !shown[TIMING_R]) {
                 fprintf(stderr, "--%s requires Remastered\n", key);
                 return 2;
@@ -527,6 +534,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             for (unsigned id = 0; id < 2; id++) {
                 if (timing ? id != timing_profile(&cfg->view) : !shown[id]) continue;
                 if (o->kind == REMASTERED && id != TIMING_R) continue;
+                if (distance_option && id == TIMING_C && !classic_shown) continue;
                 char qualified[48];
                 snprintf(qualified, sizeof qualified, "%c-%s", id == TIMING_C ? 'c' : 'r', key);
                 if (!config_set(cfg, qualified, v)) return invalid(a);
