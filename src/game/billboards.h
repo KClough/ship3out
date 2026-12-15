@@ -32,6 +32,7 @@ typedef struct {
  * bind actual model owners only after circuit object lists have been built. */
 void ship_billboards_load(ShipBillboards *scene, const ShipTextureStore *textures);
 void ship_billboards_bind(ShipBillboards *scene, ShipCircuitResources *circuit, Gte *gte);
+void ship_billboards_prepare(ShipBillboards *scene);
 void ship_billboards_insert(ShipBillboards *scene, const s32 position[3], u16 width,
     u16 height, u16 flags, s16 angle, u8 texture, const u8 rgb[3], uint32_t motion_key);
 void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,

@@ -16,5 +16,5 @@ void ship_section_lower(Circuit *circuit, Section *section)
     points[face->point[3]].vy = (int32_t)((uint32_t)points[face->point[3]].vy + 0xc8u);
     points[face[1].point[0]].vy = (int32_t)((uint32_t)points[face[1].point[0]].vy + 0xc8u);
     --section->wave_mark;
-    if (ship_scene_on) ship_scene_geometry_changed();
+    ship_scene_geometry_changed(face);
 }

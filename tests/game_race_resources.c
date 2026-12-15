@@ -2,6 +2,7 @@
  * device-defined GP0 bits, exact scanout and semantic state across widths;
  * A/B/A reentry uses real assets. */
 #include "game_renderer.h"
+#include "scene_record.h"
 #include "effects.h"
 #include "display.h"
 #include "frame.h"
@@ -225,6 +226,11 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
                              .tri_order = {{0, 1, 2, 0}}};
     ShipGameRenderer game = {
         .renderer = &renderer, .circuit = &circuit, .banks = banks, .aspect = 256, .screen = 256};
+    /* A/B/A: prepare A at load, activate B and the reloaded A late. */
+    if (!cycle) ship_scene_enable(SCENE_DRAW_ALL);
+    ship_scene_circuit();
+    ship_game_world_load(&circuit);
+    ship_billboards_prepare(&billboards);
     const ShipRenderTriangle *focus = &circuit.batches[0].triangles[0].triangle;
     ViewObject view = {.rotation = (MATRIX *)&root};
     for (unsigned i = 0; i < 3; ++i) {
@@ -283,6 +289,10 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         ship_scene_submit(&renderer, &scene_grid_primitives[buffer], &root, sky_angles, 256, 0);
         renderer.ot = display.ot[buffer];
         ship_game_visibility(&game, 1, &camera, 1, NULL);
+        if (frame < 2) {
+            ship_scene_enable(SCENE_DRAW_ALL);
+            ship_scene_discard();
+        }
         ship_game_render_world(&game, &camera);
         ShipModelQueue models = {.count = 0};
         for (unsigned i = 0; i < ship_count; ++i)
@@ -295,6 +305,40 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         billboards.stamp = game.frame;
         ship_billboards_insert(&billboards, position, 128, 128, 0, 0, 0, rgb, 0);
         ship_billboards_submit(&renderer, &billboards, &camera);
+        if (frame < 2) {
+            ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, false, false);
+            if (!frame) {
+                ship_scene_discard();
+            } else {
+                const uint32_t serial = ship_scene_close(&(DISPENV){0});
+                assert(serial);
+                SceneField field;
+                const uint8_t *records;
+                size_t bytes;
+                bool skipped;
+                char detail[256];
+                assert(ship_scene_take(serial, 0, &field, &records, &bytes, &skipped, detail, sizeof detail));
+                assert(field.serial == serial && (field.head.flags & SCENE_FIELD_FULL));
+                size_t meshes = 0, objects = 0;
+                for (size_t at = 0; at < bytes;) {
+                    const SceneHeader *head = (const void *)(records + at);
+                    assert(head->bytes && head->bytes <= bytes - at);
+                    meshes += head->type == SCENE_MESH;
+                    objects += head->type == SCENE_INSTANCE;
+                    at += head->bytes;
+                }
+                assert(meshes && objects >= circuit.object_count);
+                uint8_t *first = malloc(bytes);
+                assert(first);
+                memcpy(first, records, bytes);
+                const size_t first_size = bytes;
+                ship_scene_reset();
+                assert(ship_scene_take(serial, 0, &field, &records, &bytes, &skipped, detail, sizeof detail));
+                assert(bytes == first_size && !memcmp(first, records, bytes));
+                free(first);
+            }
+            ship_scene_enable(0);
+        }
         hud.buffer = buffer;
         hud.point_count = 0;
         racer.drawenv_page_0 = &display.background[buffer];
@@ -453,6 +497,60 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
     ship_archive_close();
 }
 
+/* A dropped wave peak must not become the receiver's baseline. Both views
+ * share geometry, but their selector and draw slots are independent. */
+static void queued_track(void)
+{
+    ship_scene_enable(SCENE_DRAW_ORIGINAL);
+    ship_scene_circuit();
+    ship_scene_discard();
+    TrackFace faces[2] = {{.point = {1, 2, 3, 4}}, {.point = {5}}};
+    Section section = {0};
+    uint32_t serial[4];
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        int32_t xyz[4][3] = {{0, frame == 3 ? 0 : (int32_t)frame * 200, 0}};
+        if (frame) ship_scene_geometry_changed(faces);
+        faces[0].tint_bytes[0] = frame + 20;
+        faces[0].texture_index = frame;
+        ship_scene_track_pulse(0, 100 + frame);
+        for (unsigned view = 0; view < 2; ++view) {
+            ship_scene_camera(&(ShipSceneCamera){.position = {(int32_t)view}});
+            ship_scene_world_begin(&section, view);
+            ship_scene_track(1, 0, 1, ship_scene_geometry_revision(), xyz, view, faces, NULL);
+            ship_scene_world_end();
+            ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, false, false);
+        }
+        if (frame == 2) ship_scene_discard();
+        else serial[frame] = ship_scene_close(&(DISPENV){0});
+    }
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        if (frame == 2) continue;
+        SceneField field;
+        const uint8_t *records;
+        size_t bytes;
+        bool skipped;
+        char detail[256];
+        assert(ship_scene_take(serial[frame], 0, &field, &records, &bytes, &skipped, detail, sizeof detail));
+        unsigned meshes = 0, draws = 0;
+        for (size_t at = 0; at < bytes;) {
+            const SceneHeader *head = (const void *)(records + at);
+            if (head->type == SCENE_MESH) {
+                const SceneMesh *mesh = (const void *)head;
+                assert(mesh->xyz[0][1] == (frame == 1 ? 200 : 0));
+                ++meshes;
+            } else if (head->type == SCENE_TRACK) {
+                const SceneDraw *draw = (const void *)head;
+                assert(draw->strip_selector == draws && draw->color[3][0] == 20 + frame);
+                assert(draw->pad_pulse == 100 + frame && draw->bank == frame * 2);
+                ++draws;
+            }
+            at += head->bytes;
+        }
+        assert(field.views == 2 && meshes == 1 && draws == 2);
+    }
+    ship_scene_enable(0);
+}
+
 int main(int argc, char **argv)
 {
     test_assets_require("check-game-race-resources",
@@ -488,6 +586,7 @@ int main(int argc, char **argv)
     for (unsigned cycle = 0; cycle < 3; ++cycle)
         Cycle(tracks[cycle].path, tracks[cycle].texture, cycle, argc == 3 ? argv[2] : NULL, temp,
               main_heap, &gte, first_scanout, &first_bytes);
+    queued_track();
     ship_psyz_gte_bind(previous);
     free(temp);
     free(main_heap);

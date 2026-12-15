@@ -65,7 +65,18 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
 /* Hooks. */
 void ship_scene_texture(const uint16_t *vram, int x, int y, int w, int h);
 void ship_scene_circuit(void); /* a new race mesh owner, after loading */
-void ship_scene_geometry_changed(void); /* track wave edits the circuit's points */
+bool ship_scene_full_world(void);
+bool ship_scene_eager_world(void);
+uint32_t ship_scene_geometry_revision(void);
+void ship_scene_prepare_scenery(void (*record)(const void *), const void *context);
+SceneEffect *ship_scene_billboard_cache(size_t count, bool *initialize);
+void ship_scene_geometry_changed(const TrackFace *floor);
+extern uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+/* The slot is stable within one circuit. Only strips have a live face;
+ * triangles supply a fixed material including native subdivision flags. */
+void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
+                      const int32_t xyz[4][3], unsigned selector, const TrackFace *face,
+                      const SceneDraw *triangle);
 void ship_scene_track_pulse(unsigned face, uint16_t pulse);
 /* With profiling on, charge the time since `start` to scene recording;
  * otherwise ship_scene_time returns 0 and ship_scene_timed does nothing.  A

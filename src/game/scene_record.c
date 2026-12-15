@@ -44,10 +44,30 @@ enum { SCENE_WAITING = 8 };
 
 static SceneBuffer open_scene, waiting[SCENE_WAITING];
 
+/* Recorder-private. The template never changes after first use: an older
+ * queued view may still need it on reset. A wave carries its own vertices. */
+enum { TRACK_USE = UINT16_MAX };
+typedef struct {
+    SceneMesh mesh;
+    SceneDraw draw;
+} TrackTemplate;
+typedef struct {
+    uint32_t slot;
+    uint16_t bank, pulse;
+    uint8_t rgb[3], selector;
+} TrackKey;
+typedef struct {
+    SceneHeader head;
+    TrackKey key;
+    uint32_t revision;
+} TrackUse;
+
 /* A queued picture can outlive the circuit, or be the first one delivered
  * after a link reset. Keep immutable scenery snapshots until both let go. */
 typedef struct StaticWorld {
     unsigned refs;
+    TrackTemplate *track;
+    SceneEffect *billboards;
     SceneBuffer models;
     uint32_t offsets[INT16_MAX];
 } StaticWorld;
@@ -58,6 +78,8 @@ static SceneBuffer sent_draws;
 static void release_world(StaticWorld *w)
 {
     if (w && !--w->refs) {
+        free(w->track);
+        free(w->billboards);
         free(w->models.bytes);
         free(w);
     }
@@ -222,18 +244,26 @@ static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
     if (aligned != pixels) memset(out + pixels, 0, aligned - pixels);
 }
 
+uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+
 void ship_scene_circuit(void)
 {
     if (++generation == 0) abort();
     release_world(world);
     world = NULL;
     geometry_revision = 1;
+    memset(ship_scene_point_revision, 0, sizeof ship_scene_point_revision);
     memset(track_pulses, 0, sizeof track_pulses);
 }
 
-void ship_scene_geometry_changed(void)
+void ship_scene_geometry_changed(const TrackFace *floor)
 {
     if (++geometry_revision == 0) abort();
+    /* Also track edits while presentation is disabled: it can resume
+     * after the wave has moved on or restored the original floor. */
+    ship_scene_point_revision[(uint16_t)floor->point[0]] = geometry_revision;
+    ship_scene_point_revision[(uint16_t)floor->point[3]] = geometry_revision;
+    ship_scene_point_revision[(uint16_t)floor[1].point[0]] = geometry_revision;
 }
 
 void ship_scene_track_pulse(unsigned face, uint16_t pulse)
@@ -282,6 +312,60 @@ void ship_scene_track_bank(uint32_t id, const uint8_t *tiles)
         SceneClassicTrackBank *all = (void *)out;
         memcpy(all->coarse, tiles, sizeof all->coarse);
     }
+}
+
+static SceneDraw track_draw(const TrackTemplate *base, const TrackKey *key)
+{
+    SceneDraw draw = base->draw;
+    if (draw.mesh < SCENE_MESH_BATCH) {
+        draw.bank = key->bank;
+        draw.strip_selector = key->selector;
+        draw.pad_pulse = key->pulse;
+        for (unsigned k = 0; k < 4; ++k) memcpy(draw.color[k], key->rgb, 3);
+    } else if (ship_scene_classic) {
+        draw.batch_selector = key->selector;
+    }
+    return draw;
+}
+
+void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
+                      const int32_t xyz[4][3], unsigned selector, const TrackFace *face,
+                      const SceneDraw *triangle)
+{
+    if (id >= SCENE_MESH_SKY) abort();
+    TrackKey key = {.slot = slot, .selector = selector};
+    if (face) {
+        key.bank = 2 * face->texture_index + !!(face->flags & 4);
+        key.pulse = track_pulses[id / 2];
+        memcpy(key.rgb, face->tint_bytes, 3);
+    }
+    StaticWorld *w = open_scene.resident;
+    if (w && !w->track) {
+        w->track = calloc(count, sizeof *w->track);
+        if (!w->track) abort();
+    }
+    TrackTemplate local;
+    TrackTemplate *base = w ? &w->track[slot] : &local;
+    if (!w || !base->mesh.revision) {
+        base->mesh = (SceneMesh){.head = {SCENE_MESH, 0, sizeof(SceneMesh)},
+            .id = id, .generation = generation, .revision = revision};
+        memcpy(base->mesh.xyz, xyz, sizeof base->mesh.xyz);
+        base->draw = face ? (SceneDraw){.corners = 4, .flags = SCENE_DRAW_TEXTURED |
+            (face->flags & 1 ? SCENE_DRAW_FLOOR : 0)} : *triangle;
+        if (!face && !ship_scene_classic) base->draw.batch_flags = 0;
+        base->draw.head = (SceneHeader){SCENE_TRACK, 0, sizeof(SceneDraw)};
+        base->draw.mesh = id;
+    }
+    if (!w) {
+        ship_scene_draw(id, xyz, track_draw(base, &key));
+        return;
+    }
+    const size_t extra = revision != base->mesh.revision &&
+        memcmp(base->mesh.xyz, xyz, sizeof base->mesh.xyz) ? sizeof base->mesh.xyz : 0;
+    TrackUse *use = scene_append(&open_scene, sizeof *use + extra);
+    if (!use) return;
+    *use = (TrackUse){.head = {TRACK_USE, 0, sizeof *use + extra}, .key = key, .revision = revision};
+    if (extra) memcpy(use + 1, xyz, extra);
 }
 
 void ship_scene_draw(uint32_t id, const int32_t xyz[4][3], SceneDraw draw)
@@ -1224,16 +1308,64 @@ const char *ship_scene_defer(uint32_t shown)
     return failed ? failure : NULL;
 }
 
+bool ship_scene_full_world(void)
+{
+    return !ship_scene_classic && draw_distance == SCENE_DRAW_ALL;
+}
+
+bool ship_scene_eager_world(void)
+{
+    const char *mode = getenv("SHIP3OUT_WORLD_PREPARE");
+    return ship_scene_full_world() && mode && !strcmp(mode, "eager");
+}
+
+uint32_t ship_scene_geometry_revision(void)
+{
+    return geometry_revision;
+}
+
+static StaticWorld *current_world(void)
+{
+    if (!world) {
+        world = calloc(1, sizeof *world);
+        if (!world) abort();
+        world->refs = 1;
+    }
+    return world;
+}
+
+SceneEffect *ship_scene_billboard_cache(size_t count, bool *initialize)
+{
+    StaticWorld *w = current_world();
+    *initialize = !w->billboards;
+    if (*initialize) {
+        w->billboards = calloc(count, sizeof *w->billboards);
+        if (!w->billboards) abort();
+    }
+    return w->billboards;
+}
+
+/* Warm the same dictionary used by first-use recording without touching
+ * the loading screen, queue or publication state. */
+void ship_scene_prepare_scenery(void (*record)(const void *), const void *context)
+{
+    const SceneBuffer saved = open_scene;
+    const bool had_camera = camera_set, verify = check_projection;
+    open_scene = (SceneBuffer){.resident = current_world()};
+    camera_set = true;
+    check_projection = false;
+    record(context);
+    free(open_scene.bytes);
+    open_scene = saved;
+    camera_set = had_camera;
+    check_projection = verify;
+}
+
 void ship_scene_world_begin(const Section *section, unsigned direction)
 {
     if (open_scene.views >= SCENE_RACE_PLAYERS) return;
     if ((draw_distance == SCENE_DRAW_ALL || ship_scene_original_distance()) && !open_scene.resident) {
-        if (!world) {
-            world = calloc(1, sizeof *world);
-            if (!world) abort();
-            world->refs = 1;
-        }
-        open_scene.resident = world;
+        open_scene.resident = current_world();
         open_scene.full_world = draw_distance == SCENE_DRAW_ALL;
         ++world->refs;
     }
@@ -1388,6 +1520,27 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             for (size_t at = 0; !failed && at < scene->used;) {
                 const SceneHeader *head = (const void *)(scene->bytes + at);
                 at += head->bytes;
+                const TrackUse *use = head->type == TRACK_USE ? (const void *)head : NULL;
+                const TrackTemplate *base = NULL;
+                SceneDraw expanded;
+                if (use) {
+                    base = &scene->resident->track[use->key.slot];
+                    const unsigned id = base->mesh.id;
+                    SceneMesh *known = &sent_meshes[id].mesh;
+                    if (known->revision != use->revision) {
+                        const void *xyz = use->head.bytes == sizeof *use ?
+                            (const void *)base->mesh.xyz : (const void *)(use + 1);
+                        if (!known->generation || memcmp(known->xyz, xyz, sizeof known->xyz)) {
+                            *known = base->mesh;
+                            known->revision = use->revision;
+                            memcpy(known->xyz, xyz, sizeof known->xyz);
+                            void *out = scene_append(&publication, sizeof *known);
+                            if (!out) break;
+                            memcpy(out, known, sizeof *known);
+                        } else known->revision = use->revision;
+                    }
+                    sent_meshes[id].last_scene = scene->serial;
+                }
                 if (head->type == SCENE_SCENERY_REF) {
                     const unsigned index = head->flags;
                     if (!sent_objects[index]) {
@@ -1434,14 +1587,12 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 }
                 /* Reuse draw slots in place, not by mesh id: split views
                  * and sky draws can shift the following view's offsets. */
-                if (scene->resident && head->type == SCENE_TRACK) {
-                    const size_t end = draw_at + sizeof(SceneDraw);
+                if (scene->resident && (use || head->type == SCENE_TRACK)) {
+                    const size_t end = draw_at + sizeof(TrackKey);
                     const bool known = end <= sent_draws.used;
                     if (!known && !scene_append(&sent_draws, end - sent_draws.used)) break;
-                    void *prior = sent_draws.bytes + draw_at;
-                    const bool same = known &&
-                        ((const SceneDraw *)head)->mesh < SCENE_MESH_SKY &&
-                        !memcmp(prior, head, sizeof(SceneDraw));
+                    TrackKey *prior = (void *)(sent_draws.bytes + draw_at);
+                    const bool same = known && use && !memcmp(prior, &use->key, sizeof *prior);
                     draw_at = end;
                     if (same) {
                         SceneHeader *run = repeat_end && repeat_end == publication.used ?
@@ -1455,7 +1606,14 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                         }
                         continue;
                     }
-                    memcpy(prior, head, sizeof(SceneDraw));
+                    if (use) {
+                        *prior = use->key;
+                        expanded = track_draw(base, prior);
+                        head = &expanded.head;
+                    } else {
+                        /* Sky slots must never alias track slots on a view change. */
+                        *prior = (TrackKey){.slot = UINT32_MAX};
+                    }
                 }
                 void *out = scene_append(&publication, head->bytes);
                 if (out) {

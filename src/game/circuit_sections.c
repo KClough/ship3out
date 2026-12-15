@@ -22,7 +22,7 @@ void ship_circuit_load_sections(ShipCircuitResources *resources,bool mirror)
  s->flags=p[58];memcpy(s->overlap_bounds,p+59,4);s->wave_mark=(s8)p[63];
  /* Serialized object/visibility slots are allocator filler and stale offsets.
   * Real owners are installed by ship_circuit_objects/fix_visibility. */
- if(mirror&&(s->face<0||s->face_count<0||s->face>c->face_count-s->face_count))abort();}
+ if(s->face<0||s->face_count<0||s->face>c->face_count-s->face_count)abort();}
  ship_archive_next();resources->axis_section=NULL;
  if(mirror)ship_circuit_mirror_sections(c);
 }

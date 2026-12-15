@@ -39,6 +39,27 @@ static SceneEffect scene_billboard(const ShipBillboards *scene, const ViewCamera
     return draw;
 }
 
+/* Only the visibility bit changes on loaded anchors. Inserted bursts
+ * continue through the per-frame material path. */
+static const SceneEffect *prepare_loaded(const ShipBillboards *scene)
+{
+    bool initialize;
+    SceneEffect *effects = ship_scene_billboard_cache(scene->loaded, &initialize);
+    if (!initialize) return effects;
+    for (int i = 0; i < scene->loaded; ++i) {
+        const QuadRecord *record = &scene->records[i];
+        POLY_FT4 material;
+        billboard_material(&material, scene->textures[scene->loaded_texture_base + record->unk14], record);
+        effects[i] = scene_billboard(scene, &(ViewCamera){0}, (int32_t[3]){0}, i, &material);
+    }
+    return effects;
+}
+
+void ship_billboards_prepare(ShipBillboards *scene)
+{
+    if (scene->loaded && ship_scene_eager_world()) prepare_loaded(scene);
+}
+
 void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
                            const ViewCamera *camera)
 {
@@ -61,11 +82,21 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
     SceneEffectCamera view;
     if (observe) {
         const bool original_distance = ship_scene_original_distance();
+        const SceneEffect *loaded = scene->loaded && ship_scene_full_world() ? prepare_loaded(scene) : NULL;
         view = ship_scene_effect_camera(renderer->gte);
         for (int32_t i = 0; i < scene->count; i++) {
             const QuadRecord *record = &scene->records[i];
             if ((original_distance || i >= scene->loaded) && !(record->flags & 0x8000)) continue;
             if (!ship_scene_classic_live && !ship_scene_in_range(record->pos[0], record->pos[1], record->pos[2])) continue;
+            if (loaded && i < scene->loaded) {
+                SceneEffect draw = loaded[i];
+                draw.billboard.captured_roll = camera->rot[2];
+                draw.billboard.captured_aspect = scene->aspect;
+                for (unsigned a = 0; a < 3; ++a)
+                    draw.billboard.anchor[a] = (uint32_t)draw.billboard.anchor[a] + renderer->translation[a];
+                ship_scene_effect(&view, &draw, NULL, "billboard");
+                continue;
+            }
             const int32_t base = i < scene->loaded ? scene->loaded_texture_base : scene->inserted_texture_base;
             POLY_FT4 material;
             billboard_material(&material, scene->textures[base + record->unk14], record);

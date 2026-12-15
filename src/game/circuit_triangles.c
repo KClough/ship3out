@@ -80,35 +80,14 @@ void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *render
     }
 }
 
-void ship_circuit_record_batch(const ShipCircuitResources *resources, unsigned section, u32 frame,
-                               unsigned selector, const uint32_t *visible)
+SceneDraw ship_circuit_triangle_material(const ShipRenderTriangle *t)
 {
-    const ShipCircuitBatch *batch = &resources->batches[section];
-    for (unsigned i = 0; i < batch->count; i++) {
-        const u32 *owner = batch->triangles[i].owner_frame;
-        if (ship_scene_classic && !ship_scene_classic_full && owner) {
-            if (visible) {
-                size_t id = 0;
-                while (id < resources->object_count && (const void *)resources->objects[id] != owner) ++id;
-                if (id == resources->object_count || !(visible[id / 32] & (UINT32_C(1) << (id % 32)))) continue;
-            } else if (*owner != frame) continue;
-        }
-        const ShipRenderTriangle *t = &batch->triangles[i].triangle;
-        if (!t->visible) continue;
-        int32_t xyz[4][3] = { { 0 } };
-        SceneDraw draw = { .corners = 3, .tpage = (uint16_t)t->texture, .clut = (uint16_t)(t->texture >> 16),
-            .flags = (t->flags & 64 ? SCENE_DRAW_TEXTURED : 0) | (t->flags & 4 ? SCENE_DRAW_SEMI : 0)
-                   | (t->flags & 1 ? SCENE_DRAW_CULL : 0) };
-        if (ship_scene_classic) {
-            draw.batch_flags = t->flags;
-            draw.batch_selector = selector;
-        }
-        for (unsigned k = 0; k < 3; k++) {
-            xyz[k][0] = t->point[k]->x; xyz[k][1] = t->point[k]->y; xyz[k][2] = t->point[k]->z;
-            draw.uv[k] = t->uv[k];
-            memcpy(draw.color[k], &t->color[t->flags & 128 ? k : 0], 3);
-        }
-        /* Each on-disc batch has at most (255 - 2) / 14 triangles. */
-        ship_scene_draw(SCENE_MESH_BATCH + section * 32 + i, xyz, draw);
+    SceneDraw draw = { .corners = 3, .tpage = (uint16_t)t->texture, .clut = (uint16_t)(t->texture >> 16),
+        .flags = (t->flags & 64 ? SCENE_DRAW_TEXTURED : 0) | (t->flags & 4 ? SCENE_DRAW_SEMI : 0)
+               | (t->flags & 1 ? SCENE_DRAW_CULL : 0) };
+    for (unsigned k = 0; k < 3; ++k) {
+        draw.uv[k] = t->uv[k];
+        memcpy(draw.color[k], &t->color[t->flags & 128 ? k : 0], 3);
     }
+    return draw;
 }
