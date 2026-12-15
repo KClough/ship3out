@@ -10,7 +10,6 @@ enum {
     BATCH_VERTICES = 6, BATCH_INDICES = 12,
     STRIP_TRIANGLES = STRIP_INDICES / 3,
     BANK_BYTES = SCENE_TRACK_BANKS * SCENE_TRACK_TILES * 3 * sizeof(uint32_t),
-    SURFACES_PER_PAGE = 128,
     CHUNK_MESHES = 16,
 };
 #define STRIP (1u << 31)
@@ -20,7 +19,8 @@ typedef struct { uint32_t first, revision, surface; } TrackMesh;
  * authored circuit-batch materials are static for a circuit. */
 typedef struct { uint32_t bank, rgb, shadows, motion; } TrackSurface;
 typedef struct { uint32_t vertex, index; } TrackVisible;
-typedef struct { SceneBounds box; uint32_t first, count; } TrackChunk;
+typedef struct { SceneBounds box; uint32_t first, count; bool dirty; } TrackChunk;
+typedef struct { uint32_t mesh, revision; } TrackSlot;
 typedef struct { uint32_t first, end; } SurfaceSpan;
 _Static_assert(SCENE_SHIP_COUNT <= 16 && sizeof(TrackSurface) == 16 && sizeof(RShadowProjection) == 64,
                "GPU track and shadow storage layout");
@@ -53,11 +53,13 @@ struct RTrack {
     size_t draw_cap, patch_cap;
     /* Full keeps the exact mesh stream behind the GPU indices. Surface
      * slots are view-local and can change independently of that stream. */
-    uint32_t *order, order_count, order_cap, view_count;
+    TrackSlot *order;
+    uint32_t order_count, order_cap, view_count;
+    uint32_t view_slots[SCENE_VIEWS_MAX];
     bool full_world;
     TrackSurface *saved;
     uint32_t saved_cap;
-    SurfaceSpan spans[SCENE_VIEWS_MAX * SCENE_MESH_BATCH / SURFACES_PER_PAGE];
+    SurfaceSpan *spans;
     uint16_t shadow_receivers[SCENE_MESH_BATCH / 2];
     TrackPending pending;
 };
@@ -91,6 +93,7 @@ void r_track_destroy(RTrack *track)
     free(track->draw_first);
     free(track->patches);
     free(track->order);
+    free(track->spans);
     free(track->chunks);
     free(track->gaps);
     free(track->saved);
@@ -235,13 +238,11 @@ static TrackSurface strip_surface(const RTrack *track, const DecodedScene *scene
         scene->track_motion[draw->mesh].serial };
 }
 
-/* Bound the number of copies even when many scattered pads animate. Track
- * the changed interval in each page, then compact the intervals in place. */
-static uint32_t changed_surfaces(RTrack *track, const DecodedScene *scene)
+/* Coalesce only adjacent edits. A pair of distant shadow receivers or
+ * pulsing pads must not invalidate the static floor between them. */
+static uint32_t changed_surfaces(RTrack *track, const DecodedScene *scene, uint32_t *bytes)
 {
-    const uint32_t slots = track->surface_count * scene->view_count;
-    const uint32_t pages = (slots + SURFACES_PER_PAGE - 1) / SURFACES_PER_PAGE;
-    memset(track->spans, 0, pages * sizeof *track->spans);
+    uint32_t count = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
         const DecodedView *view = &scene->views[v];
         shadow_receivers(track, view, false);
@@ -252,27 +253,18 @@ static uint32_t changed_surfaces(RTrack *track, const DecodedScene *scene)
             const TrackSurface surface = strip_surface(track, scene, draw);
             if (!memcmp(&track->saved[slot], &surface, sizeof surface)) continue;
             track->saved[slot] = surface;
-            SurfaceSpan *span = &track->spans[slot / SURFACES_PER_PAGE];
-            if (!span->end || slot < span->first) span->first = slot;
-            if (slot >= span->end) span->end = slot + 1;
+            *bytes += sizeof surface;
+            if (count && track->spans[count - 1].end == slot) ++track->spans[count - 1].end;
+            else track->spans[count++] = (SurfaceSpan){slot, slot + 1};
         }
         shadow_receivers(track, view, true);
-    }
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < pages; i++) {
-        const SurfaceSpan span = track->spans[i];
-        if (!span.end) continue;
-        if (count && track->spans[count - 1].end == span.first)
-            track->spans[count - 1].end = span.end;
-        else
-            track->spans[count++] = span;
     }
     return count;
 }
 
 /* Both tessellators use convex weights. The authored corners, including
  * both endpoints of a moving strip, bound every generated vertex. */
-static bool build_chunks(RTrack *track, const DecodedScene *scene, uint32_t visible)
+static bool build_chunks(RTrack *track, const DecodedScene *scene, uint32_t visible, bool reuse)
 {
     const uint32_t needed = visible / CHUNK_MESHES + scene->view_count;
     if (needed > track->chunk_cap) {
@@ -291,8 +283,14 @@ static bool build_chunks(RTrack *track, const DecodedScene *scene, uint32_t visi
         track->chunk_start[v] = n;
         for (size_t i = view->first; i < view->sky_first;) {
             TrackChunk *chunk = &track->chunks[n++];
-            chunk->first = index;
             const size_t end = SDL_min(i + CHUNK_MESHES, view->sky_first);
+            if (reuse && !chunk->dirty) {
+                index += chunk->count;
+                i = end;
+                continue;
+            }
+            chunk->dirty = false;
+            chunk->first = index;
             for (; i < end; ++i) {
                 const SceneDraw *draw = &scene->draws[i];
                 const SceneMesh *mesh = &scene->meshes[draw->mesh];
@@ -358,7 +356,6 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
         memset(track->meshes, 0, SCENE_MESH_SKY * sizeof *track->meshes);
     }
     if (reset) track->vertex_count = track->surface_count = 0;
-    memset(track->ranges, 0, sizeof track->ranges);
     const uint32_t old_count = track->vertex_count;
     uint32_t patched = 0, index_count = 0, visible_count = 0;
     size_t patch_count = 0;
@@ -369,12 +366,18 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
     track->full_world = scene->full_world;
     track->view_count = scene->view_count;
     track->order_count = scene->full_world ? visible_count : 0;
-    if (!visible_count) return true;
+    if (!visible_count) {
+        memset(track->ranges, 0, sizeof track->ranges);
+        return true;
+    }
     if (scene->full_world && visible_count > track->order_cap) {
         const uint32_t cap = grown(track->order_cap, visible_count);
-        uint32_t *order = realloc(track->order, cap * sizeof *order);
+        TrackSlot *order = realloc(track->order, cap * sizeof *order);
         if (!order) return SDL_OutOfMemory();
         track->order = order;
+        SurfaceSpan *spans = realloc(track->spans, cap * sizeof *spans);
+        if (!spans) return SDL_OutOfMemory();
+        track->spans = spans;
         track->order_cap = cap;
     }
     if (scene->draw_count > track->draw_cap) {
@@ -388,17 +391,30 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
     uint32_t ordinal = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
         const DecodedView *view = &scene->views[v];
+        const uint32_t slots = view->sky_first - view->first;
+        if (track->view_slots[v] != slots) reuse = false;
+        track->view_slots[v] = slots;
         track->ranges[v].first = index_count;
         for (size_t i = view->first; i < view->sky_first; i++) {
             const SceneDraw *draw = &scene->draws[i];
             /* Sky draws can shift the absolute draw numbers between views
              * without changing the concatenated track index stream. */
-            if (reuse && track->order[ordinal] != draw->mesh) reuse = false;
-            ordinal++;
+            const uint32_t revision = scene->meshes[draw->mesh].revision;
+            if (reuse) {
+                TrackSlot *slot = &track->order[ordinal];
+                if (slot->mesh != draw->mesh) reuse = false;
+                else if (slot->revision != revision) {
+                    /* Mesh slots can occur in both views. Refit every
+                     * affected chunk, but stage the new vertices once. */
+                    const uint32_t chunk = track->chunk_start[v] + (i - view->first) / CHUNK_MESHES;
+                    track->chunks[chunk].dirty = true;
+                    slot->revision = revision;
+                }
+            }
+            ++ordinal;
             if (draw->flags & SCENE_DRAW_SEMI) track->draw_first[i] = index_count;
             const bool strip = draw->mesh < SCENE_MESH_BATCH;
             const uint32_t vertices = strip ? STRIP_VERTICES : BATCH_VERTICES;
-            const uint32_t revision = scene->meshes[draw->mesh].revision;
             TrackMesh *mesh = &track->meshes[draw->mesh];
             index_count += strip ? STRIP_INDICES : BATCH_INDICES;
             if (mesh->revision == revision) continue;
@@ -420,7 +436,7 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
         }
         track->ranges[v].count = index_count - track->ranges[v].first;
     }
-    if (scene->full_world && (!reuse || patch_count) && !build_chunks(track, scene, visible_count)) return false;
+    if (scene->full_world && (!reuse || patch_count) && !build_chunks(track, scene, visible_count, reuse)) return false;
     for (unsigned v = 0; v < scene->view_count; v++)
         track->ranges[v].surface_base = v * track->surface_count;
     const uint32_t vertex_bytes = track->vertex_count * sizeof(RTrackVertex);
@@ -434,8 +450,8 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
         track->saved = saved;
         track->saved_cap = cap;
     }
-    const uint32_t spans = reuse ? changed_surfaces(track, scene) : 0;
-    const uint32_t surface_bytes = !reuse || spans ? surface_size : 0;
+    uint32_t surface_bytes = reuse ? 0 : surface_size;
+    const uint32_t spans = reuse ? changed_surfaces(track, scene, &surface_bytes) : 0;
     const bool update_banks = reset || !track->banks || track->bank_version != scene->track_bank_version;
     if (reuse && !spans && !patch_count && !update_banks) return true;
     if (!track->banks && !(track->banks = create_buffer(track, BANK_BYTES, SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ)))
@@ -447,10 +463,11 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
     uint8_t *mapped = SDL_MapGPUTransferBuffer(track->device, track->upload, true);
     if (!mapped) return false;
     if (reuse) {
+        TrackSurface *dst = (void *)mapped;
         for (uint32_t i = 0; i < spans; i++) {
             const SurfaceSpan span = track->spans[i];
-            memcpy(mapped + span.first * sizeof(TrackSurface), track->saved + span.first,
-                   (span.end - span.first) * sizeof(TrackSurface));
+            memcpy(dst, track->saved + span.first, (span.end - span.first) * sizeof *dst);
+            dst += span.end - span.first;
         }
     } else {
         TrackVisible *visible = (void *)mapped;
@@ -468,7 +485,7 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
                 const SceneDraw *draw = &scene->draws[i];
                 const TrackMesh *mesh = &track->meshes[draw->mesh];
                 const bool strip = draw->mesh < SCENE_MESH_BATCH;
-                if (scene->full_world) track->order[ordinal++] = draw->mesh;
+                if (scene->full_world) track->order[ordinal++] = (TrackSlot){draw->mesh, mesh->revision};
                 *visible++ = (TrackVisible){ mesh->first | (strip ? STRIP : 0), index };
                 index += strip ? STRIP_INDICES : BATCH_INDICES;
                 if (strip) surfaces[track->ranges[v].surface_base + mesh->surface] = strip_surface(track, scene, draw);
@@ -544,10 +561,13 @@ void r_track_upload(RTrack *track, SDL_GPUCopyPass *copy)
         upload(copy, track, visibility_bytes, track->surfaces, 0, track->pending.surface_bytes, true);
     } else {
         /* Partial updates must preserve the untouched slots in the same buffer. */
+        uint32_t src = 0;
         for (uint32_t i = 0; i < track->pending.surface_spans; i++) {
             const SurfaceSpan span = track->spans[i];
             const uint32_t offset = span.first * sizeof(TrackSurface);
-            upload(copy, track, offset, track->surfaces, offset, (span.end - span.first) * sizeof(TrackSurface), false);
+            const uint32_t bytes = (span.end - span.first) * sizeof(TrackSurface);
+            upload(copy, track, src, track->surfaces, offset, bytes, false);
+            src += bytes;
         }
     }
     if (track->pending.update_banks)

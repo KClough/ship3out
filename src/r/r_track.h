@@ -2,6 +2,8 @@
 #define WIPE_R_TRACK_H
 
 #include "../scene/scene.h"
+#include "r_cull.h"
+
 #include <SDL3/SDL.h>
 
 typedef struct {
@@ -24,8 +26,6 @@ typedef struct {
     float caster_plane[4];      /* positive on the side away from the road */
     uint32_t material[4];       /* UV bounds, PSX material, RGB modulation */
 } RShadowProjection;
-
-#include "r_cull.h"
 
 typedef struct { uint32_t first, count, surface_base; } RTrackRange;
 typedef struct RTrack RTrack;
