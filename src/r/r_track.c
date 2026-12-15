@@ -11,6 +11,7 @@ enum {
     STRIP_TRIANGLES = STRIP_INDICES / 3,
     BANK_BYTES = SCENE_TRACK_BANKS * SCENE_TRACK_TILES * 3 * sizeof(uint32_t),
     SURFACES_PER_PAGE = 128,
+    CHUNK_MESHES = 16,
 };
 #define STRIP (1u << 31)
 
@@ -19,6 +20,7 @@ typedef struct { uint32_t first, revision, surface; } TrackMesh;
  * authored circuit-batch materials are static for a circuit. */
 typedef struct { uint32_t bank, rgb, shadows, motion; } TrackSurface;
 typedef struct { uint32_t vertex, index; } TrackVisible;
+typedef struct { SceneBounds box; uint32_t first, count; } TrackChunk;
 typedef struct { uint32_t first, end; } SurfaceSpan;
 _Static_assert(SCENE_SHIP_COUNT <= 16 && sizeof(TrackSurface) == 16 && sizeof(RShadowProjection) == 64,
                "GPU track and shadow storage layout");
@@ -43,6 +45,9 @@ struct RTrack {
     uint32_t vertex_count, surface_count, serial, generation;
     uint64_t resource_epoch, bank_version;
     RTrackRange ranges[SCENE_VIEWS_MAX];
+    TrackChunk *chunks;
+    RGap *gaps;
+    uint32_t chunk_cap, chunk_start[SCENE_VIEWS_MAX + 1];
     uint32_t *draw_first;
     const SceneDraw **patches;
     size_t draw_cap, patch_cap;
@@ -86,6 +91,8 @@ void r_track_destroy(RTrack *track)
     free(track->draw_first);
     free(track->patches);
     free(track->order);
+    free(track->chunks);
+    free(track->gaps);
     free(track->saved);
     free(track);
 }
@@ -263,6 +270,75 @@ static uint32_t changed_surfaces(RTrack *track, const DecodedScene *scene)
     return count;
 }
 
+/* Both tessellators use convex weights. The authored corners, including
+ * both endpoints of a moving strip, bound every generated vertex. */
+static bool build_chunks(RTrack *track, const DecodedScene *scene, uint32_t visible)
+{
+    const uint32_t needed = visible / CHUNK_MESHES + scene->view_count;
+    if (needed > track->chunk_cap) {
+        TrackChunk *chunks = realloc(track->chunks, needed * sizeof *chunks);
+        if (!chunks) return SDL_OutOfMemory();
+        track->chunks = chunks;
+        RGap *gaps = realloc(track->gaps, needed * sizeof *gaps);
+        if (!gaps) return SDL_OutOfMemory();
+        track->gaps = gaps;
+        track->chunk_cap = needed;
+    }
+    uint32_t n = 0;
+    for (unsigned v = 0; v < scene->view_count; ++v) {
+        const DecodedView *view = &scene->views[v];
+        uint32_t index = track->ranges[v].first;
+        track->chunk_start[v] = n;
+        for (size_t i = view->first; i < view->sky_first;) {
+            TrackChunk *chunk = &track->chunks[n++];
+            chunk->first = index;
+            const size_t end = SDL_min(i + CHUNK_MESHES, view->sky_first);
+            for (; i < end; ++i) {
+                const SceneDraw *draw = &scene->draws[i];
+                const SceneMesh *mesh = &scene->meshes[draw->mesh];
+                const bool strip = draw->mesh < SCENE_MESH_BATCH;
+                for (unsigned k = 0; k < draw->corners; ++k) {
+                    for (unsigned a = 0; a < 3; ++a) {
+                        const int32_t p = mesh->xyz[k][a];
+                        int32_t old = p;
+                        if (strip && a == 1 && scene->track_motion[draw->mesh].serial)
+                            old += scene->track_motion[draw->mesh].delta_y[k];
+                        const bool init = !k && index == chunk->first;
+                        if (init || SDL_min(p, old) < chunk->box.lo[a]) chunk->box.lo[a] = SDL_min(p, old);
+                        if (init || SDL_max(p, old) > chunk->box.hi[a]) chunk->box.hi[a] = SDL_max(p, old);
+                    }
+                }
+                index += strip ? STRIP_INDICES : BATCH_INDICES;
+            }
+            chunk->count = index - chunk->first;
+        }
+    }
+    track->chunk_start[scene->view_count] = n;
+    return true;
+}
+
+RGaps r_track_cull(RTrack *track, unsigned view, const RTrackCamera *camera)
+{
+    if (!track->full_world || !track->ranges[view].count) return (RGaps){0};
+    float row[3][4] = {0};
+    for (unsigned a = 0; a < 3; ++a)
+        for (unsigned k = 0; k < 3; ++k)
+            row[a][k] = camera->row[a][k] * (a == 1 ? camera->row[1][3] : 1) / 4096;
+    row[2][3] = camera->row[2][3];
+    const RFrustum frustum = r_frustum(camera->projection, row);
+    RGaps gaps = { .items = track->gaps + track->chunk_start[view] };
+    for (uint32_t i = track->chunk_start[view]; i < track->chunk_start[view + 1]; ++i) {
+        const TrackChunk *chunk = &track->chunks[i];
+        float lo[3], hi[3];
+        for (unsigned a = 0; a < 3; ++a) {
+            lo[a] = ((int64_t)chunk->box.lo[a] + camera->origin[a]) * 0.5f;
+            hi[a] = ((int64_t)chunk->box.hi[a] + camera->origin[a]) * 0.5f;
+        }
+        if (r_outside(&frustum, lo, hi)) r_skip(&gaps, chunk->first, chunk->count);
+    }
+    return gaps;
+}
+
 bool r_track_prepare(RTrack *track, const DecodedScene *scene)
 {
     /* Staged work from a frame that failed before its copy pass is dropped
@@ -344,6 +420,7 @@ bool r_track_prepare(RTrack *track, const DecodedScene *scene)
         }
         track->ranges[v].count = index_count - track->ranges[v].first;
     }
+    if (scene->full_world && (!reuse || patch_count) && !build_chunks(track, scene, visible_count)) return false;
     for (unsigned v = 0; v < scene->view_count; v++)
         track->ranges[v].surface_base = v * track->surface_count;
     const uint32_t vertex_bytes = track->vertex_count * sizeof(RTrackVertex);

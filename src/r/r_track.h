@@ -25,6 +25,8 @@ typedef struct {
     uint32_t material[4];       /* UV bounds, PSX material, RGB modulation */
 } RShadowProjection;
 
+#include "r_cull.h"
+
 typedef struct { uint32_t first, count, surface_base; } RTrackRange;
 typedef struct RTrack RTrack;
 
@@ -38,6 +40,7 @@ void r_track_upload(RTrack *track, SDL_GPUCopyPass *copy);
 void r_track_expand(RTrack *track, SDL_GPUCommandBuffer *cmd);
 void r_track_bind(const RTrack *track, SDL_GPURenderPass *pass);
 RTrackRange r_track_range(const RTrack *track, unsigned view);
+RGaps r_track_cull(RTrack *track, unsigned view, const RTrackCamera *camera);
 uint32_t r_track_first(const RTrack *track, size_t draw);
 void r_track_shadows(RShadowProjection out[SCENE_SHIP_COUNT], const SceneView *projection,
                      const DecodedView *view, const DecodedView *previous, const SceneRaceMotion *motion, float blend);

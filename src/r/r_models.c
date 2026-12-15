@@ -52,6 +52,7 @@ struct RModels {
     uint32_t face_first;
     ModelScenery scenery;
     RModelRange *edits;
+    RGap *gaps;
     size_t edit_count, edit_cap;
     uint32_t serial, generation;
     uint64_t resource_epoch;
@@ -81,6 +82,7 @@ void r_models_destroy(RModels *r)
     free(r->scenery.models);
     free(r->scenery.indices);
     free(r->edits);
+    free(r->gaps);
     free(r->semis);
     free(r);
 }
@@ -164,6 +166,9 @@ static bool plan_scenery(RModels *r, const DecodedScene *scene, uint32_t *faces)
         RModelRange *edits = realloc(r->edits, data->model_instances * sizeof *edits);
         if (!edits) return SDL_OutOfMemory();
         r->edits = edits;
+        RGap *gaps = realloc(r->gaps, data->model_instances * sizeof *gaps);
+        if (!gaps) return SDL_OutOfMemory();
+        r->gaps = gaps;
         r->edit_cap = data->model_instances;
     }
     return true;
@@ -213,16 +218,19 @@ static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
     ModelScenery *s = &r->scenery;
     uint32_t *indices = (void *)r->mapped;
     uint32_t face = s->faces, index = 0, pose = s->poses, semi = s->semis;
+    size_t gap_base = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
         const DecodedView *view = &scene->views[v];
         ModelView *gpu = &r->view[v];
         *gpu = (ModelView){ .draws.all.first = index, .pose = pose, .semi_first = semi };
+        if (s->faces) gpu->draws.gaps.items = r->gaps + gap_base;
         for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
             const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
             at += instance->head.bytes;
             const uint32_t first = index;
             SceneryModel *model = scenery_model(s, instance, v);
             if (model) {
+                ++gap_base;
                 uint32_t *corners = s->indices + model->face * 6;
                 if (!model->indices.count) {
                     const ResidentScenery *item = &scene->remastered.scenery[instance->owner - SCENE_OWNER_TRACK];
@@ -418,6 +426,9 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
         for (unsigned k = 0; k < 3; k++) camera->row[a][k] = rotation[a * 3 + k] * scale;
     }
     camera->row[2][3] = projection->distance >> 1;
+    RModelDraws draws = gpu->draws;
+    RFrustum frustum;
+    if (scene->full_world) frustum = r_frustum(camera->projection, camera->row);
     camera->pal_phase = scene->motion.steps > 1 ? (float)scene->motion.phase / scene->motion.steps : 0;
     const SceneRacePose *live_poses[SCENE_SHIP_COUNT];
     for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) live_poses[ship] = scene_live_pose(&scene->motion, ship);
@@ -438,6 +449,19 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
         const uint32_t ship = status ? shell / 2 : part / 4;
         const SceneRacePose *live = ship < SCENE_SHIP_COUNT ? live_poses[ship] : NULL;
         pose_model(&transform, scene, projection, instance, live, live_view, blend, ship < SCENE_SHIP_COUNT);
+        if (model && scene->full_world) {
+            const SceneBounds *bounds = &scene->models[instance->mesh].bounds;
+            float lo[3], hi[3];
+            for (unsigned a = 0; a < 3; ++a) {
+                lo[a] = transform.row[a][3] + bounds->lo[a] * 0.5f;
+                hi[a] = transform.row[a][3] + bounds->hi[a] * 0.5f;
+            }
+            if (r_outside(&frustum, lo, hi)) {
+                r_skip(&draws.gaps, model->indices.first, model->indices.count);
+                i += model->semis.count;
+                continue;
+            }
+        }
         const bool hull = status || (part < SCENE_SHIP_COUNT * 4 && part % 4 != 3);
         if (hull && (view->remastered.supported_wrecks & (1u << ship))) {
             const WreckSupport *support = &supports[ship];
@@ -458,7 +482,7 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
                                                cockpit_owner(instance->owner) ? R_COCKPIT : R_MODEL };
         }
     }
-    return gpu->draws;
+    return draws;
 }
 
 static void upload(RModels *r, SDL_GPUCopyPass *copy, ModelBuffer dst, uint32_t at, uint32_t offset,

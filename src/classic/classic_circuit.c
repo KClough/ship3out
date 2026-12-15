@@ -11,7 +11,7 @@ typedef struct Geometry {
     uint32_t *revisions;
     ShipTrackFace *faces;
     ShipTrackPoint *points;
-    ClassicBounds bounds;
+    SceneBounds bounds;
 } Geometry;
 typedef struct { Geometry *geometry; unsigned selector; bool moving; } Strip;
 typedef struct { size_t strips, batches, moving; } Range;

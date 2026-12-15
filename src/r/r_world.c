@@ -85,6 +85,7 @@ typedef struct {
     RTrackCamera track_camera;
     RRoadLighting road;
     RTrackRange track;
+    RGaps track_gaps;
     RModelCamera model_camera;
     RContacts contacts;
     uint32_t contact_count;
@@ -1374,6 +1375,7 @@ static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView
         camera->serial = scene->held;
         camera->previous_weight = 1.0f - (float)blend;
         camera->pal_phase = scene->motion.steps ? scene->motion.phase / (float)scene->motion.steps : 0.0f;
+        draw->track_gaps = r_track_cull(r->track, v, camera);
         if (draw->track.count) {
             r_track_shadows(draw->road.shadows, view, rv, &scene->previous_views[v], &scene->motion, (float)blend);
             road_lighting(&draw->road, scene, view, (float)blend);
@@ -1402,9 +1404,13 @@ static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView
         draw->overlay_front = overlays;
         draw->world = count;
         draw->semi_first = semis;
+        uint32_t gap = 0;
         for (size_t i = rv->first; i < rv->sky_first; i++) {
             const SceneDraw *src = &scene->draws[i];
             if (!(src->flags & SCENE_DRAW_SEMI)) continue;
+            const uint32_t first = r_track_first(r->track, i);
+            while (gap < draw->track_gaps.count && draw->track_gaps.items[gap].end <= first) ++gap;
+            if (gap < draw->track_gaps.count && draw->track_gaps.items[gap].first <= first) continue;
             const SceneMesh *mesh = &scene->meshes[src->mesh];
             float depth = 0;
             for (unsigned k = 0; k < 3; k++) {
@@ -1414,7 +1420,7 @@ static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView
                 depth += (rotation[6] * p[0] + rotation[7] * p[1] + rotation[8] * p[2])
                          * (1.0f / 4096) + camera->row[2][3];
             }
-            r->semi[semis++] = (SemiDraw){ r_track_first(r->track, i), 12, 1u + ((src->tpage >> 5) & 3u),
+            r->semi[semis++] = (SemiDraw){ first, 12, 1u + ((src->tpage >> 5) & 3u),
                                            depth / 3, R_TRACK };
         }
         memcpy(draw->model_camera.projection, camera->projection, sizeof camera->projection);
@@ -1893,7 +1899,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_TRACK);
             /* OPAQUE DIAGNOSTIC END */
             bind_world(r, cmd, pass, target, draw, R_TRACK, R_OPAQUE);
-            SDL_DrawGPUIndexedPrimitives(pass, draw->track.count, 1, draw->track.first, 0, 0);
+            r_draw_visible(pass, draw->track.first, draw->track.count, draw->track_gaps);
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_GROUPS);
             /* OPAQUE DIAGNOSTIC END */
@@ -1916,9 +1922,9 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             /* OPAQUE DIAGNOSTIC END */
             bind_world(r, cmd, pass, target, draw, R_MODEL, R_OPAQUE);
             const uint32_t first_count = cockpit.count ? cockpit.first - all.first : all.count;
-            if (first_count) SDL_DrawGPUIndexedPrimitives(pass, first_count, 1, all.first, 0, 0);
+            if (first_count) r_draw_visible(pass, all.first, first_count, draw->models.gaps);
             const uint32_t rest = all.count - first_count - cockpit.count;
-            if (rest) SDL_DrawGPUIndexedPrimitives(pass, rest, 1, cockpit.first + cockpit.count, 0, 0);
+            if (rest) r_draw_visible(pass, cockpit.first + cockpit.count, rest, draw->models.gaps);
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_GROUPS);
             /* OPAQUE DIAGNOSTIC END */

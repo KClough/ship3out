@@ -20,7 +20,7 @@ static inline void classic_set_camera(ShipRenderer *renderer, const SceneView *v
 /* Prove the native common-outcode reject before projecting any vertices.
  * Original preserves even the game's narrowing. Full rejects geometry
  * beyond that range instead of letting distant vertices wrap into view. */
-static inline bool classic_outside(const ShipRenderer *r,const ClassicBounds *box,const int32_t offset[3],bool full)
+static inline bool classic_outside(const ShipRenderer *r,const SceneBounds *box,const int32_t offset[3],bool full)
 {
     const Gte *g=r->gte;
     int32_t lo[3],hi[3];

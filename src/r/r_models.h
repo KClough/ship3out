@@ -2,6 +2,7 @@
 #define WIPE_R_MODELS_H
 
 #include "../scene/scene_pose.h"
+#include "r_cull.h"
 #include <SDL3/SDL.h>
 
 typedef enum { R_TRACK, R_MODEL, R_TRANSIENT, R_COCKPIT, R_FLARE } RGeometry;
@@ -13,7 +14,7 @@ typedef struct {
 } SemiDraw;
 
 typedef struct { uint32_t first, count; } RModelRange;
-typedef struct { RModelRange all, cockpit; } RModelDraws;
+typedef struct { RModelRange all, cockpit; RGaps gaps; } RModelDraws;
 
 typedef struct {
     float projection[4];
