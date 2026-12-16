@@ -112,6 +112,7 @@ void ship_scene_model_end(void);
 void ship_scene_classic_model(const SceneInstance *pose, const ShipModel *model, const ShipModelSettings *settings,
                              const MATRIX *world);
 void ship_scene_ship_contact(uint16_t type, unsigned ship, const TrackFace *face, const TrackPoint *points);
+void ship_scene_director_road(unsigned ship, const TrackFace *const faces[], unsigned count, const TrackPoint *points);
 /* SCENE_CONTACT for an instance owner or effect motion key: one plane, or
  * every floor face (flags & 1) of its section and the neighbouring ones. */
 void ship_scene_contact(uint32_t key, const SceneWallPlane *plane);

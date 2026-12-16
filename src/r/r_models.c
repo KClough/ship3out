@@ -40,6 +40,14 @@ _Static_assert(sizeof(ModelPoint) == 8 && sizeof(ModelFace) == 48 && sizeof(Mode
                R_CONTACT_PLANES < 256,
                "GPU model storage layout");
 
+/* One pair per view, advanced by scene/substep, not by redraws. */
+typedef struct {
+    uint32_t serial;
+    float phase; /* fraction of a PAL tick */
+    unsigned ships;
+    float from[SCENE_SHIP_COUNT][3], to[SCENE_SHIP_COUNT][3];
+} DirectorLift;
+
 struct RModels {
     SDL_GPUDevice *device;
     ModelBuffer points, faces, indices, poses;
@@ -57,6 +65,7 @@ struct RModels {
     uint32_t serial, generation;
     uint64_t resource_epoch;
     ModelView view[SCENE_VIEWS_MAX];
+    DirectorLift director[SCENE_VIEWS_MAX];
     ModelSemi *semis;
     size_t semi_cap;
 };
@@ -275,6 +284,10 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
     const bool invalidate = r->scenery.cap && (!scene->resident_world || r->scenery.fade != (scene->motion.steps > 1));
     const bool fresh = reset || invalidate || r->serial != scene->draw_version;
     if (reset) r->point_count = 0;
+    if (fresh)
+        for (unsigned v = 0; v < SCENE_VIEWS_MAX; ++v)
+            if (reset || v >= scene->view_count || !scene->views[v].remastered.director_ships)
+                r->director[v].ships = 0;
     ModelScenery *s = &r->scenery;
     if (reset || invalidate) {
         free(s->models);
@@ -347,48 +360,143 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
 }
 
 
-typedef struct { float normal[3], distance, lift; } WreckSupport;
+typedef struct {
+    float up[3], lift;
+    RWallPlane floor[SCENE_DIRECTOR_FLOORS];
+    unsigned count;
+} HullSupport;
 
-/* Fit all exterior parts to their own floor as one rigid assembly. Use the
- * presentation pose (after interpolation), never change simulation or depth. */
-static void support_wrecks(WreckSupport supports[SCENE_SHIP_COUNT], const DecodedScene *scene, const DecodedView *view,
-                           const SceneView *camera, const SceneRacePose *const live[SCENE_SHIP_COUNT], double blend)
+enum { HOVER_EASE = 16, MAX_HOVER_LIFT = 96, LIFT_PER_TICK = 18 }; /* half-world units */
+
+/* Fit all exterior parts as a rigid assembly. Wrecks use the presented
+ * pose; director ships use the endpoint so redraws cannot change the fit. */
+static void fit_hulls(HullSupport supports[SCENE_SHIP_COUNT], unsigned fit, const DecodedScene *scene,
+                      const RemasteredViewData *data, const SceneView *camera,
+                      const SceneRacePose *const live[SCENE_SHIP_COUNT], double blend)
 {
-    for (unsigned mask = view->remastered.supported_wrecks; mask; mask &= mask - 1) {
+    for (unsigned mask = fit; mask; mask &= mask - 1) {
         const unsigned ship = __builtin_ctz(mask);
-        const SceneWallPlane *floor = &view->remastered.wreck_floors[ship];
-        WreckSupport *support = &supports[ship];
-        *support = (WreckSupport){0};
-        const float x = floor->normal[0], y = floor->normal[1], z = floor->normal[2];
+        HullSupport *support = &supports[ship];
+        *support = (HullSupport){0};
+        if (!data->ship_floor_count[ship]) continue;
+        const SceneWallPlane *floors = data->ship_floors[ship];
+        const float x = floors->normal[0], y = floors->normal[1], z = floors->normal[2];
         const float length = SDL_sqrtf(x * x + y * y + z * z);
         if (!length) continue;
-        for (unsigned a = 0; a < 3; a++) {
-            const float n = floor->normal[a] / length;
-            support->normal[a] = n;
-            support->distance += n * ((int64_t)floor->point[a] + camera->position[a]) * 0.5f;
+        for (unsigned a = 0; a < 3; ++a) support->up[a] = floors->normal[a] / length;
+        /* Measure every gap along the same axis, even across a bend. */
+        for (unsigned i = 0; i < data->ship_floor_count[ship]; ++i) {
+            const SceneWallPlane *floor = &floors[i];
+            float along = length;
+            if (i) {
+                along = 0;
+                for (unsigned a = 0; a < 3; ++a) along += floor->normal[a] * support->up[a];
+                if (along <= 0) continue;
+            }
+            RWallPlane *plane = &support->floor[support->count++];
+            for (unsigned a = 0; a < 3; ++a) {
+                const float n = floor->normal[a] / along;
+                plane->normal[a] = n;
+                plane->distance += n * ((int64_t)floor->point[a] + camera->position[a]) * 0.5f;
+            }
         }
     }
-    for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
+    for (size_t at = data->instances_first; at < data->instances_end;) {
         const SceneInstance *part = (const void *)(scene->remastered.instances + at);
         at += part->head.bytes;
         const uint32_t slot = part->owner - SCENE_OWNER_SHIP, ship = slot / 4;
-        if (ship >= SCENE_SHIP_COUNT || slot % 4 == 3 || !(view->remastered.supported_wrecks & (1u << ship))) continue;
+        if (ship >= SCENE_SHIP_COUNT || slot % 4 == 3 || !(fit & (1u << ship))) continue;
+        HullSupport *support = &supports[ship];
+        if (!support->count) continue;
+        const bool racing = data->director_ships & (1u << ship);
         ModelPose pose;
-        pose_model(&pose, scene, camera, part, live[ship], NULL, blend, true);
-        WreckSupport *support = &supports[ship];
-        float base = support->distance, normal[3] = {0};
-        for (unsigned a = 0; a < 3; a++) {
-            base -= support->normal[a] * pose.row[a][3];
-            for (unsigned k = 0; k < 3; k++) normal[k] += support->normal[a] * pose.row[a][k];
-        }
+        pose_model(&pose, scene, camera, part, live[ship], NULL, racing ? 1 : blend, true);
         const SceneModelFace *faces = (const void *)(part + 1);
         const size_t count = (part->head.bytes - sizeof *part) / sizeof *faces;
-        for (size_t f = 0; f < count; f++)
-            for (unsigned k = 0; k < faces[f].corners; k++) {
-                const int16_t *p = scene->points[pose.first + faces[f].indices[k]];
-                const float gap = base - (normal[0] * p[0] + normal[1] * p[1] + normal[2] * p[2]);
-                support->lift = SDL_max(support->lift, gap);
+        const SceneBounds *bounds = &scene->models[part->mesh].bounds;
+        const float ease = racing ? HOVER_EASE : 0;
+        for (unsigned i = 0; i < support->count; ++i) {
+            const RWallPlane *plane = &support->floor[i];
+            float base = plane->distance + ease, normal[3] = {0};
+            for (unsigned a = 0; a < 3; a++) {
+                base -= plane->normal[a] * pose.row[a][3];
+                for (unsigned k = 0; k < 3; k++) normal[k] += plane->normal[a] * pose.row[a][k];
             }
+            /* Most parts clear the road with their entire bounding box. */
+            float worst = base;
+            for (unsigned k = 0; k < 3; ++k)
+                worst -= normal[k] * (normal[k] < 0 ? bounds->hi[k] : bounds->lo[k]);
+            if (worst <= support->lift) continue;
+            for (size_t f = 0; f < count; f++)
+                for (unsigned k = 0; k < faces[f].corners; k++) {
+                    const int16_t *p = scene->points[pose.first + faces[f].indices[k]];
+                    const float gap = base - (normal[0] * p[0] + normal[1] * p[1] + normal[2] * p[2]);
+                    support->lift = SDL_max(support->lift, gap);
+                }
+        }
+    }
+}
+
+/* Ease in over the last 32 world units. Bound the whole vector: a change
+ * of floor normal can pop even at constant lift height. Airborne targets
+ * are zero, so takeoff uses the same rate limit as landing. */
+static void advance_director_lift(DirectorLift *director, const HullSupport supports[SCENE_SHIP_COUNT],
+                                  unsigned ships, float elapsed)
+{
+    const float limit = LIFT_PER_TICK * elapsed;
+    for (unsigned mask = ships; mask; mask &= mask - 1) {
+        const unsigned ship = __builtin_ctz(mask);
+        const HullSupport *support = &supports[ship];
+        const float gap = support->lift;
+        const float amount = gap < HOVER_EASE ? gap * gap / (2 * HOVER_EASE) :
+                             SDL_min(gap - HOVER_EASE / 2, MAX_HOVER_LIFT);
+        float *from = director->from[ship], *to = director->to[ship];
+        const bool continuing = director->ships & (1u << ship);
+        float delta[3], distance_sq = 0;
+        for (unsigned a = 0; a < 3; ++a) {
+            const float target = support->up[a] * amount;
+            from[a] = continuing ? to[a] : target;
+            delta[a] = target - from[a];
+            distance_sq += delta[a] * delta[a];
+        }
+        const float scale = distance_sq > limit * limit ? limit / SDL_sqrtf(distance_sq) : 1;
+        for (unsigned a = 0; a < 3; ++a) to[a] = from[a] + delta[a] * scale;
+    }
+    director->ships = ships;
+}
+
+static void support_hulls(float lift[SCENE_SHIP_COUNT][3], DirectorLift *director, const DecodedScene *scene,
+                          const DecodedView *view, const SceneView *camera,
+                          const SceneRacePose *const live[SCENE_SHIP_COUNT], float phase, double blend)
+{
+    const RemasteredViewData *data = &view->remastered;
+    const unsigned ships = data->director_ships;
+    /* A render may span several substeps or whole PAL ticks. Subtract
+     * serials before converting to float to preserve substep precision. */
+    const float elapsed = (float)(scene->held - director->serial) + (phase - director->phase);
+    const bool advance = ships && (director->ships != ships || elapsed > 0);
+    const unsigned fit = data->supported_wrecks | (advance ? ships : 0);
+    if (fit) {
+        HullSupport supports[SCENE_SHIP_COUNT];
+        fit_hulls(supports, fit, scene, data, camera, live, blend);
+        for (unsigned mask = data->supported_wrecks; mask; mask &= mask - 1) {
+            const unsigned ship = __builtin_ctz(mask);
+            const HullSupport *support = &supports[ship];
+            for (unsigned a = 0; a < 3; ++a) lift[ship][a] = support->up[a] * support->lift;
+        }
+        if (advance) {
+            advance_director_lift(director, supports, ships, SDL_max(0.0f, elapsed));
+            director->serial = scene->held;
+            director->phase = phase;
+        }
+    }
+    for (unsigned mask = ships; mask; mask &= mask - 1) {
+        const unsigned ship = __builtin_ctz(mask);
+        const float t = live[ship] || scene->motion.steps > 1 ? 1 : (float)blend;
+        for (unsigned a = 0; a < 3; ++a) {
+            const float start = director->from[ship][a];
+            lift[ship][a] = start + (director->to[ship][a] - start) * t;
+        }
     }
 }
 
@@ -417,7 +525,8 @@ static float sort_depth(const DecodedScene *scene, const ModelPose *pose, const 
 
 RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedView *view, const SceneView *projection,
                          const float rotation[9], const ResolvedView live_view[2], double blend,
-                         RModelCamera *camera, const RContactRanges *contacts, SemiDraw *semis, size_t *semi_count)
+                         RModelCamera *camera, const RContactRanges *contacts, float lift[SCENE_SHIP_COUNT][3],
+                         SemiDraw *semis, size_t *semi_count)
 {
     const ModelView *gpu = &r->view[projection->view];
     if (!gpu->draws.all.count) return gpu->draws;
@@ -432,8 +541,9 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
     camera->pal_phase = scene->motion.steps > 1 ? (float)scene->motion.phase / scene->motion.steps : 0;
     const SceneRacePose *live_poses[SCENE_SHIP_COUNT];
     for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) live_poses[ship] = scene_live_pose(&scene->motion, ship);
-    WreckSupport supports[SCENE_SHIP_COUNT];
-    if (view->remastered.supported_wrecks) support_wrecks(supports, scene, view, projection, live_poses, blend);
+    const unsigned supported = view->remastered.director_ships | view->remastered.supported_wrecks;
+    if (supported)
+        support_hulls(lift, &r->director[projection->view], scene, view, projection, live_poses, camera->pal_phase, blend);
     ModelPose *poses = (void *)(r->mapped + r->pose_offset);
     uint32_t dynamic_pose = gpu->pose, i = gpu->semi_first;
     for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
@@ -463,11 +573,8 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
             }
         }
         const bool hull = status || (part < SCENE_SHIP_COUNT * 4 && part % 4 != 3);
-        if (hull && (view->remastered.supported_wrecks & (1u << ship))) {
-            const WreckSupport *support = &supports[ship];
-            for (unsigned a = 0; a < 3; a++)
-                transform.row[a][3] += support->normal[a] * support->lift;
-        }
+        if (hull && (supported & (1u << ship)))
+            for (unsigned a = 0; a < 3; a++) transform.row[a][3] += lift[ship][a];
         const uint32_t range = hull ? contacts->ship[ship] : r_contact_range(contacts, instance->owner);
         transform.flags |= (range & 255u) << 8 | (range & 0xffff0000u);
         if (status) transform.flags |= POSE_SHELL;

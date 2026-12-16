@@ -72,6 +72,41 @@ static TrackFace *race_ship_face(ShipGameRace *race, const Ship *ship)
     return face;
 }
 
+static unsigned director_floors(ShipGameRace *race, const Ship *ship, const TrackFace *faces[SCENE_DIRECTOR_FLOORS])
+{
+    if (ship->flags & 0x10) return 0; /* airborne */
+    const Circuit *circuit = &race->circuit.circuit;
+    const TrackFace *floor = race_ship_face(race, ship);
+    const TrackPoint *origin = &circuit->points[floor->point[0]];
+    faces[0] = floor;
+    unsigned count = 1;
+
+    /* Only a slope rising from a shared edge can catch a nose or tail.
+     * Extending a downhill plane backwards would lift ships over crests;
+     * extending a disconnected landing would lift them before a jump. */
+    const Section *ends[] = {ship->section->prev, ship->section->next};
+    for (unsigned i = 0; i < 2; ++i) {
+        const Section *s = ends[i];
+        if (!s) continue;
+        const TrackFace *face = &circuit->faces[s->face];
+        for (int k = 0; k < s->face_count; ++k, ++face) {
+            if (!(face->flags & 1) || ((face->flags ^ floor->flags) & 4)) continue;
+            unsigned shared = 0;
+            int64_t height = 0;
+            for (unsigned j = 0; j < 4; ++j) {
+                for (unsigned l = 0; l < 4; ++l) shared += face->point[j] == floor->point[l];
+                const TrackPoint *p = &circuit->points[face->point[j]];
+                height += ((int64_t)p->vx - origin->vx) * floor->normal.vx +
+                          ((int64_t)p->vy - origin->vy) * floor->normal.vy +
+                          ((int64_t)p->vz - origin->vz) * floor->normal.vz;
+            }
+            if (shared == 2 && height > 0) faces[count++] = face;
+            break;
+        }
+    }
+    return count;
+}
+
 static unsigned race_ship_visual_index(const ShipGameRace *race, const Ship *ship, unsigned index)
 {
     unsigned selected = index;
@@ -284,6 +319,8 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
     const Racer *racer = &race_racers[view];
     const unsigned near_mask = racer->local_view_slot == 1 ? 1 : 16;
     const unsigned far_mask = racer->local_view_slot == 1 ? 2 : 32;
+    /* Only the independent director camera can lift a hull away from its driving pose. */
+    const bool director = race->director && !ship_scene_classic;
     int32_t first = -1, second = -1, best = 0x895440, next = 0x895440;
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const int32_t index = race->grid_order[i];
@@ -305,7 +342,8 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
             ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
         const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
-        const bool world_pose = game->motion_step.count > 1 || wreck_on_track;
+        /* Keep the director hull in world space on both sides of takeoff. */
+        const bool world_pose = game->motion_step.count > 1 || wreck_on_track || director;
         bool classic_full = false;
         if (presentation && (ship->view_mask & near_mask)) {
             if (ship->view_mask & far_mask) {
@@ -330,6 +368,11 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
             if (!ship_scene_classic && wreck_on_track)
                 ship_scene_ship_contact(SCENE_SHIP_FLOOR, (unsigned)index, race_ship_face(race, ship),
                                         race->circuit.circuit.points);
+            else if (director && race->wrecks[index] <= 0) {
+                const TrackFace *faces[SCENE_DIRECTOR_FLOORS];
+                const unsigned count = director_floors(race, ship, faces);
+                ship_scene_director_road(index, faces, count, race->circuit.circuit.points);
+            }
         }
         if (record && !hide_own && !(ship->flags & 0x10000)) {
             /* The walls of its section and the neighbouring ones. */

@@ -27,8 +27,9 @@ typedef struct {
 typedef struct {
     SceneWallPlane ship_walls[SCENE_SHIP_COUNT][R_SHIP_WALLS]; /* see SCENE_SHIP_WALL */
     uint8_t ship_wall_count[SCENE_SHIP_COUNT];
-    SceneWallPlane wreck_floors[SCENE_SHIP_COUNT];
-    uint16_t supported_wrecks;
+    SceneWallPlane ship_floors[SCENE_SHIP_COUNT][SCENE_DIRECTOR_FLOORS];
+    uint8_t ship_floor_count[SCENE_SHIP_COUNT];
+    uint16_t director_ships, supported_wrecks; /* disjoint: only the director eases a lift */
     SceneContact contacts[R_KEYED_CONTACTS]; /* see SCENE_CONTACT, in record order */
     uint16_t contact_count;
     size_t instances_first, instances_end;

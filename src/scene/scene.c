@@ -641,7 +641,7 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         if (bytes - at < sizeof head) goto invalid;
         memcpy(&head, section + at, sizeof head);
         if ((head.flags && head.type != SCENE_CLASSIC_RUN && head.type != SCENE_SCENERY_REF &&
-             head.type != SCENE_TRACK_REPEAT) || head.bytes < sizeof head ||
+             head.type != SCENE_TRACK_REPEAT && head.type != SCENE_DIRECTOR_ROAD) || head.bytes < sizeof head ||
             head.bytes % 4 || head.bytes > bytes - at) goto invalid;
         if (head.type == SCENE_TEXTURE) {
             if (scene_started || !read_texture(scene, &head, section + at, reset)) goto invalid;
@@ -814,17 +814,32 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
         case SCENE_INSTANCE:
             if (view.has_sky || !read_instance(scene, &head, section + at)) goto invalid;
             break;
+        case SCENE_DIRECTOR_ROAD: {
+            RemasteredViewData *data = &view.remastered;
+            const unsigned ship = head.flags, size = head.bytes - sizeof head;
+            if (view.has_sky || ship >= SCENE_SHIP_COUNT || size > sizeof data->ship_floors[ship] ||
+                size % sizeof(SceneWallPlane) || ((data->director_ships | data->supported_wrecks) & (1u << ship)))
+                goto invalid;
+            data->director_ships |= 1u << ship;
+            data->ship_floor_count[ship] = size / sizeof(SceneWallPlane);
+            memcpy(data->ship_floors[ship], section + at + sizeof head, size);
+            break;
+        }
         case SCENE_SHIP_WALL:
         case SCENE_SHIP_FLOOR: {
             SceneShipContact contact;
             if (head.bytes != sizeof contact || view.has_sky) goto invalid;
             memcpy(&contact, section + at, sizeof contact);
             if (contact.ship >= SCENE_SHIP_COUNT) goto invalid;
+            RemasteredViewData *data = &view.remastered;
+            const unsigned ship = contact.ship;
             if (head.type == SCENE_SHIP_FLOOR) {
-                view.remastered.wreck_floors[contact.ship] = contact.plane;
-                view.remastered.supported_wrecks |= 1u << contact.ship;
-            } else if (view.remastered.ship_wall_count[contact.ship] < R_SHIP_WALLS)
-                view.remastered.ship_walls[contact.ship][view.remastered.ship_wall_count[contact.ship]++] = contact.plane;
+                if ((data->director_ships | data->supported_wrecks) & (1u << ship)) goto invalid;
+                data->supported_wrecks |= 1u << ship;
+                data->ship_floor_count[ship] = 1;
+                data->ship_floors[ship][0] = contact.plane;
+            } else if (data->ship_wall_count[ship] < R_SHIP_WALLS)
+                data->ship_walls[ship][data->ship_wall_count[ship]++] = contact.plane;
             break;
         }
         case SCENE_CONTACT: {

@@ -25,7 +25,10 @@ enum { SCENE_FIELD = 1, SCENE_VIEW, SCENE_TEXTURE, SCENE_MESH, SCENE_TRACK, SCEN
        SCENE_CLASSIC_RUN, SCENE_CLASSIC_SHADOW, SCENE_CLASSIC_GLOW,
        /* Resident world: header-only references. Flags are the zero-based
         * scenery owner, or a count of unchanged draws at the same offset. */
-       SCENE_SCENERY_REF, SCENE_TRACK_REPEAT };
+       SCENE_SCENERY_REF, SCENE_TRACK_REPEAT,
+       /* Flags: ship index. Payload: current floor and rising neighbours
+        * as SceneWallPlanes, or no planes when airborne. */
+       SCENE_DIRECTOR_ROAD };
 /* GP0 packets outside the reconstructed 3D passes, in bucket display order.
  * A RUN's flags are stage:5 | bucket:11. Payload repeats (descriptor, words).
  * Descriptor: view-local patch index:16 | spare digits:2 | patch kind:6 | word count:8.
@@ -201,6 +204,8 @@ enum { SCENE_SHIP_EFFECT_REFLECTOR, SCENE_SHIP_EFFECT_SHIELD };
 typedef struct {
     int32_t point[3], normal[3]; /* world point and inward 4.12 normal */
 } SceneWallPlane;
+
+enum { SCENE_DIRECTOR_FLOORS = 3 };
 
 /* SCENE_SHIP_FLOOR: the floor face a wreck rests on. SCENE_SHIP_WALL: one
  * wall of the track around a drawn ship (its section and the neighbouring

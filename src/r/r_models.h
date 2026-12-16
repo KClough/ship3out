@@ -52,7 +52,8 @@ void r_models_destroy(RModels *models);
 bool r_models_prepare(RModels *models, const DecodedScene *scene);
 RModelDraws r_models_view(RModels *models, const DecodedScene *scene, const DecodedView *view, const SceneView *projection,
                          const float rotation[9], const ResolvedView live_view[2], double blend,
-                         RModelCamera *camera, const RContactRanges *contacts, SemiDraw *semis, size_t *semi_count);
+                         RModelCamera *camera, const RContactRanges *contacts, float lift[SCENE_SHIP_COUNT][3],
+                         SemiDraw *semis, size_t *semi_count);
 void r_models_upload(RModels *models, SDL_GPUCopyPass *copy);
 void r_models_bind(const RModels *models, SDL_GPURenderPass *pass);
 

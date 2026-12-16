@@ -746,6 +746,17 @@ void ship_scene_ship_contact(uint16_t type, unsigned ship, const TrackFace *face
     *out = (SceneShipContact){ .head = {type, 0, sizeof *out}, .ship = ship, .plane = face_plane(face, points) };
 }
 
+void ship_scene_director_road(unsigned ship, const TrackFace *const faces[], unsigned count, const TrackPoint *points)
+{
+    if (!camera_set) return;
+    const uint32_t bytes = sizeof(SceneHeader) + count * sizeof(SceneWallPlane);
+    SceneHeader *head = scene_append(&open_scene, bytes);
+    if (!head) return;
+    *head = (SceneHeader){ SCENE_DIRECTOR_ROAD, ship, bytes };
+    SceneWallPlane *planes = (void *)(head + 1);
+    for (unsigned i = 0; i < count; ++i) planes[i] = face_plane(faces[i], points);
+}
+
 void ship_scene_contact(uint32_t key, const SceneWallPlane *plane)
 {
     if (!camera_set) return;

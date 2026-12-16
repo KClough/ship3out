@@ -93,6 +93,8 @@ typedef struct {
     uint32_t contact_count;
     RContactRanges contact_ranges; /* each ship's walls and keyed contacts in contacts */
     RModelDraws models;
+    float lift[SCENE_SHIP_COUNT][3]; /* half-world, then camera space for exhaust */
+    unsigned lifted_racers;
     uint32_t first, clear, world, sky, end;
 #ifdef __SWITCH__
     /* Where each run of sky quads starts, and whether it takes R_SKY_EARLY.
@@ -720,7 +722,8 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
         /* A fresh record was drawn at its own substep's pose already. */
         const SceneRacePose *exhaust = group == SCENE_EFFECT_KEY_EXHAUST && !fresh ?
             scene_live_pose(&scene->motion, layer / SCENE_EXHAUST_LAYERS) : NULL;
-        const bool wing_strip = stepped && engine && (sub == SCENE_EXHAUST_TIP0 || sub == SCENE_EXHAUST_TIP1);
+        const bool wing_strip = engine && (sub == SCENE_EXHAUST_TIP0 || sub == SCENE_EXHAUST_TIP1);
+        const bool lifted = engine && (draw->lifted_racers & (1u << ship));
         const bool socket = src->space & SCENE_EFFECT_SOCKET;
         const bool moving_camera = socket || fresh || live_view || exhaust || wall_effect || keyed ||
             billboard || (weight != 1 && src->motion_key);
@@ -779,7 +782,8 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
                 const int32_t *point = billboard ? src->billboard.anchor : sprite ? src->sprite.anchor : src->xyz[k];
                 /* Four quads per link, leading ring first. Only the very
                  * first ring turns with the hull. The wake stays in world space. */
-                const bool attached = exhaust && (!wing_strip || ((src->motion_key & 0xfffffu) < 4 && k < 2));
+                const bool wing_head = !wing_strip || ((src->motion_key & 0xfffffu) < 4 && k < 2);
+                const bool attached = exhaust && (!stepped || wing_head);
                 const int32_t *before = !old || attached ? NULL :
                     billboard ? old->draw.billboard.anchor : sprite ? old->draw.sprite.anchor : old->draw.xyz[k];
                 if (moving_camera) {
@@ -795,6 +799,10 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
                 } else {
                     effect_camera_point(p, &projection, point, input_scale);
                 }
+                /* Ribbon keys pack one five-bit vertex index per corner.
+                 * Only indices 0..3 belong to the current nozzle ring. */
+                if (lifted && wing_head && (sub != SCENE_EXHAUST_RIBBON || ((src->motion_key >> (5 * k)) & 31u) < 4))
+                    for (unsigned a = 0; a < 3; ++a) p[a] += draw->lift[ship][a] / depth_scale;
                 if (src->kind == SCENE_EFFECT_SIZED) {
                     /* Size follows the same interpolated eye and anchor as
                      * the quad. A sprite behind the near plane has no size. */
@@ -1471,7 +1479,26 @@ static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView
         }
         const uint64_t models_started = r_profile_clock(profile);
         draw->models = r_models_view(r->models, scene, rv, view, rotation, live_view, blend, &draw->model_camera,
-                                     ranges, r->semi, &semis);
+                                     ranges, draw->lift, r->semi, &semis);
+        for (unsigned mask = rv->remastered.director_ships; mask; mask &= mask - 1) {
+            const unsigned ship = __builtin_ctz(mask);
+            RShadowProjection *shadow = &draw->road.shadows[ship];
+            float *lift = draw->lift[ship];
+            if (!lift[0] && !lift[1] && !lift[2]) continue;
+            draw->lifted_racers |= 1u << ship;
+            if (shadow->material[2]) {
+                for (unsigned a = 0; a < 3; ++a) {
+                    const float shift = 2 * lift[a];
+                    shadow->caster_plane[3] -= shadow->caster_plane[a] * shift;
+                    for (unsigned k = 0; k < 2; ++k) shadow->uv[k][3] -= shadow->uv[k][a] * shift;
+                }
+            }
+            const float x = lift[0], y = lift[1], z = lift[2];
+            for (unsigned a = 0; a < 3; ++a) {
+                const float *row = draw->model_camera.row[a];
+                lift[a] = row[0] * x + row[1] * y + row[2] * z;
+            }
+        }
         draw->world_camera.max_depth = draw->models.cockpit.count ? 0.5f : 1.0f;
         r_profile_cpu(profile, R_CPU_TRACK_MODELS, models_started);
         RRoadGlints glints = {0};
