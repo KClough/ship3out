@@ -26,6 +26,20 @@ needs `cmake` and the development packages that SDL's `docs/README-linux.md`
 lists, so that its X11, Wayland, PipeWire, PulseAudio and ALSA backends are
 included; the build stops and names any that would be missing.
 
+**32-bit ARM Linux (armhf)**
+
+Run `make armhf` on Linux with GNU Make 4.2+, Clang with ARM support, LLD,
+`llvm-ar`, CMake, `pkg-config`, `wayland-scanner`, `glslc`, `xxd`, Git, curl,
+`sha256sum`, `ar`, `tar`, xz and `patch`. The first build downloads a pinned
+Debian Bookworm armhf sysroot under `build/armhf` and builds the patched SDL.
+No container, target emulator or system-wide cross toolchain is needed.
+
+The binaries target Debian's armhf baseline: ARMv7-A with VFPv3-D16, no NEON
+required. On Debian Bookworm or newer (including 32-bit Raspberry Pi OS on a
+Pi 3B) with `libatomic1`, unpack the archive and run
+`ship3out-armhf/ship3out --view classic`. Classic and Legacy don't require
+Vulkan. The archive includes both workers but no game data.
+
 **Icons**
 
 `src/icon/ship3out.svg` is the source. After changing it, run
@@ -85,6 +99,7 @@ You will need:
 | `make` | `build/ship3out`, `build/ship3out-machine-e` | Default goal. Builds E on desktop. |
 | `make machines` | both machine binaries | Adds the game worker (`build/ship3out-machine-g`). |
 | `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers, the patched SDL and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
+| `make armhf` | `build/ship3out-linux-armhf.tar.gz` | ARMv7-A, 32-bit hard-float, LTO, static SDL and FLAC. |
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
 | `make windows` | `build/windows/ship3out.exe` | Static, console subsystem. |
 | `make switch` | `build/switch/ship3out.nro` | Needs devkitPro. |

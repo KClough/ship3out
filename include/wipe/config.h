@@ -214,6 +214,8 @@ void config_local_directory(char *out, size_t size, const char *leaf);
 bool config_resolve_assets(const char *root, char *out, size_t size);
 /* Snapshot the file and launch settings before any in-game edits. */
 void config_session(const Config *saved, const Config *launched, bool no_save);
+/* Use Classic for this launch without changing the saved presentation. */
+void config_fallback_classic(Config *cfg);
 /* An explicit menu selection edits the whole profile. The host switches to
  * the returned renderer at the next frame boundary. */
 unsigned config_select_preset(Config *cfg, VideoPreset preset);

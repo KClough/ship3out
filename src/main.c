@@ -2346,8 +2346,11 @@ typedef struct {
 
 /* SDL ranks devices itself; the low-power request is its only adapter choice.
  * There is no by-name selector, so the list has at most these two choices. */
-static SDL_GPUDevice *create_gpu_device(bool low_power)
+static SDL_GPUDevice *create_gpu_device(bool low_power, bool hardware_only)
 {
+#if defined(__EMSCRIPTEN__) || defined(__SWITCH__) || defined(__ANDROID__)
+    (void)hardware_only;
+#endif
 #ifdef __EMSCRIPTEN__
     (void)low_power; /* the browser owns the adapter */
     return SDL_CreateGPUDevice(R_SHADER_FORMATS, false, NULL);
@@ -2362,9 +2365,10 @@ static SDL_GPUDevice *create_gpu_device(bool low_power)
     SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);
     return device;
+#elif defined(__SWITCH__)
+    (void)low_power;
+    return SDL_CreateGPUDevice(R_SHADER_FORMATS, false, NULL);
 #else
-    if (!low_power)
-        return SDL_CreateGPUDevice(R_SHADER_FORMATS, false, NULL);
     SDL_PropertiesID props = SDL_CreateProperties();
     if (!props) return NULL;
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, false);
@@ -2380,7 +2384,11 @@ static SDL_GPUDevice *create_gpu_device(bool low_power)
                            (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_MSL) != 0);
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN,
                            (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_METALLIB) != 0);
-    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, low_power);
+    /* A software Vulkan ICD can accept the device and fail during rendering.
+     * Filter it before creating the renderer, even when just reserving R for F7. */
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN,
+                           hardware_only);
     SDL_GPUDevice *device = SDL_CreateGPUDeviceWithProperties(props);
     SDL_DestroyProperties(props);
     return device;
@@ -2396,20 +2404,20 @@ static const char *gpu_device_name(SDL_GPUDevice *device)
 
 /* SDL only tells us which device it picked after it creates one.  Keep both of
  * its choices alive: Video Setup names them, and switching reuses them. */
-static unsigned open_gpu_adapters(GpuAdapter *out, unsigned cap)
+static unsigned open_gpu_adapters(GpuAdapter *out, unsigned cap, bool hardware_only)
 {
     if (!out || !cap) return 0;
 #if defined(__EMSCRIPTEN__) || defined(__SWITCH__) || defined(__ANDROID__)
     /* Only one adapter is exposed to the game on these platforms. */
     SDL_zero(out[0]);
-    out[0].device = create_gpu_device(false);
+    out[0].device = create_gpu_device(false, hardware_only);
     if (!out[0].device) return 0;
     SDL_strlcpy(out[0].name, gpu_device_name(out[0].device), sizeof out[0].name);
     return 1;
 #else
     unsigned count = 0;
     for (unsigned low_power = 0; low_power < 2 && count < cap; low_power++) {
-        SDL_GPUDevice *device = create_gpu_device(low_power != 0);
+        SDL_GPUDevice *device = create_gpu_device(low_power != 0, hardware_only);
         if (!device) continue;
         const char *name = gpu_device_name(device);
         bool duplicate = false;
@@ -2695,6 +2703,17 @@ int main(int argc, char **argv)
 #endif
     if (*cfg.video_driver) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, cfg.video_driver);
     if (*cfg.audio_driver) SDL_SetHint(SDL_HINT_AUDIO_DRIVER, cfg.audio_driver);
+#if defined(__linux__) && !defined(__ANDROID__)
+    /* Don't let SDL retry software Vulkan for the setup window or CPU pictures.
+     * A user-supplied SDL_RENDER_DRIVER takes precedence over these defaults. */
+    if (!cli.headless) {
+#ifdef __arm__
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "opengles2,opengl,software", SDL_HINT_DEFAULT);
+#else
+        SDL_SetHintWithPriority(SDL_HINT_RENDER_DRIVER, "opengl,opengles2,software", SDL_HINT_DEFAULT);
+#endif
+    }
+#endif
     char screenshots[1024], recordings[1024];
     config_local_directory(screenshots, sizeof screenshots, "screenshots");
     if (cli.recordings_dir) SDL_strlcpy(recordings, cli.recordings_dir, sizeof recordings);
@@ -2713,7 +2732,6 @@ int main(int argc, char **argv)
         if (cfg.view.cells[i].classic) classic_cell = (int)i;
     }
     VideoProfile *profile = &cfg.video[timing_profile(&cfg.view)];
-    const unsigned recording_steps = profile->steps;
     bool turbo = cfg.turbo;
 
     if (cli.list_adapters) {
@@ -2733,7 +2751,7 @@ int main(int argc, char **argv)
             return 1;
         }
         GpuAdapter adapters[GPU_ADAPTERS_MAX];
-        unsigned count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX);
+        unsigned count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX, !cli.headless);
         if (!count) {
             log_printf(stderr, LOG_DIFFERENCE, "no GPU adapters: %s\n", SDL_GetError());
             SDL_Quit();
@@ -2851,13 +2869,6 @@ int main(int argc, char **argv)
     bool scene_pending = false;
     const bool r_traced = solo_game && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (solo_game && profile->steps && !force_legacy) {
-        if ((play_path && !exact_playback) || record_legacy)
-            log_printf(stderr, LOG_NEUTRAL, "[G] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
-        else if (verbose)
-            log_printf(stderr, LOG_NEUTRAL, "[G] %u× PAL player clock (%s input lag)\n", profile->steps,
-                       profile->input_lag_original ? "Original" : "Reduced");
-    }
     if (solo_game) r_machine = REF; /* reserve a single G for either presentation */
     /* Even with verification off, refresh checks at their original requests. */
     const uint32_t demo_checks = played && (!no_checkpoints || rerecord) ? demo_check_count(played) : 0;
@@ -2949,19 +2960,6 @@ int main(int argc, char **argv)
             log_printf(stderr, LOG_DIFFERENCE, "cannot initialize native rerecording\n");
             return 1;
         }
-    } else if (manual_native) {
-        LinkSettings settings = game_settings(&cfg, solo_r ? R_SCALE_MAX : 0,
-                                               cfg.osd_mode, turbo, solo_r, solo_game, solo_game, pad_count);
-        settings.input_devices |= LINK_INPUT_SIM_LOCKED;
-        recording = demo_create(NULL);
-        /* What G is asked to take at startup when the session is live solo. */
-        const LinkOriginal original = cfg.view.cell_count == 1 ? cfg.original : (LinkOriginal){0};
-        if (!recording || !demo_record_session(recording, &settings, &original, card, music_seed)) {
-            log_printf(stderr, LOG_WARNING, "cannot initialize native recording\n");
-            demo_close(recording);
-            return 1;
-        }
-        demo_record_pads(recording, pad_count);
     }
     const bool capture_races = capture_native && solo_game && !manual_native;
     unsetenv("SHIP3OUT_RECORDINGS");
@@ -3100,9 +3098,9 @@ int main(int argc, char **argv)
 #endif
     if (window && r_machine >= 0) {
         const bool first_gpu_choice = cfg.gpu_adapter < 0;
-        adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX);
+        adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX, !cli.headless);
         int wanted = -1;
-        if (cfg.gpu_adapter >= 0) {
+        if (adapter_count && cfg.gpu_adapter >= 0) {
             if ((unsigned)cfg.gpu_adapter < adapter_count) wanted = cfg.gpu_adapter;
             else {
                 log_printf(stderr, LOG_WARNING, "gpu-adapter %d is unavailable; detected adapters:\n",
@@ -3144,7 +3142,15 @@ int main(int argc, char **argv)
                 config_save(&cfg);
             }
         }
-        if (!r_gpu && solo_game && !solo_r) {
+        if (!r_gpu && solo_game && (!solo_r || !cli.headless)) {
+            if (solo_r) {
+                log_printf(stderr, LOG_WARNING, "Remastered unavailable: %s; using Classic\n", SDL_GetError());
+                config_fallback_classic(&cfg);
+                requested_r = false;
+                classic_cell = 0;
+                profile = classic;
+                set_window_title(window, machines, &cfg.view, focus);
+            }
             if (renderer) SDL_DestroyRenderer(renderer);
             renderer = NULL;
             destroy_gpu_adapters(adapters, &adapter_count);
@@ -3158,6 +3164,30 @@ int main(int argc, char **argv)
     if (!renderer || (r_machine >= 0 && !r_gpu)) {
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
+    }
+    if (!r_gpu && !cli.headless)
+        log_printf(stdout, LOG_NEUTRAL, "SDL renderer: %s\n", SDL_GetRendererName(renderer));
+    if (solo_game && profile->steps && !force_legacy) {
+        if ((play_path && !exact_playback) || record_legacy)
+            log_printf(stderr, LOG_NEUTRAL, "[G] Field-indexed demos use stock PAL; the live simulation rate does not apply\n");
+        else if (verbose)
+            log_printf(stderr, LOG_NEUTRAL, "[G] %u× PAL player clock (%s input lag)\n", profile->steps,
+                       profile->input_lag_original ? "Original" : "Reduced");
+    }
+    const unsigned recording_steps = profile->steps;
+    if (manual_native) {
+        LinkSettings settings = game_settings(&cfg, requested_r ? R_SCALE_MAX : 0,
+                                               cfg.osd_mode, turbo, requested_r, solo_game, r_gpu != NULL, pad_count);
+        settings.input_devices |= LINK_INPUT_SIM_LOCKED;
+        recording = demo_create(NULL);
+        /* What G is asked to take at startup when the session is live solo. */
+        const LinkOriginal original = cfg.view.cell_count == 1 ? cfg.original : (LinkOriginal){0};
+        if (!recording || !demo_record_session(recording, &settings, &original, card, music_seed)) {
+            log_printf(stderr, LOG_WARNING, "cannot initialize native recording\n");
+            demo_close(recording);
+            return 1;
+        }
+        demo_record_pads(recording, pad_count);
     }
     const int scene_machine = solo_game || classic_cell >= 0 ? sim_machine : r_machine;
     SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
@@ -3196,7 +3226,7 @@ int main(int argc, char **argv)
     uint64_t next_frame_ns = SDL_GetTicksNS();
     const uint64_t field_period = (uint64_t)frame_ns;
     uint64_t event_ticks = 0, event_ns = 0;
-    uint64_t next_present_ns = 0, refresh = r_gpu ? refresh_period(window) : 0;
+    uint64_t next_present_ns = 0, refresh = refresh_period(window);
 #ifdef __EMSCRIPTEN__
     unsigned web_frame_seen = 0;
 #endif
@@ -3411,8 +3441,8 @@ int main(int argc, char **argv)
                     apply_window_size(window, &cfg);
                 }
 #endif
-            } else if (r_gpu && (ev.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
-                                ev.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED)) {
+            } else if (ev.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED ||
+                       ev.type == SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED) {
                 refresh = refresh_period(window);
                 next_present_ns = 0;
             } else if (ev.type == SDL_EVENT_GAMEPAD_ADDED) {

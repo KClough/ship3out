@@ -1390,6 +1390,12 @@ void config_session(const Config *saved, const Config *launched, bool no_save)
     session.active = true;
 }
 
+void config_fallback_classic(Config *cfg)
+{
+    cfg->view.cells[0] = (ViewCell){.classic = true};
+    if (session.active && !session.no_save) session.launched.view.cells[0] = cfg->view.cells[0];
+}
+
 unsigned config_select_preset(Config *cfg, VideoPreset preset)
 {
     const unsigned target = preset == VIDEO_CUSTOM ? timing_profile(&cfg->view) :

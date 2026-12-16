@@ -1080,6 +1080,7 @@ include src/game/game_main.mk
 include src/web/build.mk
 include src/release_deps.mk
 include src/linux/build.mk
+include src/linux/armhf.mk
 include src/macos/build.mk
 include src/windows/build.mk
 include src/switch/build.mk

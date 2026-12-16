@@ -865,6 +865,17 @@ static void test_config(const char *directory)
     assert(config_load_required(&loaded, config_default_path()) && loaded.view.cells[0].r);
     assert(video_match(&loaded.video[TIMING_R], TIMING_R) == VIDEO_RIDICULOUS);
 
+    /* A save on a machine without a GPU must not replace the preferred renderer. */
+    run = loaded;
+    config_session(&loaded, &run, false);
+    config_fallback_classic(&run);
+    assert(run.view.cells[0].classic && !run.view.cells[0].r);
+    run.fullscreen = !loaded.fullscreen;
+    assert(config_save(&run));
+    config_defaults(&loaded);
+    assert(config_load_required(&loaded, config_default_path()));
+    assert(loaded.fullscreen == run.fullscreen && loaded.view.cells[0].r);
+
     /* A single menu edit must not bring a temporary CLI scale into Custom. */
     run = loaded;
     run.video[TIMING_R].resolution = 3;
