@@ -3,8 +3,10 @@ layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 uv;
 layout(location = 2) in vec4 color;
 layout(location = 3) in uint material;
+#ifndef SKY_DRAW
 layout(location = 4) in vec4 volume_point;
 layout(location = 5) in uint contact;
+#endif
 
 layout(set = 1, binding = 0, std140) uniform View {
     vec2 scale;
@@ -17,18 +19,23 @@ layout(location = 0) out vec2 texcoord;
 layout(location = 1) out vec3 rgb;
 layout(location = 2) flat out uint state;
 layout(location = 5) flat out uint atlas_bounds;
+// DXC packs SV_Position after the varyings. The sky pixel shader must
+// see it in the same register, so omit the world-only outputs for sky.
+#ifndef SKY_DRAW
 layout(location = 6) out vec4 volume;
 layout(location = 9) flat out uint contact_range;
 layout(location = 10) out vec3 contact_point;
 // A flare's light centre on screen, the depth an occluder of it must
 // exceed, and its light's radius in screen units; w is 0 for others.
 layout(location = 12) flat out vec4 flare;
+#endif
 
 void main() {
     texcoord = uv;
     rgb = color.rgb;
     state = material;
     atlas_bounds = packUnorm4x8(color);
+#ifndef SKY_DRAW
     volume = volume_point;
     flare = vec4(0.0);
     if (volume_point.w < 0.0) {
@@ -42,6 +49,7 @@ void main() {
     }
     contact_range = contact;
     contact_point = position;
+#endif
     vec4 clip;
     if ((material & (1u << 27)) != 0u) {
         clip = vec4(position, 1.0);
