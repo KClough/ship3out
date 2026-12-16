@@ -624,10 +624,6 @@ static bool race_main(bool park, bool late)
             ship_cpu_enter(before_draw);
             break;
         }
-        /* Classic samples its own completed display pages. A requested
-         * game picture (including L vs C) still takes the normal draw. */
-        game.frame.skip_scene_draw = skip_scene_draw && (ship_scene_classic ||
-            (game.race.playback_mode != 2 && (race_split_screen || !race_active_racer->destroyed)));
         /* Mark the picture, not the current halt value observed a field
          * later. A pause action can change halt while building its menu. */
         game.frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
@@ -641,6 +637,13 @@ static bool race_main(bool park, bool late)
             if (race_racers[i].local_view_slot == 0) continue;
             ship_game_race_view_begin(&game);
             ship_game_race_view_prepare(&game, i);
+            /* A retained Legacy picture needs the previous pages for glow
+             * sampling. Replaying its commands later cannot recover a missing
+             * flare. Classic without a Legacy consumer samples its own pages. */
+            const bool glow_view = game.race.playback_mode == 2 || game.race.director ||
+                                   (race_active_racer->destroyed && !race_split_screen);
+            game.frame.skip_scene_draw = skip_scene_draw &&
+                (!glow_view || (ship_scene_classic && !game.frame.retain_picture));
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);

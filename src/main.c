@@ -898,7 +898,7 @@ static bool verification_hash(Machine *m)
     if (m->hash_valid) return true;
     if (m->last.picture == LINK_PICTURE_HASH) {
         m->hash = (uint64_t)m->last.hash_hi << 32 | m->last.hash_lo;
-    } else if (m->last.picture == LINK_PICTURE_RGB) {
+    } else if (m->last.picture == LINK_PICTURE_RGB || m->classic_rgb) {
         m->hash = link_picture_hash(m->rgb, (size_t)m->last.width * m->last.height * 3);
     } else {
         LinkAsk ask = {.scene_picture = LINK_PICTURE_CHECKPOINT};
@@ -4044,7 +4044,11 @@ int main(int argc, char **argv)
         const bool scene_publish = r_diagnostic || (independent && !blind_idle);
         const uint32_t classic_distance = classic->draw_distance == SCENE_DRAW_ALL
             ? SCENE_DRAW_CLASSIC_FULL : SCENE_DRAW_CLASSIC;
-        /* The recording browser doesn't verify CLI picture checks. */
+        /* Original PAL Classic draws the checkpoint itself. Other presentations
+         * need the game's scanout; only R can switch back to a frozen RGB view. */
+        const bool classic_checkpoints = solo_game && use_classic && scene_publish && (record_path || demo_checks) &&
+                                         classic_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL;
+        const bool retain_picture = (switchable && use_r) || ((record_path || demo_checks) && !classic_checkpoints);
         const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
             !solo_game || !independent || (use_r && switchable && !requested_r) ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;
@@ -4122,7 +4126,7 @@ int main(int argc, char **argv)
                                 .scene_flags = (early_race ? LINK_SCENE_EARLY_RACE : 0) |
                                                (live_solo_r ? LINK_SCENE_EARLY_PAUSE : 0) |
                                                (scene_capture && !scene_publish ? LINK_SCENE_DEFER : 0) |
-                                               (switchable || record_path || demo_checks ? LINK_SCENE_RETAIN_PICTURE : 0) |
+                                               (retain_picture ? LINK_SCENE_RETAIN_PICTURE : 0) |
                                                (profiling ? LINK_SCENE_PROFILE : 0),
                                 .race_steps = steps,
                                 .music_seed = music_seed,
@@ -4445,6 +4449,16 @@ int main(int argc, char **argv)
             osd_add(&osd, PERF_DECODE, decode_ns);
             osd_add(&osd, PERF_MACHINE, now - perf_mark - decode_ns);
             perf_mark = now;
+        }
+        /* Advance the PAL page and glow history even when presentation skips
+         * a field. The window reuses this cached picture after verification. */
+        if (classic_checkpoints && ref->asked && (classic_scene->field.head.flags & SCENE_FIELD_CLASSIC)) {
+            if (!render_classic(&classic_cache, ref, classic_scene, 1, true, classic->color)) {
+                log_printf(stderr, LOG_DIFFERENCE, "cannot render Classic at G frame %u\n", ref->last.frame);
+                failed = true;
+                break;
+            }
+            ref->classic_rgb = true;
         }
         /* Compare each new Classic picture at its PAL endpoint, not
          * interpolated presents, repeated fields or shared RGB menus. */
