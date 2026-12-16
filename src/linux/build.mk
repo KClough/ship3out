@@ -12,7 +12,7 @@ APPIMAGE := $(BUILD)/ship3out-$(APPIMAGE_ARCH).AppImage
 ifeq ($(APPIMAGE_SDL),)
 APPIMAGE_BUILD ?= $(BUILD)/appimage
 APPIMAGE_SDL_PREFIX := $(BUILD)/deps/appimage-sdl
-APPIMAGE_SDL_CMAKE := $(BUILD)/deps/cmake-appimage-sdl
+APPIMAGE_SDL_CMAKE := $(BUILD)/deps/cmake-appimage-$(SDL_RELEASE)
 APPIMAGE_SDL_LIB := $(APPIMAGE_SDL_PREFIX)/lib/libSDL3.so
 APPIMAGE_SDL_PC := PKG_CONFIG_LIBDIR="$(abspath $(APPIMAGE_SDL_PREFIX))/lib/pkgconfig" pkg-config
 # What players get from a distribution's SDL. SDL leaves out a backend whose

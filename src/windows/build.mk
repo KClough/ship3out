@@ -5,6 +5,7 @@ WIN_CC ?= x86_64-w64-mingw32-gcc
 WIN_AR ?= x86_64-w64-mingw32-gcc-ar
 WIN_DEPS := $(WIN_BUILD)/deps
 WIN_SDL_PREFIX := $(WIN_DEPS)/sdl
+WIN_SDL_CMAKE := $(WIN_DEPS)/cmake-$(SDL_RELEASE)
 WIN_SDL_LIB := $(WIN_SDL_PREFIX)/lib/libSDL3.a
 WIN_FLAC_PREFIX := $(WIN_DEPS)/flac
 WIN_FLAC_LIB := $(WIN_FLAC_PREFIX)/lib/libFLAC.a
@@ -32,12 +33,12 @@ $(BUILD)/windows/ship3out-res.o: src/windows/ship3out.rc src/icon/ship3out.ico
 endif
 
 $(WIN_SDL_LIB): $(SDL_RELEASE_SRC)/CMakeLists.txt src/windows/build.mk
-	cmake -S $(SDL_RELEASE_SRC) -B $(WIN_DEPS)/cmake-sdl -DCMAKE_BUILD_TYPE=Release \
+	cmake -S $(SDL_RELEASE_SRC) -B $(WIN_SDL_CMAKE) -DCMAKE_BUILD_TYPE=Release \
 	    -DCMAKE_TOOLCHAIN_FILE=$(abspath $(SDL_RELEASE_SRC))/build-scripts/cmake-toolchain-mingw64-x86_64.cmake \
 	    -DCMAKE_INSTALL_PREFIX=$(abspath $(WIN_SDL_PREFIX)) \
 	    -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF
-	+cmake --build $(WIN_DEPS)/cmake-sdl
-	cmake --install $(WIN_DEPS)/cmake-sdl
+	+cmake --build $(WIN_SDL_CMAKE)
+	cmake --install $(WIN_SDL_CMAKE)
 
 # libFLAC alone: no Ogg, programs, threads or GCC's stack protector runtime.
 $(WIN_FLAC_LIB): $(FLAC_RELEASE_SRC)/CMakeLists.txt $(SDL_RELEASE_SRC)/CMakeLists.txt src/windows/build.mk

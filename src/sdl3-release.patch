@@ -41,11 +41,15 @@ diff --git a/src/gpu/SDL_gpu.c b/src/gpu/SDL_gpu.c
              SDL_assert_release(!"Texture cannot be simultaneously bound as a depth stencil target and a sampler!");                     \
          }                                                                                                                               \
      }
-@@ -1904,8 +1905,10 @@
+@@ -1916,12 +1917,14 @@
          commandBufferHeader->render_pass.num_color_targets = num_color_targets;
          if (depth_stencil_target_info != NULL) {
              commandBufferHeader->render_pass.depth_stencil_target = depth_stencil_target_info->texture;
 +            commandBufferHeader->render_pass.depth_read_only = depth_stencil_target_info->depth_read_only;
+ 
+             TextureCommonHeader *textureHeader = (TextureCommonHeader *)depth_stencil_target_info->texture;
+             commandBufferHeader->render_pass.max_viewport_width = SDL_min(commandBufferHeader->render_pass.max_viewport_width, textureHeader->info.width);
+             commandBufferHeader->render_pass.max_viewport_height = SDL_min(commandBufferHeader->render_pass.max_viewport_height, textureHeader->info.height);
          } else {
              commandBufferHeader->render_pass.depth_stencil_target = NULL;
 +            commandBufferHeader->render_pass.depth_read_only = false;
@@ -214,7 +218,7 @@ diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
  
      d3d12CommandBuffer->currentGraphicsPipeline = NULL;
  
-@@ -7545,6 +7599,7 @@
+@@ -7551,6 +7605,7 @@
      SDL_zeroa(commandBuffer->colorTargetSubresources);
      SDL_zeroa(commandBuffer->colorResolveSubresources);
      commandBuffer->depthStencilTextureSubresource = NULL;
@@ -222,7 +226,7 @@ diff --git a/src/gpu/d3d12/SDL_gpu_d3d12.c b/src/gpu/d3d12/SDL_gpu_d3d12.c
  
      SDL_zeroa(commandBuffer->vertexBuffers);
      SDL_zeroa(commandBuffer->vertexBufferOffsets);
-@@ -9150,6 +9205,12 @@
+@@ -9156,6 +9211,12 @@
      }
  
      renderer->props = SDL_CreateProperties();
@@ -452,7 +456,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  
      vulkanCommandBuffer->currentGraphicsPipeline = NULL;
  
-@@ -11238,6 +11292,7 @@
+@@ -11254,6 +11308,7 @@
      }
          CHECK(KHR_swapchain)
          else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
@@ -460,7 +464,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
      }
  
-@@ -11253,7 +11308,10 @@
+@@ -11269,7 +11324,10 @@
          supports->KHR_driver_properties +
          supports->KHR_portability_subset +
          supports->MSFT_layered_driver +
@@ -472,7 +476,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  }
  
  static inline void CreateDeviceExtensionArray(
-@@ -11271,6 +11329,9 @@
+@@ -11287,6 +11345,9 @@
      CHECK(KHR_portability_subset)
      CHECK(MSFT_layered_driver)
      CHECK(EXT_texture_compression_astc_hdr)
@@ -482,7 +486,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
  }
  
-@@ -12831,6 +12892,14 @@
+@@ -12847,6 +12908,14 @@
          renderer->props,
          SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING,
          driverVer);
@@ -497,28 +501,3 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
      // Log this only if VK_KHR_driver_properties is not available.
  
      if (renderer->supports.KHR_driver_properties) {
-diff --git a/src/render/gpu/SDL_render_gpu.c b/src/render/gpu/SDL_render_gpu.c
---- a/src/render/gpu/SDL_render_gpu.c
-+++ b/src/render/gpu/SDL_render_gpu.c
-@@ -1612,11 +1612,18 @@ static bool ChoosePresentMode(SDL_GPUDevice *device, SDL_Window *window, const int vsync, SDL_GPUPresentMode *out_mode)
-     SDL_GPUPresentMode mode;
-+#ifdef SDL_PLATFORM_WINDOWS
-+    // Allow tearing with VSync off; mailbox can stall turbo at the display rate.
-+    const SDL_GPUPresentMode preferred = SDL_GPU_PRESENTMODE_IMMEDIATE;
-+    const SDL_GPUPresentMode fallback = SDL_GPU_PRESENTMODE_MAILBOX;
-+#else
-+    const SDL_GPUPresentMode preferred = SDL_GPU_PRESENTMODE_MAILBOX;
-+    const SDL_GPUPresentMode fallback = SDL_GPU_PRESENTMODE_IMMEDIATE;
-+#endif
- 
-     switch (vsync) {
-     case 0:
--        mode = SDL_GPU_PRESENTMODE_MAILBOX;
-+        mode = preferred;
- 
-         if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
--            mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
--
-+            mode = fallback;
-             if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
-                 mode = SDL_GPU_PRESENTMODE_VSYNC;
