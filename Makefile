@@ -77,7 +77,7 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
 WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
-$(BUILD)/cli.o: WARN += $(SDL_CFLAGS)
+$(BUILD)/cli.o $(BUILD)/video-cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
 endif
@@ -764,7 +764,7 @@ include src/update/deps.mk
 UPDATE_OBJ := $(BUILD)/release-update.o $(BUILD)/release-http.o
 $(BUILD)/release-public.h: src/update/public.pem | $(BUILD)
 	xxd -i -n ship_public_key $< > $@.tmp && mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
+$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
 $(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/transport.h $(UPDATE_READY) $(BUILD)/release-public.h $(CHDR_SRC)/unity.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -c -o $@ $<
 $(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
@@ -784,7 +784,7 @@ endif
 .PHONY: force-update-build sign-release
 $(BUILD)/.update-release: force-update-build | $(BUILD)
 	@printf '%s\n' '$(AUTO_UPDATE):$(RELEASE)' > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
+$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
 UPDATE_SIGN_KEY ?= $(HOME)/.android/ship3out-update-slh-dsa-sha2-256s.pem
 sign-release:
 	@set -eu; test "$$(basename "$(MANIFEST)")" = SHA512SUMS; tmp=$$(mktemp "$(MANIFEST).sig.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -1080,9 +1080,12 @@ include src/android/build.mk
 
 # Optional Linux recorder. Only this executable wraps SDL and links FFmpeg.
 VIDEO_LIBS := libavcodec libavformat libavutil libswscale
-$(BUILD)/ship3out-video: src/video.c Makefile $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(WINDOW_OBJS) $(UPDATE_OBJ) | $(R_PROFILE_LIBRARY)
-	$(CC) $(WARN) $(CFLAGS) $(LDFLAGS) $(SDL_CFLAGS) $(shell pkg-config --cflags $(VIDEO_LIBS)) -pthread -o $@ $< \
-	    -Wl,--wrap=SDL_RenderPresent,--wrap=SDL_OpenAudioDevice,--wrap=SDL_Quit \
+$(BUILD)/video-cli.o: src/cli.c | $(BUILD)
+	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -DSHIP_VIDEO -c -o $@ src/cli.c
+-include $(BUILD)/video-cli.d
+$(BUILD)/ship3out-video: src/video.c Makefile $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(filter-out $(BUILD)/cli.o,$(WINDOW_OBJS)) $(BUILD)/video-cli.o $(UPDATE_OBJ) | $(R_PROFILE_LIBRARY)
+	$(CC) $(WARN) $(CFLAGS) $(LDFLAGS) -DSHIP_VIDEO -Iinclude $(SDL_CFLAGS) $(shell pkg-config --cflags $(VIDEO_LIBS)) -pthread -o $@ $< \
+	    -Wl,--wrap=SDL_GetRenderOutputSize,--wrap=SDL_RenderPresent,--wrap=SDL_OpenAudioDevice,--wrap=SDL_Quit \
 	    $(filter %.o,$^) $(call GROUP_LIBS,$(filter %.a,$^)) $(SDL_LIBS) $(UPDATE_LIBS) $(ACTIVATION_LIBS) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) $(shell pkg-config --libs $(VIDEO_LIBS)) -lm
 
 .PHONY: all clean check-game game-checks check-game-graphics check-game-renderer check-game-math check-game-text

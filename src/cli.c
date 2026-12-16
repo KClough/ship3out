@@ -19,7 +19,7 @@ typedef enum {
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
     RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
     REPLAY, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
-    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, DEV
+    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, DEV, VIDEO_SIZE
 } Kind;
 
 typedef struct {
@@ -105,6 +105,9 @@ static const Option options[] = {
     {RECORDING, RECORD, "record", "FILE", "Record a live solo session", 0, true},
     OPT(RECORDING, LEGACY, "record-legacy", "FILE", "Record Stock PAL inputs for any view"),
     {RECORDING, REPLAY, "replay", "FILE", "Play recorded input, verify pictures and exit", 0, true},
+#ifdef SHIP_VIDEO
+    {RECORDING, VIDEO_SIZE, "video-resolution", "WIDTHxHEIGHT", "Render and record at an even size from 256x144 to 3840x2160", 0, true},
+#endif
     OPT(RECORDING, VERIFY_OFF, "no-verify", NULL, "Skip replay picture checks, not input completion"),
     OPT(RECORDING, POLICY, "recording", "ask|auto|off", "Prompt, autosave or disable race captures"),
     OPT(RECORDING, RECORDINGS, "recordings-dir", "DIR", "Override the race recording directory"),
@@ -415,6 +418,17 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             cli->legacy = o->kind == LEGACY;
             break;
         case REPLAY: cli->replay = v; break;
+#ifdef SHIP_VIDEO
+        case VIDEO_SIZE: {
+            unsigned long w, h;
+            if (!decimal(&v, &w) || *v++ != 'x' || !decimal(&v, &h) || *v ||
+                w < 256 || w > 3840 || h < 144 || h > 2160 || ((w | h) & 1))
+                return invalid(a);
+            video_width = (int)w;
+            video_height = (int)h;
+            break;
+        }
+#endif
         case VERIFY_OFF: cli->no_verify = true; break;
         case RECORDINGS: cli->recordings_dir = v; break;
         case CAMERA: case HUD: {

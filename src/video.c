@@ -1,3 +1,4 @@
+#include "cli.h"
 #include <SDL3/SDL.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -31,7 +32,9 @@ static bool game, started;
 static int64_t last_tick = -1;
 static unsigned dropped;
 static char path[128];
+int video_width, video_height;
 
+extern bool __real_SDL_GetRenderOutputSize(SDL_Renderer *, int *, int *);
 extern SDL_AudioDeviceID __real_SDL_OpenAudioDevice(SDL_AudioDeviceID, const SDL_AudioSpec *);
 extern bool __real_SDL_RenderPresent(SDL_Renderer *);
 extern void __real_SDL_Quit(void);
@@ -41,6 +44,32 @@ SDL_AudioDeviceID __wrap_SDL_OpenAudioDevice(SDL_AudioDeviceID id, const SDL_Aud
     game = true; /* Ignore the standalone disc import window. */
     device = __real_SDL_OpenAudioDevice(id, spec);
     return device;
+}
+
+/* The game queries output size before composing each frame. Render at the
+ * requested size, then fit a preview to the real window after readback.
+ * The renderer owns its target, including across GPU adapter switches. */
+bool __wrap_SDL_GetRenderOutputSize(SDL_Renderer *renderer, int *w, int *h)
+{
+    if (!game || !video_width || failed)
+        return __real_SDL_GetRenderOutputSize(renderer, w, h);
+    const SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+    const char *key = "ship3out.capture.target";
+    SDL_Texture *target = SDL_GetPointerProperty(props, key, NULL);
+    if (!target) {
+        target = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET,
+                                   video_width, video_height);
+        if (!target || !SDL_SetTextureBlendMode(target, SDL_BLENDMODE_NONE) ||
+            !SDL_SetPointerProperty(props, key, target)) goto error;
+    }
+    if (!SDL_SetRenderTarget(renderer, target)) goto error;
+    if (w) *w = video_width;
+    if (h) *h = video_height;
+    return true;
+error:
+    fprintf(stderr, "[video] cannot render at %dx%d: %s\n", video_width, video_height, SDL_GetError());
+    failed = true;
+    return __real_SDL_GetRenderOutputSize(renderer, w, h);
 }
 
 /* Timestamp pictures on the playback clock. No encoding or file I/O here. */
@@ -90,7 +119,8 @@ static int open_track(Track *t, const char *name, int width, int height)
         c->bit_rate = 0; /* Let NVENC target quality without a bitrate budget. */
         c->colorspace = f->colorspace = AVCOL_SPC_BT709;
         c->color_range = f->color_range = AVCOL_RANGE_MPEG;
-        TRY(av_opt_set(c->priv_data, "preset", "p6", 0));
+        const char *preset = width * height > 1920 * 1080 ? "p4" : "p6";
+        TRY(av_opt_set(c->priv_data, "preset", preset, 0));
         TRY(av_opt_set(c->priv_data, "rc", "vbr", 0));
         TRY(av_opt_set(c->priv_data, "cq", "16", 0));
     } else {
@@ -239,7 +269,7 @@ static int begin(SDL_Surface *image)
     snprintf(path, sizeof path, "ship3out-%s-%ld.mkv", stamp, (long)getpid());
     av_log_set_level(AV_LOG_WARNING);
     TRY(avformat_alloc_output_context2(&movie, NULL, "matroska", path));
-    const double factor = SDL_min(1.0, SDL_min(1920.0 / image->w, 1080.0 / image->h));
+    const double factor = SDL_min(1.0, SDL_min(3840.0 / image->w, 2160.0 / image->h));
     int w = SDL_max(2, (int)(image->w * factor + 1) & ~1);
     int h = SDL_max(2, (int)(image->h * factor + 1) & ~1);
     TRY(open_track(&video, "hevc_nvenc", w, h));
@@ -284,6 +314,20 @@ bool __wrap_SDL_RenderPresent(SDL_Renderer *renderer)
                 }
             }
             last_tick = tick;
+        }
+    }
+    if (game && video_width) {
+        SDL_Texture *target = SDL_GetRenderTarget(renderer);
+        if (target) {
+            int w, h;
+            if (!SDL_SetRenderTarget(renderer, NULL) || !__real_SDL_GetRenderOutputSize(renderer, &w, &h))
+                return false;
+            const float fit = SDL_min((float)w / video_width, (float)h / video_height);
+            const float pw = video_width * fit, ph = video_height * fit;
+            const SDL_FRect dst = {(w - pw) / 2, (h - ph) / 2, pw, ph};
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            SDL_RenderTexture(renderer, target, NULL, &dst);
         }
     }
     return __real_SDL_RenderPresent(renderer);

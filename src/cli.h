@@ -5,6 +5,10 @@
 
 typedef struct { uint32_t lo, hi; } FrameRange;
 
+#ifdef SHIP_VIDEO
+extern int video_width, video_height;
+#endif
+
 typedef struct {
     const char *config, *data_dir, *recordings_dir;
     const char *import_image, *play_image, *record, *replay;
