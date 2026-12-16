@@ -4,6 +4,10 @@ Ship3out is an unofficial reconstruction of **WipEout 3: Special Edition** for m
 
 You must supply your own legally obtained copy of the game. Ship3out includes no original disc data, game assets or game executables.
 
+## Download
+
+Download the [latest Ship3out release](https://codeberg.org/hueponik/ship3out/releases/latest) for your platform.
+
 ## Screenshots
 
 ### Desktop
