@@ -1111,6 +1111,10 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             fprintf(stderr, "[G] cannot open %s: %s\n", image_path, job.error);
             return 1;
         }
+#ifdef __3DS__
+        extern void n3ds_disc_wrap(ShipDisc *disc); /* src/n3ds/n3ds_disc.c: CD audio read ahead off G's thread */
+        n3ds_disc_wrap(&disc);
+#endif
         if (!ship_game_open_source(&game, argv[1], &disc)) return 1;
     } else
 #endif

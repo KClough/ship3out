@@ -1,6 +1,7 @@
 /* The 3DS host's small pieces: tunables, log, software present, sound,
  * profile lines and the emulator test script. */
 #include <3ds.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,11 +54,63 @@ void n3ds_tune_load(const char *path)
 
 static PrintConsole bottom;
 
+/* Queued log lines: the host and G threads never wait on an SD write (one took 5 s on hardware). */
+enum { LOG_RING = 32 << 10 };
+static char log_ring[LOG_RING];
+static size_t log_head, log_tail;
+static LightLock log_lock;
+static LightEvent log_wake;
+
+static void log_writer(void *arg)
+{
+    (void)arg;
+    static char chunk[4096];
+    for (;;) {
+        LightEvent_WaitTimeout(&log_wake, 500 * 1000000LL);
+        size_t n = 0;
+        LightLock_Lock(&log_lock);
+        while (log_tail != log_head && n < sizeof chunk) {
+            chunk[n++] = log_ring[log_tail];
+            log_tail = (log_tail + 1) % LOG_RING;
+        }
+        LightLock_Unlock(&log_lock);
+        if (n) {
+            fwrite(chunk, 1, n, stderr);
+            fflush(stderr);
+        }
+    }
+}
+
+void n3ds_logf(const char *fmt, ...)
+{
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof line) n = sizeof line - 1;
+    LightLock_Lock(&log_lock);
+    for (int i = 0; i < n; ++i) {
+        const size_t next = (log_head + 1) % LOG_RING;
+        if (next == log_tail) break; /* (full: the rest is dropped) */
+        log_ring[log_head] = line[i];
+        log_head = next;
+    }
+    LightLock_Unlock(&log_lock);
+    LightEvent_Signal(&log_wake);
+}
+
 void n3ds_log_init(void)
 {
     consoleInit(GFX_BOTTOM, &bottom);
     mkdir(ROOT, 0777);
     if (freopen(ROOT "/log.txt", "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
+    LightLock_Init(&log_lock);
+    LightEvent_Init(&log_wake, RESET_ONESHOT);
+    s32 prio = 0x30;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    threadCreate(log_writer, NULL, 16 * 1024, prio < 0x3E ? prio + 2 : prio, 0, true);
 }
 
 void n3ds_fatal(void)
@@ -213,11 +266,13 @@ void n3ds_profile_field(uint64_t g_ticks, uint64_t present_ticks, uint32_t phase
     double gpu_ms = 0;
     unsigned gpu_frames = 0, gpu_cmds = 0, gpu_decodes = 0;
     n3ds_gpu_stats(&gpu_ms, &gpu_frames, &gpu_cmds, &gpu_decodes);
+    unsigned disc_misses = 0, disc_seeks = 0;
+    n3ds_disc_stats(&disc_misses, &disc_seeks);
     if (n3ds_tune.profile && gpu_frames)
-        fprintf(stderr, "gpu frames %u render %.0f ms cmds/frame %u decodes %u\n", gpu_frames, gpu_ms,
-                gpu_cmds / gpu_frames, gpu_decodes);
+        n3ds_logf("gpu frames %u render %.0f ms cmds/frame %u decodes %u | cd misses %u seeks %u\n", gpu_frames,
+                  gpu_ms, gpu_cmds / gpu_frames, gpu_decodes, disc_misses, disc_seeks);
     if (n3ds_tune.profile)
-        fprintf(stderr, "prof fields %u g %.0f ms present %.0f ms phase %lu | game %.0f phys %.0f gfx %.0f raster %.0f scene %.0f audio %.0f reply %.0f\n",
+        n3ds_logf("prof fields %u g %.0f ms present %.0f ms phase %lu | game %.0f phys %.0f gfx %.0f raster %.0f scene %.0f audio %.0f reply %.0f\n",
                 prof_fields, prof_g * ms, prof_present * ms, (unsigned long)phase, prof_cpu[0] / 1e6, prof_cpu[1] / 1e6,
                 prof_cpu[2] / 1e6, prof_cpu[3] / 1e6, prof_cpu[4] / 1e6, prof_cpu[5] / 1e6, prof_cpu[6] / 1e6);
     printf("\x1b[1;1Hfields/s %2u  G %4.0f ms  present %3.0f ms  \n", prof_fields, prof_g * ms, prof_present * ms);

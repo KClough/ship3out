@@ -194,7 +194,7 @@ static int buffer_add(int x, int y, int w, int h)
         slot = nbuffers++;
     }
     buffers[slot] = (BufferRect){x, y, w, h, 0, 0, w, h > 256 ? 256 : h, ++buffer_gens};
-    fprintf(stderr, "gpu: buffer %d at %d,%d %dx%d\n", slot, x, y, w, h);
+    n3ds_logf("gpu: buffer %d at %d,%d %dx%d\n", slot, x, y, w, h);
     return slot;
 }
 
@@ -218,7 +218,7 @@ static int buffer_for(const int16_t a[4], const int bbox[4])
         if (!memcmp(seen[i], a, sizeof seen[i])) return -1;
     if (nseen < 16) {
         memcpy(seen[nseen++], a, sizeof seen[0]);
-        fprintf(stderr, "gpu: area %d,%d-%d,%d drawn in software\n", a[0], a[1], a[2], a[3]);
+        n3ds_logf("gpu: area %d,%d-%d,%d drawn in software\n", a[0], a[1], a[2], a[3]);
     }
     return -1;
 }
@@ -240,7 +240,7 @@ static bool wrapped_overlaps(int x, int y, int w, int h, int bx, int by, int bw,
 static Cmd *begin(int buffer, int kind, int semi, int two_pass, C3D_Tex *tex, const int16_t sc[4], uint32_t verts)
 {
     if (rec->nverts + verts > VERTS_MAX || rec->ncmds == CMDS_MAX) {
-        if (!overflow_logged) fprintf(stderr, "gpu: frame too big (%lu vertices)\n", (unsigned long)rec->nverts);
+        if (!overflow_logged) n3ds_logf("gpu: frame too big (%lu vertices)\n", (unsigned long)rec->nverts);
         overflow_logged = true;
         return NULL;
     }
@@ -367,7 +367,7 @@ static C3D_Tex *texture_for(const GpuHwStyle *s, int umin, int vmin, int umax, i
         for (int b = 0; b < nbuffers; ++b)
             if (buffers[b].w && overlaps(s->page_x, s->page_y, width, 256, buffers[b].x, buffers[b].y, buffers[b].w,
                                          buffers[b].h)) {
-                fprintf(stderr, "gpu: texture page %d,%d lies in buffer %d (shows no picture)\n", s->page_x,
+                n3ds_logf("gpu: texture page %d,%d lies in buffer %d (shows no picture)\n", s->page_x,
                         s->page_y, b);
                 screen_tex_logged = true;
             }
@@ -558,7 +558,7 @@ static void hw_written(const uint16_t *v, int x, int y, int w, int h)
     static unsigned logged;
     for (int bi = 0; bi < nbuffers && logged < 60; ++bi)
         if (buffers[bi].w && wrapped_overlaps(x, y, w, h, buffers[bi].x, buffers[bi].y, buffers[bi].w, buffers[bi].h)) {
-            fprintf(stderr, "gpu: field %lu write %d,%d %dx%d into buffer %d\n", (unsigned long)field, x, y, w, h, bi);
+            n3ds_logf("gpu: field %lu write %d,%d %dx%d into buffer %d\n", (unsigned long)field, x, y, w, h, bi);
             ++logged;
         }
     textures_invalidate(x, y, w, h);
@@ -577,7 +577,7 @@ static void hw_written(const uint16_t *v, int x, int y, int w, int h)
         const uint32_t bytes = (uint32_t)cw * ch * 2;
         if (cw > 1024 || ch > 512 || rec->nuploads == sizeof rec->uploads / sizeof *rec->uploads ||
             rec->arena_used + bytes > ARENA_BYTES) {
-            if (!overflow_logged) fprintf(stderr, "gpu: uploads too big for a frame\n");
+            if (!overflow_logged) n3ds_logf("gpu: uploads too big for a frame\n");
             overflow_logged = true;
             continue;
         }
@@ -607,12 +607,12 @@ static void hw_read(int x, int y, int w, int h)
     static unsigned logged;
     for (int bi = 0; bi < nbuffers && logged < 60; ++bi)
         if (buffers[bi].w && wrapped_overlaps(x, y, w, h, buffers[bi].x, buffers[bi].y, buffers[bi].w, buffers[bi].h)) {
-            fprintf(stderr, "gpu: field %lu read %d,%d %dx%d from buffer %d\n", (unsigned long)field, x, y, w, h, bi);
+            n3ds_logf("gpu: field %lu read %d,%d %dx%d from buffer %d\n", (unsigned long)field, x, y, w, h, bi);
             ++logged;
         }
     for (int bi = 0; bi < nbuffers && !read_logged; ++bi)
         if (buffers[bi].w && wrapped_overlaps(x, y, w, h, buffers[bi].x, buffers[bi].y, buffers[bi].w, buffers[bi].h)) {
-            fprintf(stderr, "gpu: VRAM read from picture buffer %d (%d,%d %dx%d): stale there\n", bi, x, y, w, h);
+            n3ds_logf("gpu: VRAM read from picture buffer %d (%d,%d %dx%d): stale there\n", bi, x, y, w, h);
             read_logged = true;
         }
 }
@@ -687,7 +687,7 @@ bool n3ds_gpu_init(void)
         sets[i].cmds = malloc(sizeof(Cmd) * CMDS_MAX);
         sets[i].arena = malloc(ARENA_BYTES);
         if (!sets[i].vbo || !sets[i].cmds || !sets[i].arena) {
-            fprintf(stderr, "gpu: out of memory for frame sets\n");
+            n3ds_logf("gpu: out of memory for frame sets\n");
             return false;
         }
     }
@@ -709,7 +709,7 @@ bool n3ds_gpu_init(void)
             ++class_count[cls];
         }
     }
-    fprintf(stderr, "gpu: citro3d, texture blocks %d/%d/%d/%d, %lu bytes of linear memory left\n", class_count[0],
+    n3ds_logf("gpu: citro3d, texture blocks %d/%d/%d/%d, %lu bytes of linear memory left\n", class_count[0],
             class_count[1], class_count[2], class_count[3], (unsigned long)linearSpaceFree());
     rec = &sets[0];
     vram = gpu_vram();
@@ -730,8 +730,8 @@ void *n3ds_gpu_take(void)
     gpu_display_rect(&dx, &dy, &dw, &dh);
     static int last[4];
     if (dx != last[0] || dy != last[1] || dw != last[2] || dh != last[3]) {
-        if (dw != last[2] || dh != last[3] || field < 2000)
-            fprintf(stderr, "gpu: field %lu display %d,%d %dx%d\n", (unsigned long)field, dx, dy, dw, dh);
+        if (dw != last[2] || dh != last[3])
+            n3ds_logf( "gpu: field %lu display %d,%d %dx%d\n", (unsigned long)field, dx, dy, dw, dh);
         last[0] = dx, last[1] = dy, last[2] = dw, last[3] = dh;
     }
     int shown = buffer_containing(dx, dy, dx + (dw > 0 ? dw : 1) - 1, dy + (dh > 0 ? dh : 1) - 1);
@@ -994,17 +994,17 @@ void n3ds_gpu_render(void *frame, float slider)
     last_shown = f->shown;
     last_eye = eye_px;
     const bool trace = false;
-    if (trace) fprintf(stderr, "t frame %lu: %lu cmds %lu verts %lu uploads, shown %d\n", (unsigned long)f->frame,
+    if (trace) n3ds_logf("t frame %lu: %lu cmds %lu verts %lu uploads, shown %d\n", (unsigned long)f->frame,
                        (unsigned long)f->ncmds, (unsigned long)f->nverts, (unsigned long)f->nuploads, f->shown);
     C3D_FrameBegin(0);
-    if (trace) fprintf(stderr, "t begun\n");
+    if (trace) n3ds_logf("t begun\n");
     for (int i = 0; i < f->nbuffers; ++i) {
         const bool fresh = hwb[i].gen != f->buffers[i].gen;
         hwb[i].gen = f->buffers[i].gen;
         for (int e = 0; e < 2; ++e) {
             if (!hwb[i].target[e]) {
                 hwb[i].target[e] = C3D_RenderTargetCreate(240 * aa_y, 400 * aa_x, target_format, -1);
-                if (!hwb[i].target[e]) fprintf(stderr, "gpu: no video memory for a target\n");
+                if (!hwb[i].target[e]) n3ds_logf("gpu: no video memory for a target\n");
             } else if (!fresh) continue;
             if (hwb[i].target[e])
                 C3D_RenderTargetClear(hwb[i].target[e], C3D_CLEAR_ALL, target_format == GPU_RB_RGB565 ? 0 : 0x000000FF, 0);
@@ -1035,9 +1035,9 @@ void n3ds_gpu_render(void *frame, float slider)
             C3D_FrameDrawOn(hwb[f->shown].target[1]);
         }
     }
-    if (trace) fprintf(stderr, "t replayed\n");
+    if (trace) n3ds_logf("t replayed\n");
     C3D_FrameEnd(0);
-    if (trace) fprintf(stderr, "t ended\n");
+    if (trace) n3ds_logf("t ended\n");
     render_ms += (svcGetSystemTick() - t0) * 1000.0 / SYSCLOCK_ARM11;
     ++frames_rendered;
     cmds_rendered += f->ncmds;
@@ -1049,9 +1049,9 @@ void n3ds_gpu_stats(double *ms, unsigned *frames, unsigned *cmds, unsigned *deco
     *frames = frames_rendered;
     *cmds = cmds_rendered;
     *decoded = decodes;
-    if (tex_misses) fprintf(stderr, "gpu: %u texture cache misses (primitives dropped)\n", tex_misses);
+    if (tex_misses) n3ds_logf("gpu: %u texture cache misses (primitives dropped)\n", tex_misses);
     if (n3ds_tune.profile)
-        fprintf(stderr, "depth: %u projections, vertices hit %u none %u from-primitive %u\n", depth_puts,
+        n3ds_logf("depth: %u projections, vertices hit %u none %u from-primitive %u\n", depth_puts,
                 depth_stats[0], depth_stats[1], depth_stats[2]);
     memset(depth_stats, 0, sizeof depth_stats);
     depth_puts = 0;

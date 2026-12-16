@@ -22,6 +22,9 @@ extern N3dsTune n3ds_tune;
 void n3ds_tune_load(const char *path);
 
 void n3ds_log_init(void);
+/* A line for log.txt without waiting for the SD card: queued, written by a thread of its own. */
+void n3ds_logf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void n3ds_disc_stats(unsigned *miss, unsigned *seek);
 void n3ds_fatal(void) __attribute__((noreturn));
 
 void n3ds_video_init(void);
