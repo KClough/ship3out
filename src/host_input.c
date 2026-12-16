@@ -313,9 +313,16 @@ void host_route(HostRoute *route, const Config *cfg, const HostGamepad *pads, si
     }
 }
 
-void host_keyboard_event(HostKeyboards *keyboards, SDL_KeyboardID id, const char *name, SDL_Scancode key, bool down)
+bool host_keyboard_event(HostKeyboards *keyboards, const SDL_KeyboardEvent *event, const char *name)
 {
-    if ((unsigned)key >= SDL_SCANCODE_COUNT) return;
+    const SDL_KeyboardID id = event->which;
+    const SDL_Scancode key = event->scancode;
+    const bool down = event->down;
+    if ((unsigned)key >= SDL_SCANCODE_COUNT) return false;
+    if (key == SDL_SCANCODE_F4) {
+        keyboards->alt_f4 = down && ((event->mod & SDL_KMOD_ALT) || (event->repeat && keyboards->alt_f4));
+        if (keyboards->alt_f4) return true;
+    }
     HostKeyboard *found = NULL, *spare = NULL;
     for (unsigned k = 0; k < HOST_KEYBOARDS; k++) {
         HostKeyboard *keyboard = &keyboards->keyboard[k];
@@ -323,7 +330,7 @@ void host_keyboard_event(HostKeyboards *keyboards, SDL_KeyboardID id, const char
         if (id && keyboard->id == id) found = keyboard;
         else if (!keyboard->id && !spare) spare = keyboard;
     }
-    if (!down || !id) return;
+    if (!down || !id) return false;
     if (!found && spare) {
         found = spare;
         *found = (HostKeyboard){.id = id};
@@ -332,6 +339,7 @@ void host_keyboard_event(HostKeyboards *keyboards, SDL_KeyboardID id, const char
             found->name[n] = name[n] == '"' ? '\'' : name[n];
     }
     if (found) found->down[key] = true;
+    return false;
 }
 
 unsigned host_keyboard_device(Config *cfg, const HostKeyboards *keyboards, SDL_KeyboardID id)
@@ -357,6 +365,7 @@ static bool text_scancode(unsigned key)
 static bool key_down(const HostInputs *in, unsigned device, unsigned key)
 {
     if (!in->keys || key >= SDL_SCANCODE_COUNT || key == (unsigned)in->blocked || !in->keys[key] ||
+        (key == SDL_SCANCODE_F4 && in->keyboards && in->keyboards->alt_f4) ||
         (in->text && text_scancode(key)))
         return false;
     const MapDevice *entry = map_entry(in->cfg, device);

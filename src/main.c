@@ -3332,10 +3332,9 @@ int main(int argc, char **argv)
 #ifdef SHIP_TOUCH_PAD
             if (!play_path) touch_pad_physical_event(&touch_pad, &ev);
 #endif
-            if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP)
-                host_keyboard_event(&keyboards, ev.key.which, SDL_GetKeyboardNameForID(ev.key.which), ev.key.scancode,
-                                    ev.type == SDL_EVENT_KEY_DOWN);
-            else if (ev.type == SDL_EVENT_KEYBOARD_ADDED || ev.type == SDL_EVENT_KEYBOARD_REMOVED)
+            if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_KEY_UP) {
+                if (host_keyboard_event(&keyboards, &ev.key, SDL_GetKeyboardNameForID(ev.key.which))) continue;
+            } else if (ev.type == SDL_EVENT_KEYBOARD_ADDED || ev.type == SDL_EVENT_KEYBOARD_REMOVED)
                 keyboards.distinct = keyboards_distinct();
             if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
                 ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)

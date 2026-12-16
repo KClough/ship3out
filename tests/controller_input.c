@@ -279,7 +279,8 @@ static void test_keyboards(void)
     HostKeyboards keyboards = {.distinct = true};
     bool keys[SDL_SCANCODE_COUNT] = {[SDL_SCANCODE_M] = true, [SDL_SCANCODE_Z] = true};
     HostInputs in = {.cfg = &cfg, .route = &route, .keyboards = &keyboards, .keys = keys};
-    host_keyboard_event(&keyboards, 7, "Left \"board\"", SDL_SCANCODE_M, true);
+    SDL_KeyboardEvent key = {.which = 7, .scancode = SDL_SCANCODE_M, .down = true};
+    host_keyboard_event(&keyboards, &key, "Left \"board\"");
     const unsigned left = host_keyboard_device(&cfg, &keyboards, 7);
     assert(left >= MAP_DEVICE_FIRST && !strcmp(cfg.map_devices[left - MAP_DEVICE_FIRST].id, "Left 'board'"));
     const InputMapping left_m = {(uint8_t)left, SDL_SCANCODE_M};
@@ -292,8 +293,11 @@ static void test_keyboards(void)
     uint16_t brakes;
     assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_CROSS | PAD_CIRCLE));
     /* The same key on another keyboard is not this keyboard's. */
-    host_keyboard_event(&keyboards, 7, NULL, SDL_SCANCODE_M, false);
-    host_keyboard_event(&keyboards, 8, "Right board", SDL_SCANCODE_M, true);
+    key.down = false;
+    host_keyboard_event(&keyboards, &key, NULL);
+    key.which = 8;
+    key.down = true;
+    host_keyboard_event(&keyboards, &key, "Right board");
     assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == PAD_CROSS);
     /* A typing field keeps letters out of every mapping. */
     in.text = true;
@@ -308,6 +312,29 @@ static void test_keyboards(void)
     in.blocked = SDL_SCANCODE_Z;
     assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_PAUSE));
     in.blocked = SDL_SCANCODE_UNKNOWN;
+
+    /* Alt+F4 must not cycle downsampling, even if Alt is released before polling. */
+    for (unsigned i = 0; i < 2; i++) {
+        key = (SDL_KeyboardEvent){.scancode = SDL_SCANCODE_F4, .down = true,
+                                  .mod = i ? SDL_KMOD_RALT : SDL_KMOD_LALT};
+        keys[SDL_SCANCODE_F4] = true;
+        assert(host_keyboard_event(&keyboards, &key, NULL));
+        assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_BOX));
+        assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_PAUSE));
+        key.mod = SDL_KMOD_NONE;
+        key.repeat = true;
+        assert(host_keyboard_event(&keyboards, &key, NULL));
+        assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_BOX));
+        key.repeat = false;
+        key.down = false;
+        host_keyboard_event(&keyboards, &key, NULL);
+        key.down = true;
+        assert(!host_keyboard_event(&keyboards, &key, NULL));
+        assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_BOX));
+        key.down = false;
+        host_keyboard_event(&keyboards, &key, NULL);
+        keys[SDL_SCANCODE_F4] = false;
+    }
 
     /* Resetting defaults never takes the other player's key. */
     host_map_add(&cfg, &in, LINK_MAP_PLAYER_2, RACE_FIRE, (InputMapping){MAP_KEYBOARD, SDL_SCANCODE_W});
