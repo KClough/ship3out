@@ -31,6 +31,7 @@
 #include "wipe/pal.h"
 #include "str.h"
 #include "wipe/dev.h"
+#include "wipe/gpu_hw.h"
 #include "wipe/link.h"
 #include "wipe/log.h"
 #include "wipe/machine_g.h"
@@ -1082,6 +1083,8 @@ static bool transfer_scene(const SceneReply *reply, const LinkFrame *frame, cons
            transfer((void *)video, (size_t)frame->video_pitch * frame->height, true);
 }
 
+bool ship_scanout_off;
+
 int machine_g_main(int argc, char **argv, const MachineLink *link)
 {
     if (argc != 6 || strcmp(argv[3], "g") ||
@@ -1508,7 +1511,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         skipped_display = reply.skipped_draw;
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
-        frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :
+        frame.picture = !ship_scene_on ? (ship_scanout_off ? LINK_PICTURE_NONE : LINK_PICTURE_RGB) :
                         reply.skipped_draw || ((reply.field.head.flags & SCENE_FIELD_CLASSIC) &&
                                                ask.scene_picture != LINK_PICTURE_RGB) ? LINK_PICTURE_NONE :
                         ship_scene_classic ? LINK_PICTURE_RGB : ask.scene_picture;

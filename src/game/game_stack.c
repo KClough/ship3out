@@ -156,6 +156,58 @@ void game_stack_stop(void)
     stack = NULL;
 }
 
+#elif defined(__3DS__)
+/* newlib on the 3DS has no ucontext. The swap saves the AAPCS callee-saved
+ * registers (r4-r11, sp, lr, d8-d15) and loads the other side's. */
+#include <stdlib.h>
+typedef struct { uint32_t r[10]; uint64_t d[8]; } StackContext; /* r4-r11, sp, lr */
+static StackContext host_side, game_side;
+static void (*game_entry)(void);
+static void *stack;
+
+void ship_game_stack_swap(StackContext *save, const StackContext *load);
+__asm__(".text\n"
+        ".arm\n"
+        ".p2align 2\n"
+        ".global ship_game_stack_swap\n"
+        ".hidden ship_game_stack_swap\n"
+        ".type ship_game_stack_swap, %function\n"
+        "ship_game_stack_swap:\n"
+        "    stmia r0, {r4-r11, sp, lr}\n"
+        "    add r2, r0, #40\n"
+        "    vstmia r2, {d8-d15}\n"
+        "    ldmia r1, {r4-r11, sp, lr}\n"
+        "    add r2, r1, #40\n"
+        "    vldmia r2, {d8-d15}\n"
+        "    bx lr\n"
+        ".size ship_game_stack_swap, . - ship_game_stack_swap\n");
+
+static void game_start(void)
+{
+    game_entry();
+    fputs("game returned\n", stderr);
+    abort();
+}
+
+bool game_stack_start(void (*entry)(void))
+{
+    stack = aligned_alloc(16, GAME_STACK_BYTES);
+    if (!stack) { perror("game stack"); return false; }
+    game_entry = entry;
+    game_side = (StackContext){ .r = { [8] = (uint32_t)(uintptr_t)stack + GAME_STACK_BYTES,
+                                       [9] = (uint32_t)(uintptr_t)game_start } };
+    return true;
+}
+
+void game_stack_resume(void) { ship_game_stack_swap(&host_side, &game_side); }
+void game_stack_yield(void) { ship_game_stack_swap(&game_side, &host_side); }
+
+void game_stack_stop(void)
+{
+    free(stack);
+    stack = NULL;
+}
+
 #else
 #include <ucontext.h>
 

@@ -2,6 +2,7 @@
  * affine texture mapping, as the hardware did.  See wipe/gpu.h. */
 
 #include "wipe/gpu.h"
+#include "wipe/gpu_hw.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,12 +32,19 @@ void gpu_set_colour(ColourMode mode) { colour_mode = mode; }
 
 void gpu_copy_vram(uint16_t *out) { memcpy(out, vram, sizeof vram); }
 
+const uint16_t *gpu_vram(void) { return vram; }
+
 void (*gpu_texture_hook)(const uint16_t *, int, int, int, int);
 
 void gpu_observe_vram(void)
 {
     if (gpu_texture_hook) gpu_texture_hook(vram, 0, 0, VRAM_W, VRAM_H);
 }
+#endif
+#ifndef SHIP_CLASSIC_RASTER
+const GpuHw *gpu_hw;
+#else
+static const GpuHw *const gpu_hw = NULL;
 #endif
 
 /* Drawing state, set by the GP0 environment commands. */
@@ -227,6 +235,20 @@ static void style_state(Style *s)
     s->v_set = tw_off_v & tw_mask_v & 0xFF;
     s->mask_set = mask_set;
     s->mask_check = mask_check;
+}
+
+static GpuHwStyle hw_style(const Style *s)
+{
+    return (GpuHwStyle){ s->textured, s->raw, s->semi, (uint8_t)s->page.blend, (uint8_t)s->page.depth,
+                         (int16_t)s->page.x, (int16_t)s->page.y, (int16_t)s->clut_x, (int16_t)s->clut_y,
+                         (uint8_t)s->u_keep, (uint8_t)s->u_set, (uint8_t)s->v_keep, (uint8_t)s->v_set,
+                         { (int16_t)area_x0, (int16_t)area_y0, (int16_t)area_x1, (int16_t)area_y1 } };
+}
+
+static GpuHwVertex hw_vertex(const Vertex *v, int ox, int oy)
+{
+    return (GpuHwVertex){ (int16_t)v->x, (int16_t)v->y, (int16_t)(v->x - ox), (int16_t)(v->y - oy),
+                          (uint8_t)v->u, (uint8_t)v->v, (uint8_t)v->c.r, (uint8_t)v->c.g, (uint8_t)v->c.b };
 }
 
 /* A draw's state for its pixel loop, read into registers once. */
@@ -890,6 +912,20 @@ static void draw_polygon(void)
 
     s.page = page;
     style_state(&s);
+    if (gpu_hw) {
+        const GpuHwStyle hs = hw_style(&s);
+        GpuHwVertex h[4];
+        for (int i = 0; i < verts; i++) h[i] = hw_vertex(&v[i], off_x, off_y);
+        const bool first = gpu_hw->triangle(h, &hs);
+        bool second = true;
+        if (verts == 4) {
+            const GpuHwVertex next[3] = { h[1], h[3], h[2] };
+            second = gpu_hw->triangle(next, &hs);
+        }
+        if (!first) triangle(&v[0], &v[1], &v[2], &s);
+        if (!second) triangle(&v[1], &v[3], &v[2], &s);
+        return;
+    }
     triangle(&v[0], &v[1], &v[2], &s);
     if (verts == 4) triangle(&v[1], &v[3], &v[2], &s);
 }
@@ -919,6 +955,12 @@ static void draw_rect(void)
     else if (size == 2) { rw = rh = 8; }
     else { rw = rh = 16; }
 
+    if (gpu_hw) {
+        const GpuHwStyle hs = hw_style(&s);
+        if (gpu_hw->rectangle(coord(xy) + off_x, coord(xy >> 16) + off_y, rw, rh, (uint8_t)c.r, (uint8_t)c.g,
+                              (uint8_t)c.b, &hs, u, v))
+            return;
+    }
     rectangle(coord(xy) + off_x, coord(xy >> 16) + off_y, rw, rh, c, &s, u, v);
 }
 
@@ -1013,6 +1055,21 @@ static inline bool poly_terminator(uint32_t word)
     return (word & 0xF000F000u) == 0x50005000u;
 }
 
+static bool hw_line(int x0, int y0, Rgb c0, int x1, int y1, Rgb c1, bool semi)
+{
+    if (!gpu_hw) return false;
+    Style s = {.semi = semi, .page = page};
+    style_state(&s);
+    const GpuHwStyle hs = hw_style(&s);
+    const GpuHwVertex v[2] = {
+        { (int16_t)x0, (int16_t)y0, (int16_t)(x0 - off_x), (int16_t)(y0 - off_y), 0, 0,
+          (uint8_t)c0.r, (uint8_t)c0.g, (uint8_t)c0.b },
+        { (int16_t)x1, (int16_t)y1, (int16_t)(x1 - off_x), (int16_t)(y1 - off_y), 0, 0,
+          (uint8_t)c1.r, (uint8_t)c1.g, (uint8_t)c1.b },
+    };
+    return gpu_hw->line(v, &hs);
+}
+
 static void draw_line(void)
 {
     uint32_t cmd = fifo[0] >> 24;
@@ -1025,7 +1082,7 @@ static void draw_line(void)
 
     int x0 = coord(xy0) + off_x, y0 = coord(xy0 >> 16) + off_y;
     int x1 = coord(xy1) + off_x, y1 = coord(xy1 >> 16) + off_y;
-    line_segment(x0, y0, x1, y1, c0, c1, (cmd & 2) != 0);
+    if (!hw_line(x0, y0, c0, x1, y1, c1, (cmd & 2) != 0)) line_segment(x0, y0, x1, y1, c0, c1, (cmd & 2) != 0);
 
     if (cmd & 8) {
         poly_active = true;
@@ -1049,7 +1106,8 @@ static void poly_word(uint32_t word)
         return;
     }
     int x = coord(word) + off_x, y = coord(word >> 16) + off_y;
-    line_segment(poly_x, poly_y, x, y, poly_pc, poly_c, poly_semi);
+    if (!hw_line(poly_x, poly_y, poly_pc, x, y, poly_c, poly_semi))
+        line_segment(poly_x, poly_y, x, y, poly_pc, poly_c, poly_semi);
     poly_x = x;
     poly_y = y;
     poly_want_colour = poly_shaded;
@@ -1071,6 +1129,7 @@ static void fill_rect(void)
     Rgb c = colour_of(fifo[0]);
     int x = (int)(fifo[1] & 0x3F0), y = (int)((fifo[1] >> 16) & 0x1FF);
     int w = (int)(((fifo[2] & 0x3FF) + 15) & ~15), h = (int)((fifo[2] >> 16) & 0x1FF);
+    if (gpu_hw && gpu_hw->fill(x, y, w, h, (uint8_t)c.r, (uint8_t)c.g, (uint8_t)c.b)) return;
     uint16_t colour = pack(c.r, c.g, c.b);
     Rgb      hi     = { clamp8(c.r), clamp8(c.g), clamp8(c.b) };
     /* x and w are whole multiples of sixteen, so each row is at most two
@@ -1095,6 +1154,7 @@ static void copy_vram(void)
     int sx = (int)(fifo[1] & 0x3FF), sy = (int)((fifo[1] >> 16) & 0x1FF);
     int dx = (int)(fifo[2] & 0x3FF), dy = (int)((fifo[2] >> 16) & 0x1FF);
     int w = (int)(((fifo[3] - 1) & 0x3FF) + 1), h = (int)((((fifo[3] >> 16) - 1) & 0x1FF) + 1);
+    if (gpu_hw) gpu_hw->read(sx, sy, w, h);
     const Store st = store_now();
     for (int row = 0; row < h; row++)
         for (int col = 0; col < w; col++) {
@@ -1107,6 +1167,7 @@ static void copy_vram(void)
                 put_at(st, di, v);
         }
     if (gpu_texture_hook) gpu_texture_hook(vram, dx, dy, w, h);
+    if (gpu_hw) gpu_hw->written(vram, dx, dy, w, h);
 }
 
 /* How many words a command needs before it can run. */
@@ -1196,6 +1257,7 @@ static void run_command(void)
         xfer_h = (int)((((fifo[2] >> 16) - 1) & 0x1FF) + 1);
         xfer_col = xfer_row = 0;
         xfer_out = true;
+        if (gpu_hw) gpu_hw->read(xfer_x, xfer_y, xfer_w, xfer_h);
         return;
     }
 
@@ -1239,6 +1301,7 @@ void gpu_gp0(uint32_t word)
         if (xfer_row >= xfer_h) {
             xfer_in = false;
             if (gpu_texture_hook) gpu_texture_hook(vram, xfer_x, xfer_y, xfer_w, xfer_h);
+            if (gpu_hw) gpu_hw->written(vram, xfer_x, xfer_y, xfer_w, xfer_h);
         }
         return;
     }

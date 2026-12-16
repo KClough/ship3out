@@ -46,6 +46,8 @@ void gpu_timing(GpuTiming *);
 
 /* All of VRAM, VRAM_W * VRAM_H halfwords. */
 void gpu_copy_vram(uint16_t *out);
+/* All of VRAM, read-only. */
+const uint16_t *gpu_vram(void);
 
 /* Optional read-only observer after CPU uploads and VRAM copies. The
  * destination may wrap; pixels point at the full, read-only VRAM. */

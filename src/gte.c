@@ -1,6 +1,7 @@
 /* The GTE (COP2).  Relies on arithmetic right shift of negatives (asserted
  * below); MAC1..3 accumulate across 44 bits, so accumulation is int64_t. */
 
+#include "wipe/gpu_hw.h"
 #include "wipe/gte.h"
 
 #include <stdio.h>
@@ -457,6 +458,8 @@ static int64_t divide(Gte *g)
 
 /* ---- operations -------------------------------------------------------- */
 
+void (*gte_depth_hook)(int sx, int sy, unsigned sz);
+
 static void op_rtps(Gte *g, int index, int sf, int lm, int depth)
 {
     const int16_t *vec = g->v[index];
@@ -493,6 +496,7 @@ static void op_rtps(Gte *g, int index, int sf, int lm, int depth)
     g->mac[0] = (int32_t)y;
     push_sxy(g, saturate_sxy(g, sar(x, 16), 14),
                 saturate_sxy(g, sar(y, 16), 13));
+    if (gte_depth_hook) gte_depth_hook(g->sxy[2][0], g->sxy[2][1], g->sz[3]);
     if (depth) {
         int64_t value = check_mac0(g, quotient * g->dqa + g->dqb);
         g->mac[0] = (int32_t)value;
