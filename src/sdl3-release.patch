@@ -497,3 +497,28 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
      // Log this only if VK_KHR_driver_properties is not available.
  
      if (renderer->supports.KHR_driver_properties) {
+diff --git a/src/render/gpu/SDL_render_gpu.c b/src/render/gpu/SDL_render_gpu.c
+--- a/src/render/gpu/SDL_render_gpu.c
++++ b/src/render/gpu/SDL_render_gpu.c
+@@ -1612,11 +1612,18 @@ static bool ChoosePresentMode(SDL_GPUDevice *device, SDL_Window *window, const int vsync, SDL_GPUPresentMode *out_mode)
+     SDL_GPUPresentMode mode;
++#ifdef SDL_PLATFORM_WINDOWS
++    // Allow tearing with VSync off; mailbox can stall turbo at the display rate.
++    const SDL_GPUPresentMode preferred = SDL_GPU_PRESENTMODE_IMMEDIATE;
++    const SDL_GPUPresentMode fallback = SDL_GPU_PRESENTMODE_MAILBOX;
++#else
++    const SDL_GPUPresentMode preferred = SDL_GPU_PRESENTMODE_MAILBOX;
++    const SDL_GPUPresentMode fallback = SDL_GPU_PRESENTMODE_IMMEDIATE;
++#endif
+ 
+     switch (vsync) {
+     case 0:
+-        mode = SDL_GPU_PRESENTMODE_MAILBOX;
++        mode = preferred;
+ 
+         if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
+-            mode = SDL_GPU_PRESENTMODE_IMMEDIATE;
+-
++            mode = fallback;
+             if (!SDL_WindowSupportsGPUPresentMode(device, window, mode)) {
+                 mode = SDL_GPU_PRESENTMODE_VSYNC;
