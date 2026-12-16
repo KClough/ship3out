@@ -102,7 +102,7 @@ static const Option options[] = {
     SET(INPUT, "touch-overlay", "auto|on|off", "On-screen controls"),
     SET(INPUT, "touch-steering", "analog|digital", "Touch steering"),
 #endif
-    {RECORDING, RECORD, "record", "FILE", "Record a live solo session", 0, true},
+    {RECORDING, RECORD, "record", "FILE", "Record a solo session or refresh a native replay's pictures", 0, true},
     OPT(RECORDING, LEGACY, "record-legacy", "FILE", "Record Stock PAL inputs for any view"),
     {RECORDING, REPLAY, "replay", "FILE", "Play recorded input, verify pictures and exit", 0, true},
 #ifdef SHIP_VIDEO
@@ -556,8 +556,8 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         } else if (!config_set(cfg, key, v)) return invalid(a);
     }
     if (detached_request && !cli->legacy) {
-        if (cli->record && (!solo_game || cli->replay))
-            return error("--sim-rate with --record needs a live solo game view (--view l, c or r)");
+        if (cli->record && !solo_game)
+            return error("--sim-rate with --record needs a solo game view (--view l, c or r)");
         /* Every valid multi-view list includes G: only E is not a game view. */
         if (!solo_game && !cli->decoupled)
             return error("--sim-rate needs a solo game view (--view l, c or r), or --compare off with G");

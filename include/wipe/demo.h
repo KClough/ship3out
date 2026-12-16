@@ -101,6 +101,7 @@ typedef struct {
     unsigned skipped;          /* menu presses never made: the screen went by */
     uint32_t dev;              /* dev: DEV_* bits of the word demo_pad last gave */
     uint32_t words;            /* native sessions: the words given so far */
+    bool     race_actions;     /* this request came from actions, not a raw hold */
     LinkSettings settings;     /* for native sessions only */
     LinkControllers controllers; /* the last field's sticks and native extras */
     const LinkInputMenu *input_menu; /* exact replay, NULL when not shown */
@@ -127,6 +128,10 @@ bool demo_race_preview(const char *path, LinkRaceSetup *race);
 bool demo_recording_path(char *path, size_t size, const char *directory, const char *name);
 /* A NULL path records into an anonymous temporary stream. */
 Demo *demo_create(const char *path);
+/* Start a new recording from a native session or saved race, then record each
+ * consumed request. The caller supplies fresh picture checks from playback. */
+Demo *demo_rerecord(const Demo *source);
+uint32_t demo_rerecord_field(Demo *d, const DemoCursor *cursor);
 /* Native session recordings carry the initial port settings and card.
  * Race demos use the same input words, but carry no card.
  * Card state: -1 legacy demo, else 0 no card, 1 empty card, 2 game file,

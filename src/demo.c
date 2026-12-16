@@ -8,6 +8,7 @@
 #include "wipe/pal.h"
 #include "wipe/pad.h"
 #include "wipe/race_action_pad.h"
+#include "wipe/file_replace.h"
 #include "wipe/temp_file.h"
 #include "wipe/card_image.h"
 
@@ -30,7 +31,7 @@ typedef struct {
     uint32_t count;
     uint32_t pad;              /* port 0 low half, port 1 high half */
     uint32_t idle;             /* held on the frames that took no input before it */
-    bool     has_idle;
+    bool     has_idle, race_actions;
     uint32_t dev;              /* dev: DEV_* bits from the last `dev` line */
     LinkSettings settings;     /* for native sessions only */
     LinkControllers controllers;
@@ -250,9 +251,8 @@ static bool valid_race(const LinkRaceSetup *r)
                : !(r->rules & LINK_RACE_DETACHED_GHOST));
 }
 
-bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, const uint8_t *ghost)
+static bool write_race(Demo *d, const LinkRaceSetup *r, const uint8_t *ghost)
 {
-    if (!valid_race(r) || !write_session(d, s, &r->original, 0, NULL, 0, 0)) return false;
     d->race = *r;
     fprintf(d->out, "race %s %s %s %s %s %s grid %u round %u challenge %u %u rules %x\n",
             race_modes[r->mode], race_leagues[r->league], race_speeds[r->speed], race_tracks[r->track],
@@ -268,6 +268,28 @@ bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, co
         fputc('\n', d->out);
     }
     return !ferror(d->out);
+}
+
+bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, const uint8_t *ghost)
+{
+    return valid_race(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
+}
+
+Demo *demo_rerecord(const Demo *source)
+{
+    if (demo_session(source) < 0) return NULL;
+    Demo *d = demo_create(NULL);
+    if (!d) return NULL;
+    /* Use the original boot state, not the replay's writable card or the
+     * viewer's current settings. A race starts at the line, not at boot. */
+    if (!write_session(d, &source->session, &source->original, source->card_state,
+                       source->card, source->card_bytes, source->music_seed) ||
+        (source->race.mode && !write_race(d, &source->race, source->ghost))) {
+        demo_close(d);
+        return NULL;
+    }
+    demo_record_pads(d, source->pads);
+    return d;
 }
 
 void demo_record_resume(Demo *d, const LinkRaceResume *resume)
@@ -488,8 +510,7 @@ void demo_record_input_menu(Demo *d, const LinkInputMenu *menu)
     fwrite(hex, 1, 2 * size + 1, d->out);
 }
 
-static uint32_t record_field(Demo *d, uint32_t pad, bool race_actions, LinkControllers controllers,
-                             uint32_t dev, const LinkSettings *settings, const uint8_t text[LINK_TEXT_KEYS], uint32_t tap)
+static void record_settings(Demo *d, const LinkSettings *settings)
 {
     if (memcmp(&d->session, settings, sizeof *settings)) {
         flush_hold(d);
@@ -499,6 +520,11 @@ static uint32_t record_field(Demo *d, uint32_t pad, bool race_actions, LinkContr
         fprintf(d->out, " %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
                 settings->video_preset);
     }
+}
+
+static uint32_t record_field(Demo *d, uint32_t pad, bool race_actions, LinkControllers controllers,
+                             uint32_t dev, const uint8_t text[LINK_TEXT_KEYS], uint32_t tap)
+{
     demo_record_dev(d, dev);
     if (d->race_actions != race_actions) {
         flush_hold(d);
@@ -528,22 +554,35 @@ static uint32_t record_field(Demo *d, uint32_t pad, bool race_actions, LinkContr
     return ++d->words;
 }
 
+uint32_t demo_rerecord_field(Demo *d, const DemoCursor *cursor)
+{
+    /* A port change can alter the byte layout of the controls snapshot. */
+    record_settings(d, &cursor->settings);
+    demo_record_input_menu(d, cursor->input_menu);
+    if (cursor->resume) demo_record_resume(d, cursor->resume);
+    return record_field(d, cursor->held, cursor->race_actions, cursor->controllers,
+                        cursor->dev, cursor->text, cursor->menu_tap);
+}
+
 uint32_t demo_record_field(Demo *d, uint32_t pad, LinkControllers controllers, uint32_t dev,
                            const LinkSettings *settings, const uint8_t text[LINK_TEXT_KEYS])
 {
-    return record_field(d, pad, false, controllers, dev, settings, text, 0);
+    record_settings(d, settings);
+    return record_field(d, pad, false, controllers, dev, text, 0);
 }
 
 uint32_t demo_record_menu_field(Demo *d, LinkControllers controllers, uint32_t dev,
                                 const LinkSettings *settings, const uint8_t text[LINK_TEXT_KEYS], uint32_t tap)
 {
-    return record_field(d, 0, false, controllers, dev, settings, text, tap);
+    record_settings(d, settings);
+    return record_field(d, 0, false, controllers, dev, text, tap);
 }
 
 uint32_t demo_record_race_field(Demo *d, uint32_t pad, LinkControllers controllers, uint32_t dev,
                                 const LinkSettings *settings, const uint8_t text[LINK_TEXT_KEYS])
 {
-    return record_field(d, pad, true, controllers, dev, settings, text, 0);
+    record_settings(d, settings);
+    return record_field(d, pad, true, controllers, dev, text, 0);
 }
 
 /* dev: a place in the recording to come back to. */
@@ -581,7 +620,7 @@ bool demo_record_rewind(Demo *d, const DemoMark *mark)
 /* Copy the anonymous or explicit recording, including its pending hold. */
 static bool copy_recording(Demo *d, FILE *out)
 {
-    if (fflush(d->out)) return false;
+    if (ferror(d->out) || fflush(d->out)) return false;
     const off_t end = ftello(d->out);
     if (end < 0 || fseeko(d->out, 0, SEEK_SET)) return false;
     char buf[65536];
@@ -596,12 +635,33 @@ static bool copy_recording(Demo *d, FILE *out)
     return ok && (!d->count || write_hold(out, d));
 }
 
+static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
+{
+    int fd = mkstemp(tmp);
+    if (fd < 0) return false;
+    FILE *out = fdopen(fd, "wb");
+    bool ok = out && copy_recording(d, out);
+    if (out) ok = fclose(out) == 0 && ok;
+    else close(fd);
+    if (ok && replace) ok = ship_file_replace(tmp, path);
+    else if (ok) {
+#if defined(_WIN32) || defined(__SWITCH__)
+        /* Windows and Horizon rename without replacing an existing file. */
+        ok = rename(tmp, path) == 0;
+#else
+        ok = link(tmp, path) == 0;
+#endif
+    }
+    unlink(tmp);
+    return ok;
+}
+
 bool demo_record_copy(Demo *d, const char *path)
 {
-    FILE *out = fopen(path, "wb");
-    if (!out) return false;
-    const bool ok = copy_recording(d, out);
-    return fclose(out) == 0 && ok;
+    /* --replay and --record may name the same file. */
+    char tmp[1100];
+    return snprintf(tmp, sizeof tmp, "%s.XXXXXX", path) < (int)sizeof tmp &&
+           save_recording(d, tmp, path, true);
 }
 
 bool demo_publish(Demo *d, const char *directory, char *path, size_t capacity)
@@ -619,21 +679,7 @@ bool demo_publish(Demo *d, const char *directory, char *path, size_t capacity)
                  split ? "-" : "", split ? race_teams[r->team[1]] : "") >= (int)capacity ||
         snprintf(tmp, sizeof tmp, "%s/.pending.XXXXXX", directory) >= (int)sizeof tmp)
         return false;
-    int fd = mkstemp(tmp);
-    if (fd < 0) return false;
-    FILE *out = fdopen(fd, "wb");
-    bool ok = out && copy_recording(d, out);
-    if (out) ok = fclose(out) == 0 && ok;
-    else close(fd);
-#if defined(_WIN32) || defined(__SWITCH__)
-    /* Windows' and Horizon's rename keep an existing file, as link does; the
-     * Switch has no hard links. */
-    ok = ok && rename(tmp, path) == 0;
-#else
-    ok = ok && link(tmp, path) == 0;
-#endif
-    unlink(tmp);
-    return ok;
+    return save_recording(d, tmp, path, false);
 }
 
 void demo_close(Demo *d)
@@ -1047,7 +1093,7 @@ Demo *demo_load(const char *path, char *err, size_t len)
                 if (!--b) continue;
             }
             d->runs[d->run_n++] = (Run){ .screen = at, .count = b, .pad = a, .idle = idle, .has_idle = has_idle,
-                .dev = dev, .settings = current, .controllers = controllers, .input_menu = input_menu };
+                .race_actions = actions, .dev = dev, .settings = current, .controllers = controllers, .input_menu = input_menu };
             has_idle = false;
             if (has_keys) memcpy(d->runs[d->run_n - 1].text, keys, sizeof keys);
             d->runs[d->run_n - 1].resume = resume;
@@ -1097,7 +1143,13 @@ Demo *demo_load(const char *path, char *err, size_t len)
             part->begun = true;
         }
     }
-    fclose(f);
+    /* Never treat a short read as a complete tape for in-place rerecording. */
+    const bool read_error = ferror(f);
+    if (fclose(f) != 0 || read_error) {
+        snprintf(err, len, "cannot read %s", path);
+        demo_close(d);
+        return NULL;
+    }
     if (!ok || tap) {
         snprintf(err, len, "%s:%u: invalid or oversized demo", path, n);
         demo_close(d);
@@ -1294,6 +1346,7 @@ uint32_t demo_pad(const Demo *d, DemoCursor *c, LinkPhase phase, uint32_t screen
         c->controllers = take->controllers;
         if (d->session.flags) {
             c->settings = take->settings;
+            c->race_actions = take->race_actions;
             if (take->input_menu) c->input_menu = &d->menus[take->input_menu - 1];
             memcpy(c->text, take->text, sizeof c->text);
             c->menu_tap = take->menu_tap;

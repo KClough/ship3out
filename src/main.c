@@ -2759,8 +2759,9 @@ int main(int argc, char **argv)
     const LinkOriginal played_original = demo_original(played);
     const LinkRaceSetup *race_setup = demo_race_setup(played);
     const bool race_demo = race_setup != NULL;
-    if (exact_playback && record_path) {
-        log_printf(stderr, LOG_DIFFERENCE, "cannot record while playing a native recording\n");
+    const bool rerecord = exact_playback && record_path;
+    if (rerecord && force_legacy) {
+        log_printf(stderr, LOG_DIFFERENCE, "native replays require --record, not --record-legacy\n");
         demo_close(played);
         return 2;
     }
@@ -2806,7 +2807,7 @@ int main(int argc, char **argv)
     const bool game_only = count == 1 && machines[REF].kind == MACHINE_G;
     const bool solo_game = game_only && cfg.view.cell_count == 1;
     const bool manual_native = record_path && !force_legacy && !play_path && solo_game;
-    const bool record_legacy = record_path && !manual_native;
+    const bool record_legacy = record_path && !manual_native && !rerecord;
     /* Live solo game keeps both ports connected for menu mode changes.
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_game && !record_legacy ? 2 : cfg.pads;
@@ -2858,7 +2859,8 @@ int main(int argc, char **argv)
                        profile->input_lag_original ? "Original" : "Reduced");
     }
     if (solo_game) r_machine = REF; /* reserve a single G for either presentation */
-    const uint32_t demo_checks = played && !no_checkpoints ? demo_check_count(played) : 0;
+    /* Even with verification off, refresh checks at their original requests. */
+    const uint32_t demo_checks = played && (!no_checkpoints || rerecord) ? demo_check_count(played) : 0;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
     uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
@@ -2930,8 +2932,9 @@ int main(int argc, char **argv)
     if (card) setenv("SHIP3OUT_CARD", card, 1);
     uint32_t music_seed = exact_playback ? demo_music_seed(played) : 0;
     const bool capture_native = game_only && !play_path && !record_legacy;
-    /* Shuffle music afresh when replaying an autosaved race. */
-    if (capture_native || (game_only && race_demo)) {
+    /* The song title is part of the picture. Shuffle unseeded autosaves
+     * only when neither producing nor replaying picture checks. */
+    if (capture_native || (race_demo && !music_seed && !rerecord && !demo_check_count(played))) {
         SDL_Time now = 0;
         SDL_GetCurrentTime(&now);
         uint64_t rng = (uint64_t)now ^ SDL_GetPerformanceCounter();
@@ -2940,7 +2943,13 @@ int main(int argc, char **argv)
     /* Native recordings reproduce the boot card policy as well as the input. */
     if (capture_native || (exact_playback && (card_state & DEMO_CARD_AUTO)))
         setenv("SHIP3OUT_CARD_AUTO", "1", 1);
-    if (manual_native) {
+    if (rerecord) {
+        recording = demo_rerecord(played);
+        if (!recording) {
+            log_printf(stderr, LOG_DIFFERENCE, "cannot initialize native rerecording\n");
+            return 1;
+        }
+    } else if (manual_native) {
         LinkSettings settings = game_settings(&cfg, solo_r ? R_SCALE_MAX : 0,
                                                cfg.osd_mode, turbo, solo_r, solo_game, solo_game, pad_count);
         settings.input_devices |= LINK_INPUT_SIM_LOCKED;
@@ -3913,6 +3922,7 @@ int main(int argc, char **argv)
         bool holding[MAX_MACHINES] = { false }; /* parked at its line: asked after the reference */
         uint32_t legacy_pad = 0, legacy_dev = 0;
         LinkControllers legacy_controllers = {0};
+        uint32_t recorded_word = 0;
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             m->asked = m->seam <= met;
@@ -3938,6 +3948,8 @@ int main(int argc, char **argv)
             } else if (replay_rate) {
                 pad = demo_pad(watched ? watched : played, &m->cursor, phase, m->last.screen);
                 devices = m->cursor.controllers;
+                if (rerecord && !watched && i == REF)
+                    recorded_word = demo_rerecord_field(recording, &m->cursor);
             } else if (m->catch_up) {
                 pad = m->sent;
                 devices = m->controllers;
@@ -4624,15 +4636,18 @@ int main(int argc, char **argv)
             }
         } else if (manual_native && ref->asked) {
             demo_record_input_menu(recording, action_menu || menu_hints ? &input_menu : NULL);
-            const uint32_t word = menu_tap
+            recorded_word = menu_tap
                 ? demo_record_menu_field(recording, ref->controllers, ref->sent_dev, &settings, text, menu_tap)
                 : ref->sent_race_actions
                     ? demo_record_race_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text)
                 : demo_record_field(recording, ref->sent, ref->controllers, ref->sent_dev, &settings, text);
-            if (ref->last.finishes != finishes || (ref_racing && word % DEMO_CHECK_EVERY == 0)) {
-                if (!verification_hash(ref)) { failed = true; break; }
-                demo_record_check(recording, word, ref->hash);
-            }
+        }
+        /* Saved races without checks get the same cadence as live sessions.
+         * Loading before the line consumes no native requests. */
+        if (recorded_word && !demo_checks && !blind_idle &&
+            (ref->last.finishes != finishes || (ref_racing && recorded_word % DEMO_CHECK_EVERY == 0))) {
+            if (!verification_hash(ref)) { failed = true; break; }
+            demo_record_check(recording, recorded_word, ref->hash);
         }
         /* Record each race from the field after its line
          * (or restart) to its finish. Quitting, restarting or a dev load
@@ -4708,7 +4723,8 @@ int main(int argc, char **argv)
                 checks_bad[i]++;
                 continue;
             }
-            if (want != m->hash && !checks_bad[i]++)
+            if (rerecord && i == REF) demo_record_check(recording, recorded_word, m->hash);
+            if (!no_checkpoints && want != m->hash && !checks_bad[i]++)
                 log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: does not match the recording at race frame %u (frame %u)\n", tag_of(m), m->race_k,
                        m->last.frame);
         }
@@ -5422,7 +5438,7 @@ int main(int argc, char **argv)
         replay_ok = replay_ok && !starts_bad;
         replay_ok = replay_ok && semantic_ok;
     }
-    if (manual_native && !failed) {
+    if ((manual_native || (rerecord && replay_ok)) && !failed) {
         if (demo_record_copy(recording, record_path))
             log_printf(stdout, LOG_MATCH, "recorded: %s\n", record_path);
         else {

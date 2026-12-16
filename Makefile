@@ -860,6 +860,11 @@ check-demo-actions: $(BUILD)/check-demo-actions
 $(BUILD)/check-demo-actions: tests/demo_actions.c $(BUILD)/demo.o Makefile
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter-out Makefile,$^)
 
+# Full native replay comparisons require an installed game.
+.PHONY: check-demo-roundtrip
+check-demo-roundtrip: $(BUILD)/ship3out tests/demo_roundtrip.py
+	python3 tests/demo_roundtrip.py $(BUILD)/ship3out
+
 .PHONY: check-osd
 check-osd: $(BUILD)/check-osd
 	$(BUILD)/check-osd

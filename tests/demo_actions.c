@@ -211,6 +211,18 @@ int main(void)
 
     d = demo_load(path, error, sizeof error);
     assert(d);
+    Demo *copy = demo_rerecord(d);
+    assert(copy);
+    cursor = (DemoCursor){0};
+    while (!demo_over(d, &cursor)) {
+        demo_pad(d, &cursor, PHASE_RACE, 0);
+        assert(demo_rerecord_field(copy, &cursor) == cursor.words);
+    }
+    assert(demo_record_copy(copy, path));
+    demo_close(copy);
+    demo_close(d);
+    d = demo_load(path, error, sizeof error);
+    assert(d && demo_race_setup(d) && demo_race_setup(d)->track == race.track);
     assert(demo_frame_hidden(d, false, &frame) && !demo_frame_hidden(d, true, &frame));
     frame.loading = 1;
     assert(demo_frame_hidden(d, true, &frame));
