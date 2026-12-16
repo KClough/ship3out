@@ -32,6 +32,7 @@ typedef struct {
 typedef struct {
     HostKeyboard keyboard[HOST_KEYBOARDS];
     bool distinct; /* SDL tells several keyboards apart */
+    bool alt_f4;   /* reserved until F4 is released, even if Alt comes up first */
 } HostKeyboards;
 
 typedef struct {
@@ -65,7 +66,8 @@ void host_gamepad_opened(HostGamepad *pad, SDL_Gamepad *handle, SDL_JoystickID i
 void host_route(HostRoute *route, const Config *cfg, const HostGamepad *pads, size_t count);
 /* Reserve the physical mode chord until all its buttons have been released. */
 void host_e_controller_mode(HostGamepad *pad);
-void host_keyboard_event(HostKeyboards *keyboards, SDL_KeyboardID id, const char *name, SDL_Scancode key, bool down);
+/* Track key state and return true if the system shortcut consumed the event. */
+bool host_keyboard_event(HostKeyboards *keyboards, const SDL_KeyboardEvent *event, const char *name);
 /* A key press's device: its named keyboard when SDL tells several apart, else any keyboard. */
 unsigned host_keyboard_device(Config *cfg, const HostKeyboards *keyboards, SDL_KeyboardID id);
 /* Track new mapped player inputs in SDL event order, independently of motor capability. */

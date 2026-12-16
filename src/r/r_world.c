@@ -6,13 +6,14 @@
 #include "r_shader.h"
 #include "r_model_frag.h"
 #include "r_sky_frag.h"
+#include "r_sky_vert.h"
 #include "r_model_vert.h"
 #include "r_track_frag.h"
 #include "r_track_vert.h"
 #include "r_world_vert.h"
 #include "r_world_frag.h"
 #ifdef __SWITCH__
-#include "r_sky_vert.h"
+#include "r_sky_early_vert.h"
 #include "r_sky_early_frag.h"
 #endif
 
@@ -208,9 +209,11 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
         .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_uniform_buffers = 2 });
     SDL_GPUShader *frag = vert ? r_shader_create(device, R_SHADER_CODE(r_world_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 2, .num_uniform_buffers = 3 }) : NULL;
-    SDL_GPUShader *sky_frag = frag ? r_shader_create(device, R_SHADER_CODE(r_sky_frag), (SDL_GPUShaderCreateInfo){
+    SDL_GPUShader *sky_vert = frag ? r_shader_create(device, R_SHADER_CODE(r_sky_vert), (SDL_GPUShaderCreateInfo){
+        .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_uniform_buffers = 2 }) : NULL;
+    SDL_GPUShader *sky_frag = sky_vert ? r_shader_create(device, R_SHADER_CODE(r_sky_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 1 }) : NULL;
-    SDL_GPUShader *track_vert = frag ? r_shader_create(device, R_SHADER_CODE(r_track_vert), (SDL_GPUShaderCreateInfo){
+    SDL_GPUShader *track_vert = sky_frag ? r_shader_create(device, R_SHADER_CODE(r_track_vert), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_storage_buffers = 2, .num_uniform_buffers = 2 }) : NULL;
     SDL_GPUShader *track_frag = track_vert ? r_shader_create(device, R_SHADER_CODE(r_track_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 2 }) : NULL;
@@ -218,19 +221,19 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
         .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_storage_buffers = 3, .num_uniform_buffers = 2 }) : NULL;
     SDL_GPUShader *model_frag = model_vert ? r_shader_create(device, R_SHADER_CODE(r_model_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 2, .num_uniform_buffers = 3 }) : NULL;
-    bool ok = model_frag && sky_frag &&
-              (r->sky = make_pipeline(r, vert, sky_frag, format, R_SKY, R_TRANSIENT));
+    bool ok = model_frag &&
+              (r->sky = make_pipeline(r, sky_vert, sky_frag, format, R_SKY, R_TRANSIENT));
 #ifdef __SWITCH__
     if (ok) {
-        SDL_GPUShader *sky_vert = r_shader_create(device, R_SHADER_CODE(r_sky_vert), (SDL_GPUShaderCreateInfo){
+        SDL_GPUShader *sky_early_vert = r_shader_create(device, R_SHADER_CODE(r_sky_early_vert), (SDL_GPUShaderCreateInfo){
             .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_uniform_buffers = 2 });
-        SDL_GPUShader *sky_early_frag = sky_vert ? r_shader_create(device, R_SHADER_CODE(r_sky_early_frag),
+        SDL_GPUShader *sky_early_frag = sky_early_vert ? r_shader_create(device, R_SHADER_CODE(r_sky_early_frag),
             (SDL_GPUShaderCreateInfo){ .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1,
                                        .num_uniform_buffers = 1 }) : NULL;
         ok = sky_early_frag &&
-             (r->sky_early = make_pipeline(r, sky_vert, sky_early_frag, format, R_SKY_EARLY, R_TRANSIENT));
+             (r->sky_early = make_pipeline(r, sky_early_vert, sky_early_frag, format, R_SKY_EARLY, R_TRANSIENT));
         if (sky_early_frag) SDL_ReleaseGPUShader(device, sky_early_frag);
-        if (sky_vert) SDL_ReleaseGPUShader(device, sky_vert);
+        if (sky_early_vert) SDL_ReleaseGPUShader(device, sky_early_vert);
     }
 #endif
     for (unsigned i = 0; i < R_PIPELINES && ok; i++)
@@ -248,6 +251,7 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
     if (track_frag) SDL_ReleaseGPUShader(device, track_frag);
     if (track_vert) SDL_ReleaseGPUShader(device, track_vert);
     if (sky_frag) SDL_ReleaseGPUShader(device, sky_frag);
+    if (sky_vert) SDL_ReleaseGPUShader(device, sky_vert);
     if (vert) SDL_ReleaseGPUShader(device, vert);
     if (frag) SDL_ReleaseGPUShader(device, frag);
     if (!ok) goto fail;

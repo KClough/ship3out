@@ -4,12 +4,18 @@
 # against and samples the depth target in one pass instead of copying it every
 # frame. Android and the AppImage render with Vulkan, Windows with Direct3D 12.
 RELEASE_DEPS ?= build/deps
-SDL_RELEASE := SDL3-3.4.20
-SDL_RELEASE_SHA256 := f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f
+SDL_RELEASE := SDL3-3.4.22
+SDL_RELEASE_SHA256 := 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427
 SDL_RELEASE_SRC := $(RELEASE_DEPS)/$(SDL_RELEASE)
 FLAC_RELEASE := flac-1.5.0
 FLAC_RELEASE_SHA256 := f2c1c76592a82ffff8413ba3c4a1299b6c7ab06c734dee03fd88630485c2b920
 FLAC_RELEASE_SRC := $(RELEASE_DEPS)/$(FLAC_RELEASE)
+
+# Archive headers retain their upstream timestamps and may predate objects
+# compiled with the previous SDL. Depend on the patched source stamp too.
+ifneq ($(or $(findstring mingw32,$(CC)),$(findstring linux-android,$(CC)),$(APPIMAGE_SDL)),)
+$(WINDOW_OBJS) $(WINDOW_G_OBJS) $(UPDATE_OBJ) $(GAME_MUSIC_OBJS): $(SDL_RELEASE_SRC)/CMakeLists.txt
+endif
 
 $(SDL_RELEASE_SRC).tar.gz:
 	mkdir -p $(@D)
