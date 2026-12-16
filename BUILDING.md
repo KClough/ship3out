@@ -68,12 +68,15 @@ You will need:
 
 **Browser**
 
-- Emscripten: `EMCC`, `EMXX`, `EMAR`, and `EMCMAKE`, default `emcc`, `em++`, `emar`, and `emcmake`.
+- If `emcmake` isn't on `PATH`, the first web build downloads and activates
+  Emscripten 7.0.5 in `build/web/deps/emsdk-7.0.5`. No shell setup is needed.
+  To use an existing SDK instead, run `make wasm EMSDK=/path/to/emsdk`.
+  `EMCC`, `EMXX`, `EMAR`, and `EMCMAKE` override `emcc`, `em++`, `emar`, and `emcmake`.
 - CMake, Node.js, npm, `git`, and `tar`. The build runs `npm pack` for libflacjs 5.6.0 and naga-wasm 30.2.0, then `tar -xzf` on each. `git` fetches SDL and libchdr.
 - With music codecs enabled, `curl`, `xz`, and `sha256sum` fetch and verify the pinned FFmpeg source.
 - Python 3, for `tools/package_web.py` and `tools/serve_web.py`.
 - `openssl`, for `make wasm-serve`: `tools/serve_web.py --self-signed` runs `openssl req`.
-- Network access on the first build, for the `git` and `npm` fetches.
+- Network access on the first build for dependencies and, if needed, the SDK.
 
 ## Targets
 

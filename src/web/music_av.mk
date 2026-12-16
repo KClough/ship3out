@@ -2,7 +2,7 @@
 WEB_AV_REV := 8.1.1
 WEB_AV_SRC := build/deps/ffmpeg-$(WEB_AV_REV)
 WEB_AV_SHA256 := b6863adde98898f42602017462871b5f6333e65aec803fdd7a6308639c52edf3
-WEB_AV_BUILD := $(WEB_DEPS)/ffmpeg-build
+WEB_AV_BUILD := $(WEB_OBJ)/ffmpeg-build
 WEB_AV_CONFIG := $(WEB_AV_BUILD)/ffbuild/config.mak
 WEB_AV_LIBS := $(foreach lib,avformat avcodec swresample avutil,$(WEB_AV_BUILD)/lib$(lib)/lib$(lib).a)
 
