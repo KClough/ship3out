@@ -580,9 +580,7 @@ static void test_video_presets(void)
         assert(video_match(&p, renderer) == VIDEO_CUSTOM);
     }
     VideoProfile p = video_preset(VIDEO_REMASTERED);
-    assert(p.steps == 0 && p.steps == video_preset(VIDEO_CLASSIC).steps);
-    p.steps = 1;
-    /* Modern and Remastered differ by more than the simulation clock on R. */
+    p.steps = 0;
     assert(video_match(&p, TIMING_R) == VIDEO_CUSTOM);
     p.draw_distance = video_preset(VIDEO_MODERN).draw_distance;
     assert(video_match(&p, TIMING_R) == VIDEO_MODERN);

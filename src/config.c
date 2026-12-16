@@ -35,11 +35,11 @@ static const VideoProfile video_presets[VIDEO_CUSTOM] = {
         .vsync = true, .draw_distance = SCENE_DRAW_ORIGINAL,
     },
     [VIDEO_MODERN] = {
-        .fps = R_FPS_DISPLAY, .steps = 1, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
+        .fps = R_FPS_DISPLAY, .steps = 0, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
         .vsync = true, .draw_distance = SCENE_DRAW_ORIGINAL,
     },
     [VIDEO_REMASTERED] = {
-        .fps = R_FPS_DISPLAY, .steps = 0, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
+        .fps = R_FPS_DISPLAY, .steps = 1, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
         .vsync = true, .draw_distance = SCENE_DRAW_ALL,
     },
     [VIDEO_RIDICULOUS] = {
