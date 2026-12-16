@@ -20,7 +20,7 @@ SWITCH_FLAC_LIBS = $$(PKG_CONFIG_LIBDIR=$(DEVKITPRO)/portlibs/switch/lib/pkgconf
 endif
 SWITCH_TITLE := ship3out
 SWITCH_AUTHOR := ship3out
-SWITCH_VERSION := 1.0.0
+SWITCH_VERSION := 3.0.0
 
 .PHONY: switch
 switch: $(SWITCH_SDL_LIB) $(UAM)
