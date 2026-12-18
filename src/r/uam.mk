@@ -1,20 +1,27 @@
 # UAM compiles GLSL to deko3d's DKSH for the Switch: R's shaders and SDL's
 # GPU renderer shaders. The pinned fork (goose-fixes) adds Maxwell
 # dual-issue barrier fixes and resolves gl_FragCoord's Y transform. A host
-# program: one copy under build/deps serves every BUILD, and a target
-# build's compiler and flags must not reach its Meson.
+# program: cache each variant separately, without target compilers or flags.
+ifeq ($(RYUBING),1)
+UAM_DEPS := build/deps/uam-ryubing
+UAM_PATCH := src/switch/uam.patch
+else
 UAM_DEPS := build/deps/uam
+endif
 UAM_REPO := https://github.com/HueponiK/uam.git
 UAM_COMMIT := f92e27e1c991250143d736cf1b6920228b08d735
 UAM := $(UAM_DEPS)/build/uam
 UAM_ENV := env -u CC -u CXX -u AR -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS
 
 # The pin reads the build_as_library option without declaring it.
-$(UAM): src/r/uam.mk
+$(UAM): src/r/uam.mk $(UAM_PATCH)
 	rm -rf $(UAM_DEPS)
 	git init -q $(UAM_DEPS)
 	git -C $(UAM_DEPS) fetch -q --depth=1 $(UAM_REPO) $(UAM_COMMIT)
 	git -C $(UAM_DEPS) checkout -q --detach FETCH_HEAD
+ifeq ($(RYUBING),1)
+	git -C $(UAM_DEPS) apply $(abspath $(UAM_PATCH))
+endif
 	echo "option('build_as_library', type: 'boolean', value: false)" > $(UAM_DEPS)/meson_options.txt
 	$(UAM_ENV) meson setup $(UAM_DEPS)/build $(UAM_DEPS) --buildtype=release > /dev/null
 	+$(UAM_ENV) ninja -C $(UAM_DEPS)/build

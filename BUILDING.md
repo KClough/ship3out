@@ -103,6 +103,7 @@ You will need:
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
 | `make windows` | `build/windows/ship3out.exe` | Static, console subsystem. |
 | `make switch` | `build/switch/ship3out.nro` | Needs devkitPro. |
+| `make switch RYUBING=1` | `build/switch/ship3out.nro` | Avoids unsupported `PRET` shader instructions in Ryubing. Run plain `make switch` to restore hardware shaders; no clean needed. |
 | `make android` | `build/android/ship3out.apk` | arm64-v8a only. |
 | `make wasm` | `build/web/` | Emscripten build. |
 | `make wasm-serve` | serves `build/web` | Runs `wasm` first. |

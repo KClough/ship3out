@@ -31,7 +31,16 @@ switch: $(SWITCH_SDL_LIB) $(UAM)
 	    FLAC_LIBS="$(SWITCH_FLAC_LIBS)" \
 	    "$(SWITCH_BUILD)/ship3out.nro"
 
+# Switching back to an older cached compiler must rebuild both shader sets.
+SWITCH_UAM_STAMP := $(SWITCH_DEPS)/uam-variant
+.PHONY: switch-uam-variant
+$(SWITCH_UAM_STAMP): switch-uam-variant
+	mkdir -p $(@D)
+	@printf '%s\n' '$(UAM)' | cmp -s - $@ || printf '%s\n' '$(UAM)' > $@
+
 ifneq ($(findstring aarch64-none-elf,$(CC)),)
+$(R_SHADER_HEADERS): $(SWITCH_UAM_STAMP)
+
 # switch.specs locates the libnx runtime through the environment.
 $(BUILD)/ship3out.elf: $(WINDOW_OBJS) $(WINDOW_G_OBJS) $(GAME_MAIN_LIBS) $(SWITCH_SDL_LIB) src/switch/build.mk
 	DEVKITPRO=$(DEVKITPRO) $(CC) -specs=$(DEVKITPRO)/libnx/switch.specs $(CFLAGS) $(LDFLAGS) -Wl,-Map,$@.map -o $@ $(filter %.o,$^) \
@@ -62,7 +71,7 @@ $(SWITCH_SDL)/.ship3out-$(SWITCH_SDL_REV): src/switch/sdl3-nx.patch
 	git -C $(SWITCH_SDL) apply $(abspath src/switch/sdl3-nx.patch)
 	touch $@
 
-$(SWITCH_DEPS)/render/%.dksh: src/switch/render/% $(UAM) src/r/uam.mk
+$(SWITCH_DEPS)/render/%.dksh: src/switch/render/% $(UAM) $(SWITCH_UAM_STAMP) src/r/uam.mk
 	mkdir -p $(@D)
 	$(call UAM_COMPILE,$<,$(subst .,,$(suffix $*)),,$@)
 

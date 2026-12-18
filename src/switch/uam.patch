@@ -1,0 +1,13 @@
+diff --git a/source/glsl_frontend.cpp b/source/glsl_frontend.cpp
+--- a/source/glsl_frontend.cpp
++++ b/source/glsl_frontend.cpp
+@@ -264,6 +264,9 @@
+ 		pc->LowInt.Precision = 0;
+ 		pc->MediumInt = pc->HighInt = pc->LowInt;
+ 		options->MaxIfDepth = 16;
++		// Lower early returns to branches. Ryubing doesn't implement Maxwell
++		// PRET and treats RET in main as an invalid return.
++		options->EmitNoMainReturn = GL_TRUE;
+ 		options->EmitNoIndirectOutput = sh == PIPE_SHADER_FRAGMENT ? GL_TRUE : GL_FALSE;
+ 		options->MaxUnrollIterations = 16384;
+ 		options->LowerCombinedClipCullDistance = GL_TRUE;
