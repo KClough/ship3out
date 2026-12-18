@@ -140,6 +140,7 @@ typedef struct {
     uint32_t color; /* RGB in the low 24 bits. */
     bool track_space, override_color;
     bool verify_projection;
+    bool omit_packets; /* Game only: preserve projection, clipping and arena offsets. */
     bool reject_depth_wrap; /* extended world: reject instead of wrapping into the near plane */
     void (*observe)(const struct SceneModelFace *face, const uint32_t *classic_xy);
 } ShipModelSettings;

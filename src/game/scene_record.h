@@ -151,6 +151,8 @@ void ship_scene_hud_digits(const SceneHudDigits *digits);
 void ship_scene_overlay_check(const SceneEffectCamera *view, const int16_t anchor[3],
                              uint32_t classic_xy, const char *site);
 bool ship_scene_check_projection(void);
+/* The camera and scene must remain bound through submission. */
+bool ship_scene_replaces_world(void);
 void ship_scene_projection(uint32_t expected, uint32_t actual, const char *site);
 void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const char *site);
 void ship_scene_camera(const ShipSceneCamera *camera);              /* ship_game_render_world */

@@ -877,6 +877,11 @@ bool ship_scene_check_projection(void)
     return camera_set && check_projection;
 }
 
+bool ship_scene_replaces_world(void)
+{
+    return camera_set && !open_partial && !failed && !check_projection;
+}
+
 void ship_scene_projection(uint32_t expected, uint32_t actual, const char *site)
 {
     projection_checks++;

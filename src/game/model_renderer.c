@@ -187,7 +187,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                 bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
                 if (!textured || !backface) {
                     gte_execute(g, corners == 3 ? 0x4b58002du : 0x4b68002eu);
-                    if (!backface) {
+                    if (!backface && !settings->omit_packets) {
                         uint8_t *packet = ctx->packets;
                         uint8_t *payload = packet + offsetof(POLY_F3, r0);
                         unsigned word = 0;
@@ -211,8 +211,8 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                         }
                         ((OT_TYPE *)packet)->len = lengths[kind];
                         ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(g, 7) >> 6)], packet);
-                        ctx->packets += sizes[kind];
                     }
+                    if (!backface) ctx->packets += sizes[kind];
                 }
             }
             if (before && before != ctx->packets) {

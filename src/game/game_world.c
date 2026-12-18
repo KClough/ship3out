@@ -334,10 +334,11 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     s32 slot=-1;
     if(camera==game->cameras[0])slot=0;
     if(camera==game->cameras[1])slot=1;
-    if(slot<0)return;
+    if(slot<0){game->scene_only=false;return;}
     game->frame|=slot;
     ship_game_camera_matrix(game,(TransformObject *)camera->object->rotation);
     if(ship_scene_on)scene_camera(game,camera);
+    game->scene_only = game->scene_only && ship_scene_replaces_world();
     Section *view=camera->section;unsigned direction=game->directions[slot];
     if(direction>=3)abort();
     const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];

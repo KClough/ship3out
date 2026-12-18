@@ -650,6 +650,8 @@ static bool race_main(bool park, bool late)
             const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
             game.frame.skip_scene_draw = skip_scene_draw && !(glow_view && (game.frame.legacy_checkpoints || sample_game));
+            game.game_renderer.scene_only = ship_scene_on && game.frame.skip_scene_draw &&
+                                            !game.frame.legacy_checkpoints;
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
@@ -700,6 +702,7 @@ static bool race_main(bool park, bool late)
             }
             drawn = true;
             ship_game_race_view_submit(&game, i);
+            game.game_renderer.scene_only = false;
         }
         if (game.race.director) ship_game_watch_draw(&game, false);
         const bool restart = ship_game_race_frame_end(&game);
@@ -1262,7 +1265,10 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             continue;
         }
 #endif
-        if (ask.scene_distance != scene_distance) {
+        /* A VBlank can intervene between recording a view and submitting
+         * it. A new bank invalidates the recorder's open camera; wait for
+         * the next field rather than request an OT we did not build. */
+        if (ask.scene_distance != scene_distance && !game.game_renderer.scene_only) {
             const bool was_on = ship_scene_on;
             scene_distance = ask.scene_distance;
             ship_scene_enable(scene_distance);
@@ -1282,7 +1288,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
         game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
-        game.frame.legacy_checkpoints = (ask.scene_flags & LINK_SCENE_CHECKPOINTS) != 0;
+        if (!game.game_renderer.scene_only)
+            game.frame.legacy_checkpoints = (ask.scene_flags & LINK_SCENE_CHECKPOINTS) != 0;
         game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
         game.race.director_clearance = (ask.race_demo & LINK_RACE_DIRECTOR_CLEARANCE) != 0;
         race_steps_requested = ask.race_steps;

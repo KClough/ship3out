@@ -12,6 +12,7 @@ typedef struct {
     const ShipTextureBank (*banks)[2];
     ViewCamera *cameras[2]; s16 directions[2]; u32 frame;
     s32 aspect, screen, distance;
+    bool scene_only; /* No original world or model packet consumer for this view. */
     ShipModelVertex models[256]; /* 8018f0cc: models of more than 128 vertices */
 } ShipGameRenderer;
 /* Retail's model queue: nodes 801e2624, modes 801e248c, colours 801e24cc and
