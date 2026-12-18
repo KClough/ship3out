@@ -378,9 +378,7 @@ enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
  * zero after the last: printable ASCII, 8 for Backspace, 10 for Enter. */
 enum { LINK_TEXT_KEYS = 8 };
 
-enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE,
-       /* Ask only, never steps: raw Legacy RGB or a scene-only LinkFrame. */
-       LINK_PICTURE_FROZEN_RGB, LINK_PICTURE_FROZEN_SCENE, LINK_PICTURE_CHECKPOINT };
+enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE, LINK_PICTURE_CHECKPOINT };
 enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
@@ -388,7 +386,7 @@ enum {
     LINK_SCENE_CLASSIC_PAL = 1u << 2, /* Present only flipped scenes, without substep motion. */
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
-    LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact scanout checkpoints. */
+    LINK_SCENE_CHECKPOINTS = 1u << 5, /* Preserve exact Legacy framebuffer history. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 

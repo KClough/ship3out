@@ -81,7 +81,7 @@ These are defaults that can be remapped:
 - **Space**: turbo, as fast as the host allows (toggle). **Tab**: fast-forward while held.
 - **F4**: cycle the Remastered renderer's Downsample To setting.
 - **F5 / F6**: decrease / increase the current renderer's internal resolution.
-- **F7**: switch between Classic and Remastered with their last settings.
+- **F7**: switch between Classic and Remastered with their last settings. The arrow shows the pending renderer. Press again to cancel. If paused, resume to finish the switch.
 - **F8**: toggle the director camera.
 - **F9**: toggle the race HUD.
 - **F1**: cycle the frame overlay (off, FPS, graph, detailed). FPS includes interpolated pictures but not repeated frames.

@@ -1174,8 +1174,7 @@ uint32_t ship_scene_retain_view(const OT_TYPE *tag, const ShipSkyProjection *sky
         }
         const size_t n = getlen(tag);
         if (n) {
-            /* Trackside TV polygons use the previous display as a direct-color
-             * texture. Its pixels are an input even when nobody asked for RGB. */
+            /* Trackside TV polygons use the previous display as a direct-color texture. */
             const uint32_t *packet = (const uint32_t *)(tag + 1);
             const unsigned op = packet[0] >> 24;
             if (!source && prior && prior->skipped_draw && (op & 0xe4) == 0x24) {
@@ -1313,14 +1312,18 @@ const uint8_t *ship_scene_step_block(uint32_t phase, size_t *bytes)
     return step_block.bytes;
 }
 
-static void retire_scenes(uint32_t shown)
+static SceneBuffer *retire_scenes(uint32_t shown)
 {
-    /* Scenes older than the one on display were shown already or never. */
-    while (shown && waiting_count && waiting[waiting_first].serial < shown) {
-        scene_clear(&waiting[waiting_first]);
-        waiting_first = (waiting_first + 1) % SCENE_WAITING;
+    while (shown && waiting_count) {
+        SceneBuffer *first = &waiting[waiting_first];
+        if (first->serial == shown) return first;
+        if (first->serial > shown) break;
+        const unsigned next = (waiting_first + 1) % SCENE_WAITING;
+        scene_clear(first);
+        waiting_first = next;
         waiting_count--;
     }
+    return NULL;
 }
 
 const char *ship_scene_defer(uint32_t shown)
@@ -1473,12 +1476,8 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
         snprintf(detail, detail_size, "%s", failure);
         return false;
     }
-    retire_scenes(shown);
-    SceneBuffer *scene = NULL;
-    if (shown && waiting_count && waiting[waiting_first].serial == shown) {
-        scene = &waiting[waiting_first];
-        *skipped_draw = scene->skipped_draw;
-    }
+    SceneBuffer *scene = retire_scenes(shown);
+    if (scene) *skipped_draw = scene->skipped_draw;
     /* Keep the classic scene until it flips out, but don't show an older pose
      * in R if reduced timing is turned off before that flip. */
     if (sent_serial > ready) ready = sent_serial;

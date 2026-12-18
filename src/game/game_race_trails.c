@@ -590,7 +590,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
     const bool replay = race->playback_mode == 2 || game->race_menu.director;
     const bool glow_view = replay || (race_active_racer->destroyed && !race_split_screen);
     const bool glow = glow_view && ship_racer_type_zero_mode_one(race_racers, index);
-    const unsigned output = local && !replay && !(glow && ship_scene_classic) ? SHIP_FLARE_BOTH : SHIP_FLARE_CLASSIC;
+    const unsigned output = local && !replay && !glow ? SHIP_FLARE_BOTH : SHIP_FLARE_CLASSIC;
     const bool record_flare = ship_scene_on && (output & SHIP_FLARE_SCENE);
     /* scene_ship_exhaust recorded the other ships' nozzle fans. Even a
      * stock demo needs them when the director interpolates PAL pictures. */
@@ -623,14 +623,12 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
                 }
                 ship_scene_classic_glow(&sample);
             }
-            volume = game->frame.skip_scene_draw && ship_scene_classic ? 0 :
+            volume = game->frame.skip_scene_draw ? 0 :
                 ship_effect_glow_sample(state, race_racers, (int32_t)index, race_active_racer,
                                         race->frame_clock, race->glow_pixels);
             if (volume) {
                 const int32_t half = volume >> 1;
-                if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
-                ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, output);
-                if (record_flare) ship_scene_exhaust_end();
+                ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, SHIP_FLARE_CLASSIC);
                 ship_effect_halo(&race->effects, index, &pos, color, volume, game->presentation.page, SHIP_FLARE_CLASSIC);
             }
             if (ship_scene_on) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_CORE,
@@ -712,7 +710,9 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
         const CVECTOR color = {rgb, rgb >> 8, rgb >> 16, 0};
         const int32_t size = replay || race_active_racer->destroyed ? 128 : 144;
         const unsigned output = SHIP_FLARE_SCENE | (followed ? SHIP_FLARE_SOCKET : 0);
-        if (flare && !(ship_scene_classic && halo)) {
+        /* R supplies both fans for a glow, including the post-destruction camera.
+         * Classic reconstructs both from its own sample. */
+        if (halo ? !ship_scene_classic : flare) {
             ship_scene_exhaust_begin(index, SCENE_EXHAUST_FLARE);
             ship_effect_flare(&race->effects, &center, size, color, 128, output);
             ship_scene_exhaust_end();

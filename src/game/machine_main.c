@@ -645,13 +645,11 @@ static bool race_main(bool park, bool late)
             Ship *viewed = &race_ships[race_racers[i].ship_index];
             const uint32_t cockpit = viewed->flags & 0x10004u;
             if (game.race.retail_director) viewed->flags &= ~0x10004u;
-            /* A retained Legacy picture needs the previous pages for glow
-             * sampling. Replaying its commands later cannot recover a missing
-             * flare. Classic without a Legacy consumer samples its own pages. */
+            /* Only exact Legacy checks need a rasterized glow history.
+             * R samples GPU depth and Classic samples its own pages. */
             const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
-            game.frame.skip_scene_draw = skip_scene_draw &&
-                (!glow_view || (ship_scene_classic && !game.frame.retain_picture));
+            game.frame.skip_scene_draw = skip_scene_draw && !(game.frame.legacy_checkpoints && glow_view);
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
@@ -1183,33 +1181,6 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             if (!transfer(&hash, sizeof hash, true)) break;
             continue;
         }
-        if (ask.scene_picture == LINK_PICTURE_FROZEN_RGB) {
-            /* The game stack is still suspended at the last reported field.
-             * Show the picture R shows; draw it if its draws were skipped. */
-            int origin[2];
-            if (!rgb) {
-                const ShipFrame *queue = &game.frame;
-                const uint32_t shown = ship_psyz_display_puts() == queue->shown_puts ? queue->shown_scene : 0;
-                if (ship_scene_on && (ship_frame_redraw(stream.serial, origin) || ship_frame_redraw(shown, origin)))
-                    rgb = gpu_scanout_at(origin[0], origin[1]);
-                else rgb = gpu_scanout();
-            }
-            if (!rgb || !transfer((void *)rgb, rgb_bytes, true)) break;
-            continue;
-        }
-        if (ask.scene_picture == LINK_PICTURE_FROZEN_SCENE) {
-            LinkFrame frozen = {
-                .ok = 1, .frame = frame.frame, .phase = frame.phase, .loading = frame.loading,
-                .width = frame.width, .height = frame.height, .rgb24 = frame.rgb24,
-                .picture = LINK_PICTURE_NONE,
-            };
-            SceneReply reply = {0};
-            if (ship_scene_on)
-                scene_reply(&stream, &reply, &frozen, scene_flags & ~LINK_SCENE_DEFER, frame.next_event_ticks != 0);
-            const uint8_t *video = scene_video(&stream, &reply, &frozen);
-            if (!transfer(&frozen, sizeof frozen, true) || !transfer_scene(&reply, &frozen, video)) break;
-            continue;
-        }
         ShipRecordingBrowser *browser = &game.frontend.recordings;
         if (ask.race_demo & LINK_RACE_REJECT) browser->notice = "INVALID RECORDING";
         if (ask.race_demo & LINK_RACE_ENTER) {
@@ -1292,7 +1263,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
         game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
-        game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
+        game.frame.legacy_checkpoints = (ask.scene_flags & LINK_SCENE_CHECKPOINTS) != 0;
         game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
         game.race.director_clearance = (ask.race_demo & LINK_RACE_DIRECTOR_CLEARANCE) != 0;
         race_steps_requested = ask.race_steps;

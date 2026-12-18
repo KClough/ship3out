@@ -159,6 +159,7 @@ typedef struct {
     unsigned skies;
     ShipClassicSky sky[2];
 } ShipClassicPicture;
+/* Returns a TV source that must be drawn now for exact checkpoints. */
 uint32_t ship_scene_retain_view(const OT_TYPE *head, const ShipSkyProjection *sky, const GridPrimitiveSet *grid);
 const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped);
 /* ship_frame_barrier: `display` queued, so the open scene closes; returns

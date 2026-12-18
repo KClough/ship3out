@@ -25,7 +25,7 @@ void ship_frame_submit(ShipFrame *frame,DRAWENV *environment)
         ShipSkyProjection *sky = &frame->buffers[frame->index].sky;
         if (!skip && sky->pending)
             ship_sky_materialize(sky, &scene_grid_primitives[frame->index]);
-        if (skip && frame->retain_picture) {
+        if (skip && frame->legacy_checkpoints) {
             const uint32_t source = ship_scene_retain_view(head, sky, &scene_grid_primitives[frame->index]);
             int origin[2];
             if (source && !ship_frame_redraw(source, origin)) abort();
