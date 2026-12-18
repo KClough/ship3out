@@ -133,6 +133,30 @@ static bool ramp_later(const EventScript *script, unsigned index, const ShipEven
     return false;
 }
 
+/* Consume the pose before the next script can change it or flush the
+ * 64-model queue. An emitter's visibility is not a draw result. */
+static void event_model(const ShipEventFrame *frame, EventScript *script, unsigned i, bool visible)
+{
+    ObjectHeader *object = script->obj;
+    const TransformObject *transform = object->transform;
+    const bool record = ship_scene_on &&
+        ship_scene_in_range(transform->local_tx, transform->local_ty, transform->local_tz);
+    const uint32_t owner = SCENE_OWNER_ANIMATION + i;
+    ShipModelLater later;
+    const bool fades = record && ramp_later(script, i, frame, &later);
+    if (visible) {
+        ship_model_queue_push(frame->game, frame->models, object, 2, 0, record ? owner : 0);
+        if (fades) ship_model_queue_later(frame->models, &later);
+    } else if (record && (!ship_scene_classic || ship_scene_classic_full)) {
+        const MATRIX *pose = (const MATRIX *)transform;
+        SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
+            .translation = { pose->t[0], pose->t[1], pose->t[2] } };
+        for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
+        if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
+        else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
+    }
+}
+
 ShipEventResult ship_event_scene_step(ShipEventScene *scene,
                                       const ShipAnimationAssets *assets,
                                       const ShipEventFrame *frame)
@@ -164,34 +188,16 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
         }
         uint32_t expected, actual;
         if (state->flags & 2) {
-            expected = frame->game->frame | (frame->mode == 1 ? 1u : 2u);
+            expected = frame->frame | (frame->mode == 1 ? 1u : 2u);
             actual = state->target.section->visibility_stamp & ~(frame->mode == 1 ? 2u : 1u);
         } else {
-            expected = frame->game->frame | (frame->mode == 1 ? 0u : 1u);
+            expected = frame->frame | (frame->mode == 1 ? 0u : 1u);
             actual = ship_track_object_stamp(state->target.object);
         }
-        const TransformObject *transform = object->transform;
-        const bool record = ship_scene_on &&
-            ship_scene_in_range(transform->local_tx, transform->local_ty, transform->local_tz);
-        const uint32_t owner = SCENE_OWNER_ANIMATION + (unsigned)i;
-        ShipModelLater later;
-        const bool fades = record && ramp_later(script, (unsigned)i, frame, &later);
         const bool visible = actual == expected;
+        if (frame->models) event_model(frame, script, (unsigned)i, visible);
         ShipFullEffects *full = frame->full;
-        if (!visible) {
-            if (record && (!ship_scene_classic || ship_scene_classic_full)) {
-                const MATRIX *pose = (const MATRIX *)transform;
-                SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
-                    .translation = { pose->t[0], pose->t[1], pose->t[2] } };
-                for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
-                if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
-                else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
-            }
-            if (!full || !frame->last_view) continue;
-        } else {
-            ship_model_queue_push(frame->game, frame->models, object, 2, 0, record ? owner : 0);
-            if (fades) ship_model_queue_later(frame->models, &later);
-        }
+        if (!visible && (!full || !frame->last_view)) continue;
         for (int32_t j = 0; j < scene->emitters.count; ++j) {
             const ShipEventEmitter *emitter = &scene->emitters.entries[j];
             if (emitter->script != script)

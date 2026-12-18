@@ -2,6 +2,7 @@
  * renderer. The oracle executes the EXE, not the archived partial C. */
 #include "renderer.h"
 #include "wipe/gpu.h"
+#include "wipe/scene.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -230,8 +231,20 @@ static void model_cases(Fixture *f, const char *smoke_path)
                         .vertex_count = vertices, .primitive_count = primitives};
                     emit_word(scenarios);
                     int32_t status;
+                    Gte short_gte = f->gte;
+                    ShipClipInput short_clip = f->clip;
+                    ShipModelVertex shared[128] = {0};
+                    ShipRenderer scratch = f->ctx;
+                    scratch.gte = &short_gte;
+                    scratch.clip = &short_clip;
+                    scratch.shared = (uint32_t *)shared;
+                    scratch.scratch_only = true;
                     status = ship_renderer_model(&f->ctx, &model, f->model_workspace, &settings);
-                    (void)model;
+                    if (vertices <= 128) {
+                        ship_renderer_model(&scratch, &model, shared, &settings);
+                        assert(!memcmp(shared, f->model_workspace, (3 + SCENE_PARTICLE_COUNT) * sizeof(uint32_t)));
+                        assert(scratch.packets == f->packets);
+                    }
                     emit_word(status);
                     assert(fwrite(f->model_workspace, sizeof f->model_workspace, 1, result) == 1);
                     memset(f->track_workspace, 0, sizeof f->track_workspace);
@@ -311,7 +324,16 @@ int main(int argc, char **argv)
                         emit_word(scenarios);
                         if (triangles) {
                             f->clip.mode = 2; f->clip.depth_bias = 20; f->clip.count = 3;
+                            Gte gte = f->gte;
+                            ShipTriangleWorkspace work = f->triangle_workspace;
+                            ShipRenderer scratch = f->ctx;
+                            scratch.gte = &gte;
+                            scratch.triangle_workspace = &work;
+                            scratch.scratch_only = true;
+                            ship_renderer_triangle(&scratch, &f->triangle, selector);
                             ship_renderer_triangle(&f->ctx, &f->triangle, selector);
+                            assert(!memcmp(&work, &f->triangle_workspace, sizeof work));
+                            assert(scratch.packets == f->packets);
                         } else {
                             ship_renderer_track(&f->ctx, f->points, f->faces, 0, 2,
                                                 selector, f->texture_table);

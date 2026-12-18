@@ -41,11 +41,28 @@ void ship_circuit_fix_triangles(ShipCircuitResources *resources,const ShipSceneM
 void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *renderer, u32 frame,
                              unsigned selector)
 {
+    /* The last visible triangle replaces base SXY and midpoint XYZ.
+     * Subdivision can also write the other three SXYs, colours and UVs;
+     * keep its depth/culling decisions, including partial material writes. */
+    unsigned last = 0;
+    if (renderer->scratch_only) {
+        for (unsigned i = batch->count; i; --i) {
+            const ShipCircuitTriangle *entry = &batch->triangles[i - 1];
+            if (entry->triangle.visible && (!entry->owner_frame || *entry->owner_frame == frame)) {
+                last = i - 1;
+                break;
+            }
+        }
+    }
+    const bool check = ship_scene_check_projection();
     for (unsigned i = 0; i < batch->count; ++i) {
         const ShipCircuitTriangle *entry = &batch->triangles[i];
         if (entry->owner_frame && *entry->owner_frame != frame) continue;
         const ShipRenderTriangle *t = &entry->triangle;
-        const bool check = ship_scene_check_projection();
+        if (i < last && !renderer->triangle_workspace->subdivision[(selector << 2) | ((t->flags >> 4) & 3)]) {
+            ship_renderer_triangle_load(renderer, t);
+            continue;
+        }
         const uint8_t *packet = check ? renderer->packets : NULL;
         ship_renderer_triangle(renderer, t, selector);
         if (!check || !t->visible) continue;

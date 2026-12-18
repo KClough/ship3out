@@ -23,8 +23,9 @@ typedef struct {
 typedef struct {
     const ShipEventContext *dispatch;
     ShipSoundGeometry *sound_geometry;
+    uint32_t frame; /* Visibility epoch, independent of model submission. */
     ShipGameRenderer *game;
-    ShipModelQueue *models;
+    ShipModelQueue *models; /* NULL advances scripts, sounds and emitters without a draw. */
     ShipParticleStorage *particles;
     ShipEventStorage *events;
     uint32_t *random_state;

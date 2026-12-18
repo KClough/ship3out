@@ -334,11 +334,11 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     s32 slot=-1;
     if(camera==game->cameras[0])slot=0;
     if(camera==game->cameras[1])slot=1;
-    if(slot<0){game->scene_only=false;return;}
+    if(slot<0){game->renderer->scratch_only=false;return;}
     game->frame|=slot;
     ship_game_camera_matrix(game,(TransformObject *)camera->object->rotation);
     if(ship_scene_on)scene_camera(game,camera);
-    game->scene_only = game->scene_only && ship_scene_replaces_world();
+    game->renderer->scratch_only = game->renderer->scratch_only && ship_scene_replaces_world();
     Section *view=camera->section;unsigned direction=game->directions[slot];
     if(direction>=3)abort();
     const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];
@@ -350,7 +350,23 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
         ship_scene_classic_runs(renderer->ot, SCENE_CLASSIC_EARLY);
     }
     if (ship_scene_on) ship_scene_world_begin(view, direction);
-    for(s16 i=0;i<count;++i){
+    /* Strips start at shared word four. Three faces write eight vertices
+     * even on rejection, replacing every strip word a particle can read.
+     * No strip writes the pad halfwords. Keep the suffix after that writer,
+     * including short strips whose subdivided edge may leave a live word. */
+    s16 first = 0;
+    if (renderer->scratch_only) {
+        first = count;
+        if (renderer->track_workspace == (ShipTrackVertex *)(renderer->shared + 4)) {
+            while (first > 0) {
+                const u16 word = words[--first];
+                const unsigned start = word & 0x3ff, n = ((word >> 10) & 7) + 1;
+                if (start + n > (u32)c->section_count) abort();
+                if (c->sections[start + n - 1].face_count >= 3) break;
+            }
+        }
+    }
+    for(s16 i=first;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1,selector=word>>13;
         if(start+n>(u32)c->section_count)abort();
         renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
@@ -366,8 +382,10 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
         }
     }
     for(s16 i=0;i<count;++i){
-        u16 word=words[i];if(!(word>>13))continue;
+        u16 word=words[i];
         unsigned start=word&0x3ff,n=((word>>10)&7)+1;
+        if(start+n>(u32)c->section_count)abort();
+        if(!(word>>13))continue;
         for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
             for(s32 k=section->object_count-1;k>=0;--k){
                 s16 index=section->objects[k];if(index<0 || (size_t)index>=game->circuit->object_count)abort();

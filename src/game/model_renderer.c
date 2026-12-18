@@ -123,7 +123,16 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
     clip->mode = settings->track_space ? 0 : 1;
     if (settings->track_space) memcpy(clip->offset, settings->translation, sizeof clip->offset);
     unsigned common = 15;
-    for (unsigned i = 0; i < ((model->vertex_count + 1) & ~1u); ++i) {
+    unsigned count = (model->vertex_count + 1) & ~1u;
+    if (ctx->scratch_only) {
+        /* A kind-3 particle can read scratch[3 + slot], including words
+         * from earlier views. Large models project into a private array. */
+        if (workspace != (ShipModelVertex *)ctx->shared) return 0;
+        const unsigned live = ((3 + SCENE_PARTICLE_COUNT) * sizeof(uint32_t) +
+                               sizeof *workspace - 1) / sizeof *workspace;
+        if (count > live) count = live;
+    }
+    for (unsigned i = 0; i < count; ++i) {
         const int16_t *pair = model->vertices[i / 2];
         int32_t xyz[3] = {pair[(i & 1) ? 4 : 0], pair[(i & 1) ? 5 : 1], pair[(i & 1) ? 3 : 2]};
         if (settings->track_space)
@@ -141,6 +150,9 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
         workspace[i].outside = model_outside(ctx, workspace[i].sx, workspace[i].sy);
         common &= workspace[i].outside;
     }
+    /* Neither NCLIP/AVSZ nor the clipper writes the shared vertex scratch.
+     * Their data FIFOs are reloaded by the next primitive. */
+    if (ctx->scratch_only) return 0;
     const uint8_t *record = model->primitives;
     if (common) return record[0];
     int32_t remaining = model->primitive_count;
@@ -187,7 +199,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                 bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
                 if (!textured || !backface) {
                     gte_execute(g, corners == 3 ? 0x4b58002du : 0x4b68002eu);
-                    if (!backface && !settings->omit_packets) {
+                    if (!backface) {
                         uint8_t *packet = ctx->packets;
                         uint8_t *payload = packet + offsetof(POLY_F3, r0);
                         unsigned word = 0;
@@ -211,8 +223,8 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                         }
                         ((OT_TYPE *)packet)->len = lengths[kind];
                         ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(g, 7) >> 6)], packet);
+                        ctx->packets += sizes[kind];
                     }
-                    if (!backface) ctx->packets += sizes[kind];
                 }
             }
             if (before && before != ctx->packets) {

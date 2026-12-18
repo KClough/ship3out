@@ -116,7 +116,7 @@ static void visit(int32_t mode,unsigned walk,bool error)
 {
     uint8_t before[COUNT][64];memcpy(before,streams,sizeof before);
     ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
-        .mode=mode,.walk_mode=(int32_t)walk};
+        .frame=game.frame,.mode=mode,.walk_mode=(int32_t)walk};
     assert(ship_event_scene_step(&scene,&assets,&frame)==(error?SHIP_EVENT_DIVISOR_ZERO:SHIP_EVENT_OK));
     assert(memcmp(before,streams,sizeof before)==0);word(error);capture();++cases;
 }
@@ -188,7 +188,7 @@ static void emission_cases(void)
         }else if(c==3)expected_random=0xe198b1a9;
         else if(c==4)expected_random=0x98b898fc;
         ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
-            .particles=&particles,.events=&events,.random_state=&random};
+            .frame=game.frame,.particles=&particles,.events=&events,.random_state=&random};
         const ShipParticleStorage initial_particles=particles;
         const ShipEventStorage initial_events=events;
         const uint32_t seed=random;
@@ -234,7 +234,7 @@ static void emission_cases(void)
     }
     puts("native emission: exact original-derived RGB/motion/life/spin/RNG, approved CODE=0, ring wrap, free-pool exhaustion, visibility/track/identity gates and untouched record bytes");
 }
-static void split_fountains(void)
+static void split_fountains(bool draw)
 {
     /* Two offsets on one stationary object. Switch which camera sees it,
      * lose both, then regain both. Private records survive the handoff. */
@@ -246,7 +246,8 @@ static void split_fountains(void)
     uint32_t random=0x12345670;
     full.events=events;
     full.random=random;
-    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
+    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.frame=game.frame,
+        .game=draw?&game:NULL,.models=draw?&models:NULL,
         .events=&events,.random_state=&random,.full=&full};
     const unsigned masks[]={1,0,2,3};
     unsigned native=0;
@@ -301,7 +302,8 @@ int main(int argc,char **argv)
     printf("event scene step: %u real original/native coupled visits, source positions, section walks, full queue/transform/script/GTE state and partial BREAK-7 effects\n",cases);
     assert(fclose(output)==0);
     emission_cases();
-    split_fountains();
+    split_fountains(true);
+    split_fountains(false);
     free(streams);free(tracks);free(sections);free(states);free(transforms);free(objects);free(scripts);
     return 0;
 }

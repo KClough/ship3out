@@ -79,6 +79,9 @@ typedef struct {
     int32_t screen, horizontal, vertical, near;
     ShipClipOrder quad_order, tri_order;
     ShipSkyProjection *defer_sky;
+    /* Original models and circuit geometry feed particle scratch only.
+     * Classic replay and all packet consumers leave this false. */
+    bool scratch_only;
 } ShipRenderer;
 
 typedef struct {
@@ -113,6 +116,8 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                          const ShipTrackFace *faces, unsigned first,
                          unsigned face_count, unsigned selector,
                          const uint8_t *texture_table);
+/* Load partial XYZ, colour and UV writes without projecting the triangle. */
+void ship_renderer_triangle_load(ShipRenderer *ctx, const ShipRenderTriangle *triangle);
 void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangle,
                             unsigned selector);
 void ship_renderer_clip(ShipRenderer *ctx);
@@ -140,7 +145,6 @@ typedef struct {
     uint32_t color; /* RGB in the low 24 bits. */
     bool track_space, override_color;
     bool verify_projection;
-    bool omit_packets; /* Game only: preserve projection, clipping and arena offsets. */
     bool reject_depth_wrap; /* extended world: reject instead of wrapping into the near plane */
     void (*observe)(const struct SceneModelFace *face, const uint32_t *classic_xy);
 } ShipModelSettings;

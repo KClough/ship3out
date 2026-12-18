@@ -790,6 +790,7 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
         .last_view = !race_split_screen ||
                      (index >= race_primary_racer_index && index >= race_secondary_racer_index),
         .dispatch = &dispatch, .sound_geometry = &game->sound_geometry,
+        .frame = game->game_renderer.frame,
         .game = &game->game_renderer, .models = &race->model_queue,
         .particles = &race->particles, .events = race->event_records,
         .random_state = &cosmetic_random,

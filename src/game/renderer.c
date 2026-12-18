@@ -147,6 +147,7 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
         common &= (unsigned)work[i].outside;
     }
     if (common) return false;
+    if (ctx->scratch_only && face_count >= 3) return true;
     ShipTrackVertex *mid = &work[2 + face_count * 2];
     unsigned fragments[4] = {0, 0, 0, 0};
     if (selector == 4) fragments[1] = 1;
@@ -246,13 +247,10 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
     }
 }
 
-void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangle,
-                            unsigned selector)
+void ship_renderer_triangle_load(ShipRenderer *ctx, const ShipRenderTriangle *triangle)
 {
-    ShipTriangleWorkspace *work = ctx->triangle_workspace;
-    ShipTriangleVertex *v = work->vertex;
-    Gte *g = ctx->gte;
-    unsigned material = triangle->flags >> 6;
+    ShipTriangleVertex *v = ctx->triangle_workspace->vertex;
+    const unsigned material = triangle->flags >> 6;
     for (unsigned i = 0; i < 3; ++i) {
         const ShipTrackPoint *p = triangle->point[i];
         v[i].x = (int16_t)((int32_t)((uint32_t)p->x + (uint32_t)ctx->translation[0]) >> 1);
@@ -261,7 +259,17 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
         if (i == 0 || material >= 2) memcpy(&v[i].color, &triangle->color[i], 3);
         if (material & 1) v[i].uv = triangle->uv[i];
     }
+}
+
+void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangle,
+                            unsigned selector)
+{
+    ship_renderer_triangle_load(ctx, triangle);
     if (!triangle->visible) return;
+    ShipTriangleWorkspace *work = ctx->triangle_workspace;
+    ShipTriangleVertex *v = work->vertex;
+    Gte *g = ctx->gte;
+    unsigned material = triangle->flags >> 6;
     for (unsigned i = 0; i < 3; ++i) {
         gte_write_data(g, i * 2, (uint16_t)v[i].x | ((uint32_t)(uint16_t)v[i].y << 16));
         gte_write_data(g, i * 2 + 1, (uint16_t)v[i].z);
@@ -304,6 +312,7 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
         }
         for (unsigned i = 0; i < 3; ++i) v[i + 3].sxy = gte_read_data(g, 12 + i);
     }
+    if (ctx->scratch_only) return;
     const uint8_t *indices = work->indices + level * 12;
     for (unsigned i = 0; i < (1u << level); ++i, indices += 3) {
         const ShipTriangleVertex *vertices[3] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
