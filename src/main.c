@@ -2,8 +2,8 @@
  * the emulator (E), in a separate process. E always runs in its own process.
  * The reference machine sets the clock. The other waits for it at the menu
  * and at the line, then runs frame for frame for comparison.
- * Legacy (L), Classic (C) and Remastered (R) are views of G, not separate
- * simulations to compare against each other. */
+ * Legacy (L), Classic (C) and Remastered (R) are views of G. When a replay
+ * uses separate C and R workers, their gameplay must stay identical. */
 
 #define _GNU_SOURCE
 #include "cli.h"
@@ -2923,16 +2923,8 @@ int main(int argc, char **argv)
         if (machines[i].kind == MACHINE_E) e_machine = i;
     }
     bool starts_bad = false;
-    bool pair = count > 1;
-    bool semantic_pair[MAX_MACHINES] = { false };
-    char comparison[MAX_MACHINES][16];
-    for (int i = 0; i < count; i++) comparison[i][0] = '\0';
+    const bool pair = count > 1;
     const bool decoupled = cli.decoupled;
-    /* Every pair the window can still make is E against G, which is compared
-     * by meaning rather than by the guest's raw bytes. */
-    for (int c = 1; c < count; c++) semantic_pair[c] = !decoupled;
-    for (int i = 0; i < count; i++)
-        snprintf(comparison[i], sizeof comparison[i], "%s", pair && !decoupled ? "semantic" : "none");
     /* A list starts split; one cell has only one view.  Focus is a cell. */
     int focus = cfg.view.cell_count > 1 ? -1 : 0;
     const bool game_only = count == 1 && machines[REF].kind == MACHINE_G;
@@ -2977,6 +2969,11 @@ int main(int argc, char **argv)
 #else
     const bool mirror_r = false;
 #endif
+    /* E/G keeps its own comparison policy. For a G-only C/R replay the
+     * workers take the very same requests, so compare every native sample. */
+    const bool check_mirror = game_only && dual_scene && play_path && !decoupled;
+    const char *comparison = pair && !decoupled ? "semantic" : check_mirror ? "mirror" : "none";
+    uint32_t mirror_samples[SEM_AT_COUNT] = {0};
     Machine *const scene_source = mirror_r ? classic_output : sim_machine >= 0 ? &machines[sim_machine] : NULL;
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
@@ -3147,7 +3144,7 @@ int main(int argc, char **argv)
     if (e_machine >= 0 && !played) setenv("SHIP3OUT_E_DUALSHOCK", "1", 1);
     /* The two print the same lines, so only the first is let speak. */
     for (int i = 0; i < count; i++)
-        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison[i], g_thread && machines[i].kind == MACHINE_G))
+        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison, g_thread && machines[i].kind == MACHINE_G))
             return 1;
     classic_output->name = machine_name(MACHINE_G);
     classic_output->kind = MACHINE_G;
@@ -3158,7 +3155,7 @@ int main(int argc, char **argv)
             setenv("SHIP3OUT_CARD", writes ? card_file[0] : snapshot_files[1][0], 1);
             setenv("SHIP3OUT_CARD_2", writes ? card_file[1] : snapshot_files[1][1], 1);
         }
-        if (!start_machine(scene_source, exe, &cfg, true, "none", false)) return 1;
+        if (!start_machine(scene_source, exe, &cfg, true, check_mirror ? "mirror" : "none", false)) return 1;
     }
 
     music = cfg.music;
@@ -3408,7 +3405,7 @@ int main(int argc, char **argv)
     Semantic *semantic[MAX_MACHINES] = { NULL };
     bool semantic_any = false;
     for (int c = 1; c < count; c++) {
-        if (!semantic_pair[c]) continue;
+        if (decoupled) continue;
         static const SemMachine as_semantic[MACHINE_COUNT] = {
             [MACHINE_E] = SEM_MACHINE_E, [MACHINE_G] = SEM_MACHINE_G,
         };
@@ -4390,6 +4387,8 @@ int main(int argc, char **argv)
                     if (!receive(scene_source, ROUTE_MUTE, playback, false) ||
                         a->frame != b->frame || a->race_clock != b->race_clock ||
                         a->race_tick != b->race_tick || a->physics_steps != b->physics_steps ||
+                        (check_mirror && !semantic_mirror(mirror_samples, machines[i].semantic, a->semantic_bytes,
+                                                          scene_source->semantic, b->semantic_bytes, error, sizeof error)) ||
                         (dual_scene && !scene_read(classic_scene, machines[i].scene, a->scene_bytes,
                                                    sample_ns, error, sizeof error))) {
                         log_printf(stderr, LOG_DIFFERENCE,
@@ -5672,6 +5671,14 @@ int main(int argc, char **argv)
         else log_printf(stdout, LOG_NEUTRAL, "L vs C: no Classic pictures to compare\n");
     }
     bool semantic_ok = true;
+    if (check_mirror) {
+        semantic_ok = !failed && mirror_samples[SEM_AT_SESSION_ENTER] && mirror_samples[SEM_AT_START] &&
+                      mirror_samples[SEM_AT_UPDATE];
+        log_printf(stdout, semantic_ok ? LOG_MATCH : LOG_DIFFERENCE,
+                   "C vs R: %u semantic starts and %u gameplay updates compared, %s\n",
+                   mirror_samples[SEM_AT_START], mirror_samples[SEM_AT_UPDATE],
+                   semantic_ok ? "identical throughout" : "FAILED");
+    }
     for (int c = 1; c < count; c++)
         if (semantic[c]) {
             semantic_finish(semantic[c], stdout);

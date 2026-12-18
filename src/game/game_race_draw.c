@@ -313,7 +313,7 @@ static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera
     ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
 }
 
-void ship_game_race_view_ships(ShipGame *game, int32_t view)
+ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
 {
     ShipGameRace *race = &game->race;
     const Racer *racer = &race_racers[view];
@@ -388,8 +388,13 @@ void ship_game_race_view_ships(ShipGame *game, int32_t view)
         }
         ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
     }
+    return (ShipEnginePair){first, second};
+}
+
+void ship_game_race_engine_sound(ShipGame *game, int32_t view, ShipEnginePair engines)
+{
     ship_sound_engine_auxiliary(&game->sound, &game->spatial, &game->sound_geometry,
-                                view != race_primary_racer_index, first, second,
+                                view != race_primary_racer_index, engines.first, engines.second,
                                 race_countdown_state.halt, (ShipSoundPhase){0, 0});
 }
 

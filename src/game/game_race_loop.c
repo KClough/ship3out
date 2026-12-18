@@ -261,40 +261,6 @@ bool ship_game_race_frame_input(ShipGame *game)
     return true;
 }
 
-/* 80123d20..80123e78: countdown return gates precede device feedback. */
-bool ship_game_race_frame_presentation(ShipGame *game)
-{
-    uint8_t *countdown = &race_countdown_state.exit_timer;
-    if (*countdown >= 4) {
-        --*countdown;
-        if (*countdown == 6) {
-            if (race_link_enabled && race_phase != 6)
-                game->race.results.advance_race = 1; /* 80175ee4 */
-            ship_game_race_exit(game, false);
-            return false;
-        }
-    }
-    if (*countdown == 3) {
-        ship_game_race_exit(game, true);
-        return false;
-    }
-    if (*countdown == 1 || *countdown == 2) {
-        --*countdown;
-        if (*countdown == 0) {
-            if (race_phase == 6) {
-                game->entry.track_id = 1;
-                race_phase = 99;
-            }
-            ship_game_race_exit(game, race_link_mode >= 2);
-            return false;
-        }
-    }
-    ship_rumble_state_step(&race_racers[race_primary_racer_index].feedback, 0, game->controller.actuators);
-    if (race_split_screen)
-        ship_rumble_state_step(&race_racers[race_secondary_racer_index].feedback, 4, game->controller.actuators);
-    return true;
-}
-
 /* 80123ecc..80123ee4, once per active view, after its rumble step. */
 void ship_game_race_view_begin(ShipGame *game)
 {

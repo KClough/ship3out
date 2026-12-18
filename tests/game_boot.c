@@ -1185,14 +1185,17 @@ int main(int argc, char **argv)
                     if (menu_until >= 58) ship_game_race_frame_effects(&game);
                     if (menu_until >= 59) ship_game_race_frame_world(&game);
                     if (menu_until >= 60) {
-                        ship_game_race_frame_presentation(&game);
+                        if (!ship_game_race_frame_feedback(&game)) abort();
                         for (int32_t i = 0; i < race_racer_count; ++i) {
                             if (race_racers[i].local_view_slot == 0) continue;
                             ship_game_race_view_begin(&game);
                             if (menu_until >= 61) ship_game_race_view_prepare(&game, i);
                             if (menu_until >= 62) ship_game_render_world(&game.game_renderer, race_racers[i].camera);
                             if (menu_until >= 63) ship_game_race_view_hud(&game, i);
-                            if (menu_until >= 64) ship_game_race_view_ships(&game, i);
+                            if (menu_until >= 64) {
+                                const ShipEnginePair engines = ship_game_race_view_ships(&game, i);
+                                ship_game_race_engine_sound(&game, i, engines);
+                            }
                             if (menu_until >= 65) ship_game_race_view_shadows(&game);
                             if (menu_until >= 66) ship_game_race_view_trails_update(&game, i, game.race.first_view);
                             if (menu_until >= 67) {
@@ -1219,7 +1222,8 @@ int main(int argc, char **argv)
                             }
                             if (menu_until >= 69) {
                                 view_effects_rgb_untouched &= game.race.model_queue.count <= 49;
-                                ship_game_race_view_trails_draw(&game);
+                                const int32_t fade = ship_game_race_trail_fade(&game);
+                                ship_game_race_view_trails_draw(&game, fade);
                             }
                             if (menu_until >= 70) {
                                 const int32_t scripts = game.race.events.states && game.race.animations.count > 0

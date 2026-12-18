@@ -321,6 +321,11 @@ void semantic_free(Semantic *s);
  * on `out`. Malformed input fails the run; it is never skipped. */
 void semantic_feed(Semantic *s, int side, const uint8_t *bytes, size_t length, FILE *out);
 
+/* Two G workers answering the same request. Validate the native stream in
+ * registry order and count exactly matching samples, without E/G tolerances. */
+bool semantic_mirror(uint32_t matched[SEM_AT_COUNT], const uint8_t *classic, size_t classic_bytes,
+                     const uint8_t *remastered, size_t remastered_bytes, char *error, size_t size);
+
 /* The window's lockstep picture check for race frame `frame` of race part
  * `part`: whether both machines presented the same picture. */
 void semantic_picture(Semantic *s, uint32_t part, uint32_t frame, bool same, FILE *out);

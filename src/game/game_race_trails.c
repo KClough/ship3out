@@ -737,8 +737,27 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
     }
 }
 
+/* Finish the followed ship's history after the particle pass: an autopilot
+ * thrust sample consumes the same random stream. Drawing only reads it. */
+int32_t ship_game_race_trail_fade(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    if (race_countdown_state.countdown > 0 || race_split_screen) return -1;
+    const unsigned i = race_active_racer->ship_index;
+    const Ship *ship = &race_ships[i];
+    if (race->wrecks[i] != -1 || (ship->flags & 0x10004) ||
+        !ship_racer_effect_bit(race_racers, i, ship->view_mask)) return -1;
+    const int32_t fade = (int32_t)((uint32_t)(255 - race_trail_volume(game, i, true)) << 4);
+    if (ship_scene_on && scene_trail_active(race, i, ship)) {
+        ShipTrailHistory *history = &race->scene_trail_samples[i];
+        history->oriented_fade[0] = history->count < 2 ? fade : history->oriented_fade[1];
+        history->oriented_fade[1] = fade;
+    }
+    return fade;
+}
+
 /* 801461c4 / 80146480 / 801466c8. Two ordered passes, then tip strips. */
-void ship_game_race_view_trails_draw(ShipGame *game)
+void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
 {
     ShipGameRace *race = &game->race;
     race->gouraud_quad_bytes = 0;
@@ -773,14 +792,9 @@ void ship_game_race_view_trails_draw(ShipGame *game)
                 if (history->entries[history->value].flag)
                     race_trail_mesh(game, i, history, false, 0, true);
             }
-        } else if (visible && !(ship->flags & 0x10004)) {
-            const int32_t volume = race_trail_volume(game, i, true);
+        } else if (fade >= 0) {
             const bool oriented = race_trail_oriented(race, active);
-            const int32_t fade = (int32_t)((uint32_t)(255 - volume) << 4);
             if (ship_scene_on && scene_trail_active(race, i, ship)) {
-                ShipTrailHistory *history = &race->scene_trail_samples[i];
-                history->oriented_fade[0] = history->count < 2 ? fade : history->oriented_fade[1];
-                history->oriented_fade[1] = fade;
                 if (oriented ? race->effects_update.step.count > 1 :
                     ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz))
                     scene_trail_pal(game, i, oriented);

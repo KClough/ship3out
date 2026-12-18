@@ -54,6 +54,7 @@ static bool send_menu_font;
 static const MachineLink *thread_link; /* NULL in a process of its own */
 static LinkPhase phase;
 static bool semantic_enabled;
+static bool sample_game;
 static uint32_t race_view;
 static uint32_t boot_music_seed;
 static LinkRaceSetup race_to_play, race_to_record;
@@ -571,7 +572,7 @@ static bool race_main(bool park, bool late)
     for (uint32_t update = 0;; ++update) {
         const uint32_t second = update == 1 ? race_second : LINK_SECOND_NONE;
         if (second == LINK_SECOND_SAMPLE) ship_psyz_advance_to(ship_psyz_clock()->next_field);
-        if (semantic_enabled) semantic_native_sample(&game, SEM_AT_UPDATE);
+        if (sample_game) semantic_native_sample(&game, SEM_AT_UPDATE);
         /* Latch presentation for the entire update, even across a VBlank. */
         game.race_menu.director = (race_view & LINK_RACE_DIRECTOR) != 0;
         game.race.retail_director = semantic_enabled && game.race_menu.director;
@@ -624,12 +625,10 @@ static bool race_main(bool park, bool late)
         ship_game_race_frame_post(&game);
         ship_game_race_frame_effects(&game);
         ship_game_race_frame_world(&game);
+        const bool stay = ship_game_race_frame_feedback(&game);
         ship_cpu_enter(before_physics);
+        if (!stay) break;
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
-        if (!ship_game_race_frame_presentation(&game)) {
-            ship_cpu_enter(before_draw);
-            break;
-        }
         /* Mark the picture, not the current halt value observed a field
          * later. A pause action can change halt while building its menu. */
         game.frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
@@ -646,16 +645,17 @@ static bool race_main(bool park, bool late)
             Ship *viewed = &race_ships[race_racers[i].ship_index];
             const uint32_t cockpit = viewed->flags & 0x10004u;
             if (game.race.retail_director) viewed->flags &= ~0x10004u;
-            /* Only exact Legacy checks need a rasterized glow history.
-             * R samples GPU depth and Classic samples its own pages. */
+            /* Glow brightness in a semantic sample, like a Legacy checkpoint,
+             * consumes the previous raster page. C/R otherwise own their glow. */
             const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
-            game.frame.skip_scene_draw = skip_scene_draw && !(game.frame.legacy_checkpoints && glow_view);
+            game.frame.skip_scene_draw = skip_scene_draw && !(glow_view && (game.frame.legacy_checkpoints || sample_game));
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
             if (!game.race_menu.hide_hud) ship_game_race_view_hud(&game, i);
-            ship_game_race_view_ships(&game, i);
+            const ShipEnginePair engines = ship_game_race_view_ships(&game, i);
+            ship_game_race_engine_sound(&game, i, engines);
             ship_game_race_view_shadows(&game);
             ship_game_race_view_trails_update(&game, i, !drawn);
             ship_game_race_view_controller(&game, i);
@@ -666,7 +666,8 @@ static bool race_main(bool park, bool late)
             ship_game_race_view_droid(&game);
             ship_game_race_view_notifies(&game);
             ship_game_race_view_effects(&game);
-            ship_game_race_view_trails_draw(&game);
+            const int32_t fade = ship_game_race_trail_fade(&game);
+            ship_game_race_view_trails_draw(&game, fade);
             ship_game_race_view_tail(&game, i);
             if (game.race.retail_director) viewed->flags |= cockpit;
             ship_game_race_view_flush(&game);
@@ -767,7 +768,7 @@ static bool race_main(bool park, bool late)
             line_park();
             phase = PHASE_RACE;
             ++race_restarts;
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_START);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_START);
         }
     }
     race_deadline = 0;
@@ -899,7 +900,7 @@ static void game_main(void)
             const LinkSettings *settings = &game.port_settings.values;
             if (link_video_v3(settings->input_devices))
                 racer_class_index = ship_race_projection_class(settings, race_split_screen, false);
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_SESSION_ENTER);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_SESSION_ENTER);
             if (enter) ship_race_demo_progress(&game, &race_to_play);
             if (!restart && !enter) ship_race_demo_capture(&game, &race_to_record);
             if (game.race_menu.watching) race_to_record = (LinkRaceSetup){0};
@@ -939,10 +940,10 @@ static void game_main(void)
             phase = PHASE_LINE;
             race_line_ready = race_to_record.mode != 0;
             line_park();
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_START);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_START);
             if (!begun) phase = PHASE_RACE;
             restart = race_main(begun, late);
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_SESSION_EXIT);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_SESSION_EXIT);
             phase = PHASE_ELSEWHERE;
             if (restart) {
                 /* The usual in-place restart keeps old trails, weather and
@@ -1097,9 +1098,9 @@ static bool transfer_scene(const SceneReply *reply, const LinkFrame *frame, cons
 int machine_g_main(int argc, char **argv, const MachineLink *link)
 {
     if (argc != 6 || strcmp(argv[3], "g") ||
-        (strcmp(argv[4], "none") && strcmp(argv[4], "semantic")) ||
+        (strcmp(argv[4], "none") && strcmp(argv[4], "semantic") && strcmp(argv[4], "mirror")) ||
         (strcmp(argv[5], "on") && strcmp(argv[5], "off"))) {
-        fprintf(stderr, "usage: ship3out-machine-g ASSETS DITHER g none|semantic MUSIC (started by ship3out)\n");
+        fprintf(stderr, "usage: ship3out-machine-g ASSETS DITHER g none|semantic|mirror MUSIC (started by ship3out)\n");
         return 2;
     }
     log_name("g");
@@ -1108,6 +1109,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     if (!link) dev_host = getppid(); /* dev: */
 #endif
     semantic_enabled = strcmp(argv[4], "semantic") == 0;
+    /* Comparing two G views must not select E's director or SPU capture. */
+    sample_game = semantic_enabled || strcmp(argv[4], "mirror") == 0;
     spu_write_reg_hook = capture_spu_reg;
     spu_write_ram_hook = capture_spu_ram;
     log_install();
@@ -1497,7 +1500,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             xa_pcm[i] = (int16_t)(xa_pcm[i] * volume / 0x4000);
         ship_cpu_enter(before_audio);
         const uint8_t *semantic = NULL;
-        if (semantic_enabled)
+        if (sample_game)
             frame.semantic_bytes = (uint32_t)semantic_native_take(&semantic);
         SceneReply reply = {0};
         if (ship_scene_on) scene_reply(&stream, &reply, &frame, scene_flags, frame.race_tick != 0);

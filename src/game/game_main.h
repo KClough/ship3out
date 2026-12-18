@@ -279,11 +279,13 @@ void ship_game_race_frame_post(ShipGame *);
 void ship_game_race_frame_effects(ShipGame *);
 void ship_game_race_frame_world(ShipGame *);
 /* False after the countdown's real race-exit teardown; no view may follow. */
-bool ship_game_race_frame_presentation(ShipGame *);
+bool ship_game_race_frame_feedback(ShipGame *);
 void ship_game_race_view_begin(ShipGame *);
 void ship_game_race_view_prepare(ShipGame *, int32_t index);
 void ship_game_race_view_hud(ShipGame *, int32_t index);
-void ship_game_race_view_ships(ShipGame *, int32_t index);
+typedef struct { int32_t first, second; } ShipEnginePair;
+ShipEnginePair ship_game_race_view_ships(ShipGame *, int32_t index);
+void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
 void ship_game_race_view_shadows(ShipGame *);
 void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
 void ship_game_race_view_controller(ShipGame *, int32_t index);
@@ -310,7 +312,8 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 /* Wet-track lights at the substep's ship and camera poses. */
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
-void ship_game_race_view_trails_draw(ShipGame *);
+int32_t ship_game_race_trail_fade(ShipGame *);
+void ship_game_race_view_trails_draw(ShipGame *, int32_t fade);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);
