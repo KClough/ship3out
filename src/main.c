@@ -625,7 +625,7 @@ static bool perf_capture_close(PerfCapture *capture)
     return fclose(out) == 0 && ok;
 }
 
-static MenuInk classic_menu, remastered_menu;
+static MenuInk classic_menu, remastered_menu, renderer_label;
 
 /* --compare off: a live pad stamped with G's clock (CPU ticks). */
 typedef struct {
@@ -1177,6 +1177,43 @@ static bool receive_scene(Machine *m, const LinkFrame *f, uint32_t last_width, u
     return true;
 }
 
+/* The normal link reply, original scene and its interpolation endpoints stay
+ * intact. Only the alternate renderer uses this temporary bank. */
+static bool frozen_picture(Machine *m, const DecodedScene *source, uint32_t distance, DecodedScene **out)
+{
+    LinkAsk ask = {.scene_picture = LINK_PICTURE_FROZEN, .scene_distance = distance};
+    uint32_t bytes;
+    if (!io_full(m, &ask, sizeof ask, true) || !io_full(m, &bytes, sizeof bytes, false) ||
+        bytes > LINK_MAX_SCENE || !io_full(m, m->scene, bytes, false)) return false;
+    if (!bytes) return true;
+    DecodedScene *preview = calloc(1, sizeof *preview);
+    if (!preview) return false;
+    /* A preview cannot alias any live cache entry, even on the same serial. */
+    preview->resource_epoch = (UINT64_C(1) << 63) | source->resource_epoch;
+    preview->texture_version = (UINT64_C(1) << 63) | source->texture_version;
+    char error[160];
+    if (!scene_read(preview, m->scene, bytes, 0, error, sizeof error)) {
+        log_printf(stderr, LOG_DIFFERENCE, "[G] paused scene: %s\n", error);
+        scene_free(preview);
+        free(preview);
+        return false;
+    }
+    preview->motion = source->motion;
+    preview->motion_version = source->motion_version;
+    *out = preview;
+    return true;
+}
+
+static bool scene_matches(const DecodedScene *scene, const LinkFrame *frame, bool remastered)
+{
+    if (frame->video) return true;
+    if (!scene->field.serial) return false;
+    /* Classic front-end draws use native RGB, not a Classic 3D scene. */
+    if (scene->field.head.flags & SCENE_FIELD_UI)
+        return remastered ? frame->picture != LINK_PICTURE_RGB : frame->picture == LINK_PICTURE_RGB;
+    return !!(scene->field.head.flags & SCENE_FIELD_CLASSIC) != remastered;
+}
+
 static bool receive(Machine *m, Route route, const Demo *playback, bool display_sync)
 {
     const uint32_t last_width = m->last.width, last_height = m->last.height;
@@ -1226,6 +1263,13 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
                 !m->menu->shapes[g->shape].width || m->menu->shapes[g->shape].width > 32 ||
                 g->x > LINK_MAX_W || g->y > LINK_MAX_H) return false;
         }
+    }
+    if (m->last.game_flags & LINK_GAME_MENU_FONT) {
+        LinkMenuShape *letters = renderer_label.cached.shapes;
+        if (!io_full(m, letters, LINK_MENU_LETTERS * sizeof *letters, false)) return false;
+        for (unsigned i = 0; i < LINK_MENU_LETTERS; ++i)
+            if (!letters[i].width || letters[i].width > 32) return false;
+        menu_ink_clear(&renderer_label);
     }
     if (m->last.game_flags & LINK_GAME_PLAY_RECORDING &&
         (!io_full(m, m->recording_name, sizeof m->recording_name, false) ||
@@ -1521,7 +1565,7 @@ typedef enum { AT_TOP_LEFT, AT_TOP_RIGHT, AT_BOTTOM } TextAt;
 /* SDL's debug font is 8x8 render units, unreadable in a half-window cell
  * unless scaled up for the text and put back afterwards.  Bottom bars stack
  * upwards by row. */
-static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row, const char *text, Uint8 alpha)
+static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row, const char *text)
 {
     const float zoom = 1.5f, glyph = SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE * zoom;
     const float pad = 1.5f * zoom; /* the 3 units of border the 2x text carried */
@@ -1531,9 +1575,9 @@ static void text_box(SDL_Renderer *renderer, SDL_FRect cell, TextAt at, int row,
     SDL_FRect bar = { at == AT_TOP_RIGHT ? cell.x + cell.w - w : cell.x,
                       at == AT_BOTTOM ? cell.y + cell.h - h * (float)(row + 1) : cell.y, w, h };
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, alpha * 2 / 3);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
     SDL_RenderFillRect(renderer, &bar);
-    SDL_SetRenderDrawColor(renderer, 255, 220, 80, alpha);
+    SDL_SetRenderDrawColor(renderer, 255, 220, 80, 255);
     SDL_SetRenderScale(renderer, zoom, zoom);
     SDL_RenderDebugText(renderer, (bar.x + pad) / zoom, (bar.y + pad) / zoom, text);
     SDL_SetRenderScale(renderer, 1.0f, 1.0f);
@@ -1548,14 +1592,14 @@ static void overlay(SDL_Renderer *renderer, SDL_FRect cell, const Machine *m, do
     uint64_t now = SDL_GetTicksNS();
     char text[64];
     osd_rate_text(text, sizeof text, fps, m->kind == MACHINE_G ? rate_hz(&m->physics, now) : -1);
-    text_box(renderer, cell, AT_TOP_LEFT, 0, text, 255);
+    text_box(renderer, cell, AT_TOP_LEFT, 0, text);
     if (m->part == DEMO_RACE)
         snprintf(text, sizeof text, "%c·%u/%u", tag, m->last.frame - m->line_frame, m->last.frame);
     else
         snprintf(text, sizeof text, "%c·%u", tag, m->last.frame);
-    text_box(renderer, cell, AT_TOP_RIGHT, 0, text, 255);
+    text_box(renderer, cell, AT_TOP_RIGHT, 0, text);
     for (int i = 0, row = 0; i < n; i++)
-        if (lines[i] && *lines[i]) text_box(renderer, cell, AT_BOTTOM, row++, lines[i], 255);
+        if (lines[i] && *lines[i]) text_box(renderer, cell, AT_BOTTOM, row++, lines[i]);
 }
 
 static void cell_note(char *out, size_t n, const Machine *m, const Machine *other, bool paused, bool turbo)
@@ -2555,6 +2599,7 @@ static bool switch_r_gpu(SDL_Window *window, GpuAdapter *adapters, unsigned coun
     *r_gpu = NULL;
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
+    menu_ink_clear(&renderer_label);
     SDL_DestroyRenderer(*renderer);
     *renderer = NULL;
     *gpu = NULL;
@@ -2936,6 +2981,7 @@ int main(int argc, char **argv)
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
     DecodedScene r_scene = { 0 };
+    DecodedScene *frozen = NULL, *pending_bank = NULL;
     const bool check_classic = classic_cell >= 0 && classic->draw_distance == SCENE_DRAW_ORIGINAL &&
                                picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
     ClassicComparison classic_stats = {0};
@@ -3600,8 +3646,10 @@ int main(int argc, char **argv)
                 clear_sound(machines, count);
             } else if (solo_game && r_gpu) {
                 requested_r = !requested_r;
+                /* Only the hotkey requests feedback. The main and pause
+                 * menus show their own renderer selection. */
+                renderer_notice = SDL_GetTicks();
                 announce_switch = requested_r != cfg.view.cells[0].r;
-                renderer_notice = announce_switch ? 0 : SDL_GetTicks();
                 save_presentation = !cli.no_save && !play_path && !record_path;
             }
         }
@@ -3642,17 +3690,30 @@ int main(int argc, char **argv)
         }
         const bool profiling = perf.file || osd_mode == OSD_FULL;
         const bool switchable = solo_game && r_gpu;
+        const uint32_t classic_distance = classic->draw_distance == SCENE_DRAW_ALL
+            ? SCENE_DRAW_CLASSIC_FULL : SCENE_DRAW_CLASSIC;
         if (switchable && cfg.view.cells[0].r != requested_r) {
             Machine *m = &machines[REF];
-            /* A bank change discards the partial scene. Keep the last present
-             * until the worker supplies a complete picture in the new format.
-             * A paused worker need not run or reconstruct Legacy VRAM. */
-            const bool ready = m->last.video || (r_scene.field.serial &&
-                !!(r_scene.field.head.flags & SCENE_FIELD_CLASSIC) != requested_r);
+            const bool live_ready = frozen ? !!(frozen->field.head.flags & SCENE_FIELD_CLASSIC) == requested_r
+                                           : scene_matches(&r_scene, &m->last, requested_r);
+            if (paused && !announce_switch && !live_ready && !frozen && r_scene.field.serial) {
+                if (!frozen_picture(m, &r_scene, requested_r ? r_profile->draw_distance : classic_distance, &frozen)) {
+                    log_printf(stderr, LOG_DIFFERENCE, "[G] cannot rebuild paused picture\n");
+                    failed = true;
+                    break;
+                }
+                if (!frozen) {
+                    /* A track unload can outlive its last displayed picture. */
+                    requested_r = cfg.view.cells[0].r;
+                    save_presentation = false;
+                    continue;
+                }
+            }
+            const bool ready = live_ready || (paused && frozen);
             /* Classic measures nozzle visibility in its preceding page. Use
              * the first real Classic update for that page, never a catch-up
              * loop over missed frames. Leave the old picture on screen. */
-            const bool needs_glow = ready && !requested_r && !m->last.video &&
+            const bool needs_glow = ready && !paused && !requested_r && !m->last.video &&
                 r_scene.view_count && r_scene.views[0].classic.glow_count;
             if (needs_glow && !glow_seed && !announce_switch) {
                 if (!render_classic(&classic_cache, m, &r_scene, 1, classic->fps == R_FPS_PAL,
@@ -3664,7 +3725,7 @@ int main(int argc, char **argv)
                 glow_seed = r_scene.field.serial;
             }
             if (ready && !announce_switch && (!needs_glow || r_scene.field.serial != glow_seed)) {
-                renderer_notice = SDL_GetTicks();
+                if (renderer_notice) renderer_notice = SDL_GetTicks();
                 changing_bank = false;
                 cfg.view.cells[0] = (ViewCell){.r = requested_r, .classic = !requested_r};
                 classic_cell = requested_r ? -1 : 0;
@@ -4181,8 +4242,6 @@ int main(int argc, char **argv)
         const bool blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
         const bool scene_publish = r_diagnostic || (independent && !blind_idle);
-        const uint32_t classic_distance = classic->draw_distance == SCENE_DRAW_ALL
-            ? SCENE_DRAW_CLASSIC_FULL : SCENE_DRAW_CLASSIC;
         /* Acknowledge a hotkey on the existing picture before changing banks. */
         const bool capture_classic = switchable && !announce_switch ? !requested_r : use_classic;
         if (switchable && capture_classic != use_classic) changing_bank = true;
@@ -4440,6 +4499,8 @@ int main(int argc, char **argv)
                     if (classic->color != previous_color) machines[i].tex_display = 0;
                     if (want_remastered != cfg.view.cells[0].r) {
                         requested_r = want_remastered;
+                        renderer_notice = 0;
+                        announce_switch = false;
                         save_presentation = !cli.no_save;
                     }
                     if (fullscreen != cfg.fullscreen) set_fullscreen(window, &cfg, fullscreen);
@@ -4494,6 +4555,47 @@ int main(int argc, char **argv)
                 }
                 if (!scene_capture || i != scene_machine) continue;
                 if (!scene_publish) continue;
+                if (frozen) {
+                    /* Even a single N step can land inside the bank change.
+                     * Decode its atlas reset, but keep BOTH pictures selectable
+                     * until G publishes a complete replacement. */
+                    const LinkFrame *next = &scene_source->last;
+                    const SceneField *field = (const void *)scene_source->scene;
+                    if (!next->video && next->scene_bytes >= sizeof *field && !field->serial) {
+                        if (!pending_bank) {
+                            pending_bank = calloc(1, sizeof *pending_bank);
+                            if (!pending_bank) {
+                                failed = true;
+                                running = false;
+                                break;
+                            }
+                            pending_bank->resource_epoch = r_scene.resource_epoch;
+                            pending_bank->texture_version = r_scene.texture_version;
+                        }
+                        char error[160];
+                        if (!scene_read(pending_bank, scene_source->scene, next->scene_bytes, 0, error, sizeof error)) {
+                            log_printf(stderr, LOG_DIFFERENCE, "[G] renderer transition: %s\n", error);
+                            failed = true;
+                            running = false;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (classic_cache.scene == frozen || pending_bank) {
+                        classic_cache.scene = NULL;
+                        classic_cache.serial = 0;
+                        ref->classic_rgb = NULL;
+                    }
+                    if (pending_bank) {
+                        scene_free(&r_scene);
+                        r_scene = *pending_bank;
+                        free(pending_bank);
+                        pending_bank = NULL;
+                    }
+                    scene_free(frozen);
+                    free(frozen);
+                    frozen = NULL;
+                }
                 if ((!f->next_event_ticks || f->pause_picture) && r_scene.motion.head.type) {
                     r_scene.motion = (SceneRaceMotion){0};
                     ++r_scene.motion_version;
@@ -5058,8 +5160,7 @@ int main(int argc, char **argv)
         int ow, oh;
         SDL_GetRenderOutputSize(renderer, &ow, &oh);
         if (changing_bank) {
-            if (!sim->last.video && (!r_scene.field.serial ||
-                !!(r_scene.field.head.flags & SCENE_FIELD_CLASSIC) != use_classic)) goto next_turn;
+            if (!frozen && !scene_matches(&r_scene, &sim->last, use_r)) goto next_turn;
             if (requested_r == use_r) changing_bank = false;
         }
         /* Only a single, unobscured race picture can stand in for the whole
@@ -5093,8 +5194,10 @@ int main(int argc, char **argv)
         menu_touch.picture.view = 0;
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
         classic_picture = NULL;
+        const bool showing_frozen = frozen && !!(frozen->field.head.flags & SCENE_FIELD_CLASSIC) != use_r;
+        DecodedScene *picture_scene = showing_frozen ? frozen : &r_scene;
         double blend = 1;
-        if (independent) {
+        if (independent && !showing_frozen) {
             r_scene.remastered.hud_clock_ms = 0;
             const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
             r_scene.remastered.road_paced = paced_blend;
@@ -5124,7 +5227,8 @@ int main(int argc, char **argv)
             if (!cfg.view.cells[c].r) {
                 const bool replay = c == classic_cell;
                 if (replay && dual_scene) m = classic_output;
-                const bool classic_scene_ready = replay && (classic_scene->field.head.flags & SCENE_FIELD_CLASSIC);
+                const DecodedScene *page_scene = dual_scene ? classic_scene : picture_scene;
+                const bool classic_scene_ready = replay && (page_scene->field.head.flags & SCENE_FIELD_CLASSIC);
                 if (classic_scene_ready) {
                     if (!solo_game && !dual_scene) {
                         classic_output->last = m->last;
@@ -5133,10 +5237,10 @@ int main(int argc, char **argv)
                     /* Keep comparison and display on the same PAL glow history,
                      * even when the window interpolates between endpoints. */
                     const bool pal = classic->fps == R_FPS_PAL;
-                    if (!render_classic(&classic_cache, m, classic_scene, pal ? 1 : blend,
+                    if (!render_classic(&classic_cache, m, page_scene, pal ? 1 : blend,
                                         check_classic || pal, classic->color, classic_raster, classic_limit)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[C] cannot present Classic scene %u at frame %u (%ux%u)\n",
-                                   classic_scene->held,m->last.frame,m->last.width,m->last.height);
+                                   page_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
                     }
                 } else if (replay) {
@@ -5174,8 +5278,8 @@ int main(int argc, char **argv)
                 continue;
             }
             m = scene_source;
-            const bool scene = r_scene.field.serial != 0;
-            const bool menu = scene && (r_scene.field.head.flags & SCENE_FIELD_UI);
+            const bool scene = picture_scene->field.serial != 0;
+            const bool menu = scene && (picture_scene->field.head.flags & SCENE_FIELD_UI);
             const bool video = !scene && m->last.video;
             const bool world = scene && !menu;
             const SDL_FRect viewport = fit(cell, aspect);
@@ -5186,7 +5290,7 @@ int main(int argc, char **argv)
             cells[c] = (SDL_FRect){ SDL_floorf(at.x), SDL_floorf(at.y), (float)(int)at.w, (float)(int)at.h };
             if (cells[c].w < 1 || cells[c].h < 1) continue;
             if (responsive && menu && at.w < viewport.w) {
-                const uint8_t *rgb = r_scene.views[0].view.clear;
+                const uint8_t *rgb = picture_scene->views[0].view.clear;
                 SDL_SetRenderDrawColor(renderer, rgb[0], rgb[1], rgb[2], 255);
                 SDL_RenderFillRect(renderer, &viewport);
             }
@@ -5239,7 +5343,7 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, r_profile->color,
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, picture_scene, blend, w, h, factor, r_texture_limit, r_profile->color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;
@@ -5404,17 +5508,15 @@ int main(int argc, char **argv)
                 osd_draw(renderer, panes[c], osd_mode, &osd, &info);
             }
         }
-        if (switchable && (requested_r != use_r || renderer_notice)) {
+        if (renderer_notice) {
             const bool pending = requested_r != use_r;
             const uint64_t age = pending ? 0 : SDL_GetTicks() - renderer_notice;
             if (age < 1000) {
                 SDL_FRect area = panes[0];
                 area.y += osd_mode == OSD_CURRENT ? 24 : 8;
                 area.w -= 8;
-                const char *label = requested_r ? (pending ? "-> REMASTERED" : "REMASTERED")
-                                                : (pending ? "-> CLASSIC" : "CLASSIC");
-                text_box(renderer, area, AT_TOP_RIGHT, 0, label,
-                         age <= 800 ? 255 : (Uint8)((1000 - age) * 255 / 200));
+                menu_ink_renderer_label(&renderer_label, renderer, area, requested_r, pending,
+                                        age <= 800 ? 255 : (Uint8)((1000 - age) * 255 / 200));
             } else renderer_notice = 0;
         }
 #ifdef SHIP_TOUCH_PAD
@@ -5653,6 +5755,14 @@ int main(int argc, char **argv)
     }
     r_gpu_destroy(r_gpu);
     scene_free(&r_scene);
+    if (frozen) {
+        scene_free(frozen);
+        free(frozen);
+    }
+    if (pending_bank) {
+        scene_free(pending_bank);
+        free(pending_bank);
+    }
     if (dual_scene) {
         scene_free(classic_scene);
         free(classic_scene);
@@ -5661,6 +5771,7 @@ int main(int argc, char **argv)
     free(classic_cache.native);
     menu_ink_clear(&classic_menu);
     menu_ink_clear(&remastered_menu);
+    menu_ink_clear(&renderer_label);
     r_trace_close(); /* dev: */
 #ifndef __EMSCRIPTEN__
     music_setup_close(&music_setup);

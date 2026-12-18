@@ -70,6 +70,41 @@ static void scene_shadow(const Circuit *circuit, const Ship *ship, const POLY_FT
     ship_scene_shadow(&shadow);
 }
 
+static void record_grid(unsigned id, const POLY_FT4 *quads, uint8_t intensity, uint32_t dither,
+                        const int32_t plane[3], const int32_t normal[3], int32_t magnitude)
+{
+    SceneClassicShadow grid = {
+        .head = {SCENE_CLASSIC_SHADOW, 0, sizeof grid}, .ship = id,
+        .tpage = quads[0].tpage, .clut = quads[0].clut,
+        .intensity = intensity, .mode = dither | 0xe1000420u, .magnitude = magnitude,
+    };
+    memcpy(grid.plane, plane, sizeof grid.plane);
+    memcpy(grid.normal, normal, sizeof grid.normal);
+    for (unsigned k = 0; k < 4; ++k) {
+        grid.u[k] = quads[k].u0;
+        grid.v[k] = quads[4*k].v0;
+    }
+    grid.u[4] = quads[15].u3;
+    grid.v[4] = quads[15].v3;
+    ship_scene_classic_shadow(&grid);
+}
+
+void ship_effect_frozen_shadow(const Circuit *circuit, const ShipShadow *material,
+                               const SceneShadow *shadow, uint32_t dither)
+{
+    /* Recover the original receiver, not the live ship's current section.
+     * The grid UVs are constant across all three packet buffers. */
+    const TrackFace *face = circuit->faces + shadow->first[0];
+    while (!(face->flags & 1)) ++face;
+    const TrackPoint *origin = circuit->points + face->point[0];
+    const int32_t plane[3] = {origin->vx, origin->vy, origin->vz};
+    const int32_t normal[3] = {face->normal.vx, face->normal.vy, face->normal.vz};
+    int32_t magnitude = 0;
+    for (unsigned a = 0; a < 3; ++a) magnitude += normal[a] * normal[a] >> 12;
+    record_grid(shadow->ship, material->quads[0], shadow->rgb[0], dither, plane, normal,
+                magnitude ? magnitude : 1);
+}
+
 static void check_shadow(const Gte *gte, const ViewObject *camera, const int32_t corners[4][3],
                          const int16_t screen[4][2])
 {
@@ -145,23 +180,9 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
             magnitude = 1;
         const TrackPoint *origin = &state->circuit->points[face->point[0]];
         const int32_t plane[3] = {origin->vx, origin->vy, origin->vz};
-        if (state->classic_grid || !classic) {
-            SceneClassicShadow grid = {
-                .head = {SCENE_CLASSIC_SHADOW, 0, sizeof grid}, .ship = id,
-                .tpage = quads[0].tpage, .clut = quads[0].clut,
-                .intensity = intensity >= 0 ? intensity : quads[0].r0, .mode = state->enabled | 0xe1000420u,
-            };
-            memcpy(grid.plane, plane, sizeof plane);
-            memcpy(grid.normal, normal, sizeof normal);
-            grid.magnitude = magnitude;
-            for (unsigned k = 0; k < 4; ++k) {
-                grid.u[k] = quads[k].u0;
-                grid.v[k] = quads[4*k].v0;
-            }
-            grid.u[4] = quads[15].u3;
-            grid.v[4] = quads[15].v3;
-            ship_scene_classic_shadow(&grid);
-        }
+        if (state->classic_grid || !classic)
+            record_grid(id, quads, intensity >= 0 ? intensity : quads[0].r0, state->enabled,
+                        plane, normal, magnitude);
         if (!classic) continue;
         shadow_ground(corners, plane, normal, magnitude);
         int16_t screen[4][2];

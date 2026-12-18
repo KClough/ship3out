@@ -31,12 +31,8 @@ static void glyph_material(const ShipTextRenderer *ctx, int32_t mode, POLY_FT4 *
     poly->clut = getClut(tex->palette_x, tex->palette_y);
 }
 
-static void menu_glyph(const ShipTextRenderer *ctx, unsigned code, const Glyph *g,
-                       int x, int y, int width, int height, unsigned style)
+static void menu_shape(const ShipTextRenderer *ctx, LinkMenuShape *shape, const Glyph *g)
 {
-    ShipFrame *frame = ship_frame_current;
-    LinkMenu *menu = &frame->menu_pending.menu;
-    LinkMenuShape *shape = &menu->shapes[code];
     if (!shape->width) {
         POLY_FT4 material;
         glyph_material(ctx, 15, &material);
@@ -44,6 +40,21 @@ static void menu_glyph(const ShipTextRenderer *ctx, unsigned code, const Glyph *
         for (unsigned row = 0; row < LINK_MENU_ROWS; ++row)
             shape->row[row] = gpu_glyph_row(material.tpage, material.clut, g->u, g->v + row, shape->width);
     }
+}
+
+void ship_text_menu_alphabet(const ShipTextRenderer *ctx)
+{
+    LinkMenu *menu = &ship_frame_current->menu_pending.menu;
+    for (unsigned i = 0; i < LINK_MENU_LETTERS; ++i)
+        menu_shape(ctx, &menu->shapes[i], &ctx->fonts[3][i]);
+}
+
+static void menu_glyph(const ShipTextRenderer *ctx, unsigned code, const Glyph *g,
+                       int x, int y, int width, int height, unsigned style)
+{
+    ShipFrame *frame = ship_frame_current;
+    LinkMenu *menu = &frame->menu_pending.menu;
+    menu_shape(ctx, &menu->shapes[code], g);
     assert(frame->menu_pending.count < LINK_MENU_GLYPHS);
     menu->glyphs[frame->menu_pending.count++] = (LinkMenuGlyph){x, y, width, height, code, style};
 }

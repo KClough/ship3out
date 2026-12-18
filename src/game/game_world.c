@@ -292,6 +292,14 @@ static void record_sample(const void *context, const ShipWorldSample *sample)
     }
 }
 
+void ship_game_frozen_world(const ShipGameRenderer *game, const ShipWorldSample *sample)
+{
+    if (ship_scene_classic) ship_scene_classic_frustum(game->renderer);
+    ship_scene_world_begin(sample->section, sample->direction);
+    record_sample(game, sample);
+    ship_scene_world_end();
+}
+
 static bool radius_changed(const ShipCircuitResources *resources, const int32_t from[3], const int32_t to[3])
 {
     if (!memcmp(from, to, 3 * sizeof *from)) return false;

@@ -100,7 +100,7 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
         *state=p;
     }
     ClassicPresent *p=*state;
-    if (!prepare(p,s)) return false;
+    if (!(s->field.head.flags & SCENE_FIELD_UI) && !prepare(p,s)) return false;
     const int16_t *rect=s->field.display;
     const size_t pixels=(size_t)width*height*scale*scale;
     if (scale>1 && pixels>p->scaled_pixels) {

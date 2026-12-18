@@ -46,5 +46,6 @@ void ship_game_world_load(const ShipCircuitResources *resources);
 void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera);
 void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,
                             const ViewCamera *camera, bool override, const int32_t eye[3]);
+void ship_game_frozen_world(const ShipGameRenderer *game, const ShipWorldSample *sample);
 void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue);
 #endif

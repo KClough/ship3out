@@ -371,6 +371,7 @@ enum {
     LINK_GAME_PLAY_RECORDING = 1u << 8, /* a recording basename follows the menu */
     LINK_GAME_WATCHING_RECORDING = 1u << 9,
     LINK_GAME_SAVE_RECORDING = 1u << 10,
+    LINK_GAME_MENU_FONT = 1u << 11, /* one A-Z shape table follows the menu at startup */
 };
 enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
 
@@ -378,7 +379,9 @@ enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
  * zero after the last: printable ASCII, 8 for Backspace, 10 for Enter. */
 enum { LINK_TEXT_KEYS = 8 };
 
-enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE, LINK_PICTURE_CHECKPOINT };
+/* FROZEN asks for the last published scene in scene_distance's format, without
+ * a clock or input turn. Reply: uint32_t length and that many scene bytes. */
+enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE, LINK_PICTURE_CHECKPOINT, LINK_PICTURE_FROZEN };
 enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
@@ -469,7 +472,7 @@ typedef struct {
 } LinkSpuWrite;
 
 /* Retail glyph silhouettes and picture-space layout for the output UI pass. */
-enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 64, LINK_MENU_ROWS = 16 };
+enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 64, LINK_MENU_ROWS = 16, LINK_MENU_LETTERS = 26 };
 /* FRONT_* repeat the three styles in the front end's dark-on-light palette. */
 enum {
     LINK_MENU_NORMAL, LINK_MENU_SELECTED, LINK_MENU_MUTED,

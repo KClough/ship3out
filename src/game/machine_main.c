@@ -50,6 +50,7 @@
 #include <unistd.h>
 
 static ShipGame game;
+static bool send_menu_font;
 static const MachineLink *thread_link; /* NULL in a process of its own */
 static LinkPhase phase;
 static bool semantic_enabled;
@@ -837,6 +838,8 @@ static void game_main(void)
         ship_game_movie(&game, 1);
     }
     ship_game_startup(&game);
+    ship_text_menu_alphabet(&game.fonts.renderer.base);
+    send_menu_font = true;
     for (;;) {
         ship_game_frontend_open(&game);
         ship_game_frontend_begin(&game);
@@ -1089,6 +1092,8 @@ static bool transfer_scene(const SceneReply *reply, const LinkFrame *frame, cons
            transfer((void *)video, (size_t)frame->video_pitch * frame->height, true);
 }
 
+#include "frozen_scene.h"
+
 int machine_g_main(int argc, char **argv, const MachineLink *link)
 {
     if (argc != 6 || strcmp(argv[3], "g") ||
@@ -1168,6 +1173,17 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     size_t rgb_bytes = 0;
     bool skipped_display = false;
     while (transfer(&ask, sizeof ask, false)) {
+        if (ask.scene_picture == LINK_PICTURE_FROZEN) {
+            SceneReply preview = {0};
+            uint32_t bytes = 0;
+            if (ship_scene_frozen(stream.serial, ask.scene_distance, frozen_view,
+                                  &preview.field, &preview.records, &preview.bytes))
+                bytes = sizeof preview.field + preview.bytes;
+            if (!transfer(&bytes, sizeof bytes, true) ||
+                (bytes && (!transfer(&preview.field, sizeof preview.field, true) ||
+                           !transfer((void *)preview.records, preview.bytes, true)))) break;
+            continue;
+        }
         if (ask.scene_picture == LINK_PICTURE_CHECKPOINT) {
             /* Check the Legacy scanout, not the possibly newer R scene. */
             if (skipped_display) {
@@ -1525,6 +1541,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             }
         }
         const size_t menu_bytes = link_menu_bytes(frame.menu_glyphs, frame.menu_view);
+        if (send_menu_font) frame.game_flags |= LINK_GAME_MENU_FONT;
         rgb_bytes = (size_t)width * height * 3;
         if (frame.picture == LINK_PICTURE_HASH) {
             const uint64_t hash = link_picture_hash(rgb, rgb_bytes);
@@ -1542,6 +1559,10 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             !transfer(spu_state, frame.spu_state_bytes, true) ||
             !transfer_scene(&reply, &frame, video) ||
             !transfer((void *)menu, menu_bytes, true)) break;
+        if (send_menu_font) {
+            if (!transfer(game.frame.menu_pending.menu.shapes, LINK_MENU_LETTERS * sizeof(LinkMenuShape), true)) break;
+            send_menu_font = false;
+        }
         if (frame.game_flags & LINK_GAME_PLAY_RECORDING) {
             browser->request = false;
             if (!transfer(browser->files[browser->selected].name, LINK_RECORDING_NAME, true)) break;

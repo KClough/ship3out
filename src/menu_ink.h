@@ -15,6 +15,7 @@ typedef struct {
 
 void menu_ink_draw(MenuInk *, SDL_Renderer *, SDL_Texture *picture, SDL_FRect area, SDL_FRect layout,
                    const LinkFrame *, const LinkMenu *);
+void menu_ink_renderer_label(MenuInk *, SDL_Renderer *, SDL_FRect, bool remastered, bool pending, Uint8 alpha);
 bool menu_ink_shot(const MenuInk *, const char *path, uint32_t frame);
 void menu_ink_clear(MenuInk *);
 

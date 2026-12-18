@@ -788,7 +788,8 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             break;
         }
         case SCENE_CLASSIC_RUN:
-            if (ui || !read_classic_run(c,&c->retained,head,section+at)) goto invalid;
+            if ((ui && !(field.head.flags & SCENE_FIELD_CLASSIC)) ||
+                !read_classic_run(c,&c->retained,head,section+at)) goto invalid;
             break;
         case SCENE_CLASSIC_INSTANCE:
             if (view.has_sky || !read_classic_instance(scene,&head,section+at)) goto invalid;

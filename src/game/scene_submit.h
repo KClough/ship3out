@@ -24,6 +24,7 @@ void ship_scene_scale_transform(Gte *gte, TransformObject *transform,
 void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *record,
                        TransformObject *camera, const s16 rotation[3],
                        s32 aspect, s32 depth);
+void ship_scene_record_sky(const GridPrimitiveSet *grid, const SceneSky *sky);
 void ship_sky_materialize(ShipSkyProjection *sky, GridPrimitiveSet *record);
 void ship_sky_redraw(const ShipClassicSky *saved);
 

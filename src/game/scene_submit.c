@@ -22,6 +22,13 @@ static void record_sky(const ShipRenderer *renderer, const GridPrimitiveSet *rec
                       (int32_t)gte_read_ctrl(renderer->gte, 25) >> 16 } };
     for (unsigned k = 0; k < 9; k++) sky.rotation[k] = view->m[k / 3][k % 3];
     for (unsigned k = 0; k < 3; k++) sky.translation[k] = view->t[k];
+    ship_scene_record_sky(rec, &sky);
+}
+
+void ship_scene_record_sky(const GridPrimitiveSet *rec, const SceneSky *snapshot)
+{
+    const SceneSky sky = *snapshot;
+    const int cell = sky.cell;
     ship_scene_sky(&sky);
     if (ship_scene_classic) {
         ship_scene_classic_sky(rec,scene_sky_vertices,scene_sky_colors);

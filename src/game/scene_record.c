@@ -1466,6 +1466,9 @@ void ship_scene_drawn(uint32_t serial)
     }
 }
 
+static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t **records,
+                          size_t *bytes, char *detail, size_t detail_size);
+
 bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const uint8_t **records,
                      size_t *bytes, bool *skipped_draw, char *detail, size_t detail_size)
 {
@@ -1489,6 +1492,12 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             break;
         }
     }
+    return publish_scene(scene, field, records, bytes, detail, detail_size);
+}
+
+static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t **records,
+                          size_t *bytes, char *detail, size_t detail_size)
+{
     const uint64_t start = ship_scene_time();
     publication.used = 0;
     *field = (SceneField){
@@ -1659,4 +1668,91 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     field->record_ns = record_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)record_ns;
     record_ns = 0;
     return true;
+}
+
+void ship_scene_frozen_emit(const void *record, size_t bytes)
+{
+    void *dst = scene_append(&open_scene, bytes);
+    if (dst) memcpy(dst, record, bytes);
+}
+
+bool ship_scene_frozen(uint32_t serial, uint32_t distance, void (*draw)(const ShipFrozenView *),
+                       SceneField *field, const uint8_t **records, size_t *bytes)
+{
+    const SceneBuffer *source = NULL;
+    for (unsigned i = 0; i < waiting_count; ++i) {
+        const SceneBuffer *s = &waiting[(waiting_first + i) % SCENE_WAITING];
+        if (s->serial == serial) source = s;
+    }
+    if (!source || source->generation != generation || source->views > SCENE_RACE_PLAYERS || failed) return false;
+
+    /* A field boundary can be inside the next game's draw. Borrow the recorder,
+     * never that draw's arena, OT, camera or resident asset dictionary. */
+    const SceneBuffer saved = open_scene;
+    StaticWorld *saved_world = world;
+    const ShipSceneCamera saved_camera = camera;
+    const SceneEffectCamera saved_effect = effect_camera;
+    const bool had_camera = camera_set, had_effect = effect_camera_set, check = check_projection;
+    const bool classic = ship_scene_classic, full = ship_scene_classic_full;
+    const bool stepped = effects_stepped;
+    const int64_t distance_before = draw_distance;
+    const uint64_t time_before = record_ns;
+    const uint32_t checks_before = projection_checks;
+    SceneBuffer *target = effect_target;
+    world = NULL;
+    open_scene = (SceneBuffer){.serial = serial, .generation = generation, .ui = source->ui};
+    memcpy(open_scene.display, source->display, sizeof source->display);
+    ship_scene_classic_full = distance == SCENE_DRAW_CLASSIC_FULL;
+    ship_scene_classic = ship_scene_classic_full || distance == SCENE_DRAW_CLASSIC;
+    open_scene.classic_replay = ship_scene_classic;
+    draw_distance = ship_scene_classic_full ? SCENE_DRAW_ALL : distance;
+    check_projection = false;
+    effect_target = &open_scene;
+    effects_stepped = false;
+    size_t first = 0;
+    for (size_t at = 0; at < source->used && !failed;) {
+        const SceneHeader *h = (const void *)(source->bytes + at);
+        if (h->type == SCENE_VIEW) {
+            const SceneView *v = (const void *)h;
+            const WorldSpan *span = &source->world[v->view];
+            camera = (ShipSceneCamera){.aspect = v->aspect, .screen = v->screen, .distance = v->distance};
+            memcpy(camera.geometry, v->geometry, sizeof camera.geometry);
+            memcpy(camera.position, v->position, sizeof camera.position);
+            memcpy(camera.rotation, v->rotation, sizeof camera.rotation);
+            camera_set = !source->ui;
+            effect_camera_set = false;
+            draw(&(ShipFrozenView){source->bytes + first, at - first,
+                span->first - first, span->end - first, &span->sample, v});
+            ++open_scene.views;
+            first = at + h->bytes;
+        }
+        at += h->bytes;
+    }
+    /* The two encodings use different mesh ids. Send a self-contained bank
+     * now, and start the next real publication from a clean dictionary. */
+    ship_scene_reset();
+    char detail[sizeof failure];
+    const bool ok = publish_scene(&open_scene, field, records, bytes, detail, sizeof detail);
+    if (!ok) fprintf(stderr, "[G] frozen scene: %s\n", detail);
+    ship_scene_reset();
+    effects_stepped = stepped;
+    free(open_scene.bytes);
+    free(open_scene.sky_bank);
+    release_world(open_scene.resident);
+    release_world(world);
+    world = saved_world;
+    open_scene = saved;
+    camera = saved_camera;
+    camera_set = had_camera;
+    effect_camera = saved_effect;
+    effect_camera_set = had_effect;
+    effect_target = target;
+    check_projection = check;
+    ship_scene_classic = classic;
+    ship_scene_classic_full = full;
+    draw_distance = distance_before;
+    record_ns = time_before;
+    projection_checks = checks_before;
+    failed = false;
+    return ok;
 }

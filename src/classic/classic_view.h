@@ -16,6 +16,11 @@ static inline void classic_view_submit(ClassicCircuit *c,ClassicSky *sky,const D
     }
     setaddr(r->ot,0xffffff); setlen(r->ot,0);
     const ClassicPackets *list=&s->classic.retained;
+    if (s->field.head.flags & SCENE_FIELD_UI) {
+        for (size_t i=view->classic.runs_first;i<view->classic.runs_end;++i)
+            classic_link_run(list,list->runs+i,r->ot);
+        return;
+    }
     for (size_t i=view->classic.runs_first;i<view->classic.runs_end && list->runs[i].stage==SCENE_CLASSIC_EARLY;++i)
         classic_link_run(list,list->runs+i,r->ot);
     classic_circuit_strips(c,s,v,blend,r);

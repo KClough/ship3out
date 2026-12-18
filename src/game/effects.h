@@ -327,6 +327,7 @@ void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Se
 ShipShadow *ship_effect_shadow_init(heap_blk *, const Ship ships[15], const QuadTextureResource *,
                                     bool alternate);
 void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, Ship *ships);
+void ship_effect_frozen_shadow(const Circuit *, const ShipShadow *, const SceneShadow *, uint32_t dither);
 /* R's projection direction: the floor normal blended between section centers.
  * 4.12 units, not normalized. */
 void ship_effect_floor_normal(const Circuit *, const Section *, const VECTOR *, float out[3]);

@@ -96,6 +96,18 @@ typedef struct {
     unsigned direction;
     int32_t eye[3];
 } ShipWorldSample;
+
+/* A paused redraw visits only closed records. The world span is replaced
+ * using its original visibility sample; the live recorder stays open. */
+typedef struct {
+    const uint8_t *records;
+    size_t bytes, world_first, world_end;
+    const ShipWorldSample *sample;
+    const SceneView *view;
+} ShipFrozenView;
+void ship_scene_frozen_emit(const void *record, size_t bytes);
+bool ship_scene_frozen(uint32_t serial, uint32_t distance, void (*draw)(const ShipFrozenView *),
+                       SceneField *field, const uint8_t **records, size_t *bytes);
 void ship_scene_world_begin(const Section *section, unsigned direction);
 void ship_scene_world_end(void);
 const ShipWorldSample *ship_scene_world_sample(uint32_t serial, unsigned view);
