@@ -161,6 +161,8 @@ List each view once in any order. `--compare auto` checks compatible views:
   whenever E and Classic are both present, regardless of pane order.
 - `--view c,r` shows both renderers. Their scene formats differ, so this
   combination requires desktop process support and a second G worker.
+  On replay it compares native gameplay samples at matching updates, not
+  pixels. The reported CRC32 identifies the matched stream across runs.
 
 Use `--compare off` to show multiple panes without comparing them. F7 cycles
 focus. Replay verification is separate: `--no-verify` skips picture checks
@@ -188,6 +190,12 @@ saves the final frame of the focused view (first view when split).
 `--profile-csv` logs timings independently of the overlay. `--headless` hides
 the window and silences audio; Remastered still needs graphics support.
 Use explicit output paths to keep captures after an isolated session.
+
+To check presentation independence, run the same `--view c,r --replay FILE
+--fps pal --headless --turbo --no-verify` command with and without
+`SHIP3OUT_SPARSE_REPLAY=1`. With this diagnostic, `--screenshot-at` selects
+the only fields to draw. Without it, neither presentation renderer starts.
+Leave profiling, recording and the developer console off for this check.
 
 Run `make check-game` after changes to the game code. Run `make check-log`
 after changes to logging.

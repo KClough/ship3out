@@ -349,7 +349,19 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
         ship_scene_classic_frustum(renderer);
         ship_scene_classic_runs(renderer->ot, SCENE_CLASSIC_EARLY);
     }
-    if (ship_scene_on) ship_scene_world_begin(view, direction);
+    /* Publish from the camera and authored visibility lists, never from
+     * the game-side stamps or the surviving subset of projected strips.
+     * Only the projection audit needs witnesses from the retail walk. */
+    const ShipWorldSample sample = {.section = view, .direction = direction};
+    if (ship_scene_on) {
+        ship_scene_world_begin(view, direction);
+        if (!observe) {
+            const uint64_t timer = ship_scene_time();
+            select_world(game, &sample, false);
+            ship_scene_world_end();
+            ship_scene_timed(timer);
+        }
+    }
     /* Strips start at shared word four. Three faces write eight vertices
      * even on rejection, replacing every strip word a particle can read.
      * No strip writes the pad halfwords. Keep the suffix after that writer,
@@ -412,9 +424,9 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
             ship_circuit_draw_batch(&game->circuit->batches[j], renderer, game->frame, word >> 13);
         }
     }
-    if (ship_scene_on) {
+    if (observe) {
         const uint64_t timer = ship_scene_time();
-        select_world(game, &(ShipWorldSample){.section = view, .direction = direction}, observe);
+        select_world(game, &sample, true);
         ship_scene_world_end();
         ship_scene_timed(timer);
     }

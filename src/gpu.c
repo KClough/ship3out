@@ -722,14 +722,21 @@ static void rect_rows(const void *data, int y, int end)
  * this excludes both read-after-write and write-after-read across commands. */
 typedef struct {
     Style style;
-    int first, end;
     bool polygon;
     union {
         struct { Triangle tri; Vertex vertices[3]; } poly;
         Rectangle rect;
     };
 } Draw;
-static Draw draws[256];
+/* Larger Classic batches spread the cost of waking the raster workers.
+ * Every band scans the batch: keep rejection independent of triangle data. */
+#ifdef SHIP_CLASSIC_RASTER
+enum { DRAW_CAPACITY = 1024 };
+#else
+enum { DRAW_CAPACITY = 256 };
+#endif
+static Draw draws[DRAW_CAPACITY];
+static struct { uint16_t first, end; } bands[DRAW_CAPACITY];
 static int draw_count, batch_first, batch_end, batch_pixels;
 static bool batching;
 
@@ -737,9 +744,10 @@ static void draw_band(const void *unused, int y, int end)
 {
     (void)unused;
     for (int i = 0; i < draw_count; ++i) {
+        const int first = bands[i].first, limit = bands[i].end;
+        if (first >= end || limit <= y) continue;
+        const int a = y > first ? y : first, b = end < limit ? end : limit;
         const Draw *d = &draws[i];
-        int a = y > d->first ? y : d->first, b = end < d->end ? end : d->end;
-        if (a >= b) continue;
         if (d->polygon) triangle_rows(&d->poly.tri, a, b);
         else rect_rows(&d->rect, a, b);
     }
@@ -761,14 +769,14 @@ static Draw *queue_draw(const Style *s, int y, int end, int width)
         flush_draws();
         return NULL;
     }
-    if (draw_count == (int)(sizeof draws / sizeof *draws)) flush_draws();
+    if (draw_count == DRAW_CAPACITY) flush_draws();
     if (!draw_count || y < batch_first) batch_first = y;
     if (!draw_count || end > batch_end) batch_end = end;
     batch_pixels += width * (end - y);
+    bands[draw_count].first = y;
+    bands[draw_count].end = end;
     Draw *d = &draws[draw_count++];
     d->style = *s;
-    d->first = y;
-    d->end = end;
     return d;
 }
 
@@ -830,7 +838,11 @@ static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_
     if (s->textured || s->gouraud) per_det = recip_of(det);
 #define GRADIENT(n) (div_by((n) * (1 << ATTRIB_SHIFT), per_det) * (1LL << ATTRIB_POST_SHIFT))
 #else
-#define GRADIENT(n) (((n) * (1 << ATTRIB_SHIFT) / det) * (1LL << ATTRIB_POST_SHIFT))
+    /* After span rejection the determinant fits in int32_t and the
+     * largest scaled numerator is 2 * 1023 * 255 * 4096 < INT32_MAX.
+     * Avoid up to ten software 64-bit divisions per triangle on ARM32. */
+    _Static_assert(2LL * 1023 * 255 * (1 << ATTRIB_SHIFT) <= INT32_MAX, "gradient numerator");
+#define GRADIENT(n) (((int32_t)(n) * (1 << ATTRIB_SHIFT) / (int32_t)det) * (1LL << ATTRIB_POST_SHIFT))
 #endif
 
     if (s->textured) {

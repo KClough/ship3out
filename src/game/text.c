@@ -76,15 +76,6 @@ static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int hei
     return poly;
 }
 
-static void filtered_glyph(const POLY_FT4 *poly, int x, int y, int right, int bottom)
-{
-    if (!ship_scene_on) return;
-    SceneOverlay draw = { .corners = 4, .space = SCENE_OVERLAY_FILTERED,
-        .xy = {{x, y}, {right, y}, {x, bottom}, {right, bottom}} };
-    ship_overlay_ft4_material(&draw, poly);
-    ship_scene_overlay(&draw, NULL);
-}
-
 static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, bool compact, uint8_t shade)
 {
     int32_t height;
@@ -95,6 +86,12 @@ static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, b
     const s32 left = x - !compact;
     const s32 right = left + (compact ? ((width + 1) * 5 + 4) / 8 : width + 1);
     if (compact) height = 10;
+    if (ship_scene_on && (compact || !hide_scene_glyphs)) {
+        SceneOverlay draw = { .corners = 4, .space = compact ? SCENE_OVERLAY_FILTERED : 0,
+            .xy = {{left, y}, {right, y}, {left, y + height}, {right, y + height}} };
+        ship_overlay_ft4_material(&draw, poly);
+        ship_scene_overlay(&draw, NULL);
+    }
     poly->x0 = left;
     poly->y0 = y;
     poly->x1 = right;
@@ -103,13 +100,7 @@ static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, b
     poly->y2 = y + height;
     poly->x3 = right;
     poly->y3 = y + height;
-    if (compact) {
-        filtered_glyph(poly, left, y, right, y + height);
-        ship_renderer_link(ctx->head, poly);
-        return x + ((width + 2) * 5 + 4) / 8;
-    }
-    if (!hide_scene_glyphs) ship_overlay_ft4(poly);
-    else if (ship_scene_classic_live) {
+    if (!compact && hide_scene_glyphs && ship_scene_classic_live) {
         if (classic_extra_digits) {
             ship_scene_classic_digits(poly, classic_digit_index, classic_extra_digits);
             classic_extra_digits = 0;
@@ -119,7 +110,7 @@ static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, b
         ++classic_digit_index;
     }
     ship_renderer_link(ctx->head, poly);
-    return x + width + 2;
+    return x + (compact ? ((width + 2) * 5 + 4) / 8 : width + 2);
 }
 
 s32 ship_text_glyph(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode)

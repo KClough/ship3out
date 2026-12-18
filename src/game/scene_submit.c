@@ -14,6 +14,7 @@ static void scene_vertex(Gte *gte, const SVECTOR *vertex)
 
 static void record_sky(const ShipRenderer *renderer, const GridPrimitiveSet *rec, const MATRIX *view, int cell)
 {
+    const uint64_t start = ship_scene_time();
     SceneSky sky = { .head = { SCENE_SKY, 0, sizeof sky },
         .cell = cell & 63,
         .screen = gte_read_ctrl(renderer->gte, 26),
@@ -23,6 +24,7 @@ static void record_sky(const ShipRenderer *renderer, const GridPrimitiveSet *rec
     for (unsigned k = 0; k < 9; k++) sky.rotation[k] = view->m[k / 3][k % 3];
     for (unsigned k = 0; k < 3; k++) sky.translation[k] = view->t[k];
     ship_scene_record_sky(rec, &sky);
+    ship_scene_timed(start);
 }
 
 void ship_scene_record_sky(const GridPrimitiveSet *rec, const SceneSky *snapshot)
@@ -218,6 +220,8 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     setaddr(&rec->grid[24][6], &rec->strip[i]);
     rec->strip_last = &rec->strip[off];
     rec->strip_first = (POLY_FT4 *)nextPrim(rec->strip_last);
+    const bool observe = ship_scene_on && ship_scene_check_projection();
+    if (ship_scene_on && !observe) record_sky(renderer, rec, view, cell);
     if (renderer->defer_sky) {
         *renderer->defer_sky = (ShipSkyProjection){ .gte = *gte, .cell = cell, .pending = true };
         /* RTPS replaces MAC/IR/FLAG. The last four vertices also replace
@@ -228,10 +232,6 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
         }
     } else project_sky(gte, rec, cell);
     setaddr(rec->strip_last, link);
-    if (ship_scene_on) {
-        const uint64_t start = ship_scene_time();
-        record_sky(renderer, rec, view, cell);
-        ship_scene_timed(start);
-    }
+    if (observe) record_sky(renderer, rec, view, cell);
     *camera = saved;
 }

@@ -143,7 +143,7 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     if (smoke && !extra && remastered)
                         color = ship_effect_fade(g, record->src_word, record->word_24);
                     if (observe && !full)
-                        scene_event(ctx, i, anchor, textured ? packet : NULL, color, size, ctx->scratch + 3, 0);
+                        scene_event(ctx, i, anchor, textured ? &templates[id == 4] : NULL, color, size, ctx->scratch + 3, 0);
                     else if (verify)
                         ship_effect_sprite_check(ctx, anchor, "event sprite");
                 }

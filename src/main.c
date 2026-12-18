@@ -2974,6 +2974,7 @@ int main(int argc, char **argv)
     const bool check_mirror = game_only && dual_scene && play_path && !decoupled;
     const char *comparison = pair && !decoupled ? "semantic" : check_mirror ? "mirror" : "none";
     uint32_t mirror_samples[SEM_AT_COUNT] = {0};
+    uint32_t mirror_crc = 0, mirror_presents = 0;
     Machine *const scene_source = mirror_r ? classic_output : sim_machine >= 0 ? &machines[sim_machine] : NULL;
     HeldPad held[HELD_PADS];
     unsigned held_n = 0;
@@ -2995,6 +2996,12 @@ int main(int argc, char **argv)
     if (solo_game) r_machine = REF; /* reserve a single G for either presentation */
     /* Even with verification off, refresh checks at their original requests. */
     const uint32_t demo_checks = played && (!no_checkpoints || rerecord) ? demo_check_count(played) : 0;
+    /* Replay diagnostic: keep the two presentation policies in G, but
+     * attach the consumers only on requested fields. No screenshots means
+     * no renderer at all, not even an offscreen SDL GPU device. */
+    const bool sparse_mirror = check_mirror && !check_classic && cli.headless && turbo && no_checkpoints &&
+        !dev.on && !record_path && !perf_path && !r_diagnostic && !shot && getenv("SHIP3OUT_SPARSE_REPLAY");
+    const bool no_renderer = sparse_mirror && !shot_frame_n;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
     uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
@@ -3235,7 +3242,7 @@ int main(int argc, char **argv)
 #else
     const char *classic_renderer = NULL;
 #endif
-    if (window && r_machine >= 0) {
+    if (window && !no_renderer && r_machine >= 0) {
         const bool first_gpu_choice = cfg.gpu_adapter < 0;
         adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX, !cli.headless);
         int wanted = -1;
@@ -3297,14 +3304,14 @@ int main(int argc, char **argv)
             r_machine = -1;
             renderer = SDL_CreateRenderer(window, classic_renderer);
         }
-    } else if (window) {
+    } else if (window && !no_renderer) {
         renderer = SDL_CreateRenderer(window, classic_renderer);
     }
-    if (!renderer || (r_machine >= 0 && !r_gpu)) {
+    if (!no_renderer && (!renderer || (r_machine >= 0 && !r_gpu))) {
         log_printf(stderr, LOG_DIFFERENCE, "SDL%s: %s\n", r_machine >= 0 ? " GPU, for R" : "", SDL_GetError());
         return 1;
     }
-    if (!r_gpu)
+    if (renderer && !r_gpu)
         r_texture_limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
             SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
     if (!r_gpu && !cli.headless)
@@ -3332,7 +3339,7 @@ int main(int argc, char **argv)
         demo_record_pads(recording, pad_count);
     }
     const int scene_machine = solo_game || classic_cell >= 0 ? sim_machine : r_machine;
-    SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
+    if (renderer) SDL_SetRenderVSync(renderer, R_VSYNC_REQUIRED);
     unsigned r_clamped_request = 0;
     int race_source_w = 512, race_source_h = 256;
     bool box_unavailable = false;
@@ -4238,14 +4245,14 @@ int main(int argc, char **argv)
          * rasterize Classic for them. Resume requests get the normal picture. */
         const bool blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
             ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
-        const bool scene_publish = r_diagnostic || (independent && !blind_idle);
+        const bool scene_publish = r_diagnostic || (independent && !blind_idle && !no_renderer);
         /* Acknowledge a hotkey on the existing picture before changing banks. */
         const bool capture_classic = switchable && !announce_switch ? !requested_r : use_classic;
         if (switchable && capture_classic != use_classic) changing_bank = true;
         const bool classic_checkpoints = solo_game && capture_classic && scene_publish && (record_path || demo_checks) &&
                                          classic_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL;
         const bool legacy_checkpoints = (record_path || demo_checks) && !classic_checkpoints;
-        const uint32_t scene_picture = blind_idle && scene_capture ? LINK_PICTURE_NONE :
+        const uint32_t scene_picture = !scene_publish && scene_capture ? LINK_PICTURE_NONE :
             !solo_game || !independent ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;
         /* Decoupled: the others take a field only on the turn after G's
@@ -4357,7 +4364,8 @@ int main(int argc, char **argv)
                         ask.scene_picture = LINK_PICTURE_NONE;
                         ask.spu_state = 0;
                     }
-                    if (use_r && target == scene_source && (mirror_r || !picture_on_view(&cfg.view, -1, sim_machine)))
+                    if ((use_r || no_renderer) && target == scene_source &&
+                        (mirror_r || !picture_on_view(&cfg.view, -1, sim_machine)))
                         ask.race_demo |= LINK_RACE_DIRECTOR_CLEARANCE;
                     if (ask.scene_distance == classic_distance && classic->fps == R_FPS_PAL)
                         ask.scene_flags |= LINK_SCENE_CLASSIC_PAL;
@@ -4389,8 +4397,8 @@ int main(int argc, char **argv)
                         a->race_tick != b->race_tick || a->physics_steps != b->physics_steps ||
                         (check_mirror && !semantic_mirror(mirror_samples, machines[i].semantic, a->semantic_bytes,
                                                           scene_source->semantic, b->semantic_bytes, error, sizeof error)) ||
-                        (dual_scene && !scene_read(classic_scene, machines[i].scene, a->scene_bytes,
-                                                   sample_ns, error, sizeof error))) {
+                        (dual_scene && scene_publish && !scene_read(classic_scene, machines[i].scene,
+                                                                   a->scene_bytes, sample_ns, error, sizeof error))) {
                         log_printf(stderr, LOG_DIFFERENCE,
                                    "[G] %s: frame %u/%u, race %u/%u, sample %u/%u, steps %u/%u (R)\n",
                                    error, a->frame, b->frame, a->race_clock, b->race_clock,
@@ -4399,6 +4407,10 @@ int main(int argc, char **argv)
                         running = false;
                         break;
                     }
+                    /* Exact comparison above; this fingerprint also lets us
+                     * compare the entire matched stream across replay runs. */
+                    if (check_mirror && a->semantic_bytes)
+                        mirror_crc = SDL_crc32(mirror_crc, machines[i].semantic, a->semantic_bytes);
                 }
                 if ((race_demo || watched) && machines[i].last.phase == PHASE_LINE) machines[i].entered = true;
                 if (perf.file && &machines[i] == sim) perf_replies++;
@@ -5082,6 +5094,7 @@ int main(int argc, char **argv)
         }
 
     present:;
+        if (sparse_mirror && !capture_frame) goto next_turn;
         if (profiling) perf_mark = osd_split(&osd, PERF_ANALYSIS, perf_mark);
         r_catchup_fields = 0;
         /* Present changed menus on this turn, without a race cap or (where
@@ -5538,6 +5551,7 @@ int main(int argc, char **argv)
             const uint64_t now = SDL_GetTicksNS();
             if (race_window) last_race_present = now;
             presented_osd = osd_mode;
+            if (check_mirror) ++mirror_presents;
             for (int c = 0; c < cell_count; ++c)
                 if (fresh[c]) rate_push(&pictures[c], now);
             if (perf.file && !perf_capture_sample(&perf, &osd, now, present_period, &sim->last,
@@ -5678,6 +5692,7 @@ int main(int argc, char **argv)
                    "C vs R: %u semantic starts and %u gameplay updates compared, %s\n",
                    mirror_samples[SEM_AT_START], mirror_samples[SEM_AT_UPDATE],
                    semantic_ok ? "identical throughout" : "FAILED");
+        log_printf(stdout, LOG_NEUTRAL, "C vs R: semantic CRC32 %08x, %u presents\n", mirror_crc, mirror_presents);
     }
     for (int c = 1; c < count; c++)
         if (semantic[c]) {
@@ -5783,7 +5798,7 @@ int main(int argc, char **argv)
 #ifndef __EMSCRIPTEN__
     music_setup_close(&music_setup);
 #endif
-    SDL_DestroyRenderer(renderer);
+    if (renderer) SDL_DestroyRenderer(renderer);
     destroy_gpu_adapters(adapters, &adapter_count);
     r_profile_quit();
     SDL_DestroyWindow(window);
