@@ -77,6 +77,7 @@ static void startup_font_cases(FILE *out)
  u8 *arena=malloc(0x40000),*scratch=malloc(0x30000);assert(arena&&scratch);
  static QuadTextureResource *table[1024];static u8 *images[400];
  static POLY_FT4 packets[900];static ShipFontResources fonts;static ShipHudResources hud;
+ static ShipHudQuads hud_quads;
  static OT_TYPE ot[1074];u8 status[1];
  u8 widths[6][200];const u32 width_addresses[6]={0x80173c74,0x80173cd8,0x80173de8,0x80173d30,0x80173ea0,0x80173f0c};
  for(unsigned i=0;i<6;++i){asset_bytes(width_addresses[i],widths[i],sizeof widths[i]);fonts.layouts.widths[i]=widths[i];}
@@ -87,6 +88,7 @@ static void startup_font_cases(FILE *out)
   memset(arena,fill,0x40000);memset(scratch,fill,0x30000);
   ship_heap_init(scratch,0x30000,arena,0x40000);memset(table,0,sizeof table);
   memset(packets,fill,sizeof packets);memset(&hud,fill,sizeof hud);
+  memset(&hud_quads,fill,sizeof hud_quads);hud.quads=&hud_quads;
   ShipTextureStore textures={.textures=table,.capacity=1024,.current_a=-1,.current_b=-1};
   ShipTextureBatch batch={.images=images,.capacity=400};
   ShipDisplay display={0};OT_TYPE *tables[1]={ot};
@@ -128,7 +130,7 @@ static void startup_font_cases(FILE *out)
   word(out,index);
   }
   for(unsigned i=0;i<909;++i){
-   const POLY_FT4 *packet=i<900?packets+i:i<903?hud.pickup_narrow_quads+i-900:i<906?hud.rival_arrow_quads+i-903:hud.route_icon_quads+i-906;
+   const POLY_FT4 *packet=i<900?packets+i:i<903?hud.quads->pickup_narrow_quads+i-900:i<906?hud.quads->rival_arrow_quads+i-903:hud.quads->route_icon_quads+i-906;
    word(out,getlen(packet));assert(fwrite((const u8 *)packet+sizeof(OT_TYPE),36,1,out)==1);
   }
   word(out,runtime.loading);

@@ -86,7 +86,7 @@ bool ship_game_music_choose(ShipGame *game, const ShipMenuInput *input)
     }
     if (next == old && game->music_folder == old_folder) return false;
     ship_game_music_select(game, next);
-    game->frontend.presentation_mode = 2;
+    game->host->frontend.presentation_mode = 2;
     game->port_settings.music_scroll_fields = 0;
     return true;
 }
@@ -133,12 +133,12 @@ void ship_game_music_update(ShipGame *game)
     unsigned mode = ship_game_music_selected(game);
     const ShipMusicTrack *anchor = ship_music_track(&game->playlist, game->music_folder);
     if ((!mode && !anchor) || mode > game->playlist.count + 1) mode = 1;
-    if (game->music_mode == mode && game->frontend.presentation_mode != 2 &&
+    if (game->music_mode == mode && game->host->frontend.presentation_mode != 2 &&
         (mode != 0 || game->shuffle_folder == anchor->folder_first) &&
         (cdda_playing() || game->music_track == MUSIC_UNAVAILABLE)) return;
 
     game->music_mode = mode;
-    game->frontend.presentation_mode = 0;
+    game->host->frontend.presentation_mode = 0;
     if (mode <= 1) {
         const unsigned folder = mode == 0 ? anchor->folder_first : 0;
         unsigned attempts = game->playlist.count + (game->playlist.retail_order && !folder ? 12 : game->shuffle_remaining);

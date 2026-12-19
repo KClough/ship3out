@@ -11,7 +11,11 @@ void ship_billboards_insert(ShipBillboards *scene, const s32 position[3], u16 wi
         ++scene->count;
     if (scene->count - scene->loaded >= 64) return;
     if (scene->count < 0 || (size_t)scene->count >= scene->capacity) abort();
+#ifdef SHIP_NO_DISPLAY
+    (void)motion_key;
+#else
     scene->transient_keys[scene->count - scene->loaded] = motion_key;
+#endif
     QuadRecord *record = &scene->records[scene->count++];
     for (unsigned i = 0; i < 3; ++i) record->pos[i] = position[i];
     record->unk0c = width; record->unk0e = height; record->flags = flags | 0x8000;

@@ -86,13 +86,12 @@ static void race_archive(ShipGame *game)
     RosterEntry *entry = &game->entry;
 
     /* Main restores the persistent texture prefix after NFE exits. */
-    texture_slot_count = (uint16_t)game->frontend.texture_base;
-    game->textures.count = game->frontend.texture_base;
+    texture_slot_count = race->base_textures;
+    game->textures.count = (int16_t)race->base_textures;
     texture_pixels_cursor_x = 512;
     texture_pixels_cursor_y = 0;
     texture_palette_cursor_x = ship_asset_u16(ship_executable_at(&game->executable, 0x80173ad4, 2));
     texture_palette_cursor_y = ship_asset_u16(ship_executable_at(&game->executable, 0x80173ad6, 2));
-    race->base_textures = texture_slot_count;
     race->results.advance_race = race->results.advance_challenge = 0; /* 80175ee4/5 */
     ShipRaceSetup selection = ship_game_race_owners(game);
     ship_race_configure(&selection, entry);
@@ -304,9 +303,9 @@ static void race_grid(ShipGame *game)
     };
     ship_race_construct(&race->grid);
     ship_racers_init(racers);
-    ship_racers_bind_views(racers, &game->display);
+    ship_racers_bind_views(racers, game->views, game->host ? &game->host->display : NULL);
     if (ship_game_capturing(game))
-        ship_racers_visual_reset(&game->racers, &game->display, &game->game_renderer, &game->race.visual->hud_packets);
+        ship_racers_visual_reset(&game->racers, &game->host->display, &game->host->game_renderer, &game->race.visual->hud_packets);
     /* The startup root's matrix/position/rotation-link prefix is the original
      * camera object too; both types retain native-width pointer alignment. */
     _Static_assert(offsetof(ViewObject, x) == offsetof(TransformObject, local_tx), "native view position");
@@ -320,7 +319,7 @@ static void race_grid(ShipGame *game)
         ship_controller_record(race_racers[race_secondary_racer_index].pad_sample, ship_controller_pad(&game->poll, 4));
         ship_control_decode(&game->controls, 1, &race_racers[race_secondary_racer_index]);
     }
-    ship_racer_input_edges(race_racers, race_racer_count, &game->frontend.input_pending, &game->frontend.input_latched);
+    ship_racer_input_edges(race_racers, race_racer_count, &game->session.input_pending, &game->session.input_latched);
 }
 
 void ship_game_race_build(ShipGame *game)
@@ -413,10 +412,14 @@ static void race_pickups(ShipGame *game)
         ship_executable_at(&game->executable, 0x801783ec, 29 * 2 * 8);
     ship_pickup_weights(race->pickup_thresholds, &race->pickup_profile, race_phase,
         game->entry.speed_class, &game->challenge, profiles, race_speed_class.pickup_enabled);
+#ifndef SHIP_NO_DISPLAY
     const QuadTextureResource *textures[3] = {
         game->assets.effects.frames[0], game->assets.effects.sparks[0], game->assets.effects.fades[0],
     };
     ship_effect_spawn_init(&race->spawn, textures);
+#else
+    ship_effect_spawn_init(&race->spawn, NULL);
+#endif
 }
 
 static void race_controls(ShipGame *game)
@@ -441,7 +444,7 @@ static void race_recordings(ShipGame *game)
         .racers = race_racers, .count = race_racer_count, .setup = &game->entry,
         .classes = race->classes, .ships = racer_ship_by_slot, .views = game->controls.action[5],
         .seed_a = game->random_master, .seed_b = (uint32_t)game->random_pickup,
-        .viewed = race_primary_racer_index, .phase = race_phase, .no_local_start = game->frontend.trial.loaded,
+        .viewed = race_primary_racer_index, .phase = race_phase, .no_local_start = game->session.trial.loaded,
         .selected = &race_replay_target_index, .remote_pending = &race->recording_pending, .remote_mode = &race->playback_mode,
     };
     for (unsigned i = 0; i < race_racer_count; ++i) {
@@ -449,16 +452,16 @@ static void race_recordings(ShipGame *game)
         race->recording.remote[i] = &race_racers[i].remote;
     }
     ship_recording_begin_remote(&race->recording);
-    if (race_phase == 1 && game->frontend.trial.loaded)
-        ship_trial_restore(&game->frontend.trial, &race_racers[race_primary_racer_index].remote);
+    if (race_phase == 1 && game->session.trial.loaded)
+        ship_trial_restore(&game->session.trial, &race_racers[race_primary_racer_index].remote);
     ship_droid_reset(race_racers, &game->droid, race_phase, race_replay_target_index, (void (*)(void))ship_droid_update);
 }
 
 void ship_game_race_begin(ShipGame *game)
 {
     race_pickups(game);
-    ship_controller_publish(&game->poll, &game->frame);
-    while (ship_controller_take(&game->poll, &game->frame)) {}
+    ship_controller_publish(&game->poll, &game->host->frame);
+    while (ship_controller_take(&game->poll, &game->host->frame)) {}
     race_controls(game);
     VSync(0);
     race_recordings(game);
@@ -546,10 +549,14 @@ void ship_game_race_scene(ShipGame *game)
     }
     ship_effect_debris_init(&race->debris, ship_temp_heap);
     race->event_records = ship_effect_event_init(ship_temp_heap);
+#ifndef SHIP_NO_DISPLAY
     const QuadTextureResource *textures[24];
     memcpy(textures, game->assets.effects.frames, 16 * sizeof *textures);
     memcpy(textures + 16, game->assets.effects.fades, 8 * sizeof *textures);
     ship_effect_particle_init(&race->particles, ship_temp_heap, textures);
+#else
+    ship_effect_particle_init(&race->particles, ship_temp_heap, NULL);
+#endif
     race_trail_order(race, race->models.slots[3 * race_primary_racer_index].model);
 }
 
@@ -598,10 +605,10 @@ void ship_game_race_setup(ShipGame *game)
 
     /* 80145230 replaces the first two frame buffers' FT4/FT3 pools (retail
      * 801e5678/801e566c, which 800ee338 also owns) and the claimed pair. */
-    ShipFrame *frame = &game->frame;
-    race->render = (ShipRenderResources){
-        .banks = race->banks, .bank_capacity = sizeof race->banks / sizeof *race->banks};
-    ship_texture_banks(&race->render, &game->textures, (const int16_t (*)[21])race->chunk_indices,
+    ShipFrame *frame = &game->host->frame;
+    race->visual->render = (ShipRenderResources){
+        .banks = race->visual->banks, .bank_capacity = sizeof race->visual->banks / sizeof *race->visual->banks};
+    ship_texture_banks(&race->visual->render, &game->textures, (const int16_t (*)[21])race->chunk_indices,
                        (int16_t)race->chunk_count, (int16_t)frame->index);
     if (SHIP_SCENE_AVAILABLE) {
         ship_scene_circuit(); /* G can enable scene publication after the circuit loads. */
@@ -609,29 +616,29 @@ void ship_game_race_setup(ShipGame *game)
         ship_billboards_prepare(&race->billboards);
     }
     for (unsigned i = 0; i < 2; ++i) {
-        frame->buffers[i].quads = race->render.quad_buffers[i];
-        frame->buffers[i].triangles = race->render.split_buffers[i];
+        frame->buffers[i].quads = race->visual->render.quad_buffers[i];
+        frame->buffers[i].triangles = race->visual->render.split_buffers[i];
     }
-    frame->renderer->quads = race->render.quads;
-    frame->renderer->split = race->render.split;
+    frame->renderer->quads = race->visual->render.quads;
+    frame->renderer->split = race->visual->render.split;
 
     race_routes(game);
-    ship_loading_finish_pair(&game->loading);
+    ship_loading_finish_pair(&game->host->loading);
     ship_resources_finish(ship_game_resources(game));
     ship_frame_mask(frame, 1);
     race_cadence(race);
     ship_frame_resize(frame, ship_temp_heap, race->frames + 1);
     for (int32_t i = 0; i < frame->count; ++i) {
-        game->display.ot[i] = frame->buffers[i].ot;
-        game->display.packets[i] = frame->buffers[i].packets;
+        game->host->display.ot[i] = frame->buffers[i].ot;
+        game->host->display.packets[i] = frame->buffers[i].packets;
     }
     const Racer *viewed = &race_racers[race_primary_racer_index];
     game->clip_width = viewed->drawenv_page_0->clip.w;  /* retail halfwords [2]/[3] */
     game->clip_height = viewed->drawenv_page_0->clip.h;
     game->random_query = (int32_t)game->random_master;
-    game->frontend.presentation_mode = 2; /* menu_state_f0: 80137be4 restarts music */
-    ship_display_dither(&game->display, 1);
-    if (track >= 9 && track <= 12) ship_display_dither(&game->display, 0);
+    game->host->frontend.presentation_mode = 2; /* menu_state_f0: 80137be4 restarts music */
+    ship_display_dither(&game->host->display, 1);
+    if (track >= 9 && track <= 12) ship_display_dither(&game->host->display, 0);
     int32_t max_faces = 0;
     for (int32_t i = 0; i < race->circuit.circuit.section_count; ++i)
         if (race->circuit.circuit.sections[i].face_count > max_faces)
@@ -639,19 +646,19 @@ void ship_game_race_setup(ShipGame *game)
     /* 8016fc7c: the track workspace follows four handler words in the shared
      * words. Every retail section fits; a longer one gets its own workspace. */
     const size_t track_bytes = (13 + 2 * (size_t)max_faces) * sizeof(ShipTrackVertex);
-    game->renderer.clip = &race->clip;
-    game->renderer.triangle_workspace = &race->visual->effects.triangle_workspace;
+    game->host->renderer.clip = &race->visual->clip;
+    game->host->renderer.triangle_workspace = &race->visual->effects.triangle_workspace;
     if (16 + track_bytes <= sizeof race->visual->effects.scratch) {
-        game->renderer.track_workspace = (ShipTrackVertex *)(game->renderer.shared + 4);
+        game->host->renderer.track_workspace = (ShipTrackVertex *)(game->host->renderer.shared + 4);
     } else {
-        race->track_workspace = malloc(track_bytes);
-        if (!race->track_workspace) abort();
-        game->renderer.track_workspace = race->track_workspace;
+        race->visual->track_workspace = malloc(track_bytes);
+        if (!race->visual->track_workspace) abort();
+        game->host->renderer.track_workspace = race->visual->track_workspace;
     }
-    game->renderer.width = game->clip_width;
-    game->renderer.height = game->clip_height;
-    game->renderer.quad_order = (ShipClipOrder){{0, 1, 3, 2}};
-    game->renderer.tri_order = (ShipClipOrder){{0, 1, 2, 0}};
+    game->host->renderer.width = game->clip_width;
+    game->host->renderer.height = game->clip_height;
+    game->host->renderer.quad_order = (ShipClipOrder){{0, 1, 3, 2}};
+    game->host->renderer.tri_order = (ShipClipOrder){{0, 1, 2, 0}};
     ship_game_race_simulation_init(game);
 }
 
@@ -690,8 +697,10 @@ void ship_game_race_data_release(ShipGame *game)
     free(game->race.replay.frames);
     free(game->race.replay.samples);
     game->race.replay = (ShipRaceReplay){0};
-    free(game->race.track_workspace);
-    game->race.track_workspace = NULL;
+    if (game->race.visual) {
+        free(game->race.visual->track_workspace);
+        game->race.visual->track_workspace = NULL;
+    }
 }
 
 void ship_game_race_unload(ShipGame *game)

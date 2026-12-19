@@ -21,12 +21,16 @@ typedef struct {
     s16 inserted_texture_base, loaded_texture_base;
     s32 stamp;
     const ShipWatchVisibility *watch;
+#ifndef SHIP_NO_DISPLAY
     u16 owner_indices[511];
+#endif
     bool block_insertion;
     s32 aspect, screen, distance;
+#ifndef SHIP_NO_DISPLAY
     MATRIX matrix;
     ShipBillboardProjection projected[49];
     uint32_t transient_keys[64];
+#endif
     /* Two lights per checkpoint, outside the native transient pool. */
     QuadRecord extra_lights[6];
     uint32_t light_keys[6];

@@ -38,7 +38,6 @@ typedef struct {
     bool skip_scene_draw, skip_scene_ui, legacy_checkpoints;
     bool classic_pal; /* Keep the original draw packets even with detached physics. */
     bool fast_menu, menu_flipped, pause_menu;
-    bool fixed_race; /* live solo play owns the race deadline */
     bool defer_race_flip; /* Detached 1X Original: show on VBlank, but don't wait */
     /* Observation only, for the host's picture comparison: the loading word
      * (retail 80178350) as each display command queued, and that of the

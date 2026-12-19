@@ -26,7 +26,11 @@
 enum { SHIP_SCENE_AVAILABLE = 0, ship_scene_on = 0, ship_scene_classic = 0,
        ship_scene_classic_full = 0, ship_scene_classic_live = 0 };
 #else
+#ifdef SHIP_NO_DISPLAY
+enum { SHIP_SCENE_AVAILABLE = 0 };
+#else
 enum { SHIP_SCENE_AVAILABLE = 1 };
+#endif
 extern bool ship_scene_on;
 extern bool ship_scene_classic; /* capture the geometry Classic actually submits */
 extern bool ship_scene_classic_full; /* extend presentation only, never retail stamps */

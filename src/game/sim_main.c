@@ -45,7 +45,7 @@ static int32_t poll_clock(ShipGame *owner)
 
 static bool import_ghost(void)
 {
-    ShipTrial *trial = &game.frontend.trial;
+    ShipTrial *trial = &game.session.trial;
     const uint8_t *ghost = demo_race_ghost(input.demo);
     if (!ghost || input.setup.ghost_bytes < sizeof trial->image) return false;
     memcpy(trial->image, ghost, sizeof trial->image);
@@ -83,7 +83,7 @@ static bool run(void)
     ship_race_demo_seeds(&game, NULL, &input.setup);
     ship_race_demo_reset_pulses(&game);
     ship_game_race_reset(&game, game.frontend_result, poll_clock(&game));
-    game.presentation.page = input.setup.page;
+    game.race.event_page = input.setup.page;
     sample(SEM_AT_START);
     uint64_t elapsed = 0;
     unsigned updates = 0;
@@ -101,7 +101,7 @@ static bool run(void)
         }
         const uint64_t started = now();
         ++updates;
-        game.frame.fixed_race = input.steps != 0;
+        game.fixed_race = input.steps != 0;
         game.motion_step = (ShipMotionStep){input.steps, 0};
         game.presentation_steps = input.steps;
         game.immediate_race_input = input.immediate;

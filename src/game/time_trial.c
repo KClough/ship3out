@@ -313,11 +313,11 @@ void ship_game_trial_save(ShipGame *game)
     const char *directory = getenv("SHIP3OUT_TRIALS");
     if (!directory) return;
 #endif
-    ShipTrial *t = &game->frontend.trial;
+    ShipTrial *t = &game->session.trial;
     unsigned player = race_primary_racer_index;
     const Recording *r = &race_racers[player].recording;
     const ShipRaceReplay *replay = &game->race.replay;
-    bool detached = replay->detached || game->frame.fixed_race;
+    bool detached = replay->detached || game->fixed_race;
     uint8_t image[16384] = {0};
     memcpy(image, t->header, 256);
     memcpy(image + CARD_HEADER, r, RECORD_HEADER);
@@ -384,7 +384,7 @@ void ship_game_trial_save(ShipGame *game)
 
 void ship_game_trial_pose(ShipGame *game, unsigned phase)
 {
-    ShipTrial *t = &game->frontend.trial;
+    ShipTrial *t = &game->session.trial;
     if (!t->pose_count || race_phase != 1) return;
     int32_t clock = game->race.frame_clock;
     unsigned fraction = phase ? phase * SHIP_TRAIL_UNITS / game->motion_step.count : 0;

@@ -22,7 +22,9 @@
 
 typedef struct {
     SpawnRecord records[4];
+#ifndef SHIP_NO_DISPLAY
     POLY_FT4 packets[3][4][3];
+#endif
 } ShipSpawnEffects;
 
 typedef struct {
@@ -70,7 +72,9 @@ typedef struct {
 typedef struct {
     uint32_t index;
     ParticlePoolRecord *records;
+#ifndef SHIP_NO_DISPLAY
     POLY_FT4 templates[24];
+#endif
     uint32_t free_count, free_indices[31];
     SceneWallPlane walls[31];
     uint16_t lifetimes[31];
@@ -118,9 +122,11 @@ typedef struct {
     ShipDebrisWall walls[128];
     ObjectHeader *const *models; /* first slot model per racer, not a retail slot overlay */
     Ship *ships;
+#ifndef SHIP_NO_DISPLAY
     LINE_G2 *lines;
     LINE_G4 *trail_lines;
     unsigned buffer;
+#endif
     bool trails_enabled;
     uint32_t *random_state;
 } ShipDebrisEffects;

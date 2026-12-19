@@ -1,6 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "resources.h"
+#ifndef SHIP_NO_DISPLAY
 #include "frame.h"
+#endif
 #include "asset.h"
 #include <assert.h>
 
@@ -59,10 +61,12 @@ QuadTextureResource *ship_texture_upload_indexed(void *data, s16 blend)
     texture->header.component_1_or_tpage = page | ((u32)(s32)blend << 5);
     texture->header.component_2_or_clut = ((u32)palette[1] << 6) | ((s16)palette[0] >> 4);
     ship_texture_geometry(texture, palette, pixels, type ? 2 : 4);
+#ifndef SHIP_NO_DISPLAY
     if (!ship_texture_transfer) return texture;
     RECT clut = {(s16)palette[0], (s16)palette[1], (s16)palette[2], (s16)palette[3]};
     RECT image = {(s16)pixels[0], (s16)pixels[1], (s16)pixels[2], (s16)pixels[3]};
     ship_texture_transfer(&clut, bytes + 0x14);
     ship_texture_transfer(&image, bytes + pixel_rect + 8);
+#endif
     return texture;
 }

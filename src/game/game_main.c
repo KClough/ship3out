@@ -64,13 +64,20 @@ static size_t heap_bytes(size_t bytes) { return bytes / sizeof(heap_blk) * sizeo
 
 static void game_heaps(ShipGame *game)
 {
-    ship_heap_init(game->temp_heap, (u32)heap_bytes(sizeof game->temp_heap),
-                   game->main_heap, (u32)heap_bytes(sizeof game->main_heap));
+#ifdef SHIP_PSX
+    static ShipGameHeaps heaps;
+    game->heaps = &heaps;
+#else
+    game->heaps = calloc(1, sizeof *game->heaps);
+    if (!game->heaps) abort();
+#endif
+    ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
+                   game->heaps->main_heap, (u32)heap_bytes(sizeof game->heaps->main_heap));
 }
 
-bool ship_game_open(ShipGame *game, const char *assets)
+bool ship_game_open(ShipGame *game, ShipGameHost *host, const char *assets)
 {
-    return ship_game_open_source(game, assets, NULL);
+    return ship_game_open_source(game, host, assets, NULL);
 }
 
 static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
@@ -168,18 +175,17 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
         race->menu_columns[i] = (int32_t)ship_executable_word(exe, 0x80175ef8 + i * 4);
     for (unsigned i = 0; i < 16; ++i)
         race->menu_rows[i] = (int32_t)ship_executable_word(exe, 0x80175f08 + i * 4);
-    game->frontend.result_pending = *ship_executable_at(exe, 0x80175785, 1);
-    memcpy(game->frontend.player_names, ship_executable_at(exe, 0x80173424, 12 * 9), 12 * 9);
-    game->frontend.special_reward = *ship_executable_at(exe, 0x80175ebc, 1);
-    game->frontend.input_pending = *ship_executable_at(exe, 0x80175ce4, 1);
-    game->frontend.input_latched = (int8_t)*ship_executable_at(exe, 0x80175ce5, 1);
+    game->session.result_pending = *ship_executable_at(exe, 0x80175785, 1);
+    memcpy(game->session.player_names, ship_executable_at(exe, 0x80173424, 12 * 9), 12 * 9);
+    game->session.special_reward = *ship_executable_at(exe, 0x80175ebc, 1);
+    game->session.input_pending = *ship_executable_at(exe, 0x80175ce4, 1);
+    game->session.input_latched = (int8_t)*ship_executable_at(exe, 0x80175ce5, 1);
+    game->session.attract_shown = *ship_executable_at(exe, 0x80173ab4, 1);
 
     /* Retail initialized scalars: frame 8017332c/80173328, sound volumes
      * 80175e70..72, mute ticks 80175ea0, SpuInit mode 8017623c, display
      * mode 80173c3c, listener tracking 80176240/80176258 and current
      * textures 801748ac/b0. Everything else starts zero, as retail BSS. */
-    game->frame.count = 2;
-    game->frame.enabled = 1;
     game->sound.cd_volume = 255;
     game->sound.master_volume[0] = game->sound.master_volume[1] = 255;
     game->sound.mute_ticks = 4;
@@ -203,7 +209,7 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
         game->textures.palette_rects[i][1] = (s16)ship_asset_u16(rect + 2);
         game->textures.palette_bounds[i] = (s16)ship_asset_u16(ship_executable_at(exe, PALETTE_BOUNDS + i * 2, 2));
     }
-    game->texture_batch = (ShipTextureBatch){.images = game->texture_images, .capacity = 400};
+    game->texture_batch.capacity = 400;
 
     for (unsigned i = 0; i < 64; ++i) {
         uint32_t address = ship_executable_word(exe, SAMPLE_TABLE + i * 4);
@@ -218,44 +224,49 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
     }
 
     game->text_shade = (int32_t)ship_executable_word(exe, 0x80173f9c);
-    game->renderer.gte = &game->gte;
     /* InitGeom sets COP2 control registers, not the core's reciprocal table. */
     gte_reset(&game->gte);
     game->previous_gte = ship_psyz_gte_bind(&game->gte);
     return true;
 }
 
-bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
+bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *assets, ShipDisc *image)
 {
     if (!game_data_open(game, assets, image)) return false;
-#ifndef SHIP_NO_DISPLAY
-    game->race.visual = &game->race_visual;
+#ifndef SHIP_PSX
+    memset(host, 0, sizeof *host);
 #endif
+    game->host = host;
+    game->race.visual = &host->race_visual;
+    game->hud.quads = &host->hud_quads;
+    host->frame.count = 2;
+    host->frame.enabled = 1;
+    host->renderer.gte = &game->gte;
+    game->texture_batch.images = host->texture_images;
     game->save_trial = ship_game_trial_save;
     const ShipExecutableData *exe = &game->executable;
-    memcpy(game->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);
-    memcpy(game->frontend.medals, ship_executable_at(exe, 0x801739b0, 4 * 32), 4 * 32);
-    game->frontend.screen = (int32_t)ship_executable_word(exe, 0x801757b0);
-    game->frontend.race_mode = (int32_t)ship_executable_word(exe, 0x80175814);
-    game->frontend.menu_counter = (int32_t)ship_executable_word(exe, 0x80175810);
-    game->frontend.link_mode = (int32_t)ship_executable_word(exe, 0x80175818);
-    game->frontend.attract_shown = *ship_executable_at(exe, 0x80173ab4, 1);
-    game->frontend.attract_phase = *ship_executable_at(exe, 0x80175820, 1);
-    game->frontend.attract_movie = *ship_executable_at(exe, 0x8017580f, 1);
-    game->frontend.attract_course = *ship_executable_at(exe, 0x8017580e, 1);
-    game->frontend.attract_return = (int32_t)ship_executable_word(exe, 0x8017581c);
-    game->frontend.loaded = *ship_executable_at(exe, 0x80175b80, 1);
-    game->frontend.movie_state = *ship_executable_at(exe, 0x80175780, 1);
-    game->frontend.fade = ship_asset_u16(ship_executable_at(exe, 0x8017577a, 2));
-    memcpy(game->frontend.splash_blink, ship_executable_at(exe, 0x8017be54, 2), 2);
-    memcpy(game->frontend.link_blink, ship_executable_at(exe, 0x8017be90, 2), 2);
-    game->presentation = (ShipFramePresentation){
-        .frame = &game->frame, .display = &game->display, .racers = race_racers,
+    memcpy(game->host->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);
+    memcpy(game->host->frontend.medals, ship_executable_at(exe, 0x801739b0, 4 * 32), 4 * 32);
+    game->host->frontend.screen = (int32_t)ship_executable_word(exe, 0x801757b0);
+    game->host->frontend.race_mode = (int32_t)ship_executable_word(exe, 0x80175814);
+    game->host->frontend.menu_counter = (int32_t)ship_executable_word(exe, 0x80175810);
+    game->host->frontend.link_mode = (int32_t)ship_executable_word(exe, 0x80175818);
+    game->host->frontend.attract_phase = *ship_executable_at(exe, 0x80175820, 1);
+    game->host->frontend.attract_movie = *ship_executable_at(exe, 0x8017580f, 1);
+    game->host->frontend.attract_course = *ship_executable_at(exe, 0x8017580e, 1);
+    game->host->frontend.attract_return = (int32_t)ship_executable_word(exe, 0x8017581c);
+    game->host->frontend.loaded = *ship_executable_at(exe, 0x80175b80, 1);
+    game->host->frontend.movie_state = *ship_executable_at(exe, 0x80175780, 1);
+    game->host->frontend.fade = ship_asset_u16(ship_executable_at(exe, 0x8017577a, 2));
+    memcpy(game->host->frontend.splash_blink, ship_executable_at(exe, 0x8017be54, 2), 2);
+    memcpy(game->host->frontend.link_blink, ship_executable_at(exe, 0x8017be90, 2), 2);
+    game->host->presentation = (ShipFramePresentation){
+        .frame = &game->host->frame, .display = &game->host->display, .racers = race_racers,
         .racer_count = 15, .sound = &game->sound, .countdown = &race_countdown_state,
     };
     game->music.cursor = 1;
     for (unsigned port = 0; port < 2; ++port) {
-        ShipFrontendCards *cards = &game->frontend.cards;
+        ShipFrontendCards *cards = &game->host->frontend.cards;
         cards->previous[port] = (int32_t)ship_executable_word(exe, 0x801757dc + 4 * port);
         cards->polls[port] = (int32_t)ship_executable_word(exe, 0x801757e4 + 4 * port);
         cards->scanned[port] = *ship_executable_at(exe, 0x80175b84 + port, 1);
@@ -264,24 +275,24 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         cards->ready[port] = (int32_t)ship_executable_word(exe, 0x80175b8c + 4 * port);
     }
     for (unsigned i = 0; i < 6; ++i)
-        game->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
+        game->host->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
     for (unsigned i = 0; i < 2; ++i) {
-        game->display.ot[i] = game->ot[i];
-        game->display.packets[i] = game->packets[i];
-        game->frame.buffers[i].ot = game->ot[i];
-        game->frame.buffers[i].packets = game->packets[i];
+        game->host->display.ot[i] = game->host->ot[i];
+        game->host->display.packets[i] = game->host->packets[i];
+        game->host->frame.buffers[i].ot = game->host->ot[i];
+        game->host->frame.buffers[i].packets = game->host->packets[i];
     }
-    game->display.packet_capacity = sizeof game->packets[0];
-    game->controller.poll = &game->poll;
-    game->controller.frame = &game->frame;
-    game->frame.renderer = &game->renderer;
-    game->frame.loading = &game->resources.loading;
-    if (ship_frame_bind(&game->frame) || ship_controller_bind(&game->controller)) abort();
-    game->loading = (ShipLoadingScreen){
-        .resources = &game->resources, .presentation = &game->presentation,
-        .text = &game->fonts.renderer.base,
+    game->host->display.packet_capacity = sizeof game->host->packets[0];
+    game->host->controller.poll = &game->poll;
+    game->host->controller.frame = &game->host->frame;
+    game->host->frame.renderer = &game->host->renderer;
+    game->host->frame.loading = &game->host->resources.loading;
+    if (ship_frame_bind(&game->host->frame) || ship_controller_bind(&game->host->controller)) abort();
+    game->host->loading = (ShipLoadingScreen){
+        .resources = &game->host->resources, .presentation = &game->host->presentation,
+        .text = &game->host->fonts.renderer.base,
     };
-    if (ship_loading_bind(&game->loading)) abort();
+    if (ship_loading_bind(&game->host->loading)) abort();
 #ifndef SHIP_PSX
     const char *music_assets = getenv("SHIP3OUT_MUSIC_ASSETS");
 #ifdef __ANDROID__
@@ -298,10 +309,14 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
 void ship_sim_close(ShipGame *game)
 {
     ship_game_race_data_release(game);
-    ship_trial_close(&game->frontend.trial);
+    ship_trial_close(&game->session.trial);
     free(game->race.animations.scripts);
     free(game->race.animations.copies);
     ship_archive_close();
+#ifndef SHIP_PSX
+    free(game->heaps);
+    game->heaps = NULL;
+#endif
     if (ship_psyz_gte_bind(game->previous_gte) != &game->gte) abort();
     ship_executable_free(&game->executable);
     for (unsigned i = 0; i < SHIP_FILE_HANDLES; i++)
@@ -311,9 +326,9 @@ void ship_sim_close(ShipGame *game)
 
 void ship_game_close(ShipGame *game)
 {
-    if (ship_controller_bind(NULL) != &game->controller || ship_frame_bind(NULL) != &game->frame) abort();
-    if (ship_loading_bind(NULL) != &game->loading) abort();
-    ship_recording_browser_close(&game->frontend.recordings);
+    if (ship_controller_bind(NULL) != &game->host->controller || ship_frame_bind(NULL) != &game->host->frame) abort();
+    if (ship_loading_bind(NULL) != &game->host->loading) abort();
+    ship_recording_browser_close(&game->host->frontend.recordings);
     cdda_stop();
     ship_music_playlist_close(&game->playlist);
     free(game->shuffle_order);
@@ -353,8 +368,8 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
     VSync(0);
     SetDispMask(1);
     VSync(4);
-    game->display.display[0].screen.x = 16;
-    game->display.display[0].screen.y = 18;
+    game->host->display.display[0].screen.x = 16;
+    game->host->display.display[0].screen.y = 18;
     const uint32_t flags = game->port_settings.values.flags;
     const bool skip_presents = (flags & (LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_SKIP_MOVIES)) ==
         (LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_SKIP_MOVIES);
@@ -389,51 +404,47 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
     ship_video_hide();
 #endif
     ship_startup_clear(startup_clear);
-    ship_display_init(&game->display);
+    ship_display_init(&game->host->display);
 #ifdef SHIP_PSX
     /* Leave the 24-bit logo mode before the pad driver enables scanout.
      * Texture uploads use the right half of VRAM during frontend loading. */
-    PutDispEnv(&game->display.display[0]);
+    PutDispEnv(&game->host->display.display[0]);
 #endif
     ShipSoundStartup startup = {
         .sound = &game->sound, .sample_map = game->spatial.samples,
         .current = game->spatial.current, .target = game->spatial.target,
         .random = &game->sound_random, .mode = game->sound_mode,
-        .allocation_records = game->spu_records, .samples = game->samples,
+        .allocation_records = game->host->spu_records, .samples = game->samples,
     };
     ship_sound_startup(&startup);
     /* Retail's playlist has its own root-counter seed, separate from BIOS rand. */
     if (music_seed) game->sound_random = music_seed;
-    ship_controller_install(&game->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
-    ship_controller_delay(&game->poll, &game->frame, 0);
+    ship_controller_install(&game->host->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
+    ship_controller_delay(&game->poll, &game->host->frame, 0);
     ship_sound_output_mode(&game->sound, 2, (ShipSoundExternal){0});
     ship_heap_reset(ship_active_heap, NULL);
     /* The small embedded pools serve boot's display/controller setup only.
      * Runtime buffers need native-width packets/polygons and heap ownership
      * compatible with ship_frame_resize. Main's reset above precedes them. */
-    ship_frame_enter(&game->frame);
-    const int32_t buffers = game->frame.count;
-    game->frame.count = 0;
-    ship_frame_resize(&game->frame, ship_active_heap, buffers);
+    ship_frame_enter(&game->host->frame);
+    const int32_t buffers = game->host->frame.count;
+    game->host->frame.count = 0;
+    ship_frame_resize(&game->host->frame, ship_active_heap, buffers);
     for (int32_t i = 0; i < buffers; ++i) {
-        game->display.ot[i] = game->frame.buffers[i].ot;
-        game->display.packets[i] = game->frame.buffers[i].packets;
+        game->host->display.ot[i] = game->host->frame.buffers[i].ot;
+        game->host->display.packets[i] = game->host->frame.buffers[i].packets;
     }
-    game->display.packet_capacity = SHIP_FRAME_PACKET_BYTES;
-    ship_frame_leave(&game->frame);
+    game->host->display.packet_capacity = SHIP_FRAME_PACKET_BYTES;
+    ship_frame_leave(&game->host->frame);
     const unsigned language = (game->port_settings.values.flags & LINK_SETTINGS_LANGUAGE_MASK) >>
         LINK_SETTINGS_LANGUAGE_SHIFT;
     if (language && language <= 5) {
         game->display_mode = (int32_t)language - 1;
-        if (game->frontend.screen == 1) game->frontend.screen = 0;
+        if (game->host->frontend.screen == 1) game->host->frontend.screen = 0;
     }
     ship_language_select(&game->language, (u32)game->display_mode);
 }
 
-static ShipGame *resources_game(const ShipResourceRuntime *runtime)
-{
-    return (ShipGame *)(void *)((uint8_t *)(uintptr_t)runtime - offsetof(ShipGame, resources));
-}
 static void resource_callback(void *context)
 {
     const ShipResourceRuntime *runtime = context;
@@ -442,11 +453,11 @@ static void resource_callback(void *context)
 /* The shared resource runtime keeps scalar copies of the frame owner. */
 static void resources_publish(const ShipResourceRuntime *runtime)
 {
-    ShipGame *game = resources_game(runtime);
-    ShipFrame *frame = &game->frame;
+    ShipGameHost *host = (ShipGameHost *)(void *)((uint8_t *)(uintptr_t)runtime - offsetof(ShipGameHost, resources));
+    ShipFrame *frame = &host->frame;
     void (*callback)(void *) = runtime->callback ? resource_callback : NULL;
-    if (game->controller.callback != callback)
-        ship_controller_callback(&game->controller, callback, &game->resources);
+    if (host->controller.callback != callback)
+        ship_controller_callback(&host->controller, callback, &host->resources);
     frame->index = runtime->display_buffer;
     frame->head = runtime->display_ready;
     frame->tail = runtime->draw_buffer;
@@ -455,28 +466,28 @@ static void resources_publish(const ShipResourceRuntime *runtime)
     frame->enabled = runtime->frame_stopped;
     frame->period = runtime->frame_mode;
     frame->nesting = runtime->critical_depth;
-    for (unsigned i = 0; i < 2; ++i) frame->buffers[i].claimed = game->view_status[i];
+    for (unsigned i = 0; i < 2; ++i) frame->buffers[i].claimed = host->view_status[i];
 }
 ShipResourceRuntime *ship_game_resources(ShipGame *game)
 {
-    ShipResourceRuntime *runtime = &game->resources;
-    const ShipFrame *frame = &game->frame;
+    ShipResourceRuntime *runtime = &game->host->resources;
+    const ShipFrame *frame = &game->host->frame;
     for (unsigned i = 0; i < 2; ++i) {
-        game->resource_tables[i] = frame->buffers[i].ot;
-        game->view_status[i] = frame->buffers[i].claimed;
+        game->host->resource_tables[i] = frame->buffers[i].ot;
+        game->host->view_status[i] = frame->buffers[i].claimed;
     }
     runtime->frame_busy = frame->busy;
     runtime->frame_advance = frame->fields;
     runtime->frame_stopped = frame->enabled;
     runtime->frame_mode = frame->period;
     runtime->view_count = frame->count;
-    runtime->view_status = game->view_status;
-    runtime->ordering_tables = game->resource_tables;
+    runtime->view_status = game->host->view_status;
+    runtime->ordering_tables = game->host->resource_tables;
     runtime->display_buffer = (s16)frame->index;
     runtime->display_ready = frame->head;
     runtime->draw_buffer = frame->tail;
     runtime->critical_depth = frame->nesting;
-    runtime->live_frame_busy = &game->frame.busy;
+    runtime->live_frame_busy = &game->host->frame.busy;
     runtime->publish = resources_publish;
     return runtime;
 }
@@ -510,8 +521,8 @@ static void startup_racers(ShipGame *game)
     /* 801339a4. Handlers are identities, as for native physics; the race
      * reinstalls them (80134014) before any is dispatched. */
     if (ship_game_capturing(game)) {
-        game->game_renderer.renderer = &game->renderer;
-        game->renderer.shared = game->race.visual->effects.scratch;
+        game->host->game_renderer.renderer = &game->host->renderer;
+        game->host->renderer.shared = game->race.visual->effects.scratch;
     }
     int32_t cls = racer_class_index;
     game->racers = (ShipRacerRuntime){
@@ -529,7 +540,7 @@ static void startup_racers(ShipGame *game)
     };
     ship_racers_allocate(&game->racers, 15);
     if (ship_game_capturing(game))
-        ship_racers_visual_reset(&game->racers, &game->display, &game->game_renderer, &game->race.visual->hud_packets);
+        ship_racers_visual_reset(&game->racers, &game->host->display, &game->host->game_renderer, &game->race.visual->hud_packets);
     race_racer_count = game->racers.count;
     race_primary_racer = game->racers.selected;
     race_secondary_racer = game->racers.extra;
@@ -553,10 +564,9 @@ static ShipStartupFonts startup_fonts(ShipGame *game)
      * the disc, so no loading callback is installed. */
     game->textures.count = (s16)texture_slot_count;
     ShipStartupFonts fonts = {
-        .fonts = &game->fonts, .textures = &game->textures, .batch = &game->texture_batch,
+        .textures = &game->textures, .batch = &game->texture_batch,
         .bank = ship_executable_at(exe, FONT_BANK, STARTUP_END - FONT_BANK),
-        .packets = game->text_packets,
-        .display = &game->display, .hud = &game->hud,
+        .hud = &game->hud,
     };
     for (unsigned i = 0; i < 14; ++i)
         fonts.hud_banks[i] = ship_executable_at(exe, hud_banks[i], STARTUP_END - hud_banks[i]);
@@ -608,7 +618,7 @@ static void startup_models(ShipGame *game)
     /* Animation track index is roster byte 2 (retail reads DAT_801d1b7c[2]). */
     game->animations = (ShipAnimationAssets){.track_index = (u8)((u32)game->entry.startup_tag >> 16)};
     game->assets = (ShipStartupAssets){
-        .frame = &game->frame, .models = &game->models, .animations = &game->animations,
+        .frame = game->host ? &game->host->frame : NULL, .models = &game->models, .animations = &game->animations,
         .droid = &game->droid,
         .route_image = ship_executable_at(exe, ROUTE_IMAGE, STARTUP_END - ROUTE_IMAGE),
         .droid_bank = ship_executable_at(exe, DROID_BANK, STARTUP_END - DROID_BANK),
@@ -632,6 +642,9 @@ void ship_game_startup(ShipGame *game)
 {
     startup_racers(game);
     ShipStartupFonts fonts = startup_fonts(game);
+    fonts.fonts = &game->host->fonts;
+    fonts.packets = game->host->text_packets;
+    fonts.display = &game->host->display;
     fonts.runtime = ship_game_resources(game);
     ship_startup_fonts_load(&fonts);
     texture_slot_count = (uint16_t)game->textures.count;
@@ -672,11 +685,11 @@ static void startup_records(ShipGame *game)
 
 void ship_game_frontend_open(ShipGame *game)
 {
-    if (!game->frontend.loaded) return;
+    if (!game->host->frontend.loaded) return;
     /* 800e0220. InitCARD (8015fd9c) and 8015fe2c: ChangeClearPAD and the
      * field wait have no native part, the BIOS patches none, and native has
      * no GS work base, so InitCARD2 gets retail's 0. */
-    ship_controller_stop(&game->controller);
+    ship_controller_stop(&game->host->controller);
 #ifdef SHIP_PSX
     /* PadStopCom gives VBlank acknowledgement back to the BIOS. Let
      * PSY-Q receive the field InitCARD waits for before starting SIO. */
@@ -688,10 +701,10 @@ void ship_game_frontend_open(ShipGame *game)
     StartCARD2();
 #endif
     _bu_init();
-    ship_controller_install(&game->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
+    ship_controller_install(&game->host->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
 
     ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
-    ship_frontend_card_events_open(game->frontend.cards.software, game->frontend.cards.hardware);
+    ship_frontend_card_events_open(game->host->frontend.cards.software, game->host->frontend.cards.hardware);
     startup_records(game);
 }
 
@@ -707,7 +720,7 @@ bool ship_sim_open(ShipGame *game, const char *assets, ShipDisc *image)
     /* Later model indices follow the font and HUD banks. Decode their real
      * descriptors without constructing glyph packets or a loading screen. */
     ShipStartupFonts fonts = startup_fonts(game);
-    ship_font_bank_decode(fonts.fonts, fonts.textures, fonts.batch, fonts.bank);
+    ship_font_bank_decode(NULL, fonts.textures, fonts.batch, fonts.bank);
     ship_hud_decode(fonts.textures, fonts.batch, fonts.hud_banks, fonts.hud);
     texture_slot_count = (uint16_t)game->textures.count;
 

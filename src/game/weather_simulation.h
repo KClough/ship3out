@@ -7,19 +7,23 @@
 #include "heap_blk.h"
 #include "wipe/gte.h"
 #include <stdint.h>
+#ifndef SHIP_NO_DISPLAY
 #include <libgpu.h>
+#endif
 
 typedef struct {
     LaneTable state;
+#ifndef SHIP_NO_DISPLAY
     TILE *tiles;
     TILE_1 *dots;
+#endif
 } ShipWeatherStorage;
 
 /* 8013ed60. Bounded next-link searches for routes 90/236, real native heap,
  * lane construction and RNG. Heap must fit; previous allocations stay owned
- * by the caller until teardown. 416 TILEs and 402 TILE_1s; bank strides are
- * 200, not allocation halves. All tiles and 400 dots receive their original
- * initialized fields. Approved G-only exception: omit the inherited-register
+ * by the caller until teardown. All builds draw 416 tile heights after lane
+ * construction. Display builds own 416 TILEs and 402 TILE_1s (400 initialized);
+ * bank strides are 200. Approved G-only exception: omit the inherited-register
  * RGB stores to dots; retain backing RGB until draw supplies it. No clearing,
  * native defaults, original ABI emulation or production PAL scheduling. */
 void ship_weather_init(ShipWeatherStorage *, heap_blk *, uint32_t *random_state,

@@ -344,8 +344,10 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         }
         hud.buffer = buffer;
         hud.point_count = 0;
-        racer.drawenv_page_0 = &display.background[buffer];
-        racer.drawenv_page_1 = &display.overlay[buffer];
+        ShipViewport pages[] = {{.clip = display.background[buffer].clip, .draw = &display.background[buffer]},
+                                {.clip = display.overlay[buffer].clip, .draw = &display.overlay[buffer]}};
+        racer.drawenv_page_0 = pages;
+        racer.drawenv_page_1 = pages + 1;
         ship_hud_point(&hud, 256, 128, 64, 255, 127, 31, 1);
         flash.amounts[0] = frame == 11 ? 32 : 0;
         const int32_t flash_index = ship_hud_flash_advance(&flash, racer.ship_index);

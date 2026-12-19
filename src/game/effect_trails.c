@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
+#ifndef SHIP_NO_DISPLAY
 static void draw_trails(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool)
 {
     if (!pool) ship_effect_camera(ctx);
@@ -66,3 +67,4 @@ void ship_full_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
 {
     draw_trails(ctx, state, SCENE_EFFECT_PRIVATE);
 }
+#endif

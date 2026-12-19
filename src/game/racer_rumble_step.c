@@ -15,7 +15,7 @@ void ship_rumble_state_step(ShipRacerFeedback *state, int32_t slot, uint8_t pair
             if (shifted >= 256) level = 255;
         }
     }
-    ship_sound_pair_set(pairs,slot,on,level);
+    if (pairs) ship_sound_pair_set(pairs,slot,on,level);
     if (state->enabled != 0) {
         if (state->request_value == 0 || --state->request_value == 0)
             state->request_priority = 0;

@@ -22,7 +22,7 @@ void ship_hud_pickup(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer)
                                                   !opaque, 0, 0);
         /* Retail refreshes this buffer's DAT_801ce19c quad UVs (8 texels
          * narrower) without linking it. */
-        POLY_FT4 *narrow = &ctx->resources->pickup_narrow_quads[ctx->buffer];
+        POLY_FT4 *narrow = &ctx->resources->quads->pickup_narrow_quads[ctx->buffer];
         narrow->u0 = icon->u_top_left[0];
         narrow->v0 = icon->v_top_left[0];
         narrow->u1 = (uint8_t)(icon->u_top_right[0] - 8);

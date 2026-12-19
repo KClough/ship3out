@@ -7,6 +7,8 @@
 #include "ship_abort.h"
 
 static int32_t add(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
+
+#ifndef SHIP_NO_DISPLAY
 static int32_t mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
 
 static POLY_FT4 *packet(ShipSpawnEffects *state, unsigned bank, unsigned slot, unsigned buffer)
@@ -51,6 +53,7 @@ static int32_t distance_adjust(int32_t z)
     }
     return adjust;
 }
+#endif
 
 static bool spawn_project(Gte *g, const SpawnRecord *record, ShipSpawnProjection *sample)
 {
@@ -124,6 +127,7 @@ void ship_effect_spawns_reproject(Gte *g, const ViewObject *source, const ViewOb
     }
 }
 
+#ifndef SHIP_NO_DISPLAY
 void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpawnFrame *frame,
                          const ShipSpawnView *view)
 {
@@ -212,3 +216,4 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
         }
     }
 }
+#endif

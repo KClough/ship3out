@@ -18,20 +18,29 @@ void ship_weather_init(ShipWeatherStorage *storage, heap_blk *heap, uint32_t *ra
     table->params[0] = 720;
     table->params[1] = 200;
     table->params[2] = 200;
+#ifndef SHIP_NO_DISPLAY
     storage->tiles = ship_heap_alloc_rear(heap, 416 * sizeof *storage->tiles);
     storage->dots = ship_heap_alloc_rear(heap, 402 * sizeof *storage->dots);
+#endif
     ship_weather_lanes_init(table, heap, random_state, circuit, gte);
     for (unsigned i = 0; i < 416; ++i) {
+        const int32_t height = (ship_effect_random(random_state) & 1) + 1;
+#ifdef SHIP_NO_DISPLAY
+        (void)height;
+#else
         TILE *tile = &storage->tiles[i];
         tile->w = 2;
-        tile->h = (ship_effect_random(random_state) & 1) + 1;
+        tile->h = height;
         setTile(tile);
         setSemiTrans(tile, 1);
+#endif
     }
+#ifndef SHIP_NO_DISPLAY
     for (unsigned i = 0; i < 400; ++i) {
         TILE_1 *dot = &storage->dots[i];
         setTile1(dot);
         setSemiTrans(dot, 1);
         /* RGB is supplied by the renderer, not inherited CPU registers. */
     }
+#endif
 }

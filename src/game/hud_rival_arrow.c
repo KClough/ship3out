@@ -55,7 +55,7 @@ void ship_hud_rival_arrow_emit(ShipHudWidgets *ctx, ShipHudArrowPlan plan)
     if (ctx->buffer < 0 || ctx->buffer > 2)
         abort();
     const int32_t shown = plan.frame;
-    POLY_FT4 *quad = &ctx->resources->rival_arrow_quads[ctx->buffer];
+    POLY_FT4 *quad = &ctx->resources->quads->rival_arrow_quads[ctx->buffer];
     if (plan.active) {
         quad->r0 = quad->g0 = quad->b0 = (uint8_t)ctx->shade;
         setSemiTrans(quad, 0);

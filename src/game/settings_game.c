@@ -178,8 +178,8 @@ void ship_settings_name_set(ShipGame *game, unsigned player, const char name[9])
 {
     memcpy(player ? game->entry.local_p2_name : game->entry.local_p1_name, name, 9);
     const int32_t racer = player ? race_secondary_racer_index : race_primary_racer_index;
-    if (racer >= 0 && racer < (int32_t)(sizeof game->frontend.player_names / sizeof *game->frontend.player_names))
-        memcpy(game->frontend.player_names[racer], name, 9);
+    if (racer >= 0 && racer < (int32_t)(sizeof game->session.player_names / sizeof *game->session.player_names))
+        memcpy(game->session.player_names[racer], name, 9);
     ship_challenge_encode(&frontend_code_state, (const uint8_t *)name,
                           player ? frontend_code_state.p2_name_indices : frontend_code_state.p1_name_indices);
 }

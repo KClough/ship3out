@@ -48,7 +48,7 @@ static void frozen_finish_field(void)
     if (!frozen_field_pending) return;
     const unsigned page = frozen_packet_view->clip[1] < 256;
     FrozenPacket p;
-    memcpy(p.gp0, game.display.overlay[page].dr_env.code, 6 * sizeof *p.gp0);
+    memcpy(p.gp0, game.host->display.overlay[page].dr_env.code, 6 * sizeof *p.gp0);
     frozen_packet(&p, SCENE_CLASSIC_EARLY, SCENE_OVERLAY_FRONT, 6, 0);
     frozen_field_pending = false;
 }
@@ -64,7 +64,7 @@ static void frozen_environment(const SceneView *view)
     *out++ = 0xe3000000u | x | (uint32_t)y << 10;
     *out++ = 0xe4000000u | (x + w - 1) | (uint32_t)(y + h - 1) << 10;
     *out++ = 0xe5000000u | (view->offset[0] & 0x7ff) | (uint32_t)(view->offset[1] & 0x7ff) << 11;
-    *out++ = 0xe1000400u | getTPage(0, 0, 640, 0) | (view->screen ? game.display.dither_bits : 0);
+    *out++ = 0xe1000400u | getTPage(0, 0, 640, 0) | (view->screen ? game.host->display.dither_bits : 0);
     *out++ = 0xe2000000u;
     *out++ = 0xe6000000u;
     if (view->clear_on) {
@@ -121,7 +121,7 @@ static void frozen_overlay(const SceneOverlay *draw, const SceneEffectCamera *an
             *out++ = draw->uv[k] | (material << 16);
         }
     }
-    if (field && semi && !textured) *out++ = 0xe1000420u | game.display.dither_bits;
+    if (field && semi && !textured) *out++ = 0xe1000420u | game.host->display.dither_bits;
     frozen_packet(&p, stage, draw->bucket, out - p.gp0, patch);
 }
 

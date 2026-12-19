@@ -50,7 +50,8 @@ static void pause_cases(FILE *out)
  static char strings[512][8];static const u8 *messages[512];
  static PlayerProfile profile;ChallengeResult challenge;ChallengeSettings settings[2][4][8];
  static char tracks[4][8][64],teams[8][64],speed_names[8][8];
- static ShipGame player;
+ static ShipGameHost host;
+ static ShipGame player={.host=&host};
  ShipMusicTrack playlist[14]={0};
  for(unsigned i=0;i<14;++i)playlist[i].folder_first=i<3?2:i<6?5:8;
  player.playlist=(ShipMusicPlaylist){.tracks=playlist,.count=14};
@@ -72,7 +73,7 @@ static void pause_cases(FILE *out)
  s32 columns[4]={40,80,120,160},rows[16];for(unsigned i=0;i<16;++i)rows[i]=(s32)i*12;
  for(unsigned n=0;n<384;++n)for(unsigned kind=0;kind<5;++kind){
   RosterEntry *entry=&player.entry;memset(entry,0,sizeof *entry);
-  player.music_folder=0;player.frontend.presentation_mode=-9;
+  player.music_folder=0;player.host->frontend.presentation_mode=-9;
   entry->track_id=(u8)(1+n%21);entry->speed_class=(u8)(n%3);entry->track_group=(s8)(n%2);
   entry->ship_class_pool[0]=(u8)(n%8);entry->entrant_count=8;entry->music_selection=(u8)(1+n%15);
   entry->music_volume=(s16)((n%15)*10-20);entry->sfx_volume=(s16)((n%14)*10-10);
@@ -154,7 +155,7 @@ static void pause_cases(FILE *out)
   assert(seen==nt+ne&&result_index(&text_heads[1],tpolys,epolys)==RESULT_TEXT+RESULT_EXT);
   for(unsigned i=0;i<nt;++i)assert(fwrite(&tpolys[i].r0,36,1,out)==1);
   for(unsigned i=0;i<ne;++i)assert(fwrite(&epolys[i].r0,36,1,out)==1);
-  values[12]=player.frontend.presentation_mode;
+  values[12]=player.host->frontend.presentation_mode;
   assert(fwrite(values,sizeof values,1,out)==1);word(out,(u16)course.slot);word(out,(u16)course.mode);word(out,(u16)course.craft);
   word(out,(u16)challenge_slot);word(out,(u16)challenge_group);word(out,(u8)advance_race);word(out,(u8)advance_challenge);
   word(out,(u8)course_state);word(out,remote_track);word(out,initial);word(out,claimed);word(out,exit_pending);word(out,analog);
@@ -182,12 +183,12 @@ static void pause_cases(FILE *out)
   if(n==383&&kind==4){
    state.music_choose=pause_music_choose;countdown.halt=0;values[11]=2;
    for(unsigned i=0;i<3;++i)racers[i].pressed_pad_buttons=0;
-   racers[0].pressed_pad_buttons=0x800;entry->music_selection=5;player.frontend.presentation_mode=0;
+   racers[0].pressed_pad_buttons=0x800;entry->music_selection=5;player.host->frontend.presentation_mode=0;
    text.next=tpolys;text_link(&text_heads[0],(uintptr_t)text_tail,1);ship_menu_options(&state);
-   assert(entry->music_selection==8&&player.frontend.presentation_mode==2);
-   racers[0].pressed_pad_buttons=0x400;player.frontend.presentation_mode=0;
+   assert(entry->music_selection==8&&player.host->frontend.presentation_mode==2);
+   racers[0].pressed_pad_buttons=0x400;player.host->frontend.presentation_mode=0;
    text.next=tpolys;text_link(&text_heads[0],(uintptr_t)text_tail,1);ship_menu_options(&state);
-   assert(entry->music_selection==5&&player.frontend.presentation_mode==2);
+   assert(entry->music_selection==5&&player.host->frontend.presentation_mode==2);
   }
  }
  free(block);free(tpolys);free(epolys);free(text_heads);free(text_tail);

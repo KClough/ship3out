@@ -36,6 +36,7 @@ void ship_font_bank_decode(ShipFontResources *fonts, ShipTextureStore *textures,
 {
     s16 base = textures->count;
     ship_texture_unpack(batch, bank); ship_texture_publish(textures, batch);
+    if (!fonts) return; /* Index-only startup needs no glyph or renderer state. */
     fonts->texture_end = textures->count;
     fonts->texture_801ce990 = (s16)(base + 5);
     fonts->texture_801cda38 = (s16)(base + 20); fonts->texture_801cda34 = (s16)(base + 21);

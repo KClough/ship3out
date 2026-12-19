@@ -15,6 +15,9 @@ void ship_texture_unpack(ShipTextureBatch *batch, const void *data)
         if (length > UINT32_MAX - total) abort();
         total += length;
     }
+#ifdef SHIP_NO_DISPLAY
+    batch->bank = bytes;
+#else
     batch->storage = malloc(total ? total : 1);
     if (!batch->storage) abort();
     u32 offset = 0;
@@ -23,4 +26,5 @@ void ship_texture_unpack(ShipTextureBatch *batch, const void *data)
         offset += ship_asset_u32(bytes + 4 + i * 4);
     }
     ship_lzss_decode(bytes + 4 + (u32)count * 4, batch->storage, total);
+#endif
 }

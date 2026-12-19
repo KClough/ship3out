@@ -148,6 +148,10 @@ typedef struct {
     Gte watch_gte;
     uint8_t watch_mask[15];
     ShipHudPackets hud_packets;
+    ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
+    ShipRenderResources render;
+    ShipClipInput clip;
+    ShipTrackVertex *track_workspace; /* sections too long for the shared words */
     ShipShadow *shadows;
     uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
     int32_t trail_quads;         /* 801e5684 */
@@ -225,8 +229,6 @@ typedef struct {
     FaceSlot bonuses[24];
     /* 8012268c's pre-loop setup (800f8464..800edec0). */
     ShipBirds birds;
-    ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
-    ShipRenderResources render;
     ShipOutputList outputs;
     ShipCircuitRoutes routes;
     int32_t frames; /* 8012268c's fields per race frame: 1, or 2 linked */
@@ -300,8 +302,7 @@ typedef struct {
     uint64_t music_banner_ns, music_banner_at;
     uint16_t pause_fields; /* pause updates, scrolling its playing track */
     ShipGameRaceMenu results;
-    ShipClipInput clip;
-    ShipTrackVertex *track_workspace; /* sections too long for the shared words */
+    uint16_t event_page; /* alternating script bank, seeded on entry */
     CircuitEntry camera_entries[128];
     CircuitView camera_views[CIRCUIT_VIEW_COUNT];
     int16_t camera_modes[CIRCUIT_ROUTE_MODE_COUNT];

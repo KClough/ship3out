@@ -301,7 +301,7 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if (row == INPUT_LAG && !(values->flags & LINK_SETTINGS_INPUT_LAG)) return false;
     if (row == SIM_RATE && !(values->flags & LINK_SETTINGS_SIM_RATE)) return false;
     if (paused && (row == RECORDS || row == LOAD_SAVE || row == RACE_ASPECT || row == SPLIT_LAYOUT)) return false;
-    if (row == LOAD_SAVE && game->frontend.card_auto) return false;
+    if (row == LOAD_SAVE && game->host->frontend.card_auto) return false;
     return true;
 }
 
@@ -397,7 +397,7 @@ static ShipSettingsAction name_save(ShipGame *game, unsigned player, bool paused
         memcpy(code, game->port_settings.name, 8);
         const uint32_t matched = ship_cheat_codes(code, codes, &race_cheat_flags, &player_profile);
         if (matched & SHIP_CHEAT_MOVIES) return SHIP_SETTINGS_NAME_MOVIES;
-        if (matched) game->frontend.name_flash = true;
+        if (matched) game->host->frontend.name_flash = true;
     }
     ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
     return SHIP_SETTINGS_BACK;
@@ -1310,7 +1310,7 @@ static void map_draw(const ShipGame *game, ShipSettingsPage section, ShipExtende
     const int face = ship_text_face_button(remove);
     if (face >= 0) {
         const int width = ship_text_extended_string(text, (const uint8_t *)"HOLD", hint_x, hint_y, 8, color, shade);
-        ship_text_extended_button(text, game->fonts.layouts.widths[2], (const uint8_t *)"TO CLEAR",
+        ship_text_extended_button(text, game->host->fonts.layouts.widths[2], (const uint8_t *)"TO CLEAR",
                                   hint_x + width + 12, hint_y, face, color, shade);
         return;
     }
@@ -1351,7 +1351,7 @@ static void music_picker_draw(const ShipGame *game, ShipExtendedTextRenderer *te
             ship_text_marquee_offset(ship_text_pause_width(fit, label, height) - (right - x), fields);
         ship_text_pause_clip(fit, label, x, y, right, height,
                              selected ? SHIP_PAUSE_TEXT_SELECTED : SHIP_PAUSE_TEXT_NORMAL, !pause, offset);
-        if (!pause || game->frame.pause_menu) ship_menu_target(view, i, x, y, right - x, stride);
+        if (!pause || game->host->frame.pause_menu) ship_menu_target(view, i, x, y, right - x, stride);
     }
 }
 
@@ -1587,7 +1587,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
                 value = song;
             }
         }
-        if (!disabled && slot < LINK_MENU_TARGETS && (!pause || game->frame.pause_menu)) {
+        if (!disabled && slot < LINK_MENU_TARGETS && (!pause || game->host->frame.pause_menu)) {
             const unsigned view = (pause ? SHIP_MENU_PAUSE_SETTINGS : SHIP_MENU_SETTINGS) + section;
             const int x = pause ? pause->columns[0] : 34;
             const int right = value ? 496 : pause ? 432 : 274;
@@ -1714,7 +1714,7 @@ static int hint_button(const ShipGame *game, ShipExtendedTextRenderer *text, Lin
     const int face = ship_text_face_button(name);
     /* The retail button draws its glyph 5px left of x and pads 6px after the text. */
     if (face >= 0)
-        return x + 5 + ship_text_extended_button(text, game->fonts.layouts.widths[2], (const uint8_t *)verb,
+        return x + 5 + ship_text_extended_button(text, game->host->fonts.layouts.widths[2], (const uint8_t *)verb,
                                                  x + 5, y, face, color, shade) - 6;
     /* A space before lower case is two pixels; two of them keep the name off the verb. */
     char line[LINK_INPUT_LABEL + 24];

@@ -39,14 +39,14 @@ bool ship_psyz_interrupts_enabled(void)
 bool ship_psyz_card_present(unsigned port)
 {
     /* Do not consume the async events owned by the frontend poller. */
-    return port < 2 && game.frontend.cards.scanned[port] && game.frontend.cards.previous[port] != 2;
+    return port < 2 && game.host->frontend.cards.scanned[port] && game.host->frontend.cards.previous[port] != 2;
 }
 
 bool ship_psyz_pad_snapshot(unsigned port, uint8_t data[8])
 {
-    ship_frame_enter(&game.frame);
-    memcpy(data, game.controller.ports[port], 8);
-    ship_frame_leave(&game.frame);
+    ship_frame_enter(&game.host->frame);
+    memcpy(data, game.host->controller.ports[port], 8);
+    ship_frame_leave(&game.host->frame);
     return !data[0];
 }
 

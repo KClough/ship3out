@@ -24,7 +24,7 @@
 /* 800d4114: mode-dependent destinations, labels and controller options. */
 static void frontend_destinations(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     const uint8_t role = race_link_mode;
     const bool extra = ((const uint8_t *)&race_cheat_flags)[2] != 0;
@@ -71,8 +71,8 @@ static void frontend_destinations(ShipGame *game)
     } else {
         pages[13].items[1].enabled = pages[31].items[1].enabled = 1;
     }
-    pages[31].items[0].enabled = ship_controller_actuators(&game->controller, 0) != 0;
-    pages[31].items[1].enabled = ship_controller_actuators(&game->controller, 4) != 0;
+    pages[31].items[0].enabled = ship_controller_actuators(&game->host->controller, 0) != 0;
+    pages[31].items[1].enabled = ship_controller_actuators(&game->host->controller, 4) != 0;
 }
 
 static void frontend_sound(ShipGame *game, int32_t id)
@@ -115,7 +115,7 @@ extern const char challenge_alphabet_e[40], challenge_alphabet[40];
 static void frontend_card_sync(ShipGame *game, int mode)
 {
     RosterEntry *save = &game->entry;
-    uint8_t *card = game->frontend.card;
+    uint8_t *card = game->host->frontend.card;
     uint8_t stop;
     if (mode == 1) {
         stop = card[0x115];
@@ -175,7 +175,7 @@ static void frontend_card_sync(ShipGame *game, int mode)
  * selected row's card byte. Navigation still runs. */
 static void frontend_game_setup(ShipGame *game, const ShipMenuInput *input)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     uint8_t *card = front->card;
     pages[12].items[5].enabled = (front->connected & 1) && (front->connected & 2) &&
@@ -209,7 +209,7 @@ static void frontend_game_setup(ShipGame *game, const ShipMenuInput *input)
  * Screen 26 has just one selectable row: left/right edit it, confirm advances. */
 static void frontend_eliminator_target(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuItem *item = &front->pages[26].items[0];
     const uint8_t *pad = race_primary_racer->pad_sample;
     const int axis = ship_asset_u16(pad) == 0x7300 ? pad[6] - 128 : 0;
@@ -233,9 +233,9 @@ static void frontend_eliminator_target(ShipGame *game)
  * frontend. The reset invalidates the menu frame being built. */
 static void frontend_movie_cheat(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ship_game_music_fade(game);
-    ship_frame_reset(&game->frame);
+    ship_frame_reset(&game->host->frame);
     front->skip_present = 1;
     VSync(4);
     frontend_sound(game, 7);
@@ -254,7 +254,7 @@ static void frontend_movie_cheat(ShipGame *game)
  * frame after a commit or cancel. The editor draws after 800d4d04. */
 static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     if (pages[36].selected != 0) {
         front->screen = 12;
@@ -268,12 +268,12 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
     if (mode != 4 && mode != 5) abort();
     /* The editor runs after the frame's draw, which fast menus reorder. */
     assert(!(game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU));
-    ShipExtendedTextRenderer *text = &game->fonts.renderer;
+    ShipExtendedTextRenderer *text = &game->host->fonts.renderer;
     ShipTextRenderer basic = text->base;
-    basic.next = (POLY_FT4 *)game->renderer.packets;
+    basic.next = (POLY_FT4 *)game->host->renderer.packets;
     const ShipMenuText menu = {
         .text = &basic, .messages = (const uint8_t *const *)game->language.strings,
-        .link_mode = race_split_screen, .font_override = front->quit,
+        .link_mode = race_split_screen, .font_override = game->session.quit,
     };
     const uint8_t *codes[15];
     for (unsigned i = 0; i < 15; ++i)
@@ -282,7 +282,7 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
     ShipRecordName name = {
         .menu = &menu, .input = input, .racers = race_racers,
         .entry = &frontend_code_state, .profile = &player_profile, .cheats = &race_cheat_flags,
-        .repeat = &game->race.results.name_repeat, .renderer = &game->renderer,
+        .repeat = &game->race.results.name_repeat, .renderer = &game->host->renderer,
         .sound = &game->sound, .spatial = &game->spatial, .last_character = 37,
         .alphabet = (const uint8_t *)challenge_alphabet_e,
         .commit_alphabet = (const uint8_t *)challenge_alphabet,
@@ -294,8 +294,8 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
         .scene = 13, .prompt_color = 12, .allow_cancel = true,
     };
     const int32_t result = ship_name_edit(&name, mode == 4 ? race_primary_racer : race_secondary_racer, -1, &field);
-    game->renderer.packets = (uint8_t *)basic.next;
-    game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+    game->host->renderer.packets = (uint8_t *)basic.next;
+    game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
     if (result) {
 #ifndef SHIP_PSX
         if (name.movie_cheat) frontend_movie_cheat(game);
@@ -320,7 +320,7 @@ static void frontend_race_start(ShipGame *game)
 {
     ShipExecutableData *exe = &game->executable;
     const ShipFrontendRaceStart start = {
-        .pages = game->frontend.pages, .tracks = ship_executable_at(exe, 0x8017be44, 4),
+        .pages = game->host->frontend.pages, .tracks = ship_executable_at(exe, 0x8017be44, 4),
         .font_selection = ship_executable_at(exe, 0x80175794, 2),
         .font_value = ship_executable_at(exe, 0x80175778, 1),
         .class_ranges = ship_executable_at(exe, 0x80175ca0, 11), .challenge = &game->challenge,
@@ -331,7 +331,7 @@ static void frontend_race_start(ShipGame *game)
         .settings = &game->port_settings.values,
     };
     ship_frontend_race_start(&start, &game->entry);
-    const ShipTrial *trial = &game->frontend.trial;
+    const ShipTrial *trial = &game->session.trial;
     if (trial->loaded) {
         game->entry.track_id = trial->track;
         game->entry.ship_class_pool[0] = trial->ship;
@@ -344,7 +344,7 @@ static void frontend_race_start(ShipGame *game)
 #endif
         char name[64];
         ship_frontend_save_name(game->entry.speed_class, game->entry.track_id - 1, game->entry.ship_class_pool[0], name);
-        ship_frontend_save_header(game->frontend.trial.header, name, game->frontend.icon, false);
+        ship_frontend_save_header(game->session.trial.header, name, game->host->frontend.icon, false);
     }
 }
 
@@ -354,9 +354,9 @@ static void frontend_race_start(ShipGame *game)
  * else reads the flag; G streams the extracted file without a CD controller. */
 static void frontend_attract_movie(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ship_game_music_fade(game);
-    ship_frame_reset(&game->frame);
+    ship_frame_reset(&game->host->frame);
     front->skip_present = 1;
     if (ship_game_movie(game, 1)) {
         frontend_sound(game, 7);
@@ -375,7 +375,8 @@ static void frontend_attract_movie(ShipGame *game)
  * navigation, confirm/cancel, the start screen and attract accounting. */
 void ship_game_frontend_input(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
+    ShipRaceSession *session = &game->session;
     ShipFrontendMenuPage *pages = front->pages;
     switch (front->screen) {
     case 14: case 15: case 16: case 17: case 18: case 21: case 23: case 24:
@@ -389,10 +390,10 @@ void ship_game_frontend_input(ShipGame *game)
         .selected = ship_frontend_return(2, front->screen, pages[13].selected,
                                          pages[12].selected) ? race_secondary_racer : race_primary_racer,
         .countdown = &race_countdown_state, .count = race_racer_count, .primary = race_primary_racer_index,
-        .frontend = (uint8_t)front->menu_input, .repeat = front->input_latched,
-        .analog = &front->input_pending,
+        .frontend = (uint8_t)session->menu_input, .repeat = session->input_latched,
+        .analog = &session->input_pending,
     };
-    ship_menu_take_tap(&input, &front->menu_tap);
+    ship_menu_take_tap(&input, &session->menu_tap);
     const int update = game->port_settings.update;
     if (update && front->screen != 1) {
         const int tap = ship_menu_tapped_row(input.tap, SHIP_MENU_UPDATE);
@@ -420,7 +421,7 @@ void ship_game_frontend_input(ShipGame *game)
     }
     ShipRecordingBrowser *browser = &front->recordings;
     if (front->screen == 22 || browser->open) {
-        ShipTrial *trial = &front->trial;
+        ShipTrial *trial = &session->trial;
         const size_t count = browser->open ? browser->count : trial->count;
         size_t *selected = browser->open ? &browser->selected : &trial->selected;
         size_t *focus = browser->open ? &browser->focus : &trial->focus;
@@ -490,7 +491,7 @@ void ship_game_frontend_input(ShipGame *game)
                 pages[3].selected = 1;
                 pages[4].selected = trial->speed;
                 frontend_race_start(game);
-                front->quit = 1;
+                session->quit = 1;
             }
         }
         return;
@@ -506,7 +507,7 @@ void ship_game_frontend_input(ShipGame *game)
             front->quit_prompt = SHIP_QUIT_CLOSED;
         } else if (ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {
             frontend_sound(game, 7);
-            if (front->quit_prompt == SHIP_QUIT_YES) front->quit = SHIP_FRONTEND_EXIT;
+            if (front->quit_prompt == SHIP_QUIT_YES) session->quit = SHIP_FRONTEND_EXIT;
             front->quit_prompt = SHIP_QUIT_CLOSED;
         } else if (ship_menu_input(&input, 0) || ship_menu_input(&input, 1)) {
             frontend_sound(game, 22);
@@ -579,7 +580,7 @@ void ship_game_frontend_input(ShipGame *game)
         }
         if (front->screen != 11) {
             const ShipFrontendMenuPage *next = &pages[front->screen];
-            ship_frame_color(&game->frame, next->tail[4], next->tail[5], next->tail[6]);
+            ship_frame_color(&game->host->frame, next->tail[4], next->tail[5], next->tail[6]);
             front->fade = 2046;
         }
         return;
@@ -778,7 +779,7 @@ void ship_game_frontend_input(ShipGame *game)
         if (chosen == SHIP_FRONTEND_EXIT) {
             frontend_sound(game, 7);
             if (menu_back) front->quit_prompt = SHIP_QUIT_NO;
-            else front->quit = SHIP_FRONTEND_EXIT;
+            else session->quit = SHIP_FRONTEND_EXIT;
             return;
         }
         if (chosen == 12 || chosen == 16 || chosen == 31 || (chosen == 17 && front->screen != 18))
@@ -805,7 +806,7 @@ void ship_game_frontend_input(ShipGame *game)
                 changed = true;
                 front->screen = 30;
             } else {
-                front->quit = 1;
+                session->quit = 1;
                 frontend_race_start(game);
             }
         } else if (chosen != 999) {
@@ -830,7 +831,7 @@ void ship_game_frontend_input(ShipGame *game)
                 pages[20].selected = 0;
                 ship_asset_put16(pages[20].items[2].retained + 0xe0, (uint16_t)screen);
             }
-            if (chosen == 22) ship_trial_list(&front->trial);
+            if (chosen == 22) ship_trial_list(&session->trial);
             const bool both = (front->connected & 3) == 3;
             pages[3].items[6].enabled = pages[12].items[5].enabled = both;
             frontend_sound(game, 7);
@@ -862,20 +863,20 @@ void ship_game_frontend_input(ShipGame *game)
         ship_language_select(&game->language, (uint32_t)game->display_mode);
         ship_game_frontend_pages_refresh(game);
     } else if (front->screen == 0 && front->clock > front->attract_deadline) {
-        if (front->attract_shown == 1) {
+        if (session->attract_shown == 1) {
             front->attract_return = 0;
-            front->attract_phase = front->attract_shown;
+            front->attract_phase = session->attract_shown;
         }
     } else if (!pressed && front->screen == 0 && (ship_menu_input(&input, 6) || ship_menu_input(&input, 5))) {
         /* Retail starts no transition fade here. */
         front->screen = 3;
         front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
         frontend_sound(game, 7);
-        front->attract_shown = 0;
+        session->attract_shown = 0;
     }
     if (changed) {
         const ShipFrontendMenuPage *next = &pages[front->screen];
-        ship_frame_color(&game->frame, next->tail[4], next->tail[5], next->tail[6]);
+        ship_frame_color(&game->host->frame, next->tail[4], next->tail[5], next->tail[6]);
         front->fade = 2046;
     }
     if (front->screen == 2 || front->screen == 3 || front->screen == 37 || front->screen == 0) {
@@ -894,13 +895,13 @@ void ship_game_frontend_input(ShipGame *game)
             if (front->attract_phase) {
                 frontend_sound(game, 7);
                 front->attract_phase = 0;
-                front->attract_shown = 0;
+                session->attract_shown = 0;
                 front->screen = front->attract_return;
                 front->attract_movie = !front->attract_movie;
             }
         } else ++front->scene_flags;
         if (!front->attract_phase) {
-            if (front->scene_flags == (front->attract_shown ? 375 : 750) && !race_link_enabled) {
+            if (front->scene_flags == (session->attract_shown ? 375 : 750) && !race_link_enabled) {
                 front->attract_phase = 1;
                 front->attract_return = 0;
                 front->scene_flags = 0;
@@ -908,24 +909,24 @@ void ship_game_frontend_input(ShipGame *game)
                 ship_asset_put16(pages[37].items[0].retained + 0xe0, 0);
                 front->screen = 37;
             }
-        } else if (front->scene_flags == (front->attract_shown ? 62 : 125) && !race_link_enabled) {
+        } else if (front->scene_flags == (session->attract_shown ? 62 : 125) && !race_link_enabled) {
             front->scene_flags = 0;
             ++front->attract_phase;
 #ifdef SHIP_PSX
-            if (front->attract_phase >= 5) front->quit = 1;
+            if (front->attract_phase >= 5) session->quit = 1;
 #else
             if (!front->attract_movie) {
                 /* Retail's font_override and exit (one native flag), then
                  * the movie for the next attract. */
-                if (front->attract_phase >= 5) front->quit = front->attract_movie = 1;
+                if (front->attract_phase >= 5) session->quit = front->attract_movie = 1;
             } else {
                 if (front->attract_phase == 5) frontend_attract_movie(game);
-                if (front->attract_phase >= 34 || (front->attract_shown == 1 && front->attract_phase == 5)) {
+                if (front->attract_phase >= 34 || (session->attract_shown == 1 && front->attract_phase == 5)) {
                     front->attract_phase = 0;
                     front->attract_movie = 0;
-                    front->attract_shown = 1;
+                    session->attract_shown = 1;
                     front->screen = front->attract_return;
-                    front->clock = ship_controller_clock(&game->poll, &game->frame);
+                    front->clock = ship_controller_clock(&game->poll, &game->host->frame);
                     front->idle_deadline = (int32_t)((uint32_t)front->clock + 10000u);
                     front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
                 }
@@ -937,7 +938,7 @@ void ship_game_frontend_input(ShipGame *game)
 
 void ship_game_frontend_present(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     if (front->fade > 0) front->fade = front->fade > 341 ? front->fade - 341 : 0;
     if (front->skip_present) {
         front->skip_present = 0;
@@ -946,7 +947,7 @@ void ship_game_frontend_present(ShipGame *game)
         if (front->name_flash) {
             /* 80100094 flashes white in average blending after a cheat. */
             const int16_t xy[4][2] = {{0, 0}, {512, 0}, {0, 256}, {512, 256}};
-            ShipRenderer *renderer = &game->renderer;
+            ShipRenderer *renderer = &game->host->renderer;
             ship_renderer_link(renderer->ot, ship_effect_flat_quad(renderer, xy, (CVECTOR){255, 255, 255, 0}, 1));
             DR_MODE *mode = (void *)renderer->packets;
             renderer->packets += sizeof *mode;
@@ -955,8 +956,8 @@ void ship_game_frontend_present(ShipGame *game)
             ship_overlay_flat(xy, (CVECTOR){255, 255, 255, 0}, 0, true);
             front->name_flash = false;
         }
-        ship_frame_draw(&game->presentation, -1);
-        ship_frame_present(&game->presentation, &game->resources.loading);
+        ship_frame_draw(&game->host->presentation, -1);
+        ship_frame_present(&game->host->presentation, &game->host->resources.loading);
     }
     front->card_flags = (int32_t)((uint32_t)front->card_flags + 1u);
 }

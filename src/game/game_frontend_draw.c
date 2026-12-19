@@ -25,9 +25,9 @@ static void frontend_string(ShipGame *game, ShipExtendedTextRenderer *text, cons
                             int32_t x, int32_t y, int32_t mode)
 {
     ShipTextRenderer basic = text->base;
-    basic.next = (POLY_FT4 *)game->renderer.packets;
-    ship_text_string(&basic, string, x, y, mode, race_split_screen, game->frontend.quit);
-    game->renderer.packets = (uint8_t *)basic.next;
+    basic.next = (POLY_FT4 *)game->host->renderer.packets;
+    ship_text_string(&basic, string, x, y, mode, race_split_screen, game->session.quit);
+    game->host->renderer.packets = (uint8_t *)basic.next;
 }
 
 static const uint8_t *frontend_message(const ShipGame *game, unsigned id)
@@ -38,7 +38,7 @@ static const uint8_t *frontend_message(const ShipGame *game, unsigned id)
 /* 800c6538: circuit and lap records for all four speed classes. */
 static void frontend_records(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipExecutableData *exe = &game->executable;
     const int mode = front->screen == 29;
     const unsigned id = ship_asset_u16(front->pages[front->screen].title + 0x4a);
@@ -78,7 +78,7 @@ static void frontend_records(ShipGame *game, ShipExtendedTextRenderer *text)
  * best result's round points, name, total and (at the class maximum) time. */
 static void frontend_class_records(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const int16_t course = front->pages[front->screen].selected;
     /* NFE 800e05cc: the points a full class sweep scores. */
     static const int32_t maxima[4] = {40, 40, 40, 80};
@@ -119,12 +119,12 @@ static void frontend_class_records(ShipGame *game, ShipFrontendDraw *draw, ShipE
  * icons for the page-8 selection: 3 gold, 2 silver, 1 bronze, 0 none. */
 static void frontend_challenge_progress(ShipGame *game, ShipFrontendDraw *draw)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const ShipProgressionAwards awards = {
-        .profile = &player_profile, .entry = &frontend_code_state, .notes = &front->notes,
+        .profile = &player_profile, .entry = &frontend_code_state, .notes = &game->session.notes,
         .messages = (const uint8_t *const *)game->language.strings,
         .class_ranges = ship_executable_at(&game->executable, 0x80175ca0, 9),
-        .special_reward = &front->special_reward,
+        .special_reward = &game->session.special_reward,
         .class_rewards = ship_executable_at(&game->executable, 0x80175eec, 2), .mode = race_phase,
     };
     ship_progression_awards(&awards);
@@ -161,7 +161,7 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
     extern const int32_t challenge_track_order_one[8];
     static const uint8_t underline[4] = {0xb6, 0xb8, 0xb7, 0xb9};
     const ChallengeResult *result = &game->challenge;
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipExecutableData *exe = &game->executable;
     const char (*speeds)[8] = (const char (*)[8])ship_executable_at(exe, 0x801749b8, 8 * 8);
     const char (*tracks)[64] = (const char (*)[64])ship_executable_at(exe, 0x801749f8, 32 * 64);
@@ -210,7 +210,7 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
  * label and four class icons. */
 static void frontend_class_page(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *pages = front->pages, *page = &pages[front->screen];
     const int16_t mode = pages[3].selected, option = pages[39].selected, link = pages[40].selected;
     const uint8_t role = race_link_mode;
@@ -241,7 +241,7 @@ static void frontend_class_page(ShipGame *game, ShipFrontendDraw *draw, ShipExte
 /* 800c5214: per-track unlocks and award medals of the selected class. */
 static void frontend_class_awards(ShipGame *game, ShipFrontendDraw *draw)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const uint8_t field = (uint8_t)front->pages[front->screen].selected;
     const ShipFrontendSelection selection = ship_game_frontend_selection(front->pages);
     const int32_t mode = ship_frontend_mode(&selection);
@@ -271,7 +271,7 @@ static void frontend_class_awards(ShipGame *game, ShipFrontendDraw *draw)
 /* 800c339c: the selected track's lap count, length and two record times. */
 static void frontend_track_records(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *pages = front->pages;
     /* NFE 800e070c. */
     static const uint8_t defaults[2][8][2] = {
@@ -306,7 +306,7 @@ static void frontend_track_records(ShipGame *game, ShipFrontendDraw *draw, ShipE
 /* 800c477c: the track page's names, track pictures and records panel. */
 static void frontend_track_page(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages, *page = &pages[front->screen];
     static const uint8_t rows[4] = {0x60, 0x78, 0x90, 0xa8}; /* NFE menu_item_row_y */
     for (int i = 0; i < 8; ++i) {
@@ -332,7 +332,7 @@ static void frontend_track_page(ShipGame *game, ShipFrontendDraw *draw, ShipExte
 /* 800c387c: the four ratings of team row ROW. */
 static void frontend_team_ratings(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text, int32_t row)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     /* NFE 800e0734: per team, the ratings shown after headings 304, 305, 306, then 303. */
     static const uint8_t ratings[9][4] = {
         {1, 4, 4, 5}, {4, 3, 2, 4}, {4, 2, 3, 3}, {3, 3, 3, 3}, {3, 2, 4, 2},
@@ -354,7 +354,7 @@ static void frontend_team_ratings(ShipGame *game, ShipFrontendDraw *draw, ShipEx
 /* 800c5724: the team page's craft plates, ratings and selected craft. */
 static void frontend_team_page(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *page = &front->pages[front->screen];
     static const int16_t rows[4] = {90, 114, 146, 178}; /* NFE record_list_row_y */
     const ShipFrontendSelection selection = ship_game_frontend_selection(front->pages);
@@ -386,7 +386,7 @@ static void frontend_team_page(ShipGame *game, ShipFrontendDraw *draw, ShipExten
 /* 800c5510: the language screen. */
 static void frontend_language(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *page = &front->pages[1];
     const uint8_t *const *messages = (const uint8_t *const *)game->language.strings;
     const int16_t count = (int16_t)ship_asset_u16(page->title + 0x42);
@@ -412,7 +412,7 @@ static void frontend_language(ShipGame *game, ShipFrontendDraw *draw, ShipExtend
 /* 800c765c: the start screen. */
 static void frontend_start(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ship_menu_target(1, 0, 0, 0, 512, 256);
     const uint8_t *const *messages = (const uint8_t *const *)game->language.strings;
     ship_text_extended_string(text, messages[188], 28, 143, 18, 1, game->text_shade);
@@ -443,7 +443,7 @@ static void frontend_start(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedT
 /* 800d4d04's title and enabled rows (8010f3cc). */
 static void frontend_rows(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *page = &front->pages[front->screen];
     ship_text_extended_string(text, page->title + 3, (int16_t)ship_asset_u16(page->title + 0x20),
         (int16_t)ship_asset_u16(page->title + 0x22), 16, 11, game->text_shade);
@@ -470,7 +470,7 @@ static void frontend_rows(ShipGame *game, ShipExtendedTextRenderer *text)
  * card byte 0x113 + row. */
 static void frontend_vibration(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *page = &front->pages[front->screen];
     ship_text_extended_string(text, page->title + 3, (int16_t)ship_asset_u16(page->title + 0x20),
         (int16_t)ship_asset_u16(page->title + 0x22), 16, 11, game->text_shade);
@@ -497,7 +497,7 @@ static void frontend_vibration(ShipGame *game, ShipExtendedTextRenderer *text)
 static void setup_row(ShipGame *game, ShipExtendedTextRenderer *text, int16_t label, int16_t row,
                       int16_t colors, int16_t gap, const void *value)
 {
-    const ShipFrontendMenuPage *page = &game->frontend.pages[game->frontend.screen];
+    const ShipFrontendMenuPage *page = &game->host->frontend.pages[game->host->frontend.screen];
     const uint8_t *item = page->items[label].retained;
     const bool selected = page->selected == colors;
     const int16_t y = (int16_t)ship_asset_u16(page->items[row].retained + 0xda);
@@ -505,7 +505,7 @@ static void setup_row(ShipGame *game, ShipExtendedTextRenderer *text, int16_t la
     int16_t x = (int16_t)ship_asset_u16(item + 0xd8);
     x = (int16_t)(x + gap + ship_text_extended_string(text, item, x, y, font, selected ? 6 : 8, game->text_shade));
     if (value) ship_text_extended_string(text, value, x, y, font, selected ? 7 : 8, game->text_shade);
-    ship_menu_target(game->frontend.screen + 1, colors, (int16_t)ship_asset_u16(item + 0xd8) - 6,
+    ship_menu_target(game->host->frontend.screen + 1, colors, (int16_t)ship_asset_u16(item + 0xd8) - 6,
                      y, 330, 10);
 }
 
@@ -513,7 +513,7 @@ static void setup_row(ShipGame *game, ShipExtendedTextRenderer *text, int16_t la
  * Disabled rows are skipped and later rows move up. */
 static void frontend_game_setup(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *page = &front->pages[front->screen];
     const uint8_t *card = front->card;
     ship_text_extended_string(text, page->title + 3, (int16_t)ship_asset_u16(page->title + 0x20),
@@ -551,7 +551,7 @@ static void frontend_game_setup(ShipGame *game, ShipExtendedTextRenderer *text)
  * beside the solo/split lists instead. */
 static void frontend_player_count(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const bool two = front->pages[2].selected == 1;
     ship_frontend_texture(draw, front->textures[3], 26, 43, 0, 0);
     ship_frontend_texture(draw, front->textures[two ? 3 : 4], 56, 43, 0, 0);
@@ -571,7 +571,7 @@ static void frontend_player_count(ShipGame *game, ShipFrontendDraw *draw, ShipEx
 /* 800c71d4: the configured Eliminator target next to its retail label. */
 static void frontend_eliminator(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendMenuItem *item = &game->frontend.pages[26].items[0];
+    const ShipFrontendMenuItem *item = &game->host->frontend.pages[26].items[0];
     const int x = (int16_t)ship_asset_u16(item->retained + 0xd8);
     const int y = (int16_t)ship_asset_u16(item->retained + 0xda);
     const int font = (int16_t)ship_asset_u16(item->retained + 0x32);
@@ -587,25 +587,25 @@ static void frontend_eliminator(ShipGame *game, ShipExtendedTextRenderer *text)
  * 10) over a black rule from (28,83) to (484,83). */
 static void frontend_subtitle(ShipGame *game, ShipExtendedTextRenderer *text, int16_t rule_y)
 {
-    const ShipFrontendMenuPage *page = &game->frontend.pages[game->frontend.screen];
+    const ShipFrontendMenuPage *page = &game->host->frontend.pages[game->host->frontend.screen];
     ship_text_extended_string(text, page->title + 0x24, (int16_t)ship_asset_u16(page->title + 0x3e),
         (int16_t)ship_asset_u16(page->title + 0x40), 16, 10, game->text_shade);
     const int16_t rule[2][2] = {{28, rule_y}, {484, rule_y}};
-    ship_effect_flat_line(&game->renderer, rule, 0, (CVECTOR){0, 0, 0, 0}, 0);
+    ship_effect_flat_line(&game->host->renderer, rule, 0, (CVECTOR){0, 0, 0, 0}, 0);
 }
 
 /* 80117db4: a legend through 8010ffa0, with the analog pad's buttons. */
 static int32_t frontend_button(ShipGame *game, ShipExtendedTextRenderer *text, const char *legend,
                                int32_t x, int32_t y, int32_t button)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const int secondary = ship_frontend_return(2, front->screen, front->pages[13].selected,
                                                front->pages[12].selected) != 0;
     if (front->pads[secondary].type == 0x2300) {
         static const int32_t analog[4] = {9, 10, 11, 8};
         if (button >= 0 && button < 4) button = analog[button];
     }
-    return ship_text_extended_button(text, game->fonts.layouts.widths[2], (const uint8_t *)legend,
+    return ship_text_extended_button(text, game->host->fonts.layouts.widths[2], (const uint8_t *)legend,
                                      x, y, button, 8, game->text_shade);
 }
 
@@ -614,7 +614,7 @@ static int32_t frontend_button(ShipGame *game, ShipExtendedTextRenderer *text, c
  * native loading reaches the first frame before any pad poll. */
 static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     const uint8_t *const *messages = (const uint8_t *const *)game->language.strings;
     const int32_t screen = front->screen;
@@ -709,7 +709,7 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
         ship_frontend_texture(draw, front->textures[11], 28, 242, 0, 8);
         ship_frontend_texture(draw, front->textures[12], 108, 242, 0, 9);
         static const int16_t line[2][2] = {{107, 213}, {107, 228}};
-        ship_effect_flat_line(&game->renderer, line, 0, (CVECTOR){0, 0, 0, 0}, 0);
+        ship_effect_flat_line(&game->host->renderer, line, 0, (CVECTOR){0, 0, 0, 0}, 0);
     }
 }
 
@@ -724,7 +724,7 @@ static void frontend_credit_roll(ShipGame *game, ShipFrontendDraw *draw, ShipExt
         {28, 2, 1}, {30, 2, 1}, {32, 2, 1}, {34, 2, 1}, {36, 4, 1}, {40, 4, 1}, {44, 3, 0},
         {47, 8, 1}, {55, 2, 1}, {57, 7, 1}, {64, 8, 1}, {72, 6, 1}, {78, 7, 1}, {85, 7, 1},
     };
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const int32_t page = front->attract_phase - 5;
     frontend_string(game, text, frontend_message(game, 255), 28, 27, 2);
     for (int32_t i = 0; i < 7; ++i) ship_frontend_texture(draw, front->textures[2], (int16_t)(i * 30 + 26), 62, 0, 0);
@@ -764,7 +764,7 @@ static void frontend_attract(ShipGame *game, ShipFrontendDraw *draw, ShipExtende
         {"FONT:", "F500 [ANG-U-LAR]", "DESIGN: MITDR", "SOYO/UK"},
         {"IMPLEMENTATION:", "MITDR VS", "LEEDS R+D"},
     };
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const uint8_t phase = front->attract_phase;
     if (front->scene_flags < 4 && phase < 5) return;
     if (phase >= 5) {
@@ -781,7 +781,7 @@ static void frontend_save_slots(ShipGame *game, ShipExtendedTextRenderer *text, 
 {
     ship_text_extended_string(text, (const uint8_t *)title, 28, 64, 16, 11, game->text_shade);
     static const int16_t rule[2][2] = {{28, 83}, {484, 83}};
-    ship_effect_flat_line(&game->renderer, rule, 0, (CVECTOR){0, 0, 0, 0}, 0);
+    ship_effect_flat_line(&game->host->renderer, rule, 0, (CVECTOR){0, 0, 0, 0}, 0);
     enum { FIRST_SLOT_X = 41, MORE_X = 467, SLOT_PADDING = 4 };
     int digit_advance = 1;
     for (uint8_t digit = '0'; digit <= '9'; ++digit) {
@@ -820,7 +820,7 @@ static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, L
             snprintf(line, sizeof line, "[%.19s] OR ", labels[0]);
             x += ship_text_extended_string(text, (const uint8_t *)line, x, y, 8, 7, game->text_shade) + 5;
         }
-        ship_text_extended_button(text, game->fonts.layouts.widths[2], (const uint8_t *)verb,
+        ship_text_extended_button(text, game->host->fonts.layouts.widths[2], (const uint8_t *)verb,
                                   x, y, button, 7, game->text_shade);
         return;
     }
@@ -832,7 +832,7 @@ static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, L
 
 static void frontend_player_mode(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    const ShipFrontendRuntime *front = &game->frontend;
+    const ShipFrontendRuntime *front = &game->host->frontend;
     const bool split = front->screen == SHIP_FRONTEND_SPLIT_MENU;
     ship_frontend_texture(draw, front->textures[3], 390, 43, 0, 0);
     ship_frontend_texture(draw, front->textures[split ? 3 : 4], 420, 43, 0, 0);
@@ -864,7 +864,7 @@ static void frontend_save_delete(ShipGame *game, ShipExtendedTextRenderer *text,
 
 static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    const ShipRecordingBrowser *browser = &game->frontend.recordings;
+    const ShipRecordingBrowser *browser = &game->host->frontend.recordings;
     frontend_save_slots(game, text, "PLAY RECORDING", browser->count, browser->selected, browser->focus, NULL);
     if (browser->selected < browser->count) {
         const ShipRecordingFile *file = &browser->files[browser->selected];
@@ -905,7 +905,7 @@ static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
 
 void ship_game_frontend_prepare_input(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     if (front->screen == 2 && (front->connected & 3) == 1) {
         pages[2].selected = 0;
@@ -940,7 +940,7 @@ void ship_game_frontend_prepare_input(ShipGame *game)
 void ship_game_frontend_draw(ShipGame *game)
 {
     if (ship_scene_on) ship_scene_ui();
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     ship_game_frontend_prepare_input(game);
     const int32_t screen = front->screen;
@@ -950,14 +950,14 @@ void ship_game_frontend_draw(ShipGame *game)
     }
 
     ShipFrontendDraw draw = {
-        .renderer = &game->renderer, .slots = front->packets,
+        .renderer = &game->host->renderer, .slots = front->packets,
         .textures = (const QuadTextureResource *const *)front->textures,
-        .depth = &front->fade, .buffer = (unsigned)game->frame.index,
+        .depth = &front->fade, .buffer = (unsigned)game->host->frame.index,
     };
-    ShipExtendedTextRenderer *text = &game->fonts.renderer;
-    text->base.next = game->text_packets + game->frame.primitive_base;
-    text->base.head = game->renderer.ot;
-    game->frame.menu_pending.menu.view = 0;
+    ShipExtendedTextRenderer *text = &game->host->fonts.renderer;
+    text->base.next = game->host->text_packets + game->host->frame.primitive_base;
+    text->base.head = game->host->renderer.ot;
+    game->host->frame.menu_pending.menu.view = 0;
     const int update = game->port_settings.update;
     if (update && screen != 1) {
         char offer[48];
@@ -978,12 +978,12 @@ void ship_game_frontend_draw(ShipGame *game)
             frontend_string(game, text, "CONTINUE", 40, 110, 2);
             ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
         }
-        game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
     if (front->recordings.open) {
         frontend_recordings(game, text);
-        game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
     if (front->quit_prompt != SHIP_QUIT_CLOSED) {
@@ -996,7 +996,7 @@ void ship_game_frontend_draw(ShipGame *game)
         ship_menu_target(SHIP_MENU_QUIT, 1, 32, 123, 100, 13);
         frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "CONFIRM", 40, 222);
         frontend_menu_hint(game, text, LINK_MENU_BACK, "CANCEL", 40, 235);
-        game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
     const ShipPortSettings *settings = &game->port_settings;
@@ -1009,7 +1009,7 @@ void ship_game_frontend_draw(ShipGame *game)
         frontend_subtitle(game, text, section == SHIP_SETTINGS_VIDEO && settings->values.video_preset ? 81 : 83);
         ship_port_settings_draw(game, section, text, NULL);
         frontend_legend(game, &draw, text);
-        game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
     if (screen == 20) {
@@ -1034,9 +1034,9 @@ void ship_game_frontend_draw(ShipGame *game)
             ship_frontend_texture(&draw, front->textures[20], 0x19c, 0x2c, 0, 8);
         /* 80110094, like 80105b78, takes the general packet cursor. */
         ShipTextRenderer basic = text->base;
-        basic.next = (POLY_FT4 *)game->renderer.packets;
+        basic.next = (POLY_FT4 *)game->host->renderer.packets;
         ship_text_character(&basic, '/', 0x1ad, 0x30, 0xf);
-        game->renderer.packets = (uint8_t *)basic.next;
+        game->host->renderer.packets = (uint8_t *)basic.next;
         if (screen != 7 || front->link_blink[1])
             ship_frontend_texture(&draw, front->textures[20], 0x1c7, 0x2c, 0, 8);
     }
@@ -1061,7 +1061,7 @@ void ship_game_frontend_draw(ShipGame *game)
     } else switch (screen) {
     case 22: {
         rows = false;
-        const ShipTrial *trial = &front->trial;
+        const ShipTrial *trial = &game->session.trial;
         frontend_save_slots(game, text, "TIME TRIAL LOAD", trial->count, trial->selected, trial->focus, trial->files);
         const ShipExecutableData *exe = &game->executable;
         const char (*tracks)[8][64] = (const char (*)[8][64])ship_executable_at(exe, 0x801749f8, 3 * 8 * 64);
@@ -1114,13 +1114,13 @@ void ship_game_frontend_draw(ShipGame *game)
         screen == 21 || screen == 23 || screen == 27 || screen == 28 || screen == 29 ||
         screen == 30 || screen == 31 || screen == 34 || screen == 35 || screen == 36 || screen == 42)
         frontend_subtitle(game, text, 83);
-    if (screen == 33 && front->trial.notice)
-        ship_text_extended_string(text, (const uint8_t *)front->trial.notice, 107, 195, 8, 7, game->text_shade);
+    if (screen == 33 && game->session.trial.notice)
+        ship_text_extended_string(text, (const uint8_t *)game->session.trial.notice, 107, 195, 8, 7, game->text_shade);
     if (rows) frontend_rows(game, text);
     frontend_legend(game, &draw, text);
     if (player_menu && (screen == SHIP_FRONTEND_SINGLE_MENU || screen == SHIP_FRONTEND_SPLIT_MENU))
         frontend_player_mode(game, &draw, text);
     /* MainFeLoop's handler for the screen 800d4d04 drew. */
     if (screen == 37) frontend_attract(game, &draw, text);
-    game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
+    game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
 }

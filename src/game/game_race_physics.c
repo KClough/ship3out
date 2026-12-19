@@ -114,7 +114,7 @@ void ship_game_race_simulation_init(ShipGame *game)
     race->camera_blend.ships = race_ships;
     if (ship_game_capturing(game)) {
         ShipEffects *effects = &race->visual->effects;
-        effects->renderer = &game->renderer;
+        effects->renderer = &game->host->renderer;
         effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
         effects->event_texture = game->assets.effects.event;
         effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
@@ -125,10 +125,12 @@ void ship_game_race_simulation_init(ShipGame *game)
         effects->events = &race->event_records->records[0];
         effects->event_lifetimes = race->event_records->lifetimes;
         effects->event_mask = &race->event_records->mask;
+#ifndef SHIP_NO_DISPLAY
         effects->particle_templates[0] = race->particles.templates;
         effects->particle_templates[1] = race->particles.templates + 16;
-        game->game_renderer.circuit = &race->circuit;
-        game->game_renderer.banks = (const ShipTextureBank (*)[2])race->render.banks;
+#endif
+        game->host->game_renderer.circuit = &race->circuit;
+        game->host->game_renderer.banks = (const ShipTextureBank (*)[2])race->visual->render.banks;
     }
     race->debris.random_state = &cosmetic_random;
     race->debris.ships = race_ships;
@@ -331,7 +333,7 @@ void ship_game_race_view_notifies(ShipGame *game)
             .green = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             .phase_step = !race_countdown_state.halt};
-        view = (ShipWeaponView){.game = &game->game_renderer, .queue = &r->visual->model_queue,
+        view = (ShipWeaponView){.game = &game->host->game_renderer, .queue = &r->visual->model_queue,
             .effects = &r->visual->effects, .markers = &contexts.markers, .billboards = &r->billboards,
             .entries = game->random_entries};
     }
@@ -538,7 +540,7 @@ static void race_replay_motion(ShipGame *game)
             replay->frames = frames;
             replay->capacity = capacity;
         }
-        replay->detached |= game->frame.fixed_race;
+        replay->detached |= game->fixed_race;
         ShipReplayFrame *frame = &replay->frames[replay->count++];
         frame->clock = race->frame_clock;
         frame->substep = replay->sample_count;
@@ -589,7 +591,7 @@ static void race_replay_controls(ShipGame *game)
     const int32_t players[] = {race_primary_racer_index, race_secondary_racer_index};
     const unsigned ports = race_split_screen ? 2u : 1u;
     /* A legacy boot recording can hand over live fixed-rate input after grid setup. */
-    if (race->playback_mode == 1 && game->frame.fixed_race)
+    if (race->playback_mode == 1 && game->fixed_race)
         replay->capture = true;
     if (race->playback_mode == 1 && replay->capture) {
         memset(replay->pending, 0, sizeof replay->pending);
@@ -1434,15 +1436,15 @@ void ship_game_race_frame_finish(ShipGame *game, int32_t (*clock)(ShipGame *))
         .primary = race_primary_racer_index, .secondary = race_secondary_racer_index, .third = race_remote_primary_index,
         .challenge_kind = game->challenge.kind, .laps = race->limits[(int8_t)game->entry.speed_class]};
     const ShipProgressionAwards progression = {.profile = &player_profile, .entry = &frontend_code_state,
-        .notes = &game->frontend.notes, .messages = (const uint8_t *const *)game->language.strings,
+        .notes = &game->session.notes, .messages = (const uint8_t *const *)game->language.strings,
         .class_ranges = ship_executable_at(&game->executable, 0x80175ca0, 9),
-        .special_reward = &game->frontend.special_reward,
+        .special_reward = &game->session.special_reward,
         .class_rewards = ship_executable_at(&game->executable, 0x80175eec, 2), .mode = race_phase};
     const ShipRaceAwards awards = {.progression = &progression, .ships = race_ships,
         .racers = race_racers, .selected = race_active_racer, .scores = game->challenge_scores,
         .setup = &game->entry, .challenge = &game->challenge, .split = race_split_screen};
     const ShipRecordingSave recording = {.racers = race_racers, .ships = race_ships,
-        .selected = &race_primary_racer_index, .result_pending = &game->frontend.result_pending};
+        .selected = &race_primary_racer_index, .result_pending = &game->session.result_pending};
     const ShipRacePoints points = {.ships = race_ships, .racers = race_racers, .order = race->grid_order,
         .count = game->entry.entrant_count, .league = game->league, .league_bytes = sizeof game->league,
         .round = race->round, .mode = race_phase};
@@ -1640,9 +1642,10 @@ ShipRaceExit ship_game_race_frame_feedback(ShipGame *game)
             return race_link_mode >= 2 ? SHIP_RACE_RESET : SHIP_RACE_LEAVE;
         }
     }
-    ship_rumble_state_step(&race_racers[race_primary_racer_index].feedback, 0, game->controller.actuators);
+    uint8_t *actuators = game->host ? game->host->controller.actuators : NULL;
+    ship_rumble_state_step(&race_racers[race_primary_racer_index].feedback, 0, actuators);
     if (race_split_screen)
-        ship_rumble_state_step(&race_racers[race_secondary_racer_index].feedback, 4, game->controller.actuators);
+        ship_rumble_state_step(&race_racers[race_secondary_racer_index].feedback, 4, actuators);
     return SHIP_RACE_STAY;
 }
 
@@ -1650,7 +1653,7 @@ ShipRaceExit ship_game_race_frame_feedback(ShipGame *game)
 bool ship_game_race_can_step(const ShipGame *game)
 {
     return (game->race.playback_mode == 1 || game->race.playback_mode == 2) &&
-           !game->frontend_result && !race_countdown_state.halt && !game->resources.loading;
+           !game->frontend_result && !race_countdown_state.halt;
 }
 
 ShipRaceTick ship_game_race_tick(ShipGame *game, int32_t (*clock)(ShipGame *))

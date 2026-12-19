@@ -6,6 +6,7 @@
 #include <libetc.h>
 
 ShipGame game;
+static ShipGameHost game_host;
 
 /* One simulation step per Legacy frame. There is no host presentation
  * clock: the existing queue retires through DrawSync and VBlank callbacks. */
@@ -32,7 +33,7 @@ int main(void)
 {
     ResetCallback();
     SetVideoMode(1);
-    if (!CdInit() || !ship_game_open(&game, NULL)) abort();
+    if (!CdInit() || !ship_game_open(&game, &game_host, NULL)) abort();
     ship_game_boot(&game, 0);
     ship_game_startup(&game);
     for (;;) {
@@ -40,7 +41,7 @@ int main(void)
         ship_game_frontend_begin(&game);
         ship_game_frontend_assets(&game);
         ship_game_frontend_finish(&game);
-        while (!game.frontend.quit) {
+        while (!game.session.quit) {
             ship_game_frontend_poll(&game);
             ship_game_frontend_draw(&game);
             ship_game_frontend_input(&game);

@@ -21,6 +21,7 @@
 #include "startup_services.h"
 #include "text_resources.h"
 #include "nfe_runtime.h"
+#include "race_session.h"
 #include "challenge_result.h"
 #include "port_settings.h"
 #include "text_input.h"
@@ -43,7 +44,42 @@ enum {
 #endif
 };
 
+/* The retail allocators serve both startup assets and the active circuit.
+ * No display memory, ordering tables or frame queues live in these arenas. */
+typedef struct {
+    _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
+    _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
+} ShipGameHeaps;
+
+/* Supplied by the interactive application. The simulator has no host. */
+typedef struct {
+    ShipDisplay display;
+    ShipOrderingTag ot[2][1074];
+    uint8_t packets[2][81920];
+    ShipFrame frame;
+    ShipFramePresentation presentation;
+    ShipControllerDriver controller;
+    ShipResourceRuntime resources;
+    ShipLoadingScreen loading;
+    OT_TYPE *resource_tables[2];
+    uint8_t view_status[2];
+    ShipFontResources fonts;
+    POLY_FT4 text_packets[900];
+    ShipRenderer renderer;
+    ShipGameRenderer game_renderer;
+    ShipFrontendRuntime frontend;
+    _Alignas(8) uint8_t spu_records[129 * 8];
+    uint8_t *texture_images[400];
+    ShipHudQuads hud_quads;
+    ShipRaceVisual race_visual;
+} ShipGameHost;
+
 typedef struct ShipGame {
+    ShipGameHost *host;
+    ShipGameHeaps *heaps;
+    ShipRaceSession session;
+    ShipViewport views[3][2]; /* local players and overlay, two page identities */
+    bool fixed_race; /* explicit detached timing policy */
     void (*save_trial)(struct ShipGame *);
     /* Disc-backed files replace CdInit and the CD callbacks. */
     char root[1024];
@@ -51,13 +87,7 @@ typedef struct ShipGame {
     ShipDisc disc;
     ShipExecutableData executable;
 
-    ShipDisplay display;
-    ShipOrderingTag ot[2][1074];
-    uint8_t packets[2][81920];
-    ShipFrame frame;
-    ShipFramePresentation presentation;
     ShipControllerPoll poll;
-    ShipControllerDriver controller;
     ShipControlMap controls;
     bool immediate_race_input;
     ShipMotionStep motion_step;
@@ -69,7 +99,6 @@ typedef struct ShipGame {
     uint32_t motion_weapons; /* weapon records whose PAL update flew phase 0 */
 
     ShipSoundState sound;
-    _Alignas(8) uint8_t spu_records[129 * 8];
     uint8_t *samples[65];
     ShipSoundSpatial spatial;
     ShipSoundGeometry sound_geometry;
@@ -101,25 +130,16 @@ typedef struct ShipGame {
 
     /* Persistent startup resources (80104ac4, 8012482c). */
     QuadTextureResource *texture_table[(0x801a5810 - 0x801a4b90) / 4];
-    uint8_t *texture_images[400];
     TexturePositionPair alternate_palettes[60];
     RandomEntry random_entries[32];
     EventScript droid;
     ShipTextureStore textures;
     ShipTextureBatch texture_batch;
-    ShipResourceRuntime resources;
-    ShipLoadingScreen loading;
-    OT_TYPE *resource_tables[2];
-    uint8_t view_status[2];
-    ShipFontResources fonts;
     ShipHudResources hud;
-    POLY_FT4 text_packets[900];
     ShipStartupModels models;
     ShipAnimationAssets animations;
     ShipStartupAssets assets;
 
-    ShipRenderer renderer;
-    ShipGameRenderer game_renderer;
     Gte sim_gte;                /* Race arithmetic; never projection or particle scratch. */
     Gte view_gte;               /* Authored player visibility, independent of the output lens. */
     Gte gte;                    /* SDK, resource construction and presentation. */
@@ -133,11 +153,7 @@ typedef struct ShipGame {
     int32_t text_shade;          /* 80173f9c */
     /* Frontend record colour cursor 8017be9c. */
     uint32_t record_color;
-    ShipFrontendRuntime frontend;
     ShipGameRace race;
-#ifndef SHIP_NO_DISPLAY
-    ShipRaceVisual race_visual;
-#endif
     ShipPortSettings port_settings;
     /* A race demo resumes via the normal pause exit, never by sending menu buttons.
      * `updates` counts the pause updates within this ask, `resumed` is its exit. */
@@ -149,8 +165,6 @@ typedef struct ShipGame {
         LinkRaceResume resume, resumed;
     } race_menu;
     ShipTextInput text;         /* typed keys an editor has not taken yet */
-    _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
-    _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGame;
 
 /* The standalone link has no packet producers. In the application the
@@ -196,7 +210,7 @@ int32_t ship_game_race_clock(ShipGame *);
 
 static inline bool ship_game_race_substep_actions(const ShipGame *game)
 {
-    return game->frame.fixed_race && game->motion_step.count > 1 &&
+    return game->fixed_race && game->motion_step.count > 1 &&
            game->immediate_race_input && game->race.playback_mode == 1 && !game->frontend_result;
 }
 
@@ -218,10 +232,10 @@ bool ship_game_autosave(const ShipGame *game);
 
 /* Opens `assets` (manifest.txt and files/) and applies retail initialized
  * data. The game must stay at this address: frame and controller bind it. */
-bool ship_game_open(ShipGame *game, const char *assets);
+bool ship_game_open(ShipGame *game, ShipGameHost *host, const char *assets);
 /* With image, use it instead of extracted assets. Takes ownership and clears
  * *image even on failure. For this case assets may be NULL. */
-bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image);
+bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *assets, ShipDisc *image);
 void ship_game_close(ShipGame *game);
 /* Main through language selection, before the first boot movie (80115f34).
  * Starts the G clock's audio with CD-DA; music_seed 0 uses the PAL counter. */

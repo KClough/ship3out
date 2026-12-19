@@ -200,6 +200,8 @@ static bool in_range(const void *pointer, size_t bytes, const void *base, size_t
 static bool readable(const ShipGame *game, const void *pointer, size_t bytes)
 {
     return pointer && (in_range(pointer, bytes, game, sizeof *game) ||
+        (game->heaps && in_range(pointer, bytes, game->heaps, sizeof *game->heaps)) ||
+        (game->host && in_range(pointer, bytes, game->host, sizeof *game->host)) ||
         in_range(pointer, bytes, race_racers, sizeof race_racers) ||
         in_range(pointer, bytes, &player_profile, sizeof player_profile) ||
         in_range(pointer, bytes, &frontend_code_state, sizeof frontend_code_state));
@@ -290,7 +292,7 @@ static void collect(const ShipGame *game)
                 owners[entries[j]].status[k * 7 + n] = missing;
             }
         }
-        const DRAWENV *env[] = {racer ? racer->drawenv_page_0 : NULL, racer ? racer->drawenv_page_1 : NULL};
+        const ShipViewport *env[] = {racer ? racer->drawenv_page_0 : NULL, racer ? racer->drawenv_page_1 : NULL};
         for (unsigned j = 0; j < 2; ++j) {
             Rows *to = &owners[j ? SEM_OWNER_DRAWENV_B : SEM_OWNER_DRAWENV_A];
             to->row[k] = readable(game, env[j], sizeof *env[j]) ? env[j] : NULL;
@@ -473,8 +475,8 @@ static void global(const ShipGame *game, SemObs obs)
     SCALAR(RACE_MODE, r->playback_mode); SCALAR(RACE_PHASE, race_phase);
     SCALAR(RACE_VIEWED, race_primary_racer_index); SCALAR(RACE_RESTART, r->exit_pending);
     SCALAR(RACE_RACERS, race_racer_count); SCALAR(RACE_STRONG_PADS, r->grid.boosted_handling);
-    SCALAR(RACE_RANDOM_A, game->random_query); SCALAR(CONTROL_EDGE_PENDING, game->frontend.input_pending);
-    SCALAR(CONTROL_EDGE_LATCHED, game->frontend.input_latched); SCALAR(EFFECT_RANDOM, cosmetic_random);
+    SCALAR(RACE_RANDOM_A, game->random_query); SCALAR(CONTROL_EDGE_PENDING, game->session.input_pending);
+    SCALAR(CONTROL_EDGE_LATCHED, game->session.input_latched); SCALAR(EFFECT_RANDOM, cosmetic_random);
     ARRAY(WRECK_COUNTERS, r->wrecks); SCALAR(PICKUP_RESERVATION, r->four_reserved);
     ARRAY(PICKUP_TARGETS, r->targeted); ARRAY(PICKUP_FIVE_TIMERS, r->timers5); ARRAY(PICKUP_ELEVEN_TIMERS, r->timers11);
     SCALAR(PARTICLE_FREE_COUNT, r->particles.free_count); ARRAY(PARTICLE_FREE_STACK, r->particles.free_indices);
@@ -501,7 +503,8 @@ static void global(const ShipGame *game, SemObs obs)
     ARRAY(HUD_ENERGY_DISPLAY, r->energy_display); ARRAY(HUD_ENERGY_FRACTION, r->energy_fraction);
     ARRAY(HUD_TIMERS, game->hud.standing_flash_timers); ARRAY(RACE_TALLIES, game->challenge_tallies);
     ARRAY(RACE_SCORES, game->challenge_scores); SCALAR(RACE_TARGET, race_replay_target_index);
-    SCALAR(HUD_PAUSE, r->fade_value); SCALAR(HUD_SHADE, game->display.dither_enabled);
+    SCALAR(HUD_PAUSE, r->fade_value);
+    SCALAR(HUD_SHADE, game->host ? game->host->display.dither_enabled : 0);
     SCALAR(HUD_DISABLED, r->hud_mode); SCALAR(RACE_POSITIONS_PER_LAP, r->circuit.lap_length);
     SCALAR(RACE_ROUTE_COUNT, r->circuit.route_count);
     SCALAR(RACE_ACTIVE_ORDER_COUNT, r->grid.active_count);
@@ -532,6 +535,20 @@ static void fields(const ShipGame *game, SemBoundary boundary)
         for (unsigned k = 0; k < d->entities; ++k) {
             const uint8_t *row = owners[owner].row[k];
             if (!row) { item(obs, k, owners[owner].status[k], NULL); continue; }
+            if (owner == SEM_OWNER_DRAWENV_A || owner == SEM_OWNER_DRAWENV_B) {
+                const ShipViewport *view = (const ShipViewport *)row;
+                if (!view->draw) {
+                    if (obs == SEM_DRAWENV_A_CLIP || obs == SEM_DRAWENV_B_CLIP)
+                        values(game, obs, k, (const uint8_t *)&view->clip);
+                    else item(obs, k, SEM_ABSENT, NULL);
+                    continue;
+                }
+                if (!readable(game, view->draw, sizeof *view->draw)) {
+                    item(obs, k, SEM_INVALID, NULL);
+                    continue;
+                }
+                row = (const uint8_t *)view->draw;
+            }
             if (obs == SEM_PARTICLE_SECTION && !((const ParticlePoolRecord *)row)->body.active) {
                 item(obs, k, SEM_ABSENT, NULL); continue;
             }

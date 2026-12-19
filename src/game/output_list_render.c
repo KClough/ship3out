@@ -1,5 +1,6 @@
 /* Retail 8011f628; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "output_list.h"
+#ifndef SHIP_NO_DISPLAY
 #include "effect_simulation.h"
 #include "scene_effect.h"
 #include <stdio.h>
@@ -115,3 +116,4 @@ void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
     render_entries(list, &copy, camera, true);
     if (ship_scene_classic_full) ship_scene_classic_extra(ot);
 }
+#endif

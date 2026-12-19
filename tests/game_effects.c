@@ -1122,6 +1122,8 @@ static void hud_setup(int32_t mode)
             hud_fonts[font][code] =
                 (Glyph){(code * 3 + font) % 24, (code * 2 + font) % 24, 3 + code % 5};
     memset(&hud_resources, 0, sizeof hud_resources);
+    static ShipHudQuads packets;
+    hud_resources.quads = &packets;
     for (unsigned i = 0; i < 80; ++i)
         hud_textures[i] = &textures[i % 8];
     hud_text = (ShipTextRenderer){.fonts = {hud_fonts[0], hud_fonts[1], hud_fonts[2], hud_fonts[3]},
@@ -1378,7 +1380,7 @@ static void route_icon_case(FILE *out, unsigned n)
         memset(&quads[i], 0x5c, sizeof quads[i]);
         setPolyFT4(&quads[i]);
     }
-    memcpy(hud_resources.route_icon_quads, quads, sizeof quads);
+    memcpy(hud_resources.quads->route_icon_quads, quads, sizeof quads);
     for (unsigned i = 0; i < 5; ++i)
         hud_resources.direction_icon_textures[i] = &textures[3 + i];
     hud.buffer = buffer;
@@ -1388,7 +1390,7 @@ static void route_icon_case(FILE *out, unsigned n)
     ship->section = start;
     ShipHudRoute context = {circuit, &speed, challenge, mirror};
     ship_hud_route_icon(&hud, &context, ship, &racer, &blink);
-    memcpy(quads, hud_resources.route_icon_quads, sizeof quads);
+    memcpy(quads, hud_resources.quads->route_icon_quads, sizeof quads);
     word(out, racer.route_icon_running);
     word(out, racer.route_icon_closing);
     word(out, racer.route_icon_substep);
@@ -1499,14 +1501,14 @@ static void rival_arrow_case(FILE *out, unsigned n)
         ships[i].section = &sections[i];
     circuit->points = points;
     circuit->faces = faces;
-    memcpy(hud_resources.rival_arrow_quads, quads, sizeof quads);
+    memcpy(hud_resources.quads->rival_arrow_quads, quads, sizeof quads);
     for (unsigned i = 0; i < 4; ++i)
         hud_resources.direction_icon_textures[i] = &textures[3 + i];
     hud_resources.pickup_and_rival_textures[3] = &textures[7];
     hud.buffer = buffer;
     ShipHudRival rival = {circuit, order, count, lap_length, slots};
     ship_hud_rival_arrow(&hud, &rival, ships, self, &racer);
-    memcpy(quads, hud_resources.rival_arrow_quads, sizeof quads);
+    memcpy(quads, hud_resources.quads->rival_arrow_quads, sizeof quads);
     word(out, racer.rival_arrow_frame);
     word(out, racer.rival_arrow_target_frame);
     word(out, racer.rival_arrow_step_ticks);
@@ -1675,9 +1677,9 @@ static void pickup_cases(FILE *out)
         hud_resources.pickup_and_rival_textures[1] = &textures[4];
         hud_resources.pickup_and_rival_textures[4] = &textures[5];
         hud_resources.frame_textures[0] = &textures[6];
-        memcpy(hud_resources.pickup_narrow_quads, quads, sizeof quads);
+        memcpy(hud_resources.quads->pickup_narrow_quads, quads, sizeof quads);
         ship_hud_pickup(&hud, &ships[index], &racer);
-        memcpy(quads, hud_resources.pickup_narrow_quads, sizeof quads);
+        memcpy(quads, hud_resources.quads->pickup_narrow_quads, sizeof quads);
         for (unsigned i = 0; i < 3; ++i)
             assert(fwrite(&quads[i].r0, 36, 1, out) == 1);
         snapshot(out);
@@ -1934,9 +1936,9 @@ static void hud_draw_cases(FILE *out)
             res->pickup_icon_textures[i] = &textures[3 + (i + n) % 5];
         for (unsigned i = 0; i < 5; ++i)
             res->direction_icon_textures[i] = &textures[3 + i];
-        memcpy(res->pickup_narrow_quads, quads, 3 * sizeof *quads);
-        memcpy(res->rival_arrow_quads, quads + 3, 3 * sizeof *quads);
-        memcpy(res->route_icon_quads, quads + 6, 3 * sizeof *quads);
+        memcpy(res->quads->pickup_narrow_quads, quads, 3 * sizeof *quads);
+        memcpy(res->quads->rival_arrow_quads, quads + 3, 3 * sizeof *quads);
+        memcpy(res->quads->route_icon_quads, quads + 6, 3 * sizeof *quads);
         memcpy(res->standing_flash_timers, flashes, sizeof flashes);
         memcpy(res->route_icon_blinks, route_blinks, sizeof route_blinks);
         memcpy(res->energy_icon_blinks, energy_blinks, sizeof energy_blinks);
@@ -1983,9 +1985,9 @@ static void hud_draw_cases(FILE *out)
         mode = (uint32_t)hud.mode;
         final_shade = (uint32_t)hud.shade;
         used = (uint32_t)(extended.base.next - pool);
-        memcpy(quads, res->pickup_narrow_quads, 3 * sizeof *quads);
-        memcpy(quads + 3, res->rival_arrow_quads, 3 * sizeof *quads);
-        memcpy(quads + 6, res->route_icon_quads, 3 * sizeof *quads);
+        memcpy(quads, res->quads->pickup_narrow_quads, 3 * sizeof *quads);
+        memcpy(quads + 3, res->quads->rival_arrow_quads, 3 * sizeof *quads);
+        memcpy(quads + 6, res->quads->route_icon_quads, 3 * sizeof *quads);
         memcpy(route_blinks, res->route_icon_blinks, sizeof route_blinks);
         memcpy(energy_blinks, res->energy_icon_blinks, sizeof energy_blinks);
         (void)pool;

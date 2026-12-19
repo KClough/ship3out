@@ -42,6 +42,17 @@ void *ship_archive_entry_capacity(s32 mode, u32 capacity);
 void ship_archive_next(void);
 /* LZSS stream (8 KiB window): must expand to exactly `size` bytes. */
 void ship_lzss_decode(const u8 *src, u8 *dst, size_t size);
+/* A bank is one stream, including backreferences across image boundaries.
+ * Start at offset 1 with an empty window. A NULL destination discards bytes
+ * without discarding the dictionary; finish requires the end marker next. */
+typedef struct {
+    const u8 *src;
+    u32 byte, mask, pos, offset, remaining;
+    u8 window[0x2000];
+} ShipLzss;
+#define SHIP_LZSS_START(input) { .src = (input), .mask = 0x80, .pos = 1 }
+void ship_lzss_read(ShipLzss *stream, u8 *dst, size_t size);
+void ship_lzss_finish(ShipLzss *stream);
 QuadTextureResource *ship_texture_upload_indexed(void *image, s16 blend); /* Retail: FUN_8014195c. */
 void ship_texture_geometry(QuadTextureResource *texture, const u16 palette[4],
                            const u16 pixels[4], s32 scale);

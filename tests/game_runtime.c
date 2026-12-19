@@ -183,8 +183,8 @@ static void texture_case(FILE *out,unsigned buffer,unsigned count){arenas();
  assert(fwrite(banks,504,count,out)==count);assert(render_resources.quads==render_resources.quad_buffers[buffer]&&render_resources.split==render_resources.split_buffers[buffer]);
 }
 
-static s32 environment_index(const void *value){if(!value)return -1;
- for(unsigned i=0;i<20;++i)if(value==environment(i))return i;
+static s32 environment_index(const ShipViewport *value){if(!value)return -1;
+ for(unsigned i=0;i<20;++i)if(value->draw==environment(i))return i;
  abort();}
 static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mode,unsigned participant){
  arenas();unsigned secondary=(primary+1)%4,klass=(viewport*12+primary*4+mode*2+participant)%13;
@@ -216,7 +216,8 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
    assert(r->geom_offset_y==(i!=1&&viewport==1?64:128));
   }
  }
- ship_racers_bind_views(&runtime,&display);
+ static ShipViewport pages[3][2];
+ ship_racers_bind_views(&runtime,pages,&display);
  ship_racers_visual_reset(&runtime,&display,&game,&hud);
  word(out,runtime.selected-racers);word(out,runtime.active-racers);word(out,runtime.extra-racers);
  word(out,game.aspect);word(out,game.screen);word(out,game.distance);word(out,renderer.screen);word(out,renderer.horizontal);word(out,renderer.vertical);word(out,renderer.near);
@@ -3185,7 +3186,9 @@ static unsigned loading_cases(FILE *out)
   loading_spu_write_count=0;loading_spu_capture=true;
   if(direct){
    s32 index=scenario<40?-1:(s32)((scenario-40)/2);
-   for(unsigned i=0;i<2;++i){racers[i].drawenv_page_0=&display.quadrants[i*2];racers[i].drawenv_page_1=&display.quadrants[i*2+1];}
+   static ShipViewport pages[4];
+   for(unsigned i=0;i<4;++i)pages[i]=(ShipViewport){.draw=&display.quadrants[i]};
+   for(unsigned i=0;i<2;++i){racers[i].drawenv_page_0=&pages[i*2];racers[i].drawenv_page_1=&pages[i*2+1];}
    ship_frame_claim(&loading_frame);ship_frame_color(&loading_frame,31,67,109);
    TILE *tile=(TILE *)renderer.packets;renderer.packets+=sizeof *tile;setTile(tile);
    tile->r0=241;tile->g0=41;tile->b0=73;tile->x0=12;tile->y0=20;tile->w=17;tile->h=11;

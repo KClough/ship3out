@@ -21,21 +21,30 @@ void ship_racers_visual_reset(const ShipRacerRuntime *runtime, ShipDisplay *disp
     ship_racer_projection(game, &runtime->parameters);
 }
 
-void ship_racers_bind_views(const ShipRacerRuntime *runtime, ShipDisplay *display)
+static void bind_pair(Racer *racer, ShipViewport pair[2], DRAWENV *first, DRAWENV *second,
+                      int x, int y, int width, int height)
+{
+    pair[0] = (ShipViewport){.clip = {x, y + 256, width, height}, .draw = first};
+    pair[1] = (ShipViewport){.clip = {x, y, width, height}, .draw = second};
+    racer->drawenv_page_0 = pair;
+    racer->drawenv_page_1 = pair + 1;
+}
+
+void ship_racers_bind_views(const ShipRacerRuntime *runtime, ShipViewport views[3][2], ShipDisplay *display)
 {
     Racer *first = &runtime->racers[runtime->primary];
     if (runtime->viewport_mode == 1 || runtime->viewport_mode == 2) {
-        Racer *second = &runtime->racers[runtime->secondary];
-        DRAWENV *bank = runtime->viewport_mode == 2 ? display->quadrants : display->strips_and_tiles;
-        first->drawenv_page_1 = &bank[0];
-        first->drawenv_page_0 = &bank[2];
-        second->drawenv_page_1 = &bank[1];
-        second->drawenv_page_0 = &bank[3];
+        const bool vertical = runtime->viewport_mode == 2;
+        DRAWENV *bank = display ? (vertical ? display->quadrants : display->strips_and_tiles) : NULL;
+        const int width = vertical ? 256 : 512, height = vertical ? 256 : 128;
+        bind_pair(first, views[0], bank ? bank + 2 : NULL, bank, 0, 0, width, height);
+        bind_pair(&runtime->racers[runtime->secondary], views[1], bank ? bank + 3 : NULL,
+                  bank ? bank + 1 : NULL, vertical ? 256 : 0, vertical ? 0 : 128, width, height);
     } else if (runtime->viewport_mode == 0) {
-        first->drawenv_page_0 = &display->background[0];
-        first->drawenv_page_1 = &display->background[1];
+        bind_pair(first, views[0], display ? display->background : NULL,
+                  display ? display->background + 1 : NULL, 0, 0, 512, 256);
     }
     /* Row 1 gets the overlay even when it is one of the local players. */
-    runtime->racers[1].drawenv_page_0 = &display->overlay[0];
-    runtime->racers[1].drawenv_page_1 = &display->overlay[1];
+    bind_pair(&runtime->racers[1], views[2], display ? display->overlay : NULL,
+              display ? display->overlay + 1 : NULL, 0, 0, 512, 256);
 }

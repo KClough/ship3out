@@ -12,29 +12,39 @@ void ship_backdrop_init(ShipBackdropStorage *storage, heap_blk *heap, uint32_t *
     state->sprite_count = 64; state->object_count = 9;
     state->tile_count = 256; state->poly_count = 36;
     state->group_count = 0; state->unknown_18 = 0;
+#ifndef SHIP_NO_DISPLAY
     storage->tiles = ship_heap_alloc_rear(heap, 514 * sizeof *storage->tiles);
     storage->quads = ship_heap_alloc_rear(heap, 74 * sizeof *storage->quads);
+#endif
     for (unsigned i = 0; i < 512; ++i) {
         int32_t value = 255;
         if ((ship_effect_random(random_state) & 7) == 4) {
             value = ship_effect_random(random_state) & 255;
         }
+        int32_t width = (ship_effect_random(random_state) & 1) + 2;
+        width += ship_effect_random(random_state) & 1;
+        int32_t height = (ship_effect_random(random_state) & 1) + 1;
+        height += ship_effect_random(random_state) & 1;
+#ifdef SHIP_NO_DISPLAY
+        (void)value;
+        (void)width;
+        (void)height;
+#else
         TILE *tile = &storage->tiles[i];
         setRGB0(tile, (48 * value) >> 8, (48 * value) >> 8, (96 * value) >> 8);
-        int32_t a = ship_effect_random(random_state) & 1;
-        int32_t b = ship_effect_random(random_state) & 1;
-        tile->w = a + b + 2;
-        a = ship_effect_random(random_state) & 1;
-        b = ship_effect_random(random_state) & 1;
-        tile->h = a + b + 1;
+        tile->w = width;
+        tile->h = height;
         setTile(tile); setSemiTrans(tile, 1);
+#endif
     }
+#ifndef SHIP_NO_DISPLAY
     for (unsigned i = 0; i < 72; ++i) {
         POLY_G4 *quad = &storage->quads[i];
         setRGB0(quad, 48, 48, 96); setRGB1(quad, 48, 48, 96);
         setRGB2(quad, 0, 0, 0); setRGB3(quad, 0, 0, 0);
         setPolyG4(quad); setSemiTrans(quad, 1);
     }
+#endif
     for (unsigned group = 0; group < 4; ++group) state->flags[group] = 0;
     ship_effect_fountains_register(state, scripts, count);
     for (int32_t group = 0; group < state->group_count; ++group) {

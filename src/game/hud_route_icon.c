@@ -92,7 +92,7 @@ void ship_hud_route_icon_emit(ShipHudWidgets *ctx, ShipHudRoutePlan plan)
         return;
     if (ctx->buffer < 0 || ctx->buffer > 2)
         abort();
-    POLY_FT4 *quad = &ctx->resources->route_icon_quads[ctx->buffer];
+    POLY_FT4 *quad = &ctx->resources->quads->route_icon_quads[ctx->buffer];
     uint8_t shade = plan.lit ? (uint8_t)ctx->shade : 0;
     quad->r0 = quad->g0 = quad->b0 = shade;
     setSemiTrans(quad, !plan.lit);

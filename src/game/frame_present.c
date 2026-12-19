@@ -3,8 +3,11 @@
 #include "pal.h"
 #include "ship_abort.h"
 
-void ship_frame_flip(ShipFramePresentation *presentation, const int32_t *loading)
+void ship_frame_flip(ShipFramePresentation *presentation, const int32_t *loading, bool fixed_race)
 {
+#ifdef SHIP_PSX
+    (void)fixed_race;
+#endif
     ship_psyz_advance_by(1);
     uint16_t page = (uint16_t)((presentation->page + 1) & 1);
     ship_psyz_advance_by(4);
@@ -19,8 +22,8 @@ void ship_frame_flip(ShipFramePresentation *presentation, const int32_t *loading
     if (presentation->frame->fast_menu) Psyz_GpuField();
     if (page == 0) ship_psyz_advance_atomic(2);
     else ship_psyz_advance_by(1);
-    const bool deferred = presentation->frame->fixed_race && presentation->frame->defer_race_flip;
-    if (presentation->frame->fixed_race && !deferred) ship_frame_flush_race(presentation->frame);
+    const bool deferred = fixed_race && presentation->frame->defer_race_flip;
+    if (fixed_race && !deferred) ship_frame_flush_race(presentation->frame);
     int32_t wait = *loading == 0 && !deferred;
 #endif
     ship_psyz_advance_by(2);
@@ -38,5 +41,5 @@ void ship_frame_present(ShipFramePresentation *presentation, const int32_t *load
     if (!presentation || !presentation->frame || !presentation->display ||
         !presentation->sound || !presentation->countdown || !loading) abort();
     ship_frame_audio(presentation->sound, presentation->countdown);
-    ship_frame_flip(presentation, loading);
+    ship_frame_flip(presentation, loading, false);
 }

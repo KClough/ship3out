@@ -19,7 +19,7 @@ typedef struct {
 
 /* 800eea44: -1 submits the background; other indices select a backed racer. */
 void ship_frame_draw(ShipFramePresentation *presentation, int32_t index);
-void ship_frame_flip(ShipFramePresentation *, const int32_t *loading);
+void ship_frame_flip(ShipFramePresentation *, const int32_t *loading, bool fixed_race);
 /* 800ee9cc: sound update, page flip, display barrier, then a nonloading wait. */
 void ship_frame_present(ShipFramePresentation *presentation, const int32_t *loading);
 #endif

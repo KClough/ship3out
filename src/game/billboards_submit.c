@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "billboards.h"
+#ifndef SHIP_NO_DISPLAY
 #include "scene_effect.h"
 #include <stddef.h>
 #include <string.h>
@@ -151,3 +152,4 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
     }
     if (ship_scene_classic_live || ship_scene_classic_full) ship_scene_classic_replace(first, renderer->packets);
 }
+#endif

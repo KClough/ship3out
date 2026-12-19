@@ -22,7 +22,7 @@ static void frontend_movie_field(void)
 
 static void frontend_movies_check(void)
 {
-    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendRuntime *front = &game.host->frontend;
     ShipPortSettings *settings = &game.port_settings;
     static const uint8_t hitomi[9] = "HITOMI\n";
     static const uint8_t regular[LINK_TEXT_KEYS] = "PILOT\n";
@@ -66,10 +66,10 @@ static void frontend_movies_check(void)
     assert(cdda_playing());
     const uint32_t display_puts = ship_psyz_display_puts();
     ship_game_frontend_draw(&game);
-    game.frame.enabled = 0;
-    game.frame.fast_menu = true;
+    game.host->frame.enabled = 0;
+    game.host->frame.fast_menu = true;
     ship_game_frontend_present(&game);
-    game.frame.fast_menu = false;
+    game.host->frame.fast_menu = false;
     assert(ship_psyz_display_puts() > display_puts);
 
     /* The retail-style frontend uses a different name editor. Commit its
@@ -120,7 +120,7 @@ static void frontend_movies_check(void)
     assert(str_stream_serial() == initial_stream + 6 && movie_scanouts == 6 && cdda_playing());
 
     /* The code still does not play movies from pause. */
-    const ShipMenuInput input = {.selected = race_primary_racer, .analog = &front->input_pending};
+    const ShipMenuInput input = {.selected = race_primary_racer, .analog = &game.session.input_pending};
     settings->name[0] = 0;
     settings->name_length = 0;
     ship_text_put(&game.text, hitomi);

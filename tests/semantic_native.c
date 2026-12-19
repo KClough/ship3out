@@ -13,7 +13,8 @@
 #include <string.h>
 
 typedef struct { SemStatus status; unsigned arity; const uint8_t *values; } Value;
-static ShipGame game;
+static ShipGameHeaps heaps;
+static ShipGame game = {.heaps = &heaps};
 static const uint8_t *sample;
 static size_t sample_size;
 
@@ -59,13 +60,13 @@ static void unknown_callback(void) {}
 
 int main(void)
 {
-    game.racers.ships = (Ship *)game.main_heap;
+    game.racers.ships = (Ship *)heaps.main_heap;
     for (unsigned k = 0; k < 15; ++k) game.racers.ships[k].ship_index = k;
     Circuit *c = &game.race.circuit.circuit;
-    c->sections = (Section *)(game.main_heap + 0x10000);
+    c->sections = (Section *)(heaps.main_heap + 0x10000);
     c->section_count = 4;
     game.race.circuit.route_count = 4;
-    game.race.laps = (LapSlot *)(game.main_heap + 0x60000);
+    game.race.laps = (LapSlot *)(heaps.main_heap + 0x60000);
     game.race.laps[3].pos = -7;
     game.race.laps[639].pos = 12345;
     Ship *ship = &game.racers.ships[0];
@@ -83,12 +84,12 @@ int main(void)
                         .yaw = -5, .turn = 67, .timer = 0x1234,
                         .handler = unknown_callback, .state = 3, .height = -1234};
     droid->push_pad[3] = 0x81;
-    game.assets.weapons = (CallbackRecord *)(game.main_heap + 0x20000);
+    game.assets.weapons = (CallbackRecord *)(heaps.main_heap + 0x20000);
     game.assets.weapons[29].active = -7; /* Spent records retain meaningful state. */
     game.assets.weapons[29].launch_heading[2] = -177;
     game.assets.weapons[29].angle_x = 1234;
     game.assets.weapons[29].callback = ship_weapon_idle;
-    game.race.particles.records = (ParticlePoolRecord *)(game.main_heap + 0x80000);
+    game.race.particles.records = (ParticlePoolRecord *)(heaps.main_heap + 0x80000);
     game.race.particles.records[28].body.id = 4;
     game.race.particles.records[28].body.active = 0;
     game.race.particles.records[29].body.id = 0;
@@ -96,20 +97,20 @@ int main(void)
     game.race.particles.records[29].body.data0 = 0x12345678;
     game.race.particles.records[29].body.section = &c->sections[3];
     game.race.debris.trails_enabled = true;
-    game.race.debris.trails.records = (DebrisRecord *)(game.main_heap + 0x70000);
+    game.race.debris.trails.records = (DebrisRecord *)(heaps.main_heap + 0x70000);
     DebrisRecord *trails = game.race.debris.trails.records;
     trails[2].lifecycle[0] = 1; /* The even record admits both pair members. */
     trails[3].position[0] = 0x12345678;
     trails[62].lifecycle[0] = 1; /* No consumer reaches the final pair. */
     ShipBirds *birds = &game.race.birds;
-    birds->entries = (BirdEntry *)(game.main_heap + 0x30000);
+    birds->entries = (BirdEntry *)(heaps.main_heap + 0x30000);
     birds->count = 1;
     birds->gull_count = 7;
     birds->bbird_count = 9;
-    ShipBirdRecord *record = (ShipBirdRecord *)(game.main_heap + 0x40000);
+    ShipBirdRecord *record = (ShipBirdRecord *)(heaps.main_heap + 0x40000);
     birds->entries[0].state = (uint8_t *)record;
     birds->entries[0].wing_frames = &birds->gull_frames;
-    record->model = (ObjectHeader *)(game.main_heap + 0x50000);
+    record->model = (ObjectHeader *)(heaps.main_heap + 0x50000);
     birds->gull_models[2] = birds->gull_models[5] = record->model;
     game.bios_random.state = 0x87654321u;
     game.bios_random.draws = 4;
@@ -276,7 +277,7 @@ int main(void)
     capture(SEM_AT_UPDATE);
     assert(value(SEM_LAP_SLOT_POSITION, 0).status == SEM_ABSENT);
     game.race.circuit.route_count = 4;
-    game.race.laps = (LapSlot *)(game.main_heap + 0x60000);
+    game.race.laps = (LapSlot *)(heaps.main_heap + 0x60000);
     capture(SEM_AT_UPDATE);
     equals(SEM_LAP_SLOT_POSITION, 3, (uint32_t)-7);
     assert(value(SEM_LAP_SLOT_POSITION, 639).status == SEM_ABSENT);

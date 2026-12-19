@@ -296,8 +296,8 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     for (unsigned i = 0; i < 2; ++i) {
         SetDefDispEnv(&environments[i], 0, (int32_t)i * 256, 480, 256);
         environments[i].isrgb24 = 1;
-        environments[i].screen.x = game->display.display[0].screen.x + screen_adjust;
-        environments[i].screen.y = game->display.display[0].screen.y;
+        environments[i].screen.x = game->host->display.display[0].screen.x + screen_adjust;
+        environments[i].screen.y = game->host->display.display[0].screen.y;
         environments[i].disp.w = environments[i].disp.w * 2 / 3;
     }
     video_begin(320, 256, 2);
@@ -306,7 +306,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     play.movie = (MovieState){0};
     play.fade = 0;
     MovieState *movie = &play.movie;
-    movie->index = game->presentation.page ^ 1;
+    movie->index = game->host->presentation.page ^ 1;
     movie->scaled = movie->first_column = 1;
     movie->environments = environments;
     movie->end = (int32_t)source.end;
@@ -316,7 +316,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         movie->vlc_buf[i] = (u_long *)play.runlevel[i];
         movie->img_buf[i] = (u_long *)play.image[i];
     }
-    play.input = (ShipMovieInput){&game->poll, &game->frame, heights[index], &game->movie_buttons};
+    play.input = (ShipMovieInput){&game->poll, &game->host->frame, heights[index], &game->movie_buttons};
     ship_movie_input(&play.input, 0, &movie->offset_x, &movie->offset_y);
     for (unsigned i = 0; i < 2; ++i) {
         movie->buffers[i].x = movie->offset_x * 3 / 2 + environments[i].disp.x;
@@ -341,9 +341,9 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         movie_next(&play);
         movie->busy = 0;
         VSync(0);
-        game->presentation.page ^= 1;
-        PutDispEnv(&environments[game->presentation.page]);
-        video.page = game->presentation.page;
+        game->host->presentation.page ^= 1;
+        PutDispEnv(&environments[game->host->presentation.page]);
+        video.page = game->host->presentation.page;
         video.stamp = ship_psyz_display_puts();
         SetDispMask(1);
         if (play.fade) {
@@ -378,6 +378,6 @@ int32_t ship_game_reward_movie(ShipGame *game, unsigned index)
     int32_t result = game_movie_play(game, index, 0, true);
     for (unsigned i = 0; i < 2; ++i)
         for (unsigned j = 0; j < 750; ++j)
-            SetPolyFT4(&game->frame.buffers[i].quads[j]);
+            SetPolyFT4(&game->host->frame.buffers[i].quads[j]);
     return result;
 }

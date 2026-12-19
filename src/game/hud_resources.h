@@ -5,6 +5,11 @@
 #include "hud_blink.h"
 
 typedef struct {
+    POLY_FT4 pickup_narrow_quads[3]; /* Retail: DAT_801ce19c. */
+    POLY_FT4 rival_arrow_quads[3], route_icon_quads[3]; /* Retail: DAT_801ce994, DAT_801cd9ac. */
+} ShipHudQuads;
+
+typedef struct {
     QuadTextureResource *pickup_and_rival_textures[6]; /* Retail: DAT_801ce954. */
     QuadTextureResource *frame_textures[6]; /* Retail: DAT_801cea20. */
     QuadTextureResource *split_frame_textures[3]; /* Retail: DAT_801cda44. */
@@ -20,8 +25,7 @@ typedef struct {
     QuadTextureResource *split_border_texture; /* Retail: DAT_801cea38. */
     s16 compact_hud_icon_texture_base; /* Retail: DAT_801cda2c. */
     s16 full_hud_icon_texture_base; /* Retail: DAT_801cda28. */
-    POLY_FT4 pickup_narrow_quads[3]; /* Retail: DAT_801ce19c. */
-    POLY_FT4 rival_arrow_quads[3], route_icon_quads[3]; /* Retail: DAT_801ce994, DAT_801cd9ac. */
+    ShipHudQuads *quads;
     HudBlink route_icon_blinks[15]; /* Retail: DAT_801ce890. */
     HudBlink energy_icon_blinks[15]; /* Retail: DAT_801ce818. */
     s32 standing_flash_timers[15]; /* Retail: DAT_801ce908. */

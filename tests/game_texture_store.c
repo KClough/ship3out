@@ -19,7 +19,8 @@ static FILE *capture;
 static u16 vram[VRAM_W * VRAM_H];
 static ShipTextureStore store;
 static ShipTextureBatch batch;
-static ShipHudResources hud;
+static ShipHudQuads quads;
+static ShipHudResources hud = {.quads = &quads};
 static u8 *exe_assets;
 static u32 exe_load;
 static QuadTextureResource *textures[512];
@@ -169,9 +170,9 @@ static void hud_case(FILE *out)
     static const u32 addresses[14] = {0x80042650,0x800427d8,0x80042a34,0x800423bc,0x80042bd8,0x80042354,
         0x80042434,0x80042494,0x800424d8,0x800425c8,0x80042c34,0x80043768,0x800463c8,0x800421d0};
     arenas(0);
-    memset(HUD(pickup_narrow_quads), 0xa5, sizeof(POLY_FT4) * 3);
-    memset(HUD(rival_arrow_quads), 0xa5, sizeof(POLY_FT4) * 3);
-    memset(HUD(route_icon_quads), 0xa5, sizeof(POLY_FT4) * 3);
+    memset(quads.pickup_narrow_quads, 0xa5, sizeof(POLY_FT4) * 3);
+    memset(quads.rival_arrow_quads, 0xa5, sizeof(POLY_FT4) * 3);
+    memset(quads.route_icon_quads, 0xa5, sizeof(POLY_FT4) * 3);
     capture = out;
     const void *banks[14];
     for (unsigned i = 0; i < 14; ++i) banks[i] = exe_assets + 0x800 + addresses[i] - exe_load;
@@ -193,8 +194,8 @@ static void hud_case(FILE *out)
     s16 bases[2] = {HUD(compact_hud_icon_texture_base), HUD(full_hud_icon_texture_base)};
     assert(fwrite(bases, sizeof bases, 1, out) == 1);
     for (unsigned i = 0; i < 3; ++i) {
-        hud_packet(out, &HUD(pickup_narrow_quads)[i]); hud_packet(out, &HUD(rival_arrow_quads)[i]);
-        hud_packet(out, &HUD(route_icon_quads)[i]);
+        hud_packet(out, &quads.pickup_narrow_quads[i]); hud_packet(out, &quads.rival_arrow_quads[i]);
+        hud_packet(out, &quads.route_icon_quads[i]);
     }
     for (unsigned i = 0; i < 15; ++i) {
         assert(HUD(route_icon_blinks)[i].timer == -1 && HUD(route_icon_blinks)[i].on == 0);
@@ -237,10 +238,25 @@ static void effect_texture_case(FILE *out, s16 start)
     gpu_copy_vram(vram); assert(fwrite(vram, sizeof vram, 1, out) == 1);
 }
 
+static void streamed_bank_match(void)
+{
+    /* Literals A, B; copy 10 bytes from window offset 1; end. A pixel
+     * payload can split a match, and the next header can refer back to it. */
+    const u8 packed[] = {0xa0, 0xd0, 0x80, 0x01, 0x70, 0, 0};
+    ShipLzss stream = SHIP_LZSS_START(packed);
+    u8 headers[8];
+    ship_lzss_read(&stream, headers, 3);
+    ship_lzss_read(&stream, NULL, 4);
+    ship_lzss_read(&stream, headers + 3, 5);
+    ship_lzss_finish(&stream);
+    assert(!memcmp(headers, "ABABABAB", sizeof headers));
+}
+
 int main(int argc, char **argv)
 {
     test_assets_require("check-game-texture-store", (const char *const[]){"files/SCES_028.45", "files/WIPEOUT3/TRACKM01.PBP", NULL});
     assert(argc == 2); initialize(); FILE *out = fopen(argv[1], "wb"); assert(out);
+    streamed_bank_match();
     unsigned cases = 0;
     for (unsigned type = 0; type < 2; ++type)
         for (unsigned placement = type ? 1 : 0; placement < (type ? 4u : 6u); ++placement)

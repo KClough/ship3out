@@ -25,7 +25,7 @@ static void frozen_view(const ShipFrozenView *source)
     unsigned ribbons = 0;
     for (size_t at = 0; at < source->bytes;) {
         if (at == source->world_first && source->sample->section) {
-            ship_game_frozen_world(&game.game_renderer, source->sample);
+            ship_game_frozen_world(&game.host->game_renderer, source->sample);
             at = source->world_end;
             if (at == source->bytes) break;
         }
@@ -64,7 +64,7 @@ static void frozen_view(const ShipFrozenView *source)
             frozen_emit(h, h->bytes);
             if (ship_scene_classic)
                 ship_effect_frozen_shadow(&game.race.circuit.circuit, &game.race.visual->shadows[shadow->ship],
-                                          shadow, game.display.dither_bits);
+                                          shadow, game.host->display.dither_bits);
             continue;
         }
         case SCENE_EFFECT_CAMERA:

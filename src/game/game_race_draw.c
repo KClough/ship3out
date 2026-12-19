@@ -177,7 +177,7 @@ static void race_ship_queue(ShipGame *game, unsigned index, unsigned selected, b
     if (!full) {
         /* The queue retains the pulse, not a copy of its materials. Retail
          * restores its ordinary palette before drawing it. */
-        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, race->models.pulses[index], 1, tint,
+        ship_model_queue_push(&game->host->game_renderer, &race->visual->model_queue, race->models.pulses[index], 1, tint,
                               ship_scene_classic_full ? SHIP_MODEL_QUEUE_ONLY :
                               ship_scene_classic ? SCENE_OWNER_SHIP + index * 4 : 0);
         return;
@@ -185,10 +185,10 @@ static void race_ship_queue(ShipGame *game, unsigned index, unsigned selected, b
     const uint32_t owner = record ? SCENE_OWNER_SHIP + index * 4 : 0;
     const ShipRaceSlot *slots = &race->models.slots[selected * 3];
     if (!plain) {
-        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[1].model, 1, tint, owner ? owner + 1 : 0);
-        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[2].model, 1, tint, owner ? owner + 2 : 0);
+        ship_model_queue_push(&game->host->game_renderer, &race->visual->model_queue, slots[1].model, 1, tint, owner ? owner + 1 : 0);
+        ship_model_queue_push(&game->host->game_renderer, &race->visual->model_queue, slots[2].model, 1, tint, owner ? owner + 2 : 0);
     }
-    ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[0].model, 1, tint, owner);
+    ship_model_queue_push(&game->host->game_renderer, &race->visual->model_queue, slots[0].model, 1, tint, owner);
 }
 
 /* Record the resident exterior and its articulated parts in world space.
@@ -290,7 +290,7 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
             for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
             ship_game_model_detail(&node->list, &instance, &tint, NULL);
         }
-        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, node, 1, tint,
+        ship_model_queue_push(&game->host->game_renderer, &race->visual->model_queue, node, 1, tint,
                               record && !live ? SCENE_OWNER_SHIP + index * 4 + 3 : 0);
     } else {
         if (node->list.vertex_count >= 171) {
@@ -308,7 +308,7 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
             if (ship_scene_model_begin(&instance, hull.vertices, hull.vertex_last + 1))
                 hull.observe = ship_scene_model_face;
         }
-        ship_effect_hull(&game->renderer, &hull, camera, color);
+        ship_effect_hull(&game->host->renderer, &hull, camera, color);
         if (ship_scene_on && hull.observe) ship_scene_model_end();
     }
 }
@@ -444,21 +444,21 @@ void ship_game_race_view_shadows(ShipGame *game)
     ShipGameRace *race = &game->race;
     if (race->effects_update.debris_enabled || race_cheat_flags.boosted_handling) return;
     race->visual->effects.camera = race->visual->eye;
-    race->visual->effects.dither = game->display.dither_enabled;
-    const bool stepped = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1;
+    race->visual->effects.dither = game->host->display.dither_enabled;
+    const bool stepped = ship_scene_classic && !game->host->frame.classic_pal && game->presentation_steps > 1;
     const ShipShadowEffects shadows = {
         .shadows = race->visual->shadows, .circuit = &race->circuit.circuit,
         .racers = race_racers, .active = race_active_racer,
         .order = race->grid_order, .phase = race->models.phases,
         .spectator_mask = race->visual->director ? race->visual->watch_mask : NULL,
-        .count = game->entry.entrant_count, .buffer = game->frame.index,
-        .enabled = game->display.dither_bits, .phase_step = !race_countdown_state.halt,
+        .count = game->entry.entrant_count, .buffer = game->host->frame.index,
+        .enabled = game->host->display.dither_bits, .phase_step = !race_countdown_state.halt,
         .classic_grid = stepped,
     };
     if (stepped) {
-        ship_scene_classic_runs(game->renderer.ot, SCENE_CLASSIC_MIDDLE);
-        ship_scene_classic_mark(game->renderer.ot);
+        ship_scene_classic_runs(game->host->renderer.ot, SCENE_CLASSIC_MIDDLE);
+        ship_scene_classic_mark(game->host->renderer.ot);
     }
     ship_effect_shadows(&race->visual->effects, &shadows, race_ships);
-    if (stepped) ship_scene_classic_mark(game->renderer.ot);
+    if (stepped) ship_scene_classic_mark(game->host->renderer.ot);
 }

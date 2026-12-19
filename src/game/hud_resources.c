@@ -55,9 +55,9 @@ void ship_hud_load(ShipTextureStore *store, ShipTextureBatch *batch,
 {
     ship_hud_decode(store, batch, banks, hud);
     for (unsigned i = 0; i < 3; ++i) {
-        POLY_FT4 *poly = &hud->pickup_narrow_quads[i];
+        POLY_FT4 *poly = &hud->quads->pickup_narrow_quads[i];
         SetPolyFT4(poly); poly->r0 = poly->g0 = poly->b0 = 128;
-        hud_icon(&hud->rival_arrow_quads[i], hud->direction_icon_textures[0]);
-        hud_icon(&hud->route_icon_quads[i], hud->direction_icon_textures[0]);
+        hud_icon(&hud->quads->rival_arrow_quads[i], hud->direction_icon_textures[0]);
+        hud_icon(&hud->quads->route_icon_quads[i], hud->direction_icon_textures[0]);
     }
 }

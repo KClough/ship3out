@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
+#ifndef SHIP_NO_DISPLAY
 static void scene_debris(const ShipEffects *ctx, const ShipDebrisEffects *state, unsigned index,
                          const int32_t points[4][3], const uint32_t *xy, bool verify, uint32_t pool)
 {
@@ -87,3 +88,4 @@ void ship_full_lines(ShipEffects *ctx, const ShipDebrisEffects *state)
     draw_debris(ctx, state, SCENE_EFFECT_PRIVATE);
     if (state->trails_enabled) ship_full_trails(ctx, state);
 }
+#endif

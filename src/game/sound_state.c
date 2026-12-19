@@ -23,7 +23,7 @@ int32_t ship_sound_sample_upload(ShipSoundState *sound, uint8_t *left, uint8_t *
     }
     uint32_t size = ship_asset_be32(left + 12);
     const ShipSoundDriver *driver = sound->driver;
-    int32_t address;
+    int32_t address = 0;
     if (driver) {
         sound->uploaded_bytes += size;
         address = driver->allocate(size);

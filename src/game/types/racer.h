@@ -8,6 +8,13 @@
 #include "recording.h"
 #include "droid_state.h"
 
+/* A racer has a logical page even without a display. The optional draw
+ * environment is owned by the host, not by the racer. */
+typedef struct {
+    RECT clip;
+    DRAWENV *draw;
+} ShipViewport;
+
 /* Reset flag at +68 in each 72-byte entry; blocks have a leading word. */
 typedef struct {
     VECTOR direction; /* retained trail direction */
@@ -68,8 +75,8 @@ typedef struct Racer {
     RacerResetBlock *wingtip_trail_1;
     u8 destroyed;
     u8 place;
-    DRAWENV *drawenv_page_0;
-    DRAWENV *drawenv_page_1;
+    ShipViewport *drawenv_page_0;
+    ShipViewport *drawenv_page_1;
     s32 geom_offset_x;             /* 0xec */
     s32 geom_offset_y;             /* 0xf0 */
     s32 rival_arrow_frame;             /* 0xf8 */
