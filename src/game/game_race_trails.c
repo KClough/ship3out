@@ -169,8 +169,8 @@ static uint32_t scene_trail_mix(uint32_t from, uint32_t to, unsigned part, unsig
 static void scene_trail_sample(ShipGameRace *race, unsigned index, const Ship *ship, const VECTOR *center,
                                unsigned fraction)
 {
-    ShipTrailHistory *history = &race->scene_trail_samples[index];
-    const RacerResetBlock *block = &race->scene_trails[index];
+    ShipTrailHistory *history = &race->visual->scene_trail_samples[index];
+    const RacerResetBlock *block = &race->visual->scene_trails[index];
     const RacerResetEntry *latest = &block->entries[block->value];
     const RacerResetEntry *previous = &block->entries[(block->value + 1) % race->trail_count];
     uint32_t rgb = ship_asset_u32(latest->color);
@@ -184,7 +184,7 @@ static void scene_trail_sample(ShipGameRace *race, unsigned index, const Ship *s
         .center = {center->vx, center->vy, center->vz},
         .axis_a = {ship->up_axis[0], ship->up_axis[1], ship->up_axis[2]},
         .axis_b = {ship->lateral_x, ship->lateral_y, ship->lateral_z},
-        .time = race->scene_trail_clock * SHIP_TRAIL_UNITS + fraction, .rgb = rgb,
+        .time = race->visual->scene_trail_clock * SHIP_TRAIL_UNITS + fraction, .rgb = rgb,
     };
 }
 
@@ -196,14 +196,14 @@ static void scene_trails_update(ShipGame *game, unsigned view)
 {
     ShipGameRace *race = &game->race;
     if (race_countdown_state.countdown > 0) return;
-    ++race->scene_trail_clock;
+    ++race->visual->scene_trail_clock;
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const unsigned index = race->grid_order[i];
         const Ship *ship = &race_ships[index];
-        RacerResetBlock *block = &race->scene_trails[index];
+        RacerResetBlock *block = &race->visual->scene_trails[index];
         if (!scene_trail_active(race, index, ship)) {
             if (block->entries[block->value].flag) *block = (RacerResetBlock){0};
-            race->scene_trail_samples[index].count = 0;
+            race->visual->scene_trail_samples[index].count = 0;
             continue;
         }
         const VECTOR pos = scene_trail_center(race, index);
@@ -228,7 +228,7 @@ void ship_game_race_step_trails(ShipGame *game, unsigned phase)
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const unsigned index = race->grid_order[i];
         const Ship *ship = &race_ships[index];
-        if (!scene_trail_active(race, index, ship) || !race->scene_trail_samples[index].count) continue;
+        if (!scene_trail_active(race, index, ship) || !race->visual->scene_trail_samples[index].count) continue;
         const VECTOR pos = scene_trail_center(race, index);
         scene_trail_sample(race, index, ship, &pos, fraction);
     }
@@ -240,11 +240,11 @@ static void scene_trail_ribbon(const ShipGame *game, const ViewCamera *camera, u
                                unsigned fraction, bool oriented)
 {
     const ShipGameRace *race = &game->race;
-    const ShipTrailHistory *history = &race->scene_trail_samples[index];
+    const ShipTrailHistory *history = &race->visual->scene_trail_samples[index];
     const int32_t count = race->trail_count;
     if (history->count < 2 || count < 2) return;
     const uint32_t span = (uint32_t)(count - 1) * SHIP_TRAIL_UNITS;
-    const uint32_t now = race->scene_trail_clock * SHIP_TRAIL_UNITS + fraction;
+    const uint32_t now = race->visual->scene_trail_clock * SHIP_TRAIL_UNITS + fraction;
     const int32_t shrink = oriented ? 4 : 40 / count;
     const int32_t fade_step = 4096 / (oriented ? count : count - 1);
     const int32_t initial_fade = oriented ? history->oriented_fade[0] +
@@ -502,7 +502,7 @@ static bool race_trail_mesh(ShipGame *game, unsigned index, const RacerResetBloc
         ship_game_model_detail(&model->list, &instance, NULL, NULL);
         if (scene_only) return true;
     }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, model, 0, 0,
+    ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, model, 0, 0,
                           ship_scene_classic ? SCENE_OWNER_TRAIL + index : 0);
     return true;
 }
@@ -576,7 +576,7 @@ static void race_track_glow(ShipGame *game, ShipEffects *effects, unsigned index
     in.scene_ship = ship_scene_classic_live ? index + 1 : 0;
     const uint8_t *first = effects->renderer->packets;
     if (ship_scene_classic_live) {
-        ShipRaceStepView *view = &race->step_views[race->step_view_count - 1];
+        ShipRaceStepView *view = &race->visual->step_views[race->visual->step_view_count - 1];
         view->road[view->road_count++] = (ShipRoadSample){
             .seed = cosmetic_random, .color = tint, .ship = index, .sparks = in.sparks,
             .starting = in.starting, .countdown_camera = in.countdown_camera,
@@ -642,7 +642,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
             if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
             if (record_flare) ship_scene_exhaust_end();
         } else {
-            RacerTrailState *state = &race->trail_state[index];
+            RacerTrailState *state = &race->visual->trail_state[index];
             if (ship_scene_classic) {
                 SceneClassicGlow sample = {
                     .head = {SCENE_CLASSIC_GLOW, 0, sizeof sample}, .ship = index,
@@ -661,7 +661,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
             }
             volume = game->frame.skip_scene_draw ? 0 :
                 ship_effect_glow_sample(state, race_racers, (int32_t)index, race_active_racer,
-                                        race->frame_clock, race->glow_pixels);
+                                        race->frame_clock, race->visual->glow_pixels);
             if (volume) {
                 const int32_t half = volume >> 1;
                 ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, SHIP_FLARE_CLASSIC);
@@ -670,7 +670,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
             if (ship_scene_on) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_CORE,
                 ship_scene_classic && (game->frame.classic_pal || game->presentation_steps == 1) ? NULL : offset);
             ship_effect_glow_box(&race->effects, block, &race_ships[index],
-                &race->trail_state[index], race->frame_clock, (int16_t)game->presentation.page);
+                &race->visual->trail_state[index], race->frame_clock, (int16_t)game->presentation.page);
             if (ship_scene_on) ship_scene_exhaust_end();
             if (ship_scene_classic) ship_scene_classic_flare(index, first, game->renderer.packets);
         }
@@ -699,7 +699,7 @@ static void scene_reflections(const ShipGame *game, const ShipEffects *effects, 
         const uint32_t rgb = scene_trail_color(ship->cls);
         const CVECTOR color = {(rgb & 255) >> 1, ((rgb >> 8) & 255) >> 1, (rgb >> 16) >> 1, 0};
         ship_effect_track_reflection(effects, &race->circuit.circuit, ship->section, eye_section, eye, &pos,
-                                     index, color, race->scene_trail_clock, phase, race->effects_update.step.count);
+                                     index, color, race->visual->scene_trail_clock, phase, race->effects_update.step.count);
     }
 }
 
@@ -762,7 +762,7 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
         /* Equal-depth fans draw in submission order: star, then halo. */
         if (halo && !ship_scene_classic)
             ship_effect_halo(&race->effects, index, &center, color, 255, game->presentation.page, output);
-        const RacerResetBlock *block = &race->scene_trails[index];
+        const RacerResetBlock *block = &race->visual->scene_trails[index];
         if (block->entries[block->value].flag && !followed && !race_split_screen &&
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)) {
             if (race->effects_update.step.count < 2) {
@@ -790,7 +790,7 @@ static void scene_trail_fade(ShipGameRace *race, int32_t fade)
 {
     const unsigned i = race_active_racer->ship_index;
     if (scene_trail_active(race, i, &race_ships[i])) {
-        ShipTrailHistory *history = &race->scene_trail_samples[i];
+        ShipTrailHistory *history = &race->visual->scene_trail_samples[i];
         history->oriented_fade[0] = history->count < 2 ? fade : history->oriented_fade[1];
         history->oriented_fade[1] = fade;
     }
@@ -803,7 +803,7 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
     race->gouraud_quad_bytes = 0;
     race->trail_quads = 0;
     if (ship_scene_on && fade >= 0) scene_trail_fade(race, fade);
-    if (ship_scene_classic_live) race->step_views[race->step_view_count - 1].road_count = 0;
+    if (ship_scene_classic_live) race->visual->step_views[race->visual->step_view_count - 1].road_count = 0;
     if (race_countdown_state.countdown > 0) return;
     for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(&game->gte, i, 0);
     Racer *active = race_active_racer;
@@ -829,7 +829,7 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
                 race_trail_mesh(game, i, &blocks[i], false, 0, false))
                 continue;
             if (ship_scene_classic_full && scene_trail_visible(race, i, active->ship_index)) {
-                const RacerResetBlock *history = &race->scene_trails[i];
+                const RacerResetBlock *history = &race->visual->scene_trails[i];
                 if (history->entries[history->value].flag)
                     race_trail_mesh(game, i, history, false, 0, true);
             }

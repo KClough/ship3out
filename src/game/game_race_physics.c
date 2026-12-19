@@ -325,7 +325,7 @@ int32_t ship_game_race_notifications(ShipGame *game, const ShipWeaponPresentatio
     race_weapons_bind(&contexts, game);
     contexts.weapons.present = present;
     contexts.weapons.game = &game->game_renderer;
-    contexts.weapons.queue = &game->race.model_queue;
+    contexts.weapons.queue = present ? &game->race.visual->model_queue : NULL;
     return ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
 }
 
@@ -1578,7 +1578,6 @@ void ship_game_race_frame_effects(ShipGame *game)
     ShipGameRace *race = &game->race;
     ShipEffectUpdate *update = &race->effects_update;
     update->step = (ShipMotionStep){0};
-    race->step_view_count = 0;
     const CountdownState *countdown = &race_countdown_state;
     if (!((countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on)) return;
     race->effects.camera = race->active_camera;

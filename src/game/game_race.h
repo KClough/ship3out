@@ -129,7 +129,20 @@ typedef struct {
     bool capture, detached;
 } ShipRaceReplay;
 
+/* Retained by the renderer, never allocated by a detached race. */
 typedef struct {
+    RacerTrailState trail_state[15];
+    RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
+    ShipTrailHistory scene_trail_samples[15];
+    uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
+    uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
+    ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
+    ShipRaceStepView step_views[2];
+    uint8_t step_view_count;
+} ShipRaceVisual;
+
+typedef struct {
+    ShipRaceVisual *visual;
     uint8_t classes[15];
     int8_t limits[4];
     int32_t result_mode, pickup_level;
@@ -162,14 +175,9 @@ typedef struct {
     int32_t trail_shade;         /* 80176324 */
     uint8_t trails_first;        /* 8012268c's persistent first local */
     int32_t menu_columns[4], menu_rows[16]; /* initialized 80175ef8/80175f08 */
-    RacerTrailState trail_state[15];
     RacerTrailPair trail_pairs[15];
-    RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
-    ShipTrailHistory scene_trail_samples[15];
-    uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
     uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
     int32_t trail_quads;         /* 801e5684 */
-    uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
     ObjectHeader *trail_models;
     ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
     ShipLockOnOverlay lock_overlays[15][2];
@@ -242,7 +250,6 @@ typedef struct {
     int16_t droid_clock;
     uint32_t text_index;
     int32_t hud_mode;            /* 80173f98 */
-    ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
     ShipWallImpact wall_impacts[15];
     ShipTrackMotion track_motion[15];
     double pitch_fractions[15]; /* Reduced input at 2×–8×: residual above the retail pitch field */
@@ -271,8 +278,6 @@ typedef struct {
     ShipEffects effects;
     ShipEffectUpdate effects_update;
     ShipFullEffects full_storage, *full_effects;
-    ShipRaceStepView step_views[2];
-    uint8_t step_view_count;
     ObjectHeader *debris_models[15];
     int32_t glow_level, glow_step;
     int32_t frames_left, dim_step;

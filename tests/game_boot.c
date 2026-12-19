@@ -1204,12 +1204,12 @@ int main(int argc, char **argv)
                             if (menu_until >= 67) {
                                 ship_game_race_view_controller(&game, i);
                                 ship_bird_project(&game.race.birds, race_split_screen, game.race.active_camera->object,
-                                                    &game.hud_packets, &game.game_renderer, &game.race.model_queue);
+                                                    &game.hud_packets, &game.game_renderer, &game.race.visual->model_queue);
                                 ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
                                                     race_active_racer, game.game_renderer.frame);
                             }
                             if (menu_until >= 68) {
-                                view_effects_rgb_untouched = game.race.model_queue.count <= 49 &&
+                                view_effects_rgb_untouched = game.race.visual->model_queue.count <= 49 &&
                                     (race_split_screen || (game.entry.track_id != 4 && game.entry.track_id != 6));
                                 for (unsigned j = 0; j < 30; ++j)
                                     if (game.assets.weapons[j].active > 0) view_effects_rgb_untouched = false;
@@ -1224,7 +1224,7 @@ int main(int argc, char **argv)
                                 ship_game_race_view_effects(&game);
                             }
                             if (menu_until >= 69) {
-                                view_effects_rgb_untouched &= game.race.model_queue.count <= 49;
+                                view_effects_rgb_untouched &= game.race.visual->model_queue.count <= 49;
                                 const int32_t fade = ship_game_race_trail_fade(&game);
                                 ship_game_race_view_trails_draw(&game, fade);
                             }
@@ -1232,7 +1232,7 @@ int main(int argc, char **argv)
                                 const int32_t scripts = game.race.events.states && game.race.animations.count > 0
                                     ? game.race.animations.count : 0;
                                 view_effects_rgb_untouched &=
-                                    game.race.model_queue.count + 3 + scripts <= 64;
+                                    game.race.visual->model_queue.count + 3 + scripts <= 64;
                                 ship_game_race_view_tail(&game, i);
                             }
                             if (menu_until >= 71) {
@@ -1295,7 +1295,7 @@ int main(int argc, char **argv)
                     _Static_assert(sizeof(RacerResetBlock) == 508 && offsetof(RacerResetEntry, flag) == 68,
                         "trail reset scalar layout");
                     word((uint32_t)race->trail_count);
-                    bytes(race->trail_state, race_racer_count * sizeof *race->trail_state);
+                    bytes(race->visual->trail_state, race_racer_count * sizeof *race->visual->trail_state);
                     bytes(race->trail_pairs, race_racer_count * sizeof *race->trail_pairs);
                     for (unsigned i = 0; i < race_racer_count; ++i) {
                         trail_reset_record(race_racers[i].wingtip_trail_0, (unsigned)race->trail_count);
@@ -1693,8 +1693,8 @@ int main(int argc, char **argv)
                         const TransformObject *transform = nodes[i]->transform;
                         bool drawn = false;
                         if (i >= 73)
-                            for (int32_t q = 0; q < race->model_queue.count; ++q)
-                                if (race->model_queue.nodes[q] == nodes[i]) drawn = true;
+                            for (int32_t q = 0; q < race->visual->model_queue.count; ++q)
+                                if (race->visual->model_queue.nodes[q] == nodes[i]) drawn = true;
                         /* Only gull zero generates wing frames; untouched
                          * gull transforms are not initialized by allocation. */
                         const bool rotated = i < 73 || i == 73 ||
@@ -1720,10 +1720,10 @@ int main(int argc, char **argv)
                             bytes(matrices[j]->m, 18); bytes(matrices[j]->t, 12);
                         }
                     }
-                    word((uint32_t)race->model_queue.count);
-                    bytes(race->model_queue.modes, 64); bytes(race->model_queue.colors, 64 * 4);
+                    word((uint32_t)race->visual->model_queue.count);
+                    bytes(race->visual->model_queue.modes, 64); bytes(race->visual->model_queue.colors, 64 * 4);
                     for (unsigned i = 0; i < 64; ++i) {
-                        const ObjectHeader *node = race->model_queue.nodes[i];
+                        const ObjectHeader *node = race->visual->model_queue.nodes[i];
                         uint32_t identity = node ? UINT32_MAX : 0;
                         if (node) for (unsigned j = 0; j < node_count; ++j)
                             if (node == nodes[j]) identity = j + 1;
@@ -1820,7 +1820,7 @@ int main(int argc, char **argv)
                 }
                 if (menu_until >= 69) {
                     word(race->gouraud_quad_bytes); word((uint32_t)race->trail_quads);
-                    bytes(race->glow_pixels, sizeof race->glow_pixels);
+                    bytes(race->visual->glow_pixels, sizeof race->visual->glow_pixels);
                     const Racer *active = race_active_racer;
                     const unsigned mask = race_racers[active->ship_index].local_view_slot == 1 ? 1 : 16;
                     const bool oriented = active->f39c ==

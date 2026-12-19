@@ -133,6 +133,9 @@ typedef struct ShipGame {
     uint32_t record_color;
     ShipFrontendRuntime frontend;
     ShipGameRace race;
+#ifndef SHIP_NO_DISPLAY
+    ShipRaceVisual race_visual;
+#endif
     ShipPortSettings port_settings;
     /* A race demo resumes via the normal pause exit, never by sending menu buttons.
      * `updates` counts the pause updates within this ask, `resumed` is its exit. */

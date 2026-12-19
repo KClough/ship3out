@@ -169,7 +169,7 @@ static void race_ship_queue(ShipGame *game, unsigned index, unsigned selected, b
     if (!full) {
         /* The queue retains the pulse, not a copy of its materials. Retail
          * restores its ordinary palette before drawing it. */
-        ship_model_queue_push(&game->game_renderer, &race->model_queue, race->models.pulses[index], 1, tint,
+        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, race->models.pulses[index], 1, tint,
                               ship_scene_classic_full ? SHIP_MODEL_QUEUE_ONLY :
                               ship_scene_classic ? SCENE_OWNER_SHIP + index * 4 : 0);
         return;
@@ -177,10 +177,10 @@ static void race_ship_queue(ShipGame *game, unsigned index, unsigned selected, b
     const uint32_t owner = record ? SCENE_OWNER_SHIP + index * 4 : 0;
     const ShipRaceSlot *slots = &race->models.slots[selected * 3];
     if (!plain) {
-        ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[1].model, 1, tint, owner ? owner + 1 : 0);
-        ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[2].model, 1, tint, owner ? owner + 2 : 0);
+        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[1].model, 1, tint, owner ? owner + 1 : 0);
+        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[2].model, 1, tint, owner ? owner + 2 : 0);
     }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[0].model, 1, tint, owner);
+    ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, slots[0].model, 1, tint, owner);
 }
 
 /* Record the resident exterior and its articulated parts in world space.
@@ -282,7 +282,7 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
             for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
             ship_game_model_detail(&node->list, &instance, &tint, NULL);
         }
-        ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint,
+        ship_model_queue_push(&game->game_renderer, &race->visual->model_queue, node, 1, tint,
                               record && !live ? SCENE_OWNER_SHIP + index * 4 + 3 : 0);
     } else {
         if (node->list.vertex_count >= 171) {

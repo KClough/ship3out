@@ -462,7 +462,7 @@ static void race_trace_sample(unsigned sample)
                 s->rate[0], s->rate[1], (unsigned)s->speed);
     }
     for (uint32_t i = 0; i < race_racer_count && i < 15; ++i) {
-        const ShipTrailHistory *history = &game.race.scene_trail_samples[i];
+        const ShipTrailHistory *history = &game.race.visual->scene_trail_samples[i];
         if (!history->count) continue;
         const ShipTrailSample *at = &history->samples[history->head];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,0,0,0,%u,%u,0,0,0,0,0\n", ticks,
@@ -1212,8 +1212,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                     gpu_observe_vram();
                     /* Capture was off. Clear old trail samples so a strip
                      * can't connect positions from before the gap. */
-                    memset(game.race.scene_trails, 0, sizeof game.race.scene_trails);
-                    memset(game.race.scene_trail_samples, 0, sizeof game.race.scene_trail_samples);
+                    memset(game.race.visual->scene_trails, 0, sizeof game.race.visual->scene_trails);
+                    memset(game.race.visual->scene_trail_samples, 0, sizeof game.race.visual->scene_trail_samples);
                 }
             }
         }

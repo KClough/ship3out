@@ -336,11 +336,8 @@ static void race_trail_rings(ShipGame *game)
     ShipGameRace *race = &game->race;
     if (race_racer_count > 15 || (uint32_t)race_primary_racer_index >= race_racer_count) abort();
     race->trail_count = race_split_screen ? 4 : 7;
-    memset(race->scene_trails, 0, sizeof race->scene_trails);
-    memset(race->scene_trail_samples, 0, sizeof race->scene_trail_samples);
     heap_blk *heap = ship_temp_heap;
     for (unsigned i = 0; i < race_racer_count; ++i) {
-        race->trail_state[i] = (RacerTrailState){.glow_box_clock = -2};
         race->trail_pairs[i] = (RacerTrailPair){0};
         if (!ship_racer_type_zero_mode_one(race_racers, (int32_t)i)) continue;
         Racer *racer = &race_racers[i];
@@ -369,6 +366,10 @@ void ship_game_race_trails(ShipGame *game)
     _Static_assert(sizeof(TrailQuad) == sizeof(VariableRecord), "trail primitive storage");
     race_trail_rings(game);
     ShipGameRace *race = &game->race;
+    memset(race->visual->scene_trails, 0, sizeof race->visual->scene_trails);
+    memset(race->visual->scene_trail_samples, 0, sizeof race->visual->scene_trail_samples);
+    for (unsigned i = 0; i < race_racer_count; ++i)
+        race->visual->trail_state[i] = (RacerTrailState){.glow_box_clock = -2};
     heap_blk *heap = ship_temp_heap;
     race->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->trail_models);
     if (!race->trail_models) abort();

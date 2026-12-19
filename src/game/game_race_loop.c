@@ -323,6 +323,7 @@ bool ship_game_race_frame_input(ShipGame *game)
 
 void ship_game_race_publish_world(ShipGame *game)
 {
+    game->race.visual->step_view_count = 0;
     ShipGameRace *race = &game->race;
     race->text_index = game->frame.index * 300;
     if (!race->replay.checkpoint_running) return;
@@ -582,7 +583,7 @@ void ship_game_race_view_droid(ShipGame *game)
     ShipGameRace *race = &game->race;
     const ShipEventContext context = race_event_context(game, game->assets.droid_base);
     if (ship_droid_draw(&context, &game->droid, race_racers,
-                        &game->game_renderer, &race->model_queue) != SHIP_EVENT_OK) {
+                        &game->game_renderer, &race->visual->model_queue) != SHIP_EVENT_OK) {
         fprintf(stderr, "[G] event divisor BREAK 7 in rescue-droid dispatch: 800e7428\n");
         abort();
     }
@@ -723,8 +724,8 @@ void ship_game_race_view_effects(ShipGame *game)
     effects->camera = race->active_camera;
     effects->dither = game->display.dither_enabled;
     const bool stepped = race->effects_update.step.count > 1;
-    if (stepped && ship_scene_on && race->step_view_count < 2) {
-        ShipRaceStepView *view = &race->step_views[race->step_view_count++];
+    if (stepped && ship_scene_on && race->visual->step_view_count < 2) {
+        ShipRaceStepView *view = &race->visual->step_views[race->visual->step_view_count++];
         view->gte = *game->renderer.gte;
         view->pool_random = cosmetic_random;
         view->buffer = game->frame.index;
@@ -747,7 +748,7 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
 {
     ShipGameRace *race = &game->race;
     const unsigned phase = motion->phase;
-    if (!ship_scene_on || race->effects_update.step.count < 2 || !race->step_view_count) return;
+    if (!ship_scene_on || race->effects_update.step.count < 2 || !race->visual->step_view_count) return;
     /* Copies of everything the pass writes. Packet counts are those of
      * weather_init, backdrop_init and ship_effect_debris_init. */
     static ShipOrderingTag ot[1074];
@@ -770,8 +771,8 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     Gte *gte = game->renderer.gte;
     const Gte saved = *gte;
     ship_scene_step_begin(phase);
-    for (unsigned v = 0; v < race->step_view_count; ++v) {
-        const ShipRaceStepView *view = &race->step_views[v];
+    for (unsigned v = 0; v < race->visual->step_view_count; ++v) {
+        const ShipRaceStepView *view = &race->visual->step_views[v];
         *gte = view->gte;
         ViewObject object = view->object;
         ViewCamera camera = view->camera;
@@ -905,7 +906,7 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
         .control = race->timing.ticks, .disabled = race_countdown_state.halt,
         .route_option = game->entry.checkpoints_enabled, .game_mode = race_phase,
     };
-    ship_route_markers_draw(&game->game_renderer, &race->model_queue, racer->local_view_slot,
+    ship_route_markers_draw(&game->game_renderer, &race->visual->model_queue, racer->local_view_slot,
         race->route_marker_count, race->route_markers, race->route_models, &markers);
     ship_lock_on_targets(race->locks, race_ships, race_active_racer->ship_index,
         race->active_camera, race->effect_aspect, &game->gte,
@@ -930,7 +931,7 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
     ShipEventFrame frame = race_event_frame(game, index, &dispatch);
     frame.frame = game->game_renderer.frame;
     frame.game = &game->game_renderer;
-    frame.models = &race->model_queue;
+    frame.models = &race->visual->model_queue;
     if (ship_event_scene_step(&race->events, &race->animations, &frame) != SHIP_EVENT_OK) {
         fprintf(stderr, "[G] event divisor BREAK 7 in scene dispatch: 800e7428\n");
         abort();
@@ -957,7 +958,7 @@ void ship_game_race_view_flush(ShipGame *game)
     billboards->distance = game->game_renderer.distance;
     billboards->hold_effects = !race_countdown_running();
     ship_billboards_submit(&game->renderer, billboards, camera);
-    ship_game_render_models(&game->game_renderer, &race->model_queue);
+    ship_game_render_models(&game->game_renderer, &race->visual->model_queue);
     if (race->effects_update.lightning) return;
     if (game->entry.track_id >= 9 && game->entry.track_id <= 12) {
         ship_frame_color(&game->frame, scene_clear_red, scene_clear_green, scene_clear_blue);
@@ -1066,7 +1067,7 @@ bool ship_game_race_draw(ShipGame *game, bool skip_scene, void (*before_submit)(
         ship_game_race_view_trails_update(game, i, !drawn);
         ship_game_race_view_controller(game, i);
         ship_bird_project(&game->race.birds, race_split_screen, game->race.active_camera->object,
-                           &game->hud_packets, &game->game_renderer, &game->race.model_queue);
+                           &game->hud_packets, &game->game_renderer, &game->race.visual->model_queue);
         ship_output_render(&game->race.outputs, &game->race.effects, game->race.active_camera,
                            race_active_racer, game->game_renderer.frame);
         ship_game_race_view_droid(game);

@@ -228,6 +228,9 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
 bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
 {
     if (!game_data_open(game, assets, image)) return false;
+#ifndef SHIP_NO_DISPLAY
+    game->race.visual = &game->race_visual;
+#endif
     game->save_trial = ship_game_trial_save;
     const ShipExecutableData *exe = &game->executable;
     memcpy(game->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);

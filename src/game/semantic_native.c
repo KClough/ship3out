@@ -316,7 +316,7 @@ static void collect(const ShipGame *game)
         laps = SEM_POOL_LAP_SLOT_COUNT + 1; /* Reject malformed extents, never clamp. */
     rows(game, SEM_OWNER_LAP_SLOT, r->laps, sizeof *r->laps, laps, SEM_INVALID);
     ROWS(SOUND_SAMPLE, game->sound.samples, 128);
-    ROWS(RACER_TRAIL, r->trail_state, 15);
+    ROWS(RACER_TRAIL, r->visual ? r->visual->trail_state : NULL, r->visual ? 15 : 0);
     ROWS(RACER_TRAIL_PAIR, r->trail_pairs, 15);
     ROWS(SOUND_TARGET, game->spatial.target, 32);
     ROWS(SOUND_CURRENT, game->spatial.current, 32);
