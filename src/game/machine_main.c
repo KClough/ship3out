@@ -948,9 +948,9 @@ static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame
             const SceneRacePlayer *player = &race_motion.player[view++];
             if (!player->view) continue;
             const unsigned port = i != race_primary_racer_index;
-            const ViewCamera *camera = game.race.director ? &game.race.watch[port].camera : racer->camera;
+            const ViewCamera *camera = game.race_visual.director ? &game.race_visual.watch[port].camera : racer->camera;
             ship_game_sample_world(&game.game_renderer, shown, player->view - 1, camera,
-                                   !game.race.director && racer->visibility_override, player->camera);
+                                   !game.race_visual.director && racer->visibility_override, player->camera);
         }
         ship_cpu_enter(before);
     }
@@ -1222,7 +1222,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         if (!game.renderer.scratch_only)
             game.frame.legacy_checkpoints = (ask.scene_flags & LINK_SCENE_CHECKPOINTS) != 0;
         game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
-        game.race.director_clearance = (ask.race_demo & LINK_RACE_DIRECTOR_CLEARANCE) != 0;
+        game.race_visual.director_clearance = (ask.race_demo & LINK_RACE_DIRECTOR_CLEARANCE) != 0;
         race_steps_requested = ask.race_steps;
         if (race_steps_requested > LINK_RACE_MAX_STEPS) abort();
         immediate_race_input = (ask.scene_flags & LINK_SCENE_EARLY_RACE) != 0;

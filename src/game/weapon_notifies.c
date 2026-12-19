@@ -1,17 +1,33 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "weapon_dispatch.h"
 #include "animation_assets.h"
-#include "effects.h"
+#include "game_renderer_internal.h"
 #include "model_instances.h"
 
-int32_t ship_weapon_notifies(const ShipWeapons *weapons, ShipHudPackets *hud)
+const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsigned *next)
 {
-    for (unsigned i = 0; i < 30; ++i) {
-        CallbackRecord *record = &weapons->records[i];
-        if (record->active <= 0) continue;
-        if (record->notify != NULL) record->notify(record, weapons);
+    while (*next < 30) {
+        CallbackRecord *record = &weapons->records[(*next)++];
+        if (record->active <= 0 || !record->notify) continue;
+        weapons->output->kind = SHIP_WEAPON_NONE;
+        record->notify(record, weapons);
+        return record;
     }
-    return ship_hud_flash_advance(hud);
+    return NULL;
+}
+
+/* Status shells are drawn on the owner, not on the last callback position.
+ * Keep their classic model queue intact; only the R scene uses this pose. */
+static inline void ship_weapon_scene_shell(const CallbackRecord *record, const Ship *ship,
+                                           const ObjectHeader *node, unsigned layer,
+                                           const ShipModelLater *later)
+{
+    if (!ship_scene_on) return;
+    SceneInstance instance = { .owner = SCENE_OWNER_SHIP_EFFECT + record->ship_index * 2 + layer,
+        .mode = SCENE_MODEL_ORIENTED, .translation = {ship->pos.vx, ship->pos.vy, ship->pos.vz} };
+    const MATRIX *pose = (const MATRIX *)node->transform;
+    for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
+    ship_game_model_detail(&node->list, &instance, NULL, later);
 }
 
 /* PAL 2X-8X, not retail (to be validated): the shield shell's state at the
@@ -57,7 +73,8 @@ static const ShipModelLater *shell_later(const VariableRecordList *list, const S
     return &later;
 }
 
-static void emit_missile(const ShipWeapons *weapons, const CallbackRecord *record, ObjectHeader *node)
+static void emit_missile(const ShipWeaponView *view, const ShipWeapons *weapons,
+                         const CallbackRecord *record, ObjectHeader *node, unsigned drag)
 {
     const TransformObject *transform = node->transform;
     const uint32_t owner = ship_weapon_scene_owner(weapons, record);
@@ -67,7 +84,6 @@ static void emit_missile(const ShipWeapons *weapons, const CallbackRecord *recor
         const MATRIX *pose = (const MATRIX *)transform;
         for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
         const int32_t velocity[3] = {record->vel_x, record->vel_y, record->vel_z};
-        const unsigned drag = record->callback == ship_targeted_missile_update ? 2 : 6;
         for (unsigned a = 0; a < 3; a++) {
             const int32_t v = (int32_t)((uint32_t)velocity[a] + record->dir[a]);
             instance.travel[a] = (int32_t)((uint32_t)v - (v >> drag));
@@ -80,32 +96,34 @@ static void emit_missile(const ShipWeapons *weapons, const CallbackRecord *recor
         /* The floor it rides above may not hide it. */
         if (weapons->missile) ship_scene_floor_contacts(owner, record->section, weapons->missile->circuit);
     }
-    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, ship_scene_classic ? owner : 0);
+    ship_model_queue_push(view->game, view->queue, node, 0, 0, ship_scene_classic ? owner : 0);
 }
 
-static void emit_pulse(const ShipWeapons *weapons, const CallbackRecord *record, ObjectHeader *node)
+static void emit_pulse(const ShipWeaponView *view, const ShipWeapons *weapons,
+                       const CallbackRecord *record, ObjectHeader *node)
 {
-    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, ship_weapon_scene_owner(weapons, record));
+    ship_model_queue_push(view->game, view->queue, node, 0, 0, ship_weapon_scene_owner(weapons, record));
     /* PAL 2X-8X: the mines' shared red pulse ramps to the shade the next
      * update writes (to be validated). */
     const uint8_t *next = ship_scene_on && weapons->step.count > 1 ? ship_model_shade_pulse_later(&node->list) : NULL;
-    if (next) ship_model_queue_later(weapons->queue, &(ShipModelLater){ .records = next });
+    if (next) ship_model_queue_later(view->queue, &(ShipModelLater){ .records = next });
 }
 
-static void emit_gate(const ShipWeapons *weapons, const CallbackRecord *record, ObjectHeader *node)
+static void emit_gate(const ShipWeaponView *view, const CallbackRecord *record, ObjectHeader *node)
 {
-    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0, SCENE_OWNER_WEAPON + 1);
+    ship_model_queue_push(view->game, view->queue, node, 0, 0, SCENE_OWNER_WEAPON + 1);
     if (ship_scene_on) {
         /* PAL 2X-8X: the wall's light ramps to the pulse the next update
          * writes at the record's current life (to be validated). */
         static ShipModelScratch scratch;
         VariableRecordList next = ship_model_records_scratch(&node->list, &scratch);
         ship_model_light_pulse(&next, record->active);
-        ship_model_queue_later(weapons->queue, &(ShipModelLater){ .records = scratch.bytes });
+        ship_model_queue_later(view->queue, &(ShipModelLater){ .records = scratch.bytes });
     }
 }
 
-static void emit_reflector(const ShipWeapons *weapons, const CallbackRecord *record, ObjectHeader *node)
+static void emit_reflector(const ShipWeaponView *view, const ShipWeapons *weapons,
+                           const CallbackRecord *record, ObjectHeader *node)
 {
     const Ship *ship = &weapons->ships[record->ship_index];
     const int16_t flash = (int16_t)weapons->timers11[record->ship_index];
@@ -126,11 +144,12 @@ static void emit_reflector(const ShipWeapons *weapons, const CallbackRecord *rec
         }
     }
     ship_weapon_scene_shell(record, ship, node, SCENE_SHIP_EFFECT_REFLECTOR, later.total ? &later : NULL);
-    ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0,
+    ship_model_queue_push(view->game, view->queue, node, 0, 0,
         ship_scene_classic ? SCENE_OWNER_SHIP_EFFECT + record->ship_index*2 + SCENE_SHIP_EFFECT_REFLECTOR : 0);
 }
 
-static void emit_shield(const ShipWeapons *weapons, const CallbackRecord *record, ObjectHeader *node)
+static void emit_shield(const ShipWeaponView *view, const ShipWeapons *weapons,
+                        const CallbackRecord *record, ObjectHeader *node)
 {
     const Ship *ship = &weapons->ships[record->ship_index];
     const bool visible = (ship->flags & 4) == 0 || record->ship_index != weapons->viewed_ship;
@@ -138,13 +157,38 @@ static void emit_shield(const ShipWeapons *weapons, const CallbackRecord *record
         shell_later(&node->list, weapons, (unsigned)record->ship_index, visible) : NULL;
     if (visible) {
         ship_weapon_scene_shell(record, ship, node, SCENE_SHIP_EFFECT_SHIELD, later);
-        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0,
+        ship_model_queue_push(view->game, view->queue, node, 0, 0,
             ship_scene_classic ? SCENE_OWNER_SHIP_EFFECT + record->ship_index*2 + SCENE_SHIP_EFFECT_SHIELD : 0);
     }
 }
 
-const ShipWeaponPresentation ship_weapon_presentation = {
-    .missile = emit_missile, .pulse = emit_pulse, .gate = emit_gate,
-    .reflector = emit_reflector, .shield = emit_shield, .marker = ship_effect_marker,
-    .burst = ship_effect_burst_billboards,
-};
+void ship_weapon_emit(const ShipWeaponView *view, const ShipWeapons *weapons,
+                      const CallbackRecord *record, const ShipWeaponOutput *output)
+{
+    switch (output->kind) {
+    case SHIP_WEAPON_NONE:
+        break;
+    case SHIP_WEAPON_MISSILE:
+    case SHIP_WEAPON_TARGETED_MISSILE:
+        emit_missile(view, weapons, record, output->node, output->kind == SHIP_WEAPON_TARGETED_MISSILE ? 2 : 6);
+        break;
+    case SHIP_WEAPON_PULSE:
+        emit_pulse(view, weapons, record, output->node);
+        break;
+    case SHIP_WEAPON_GATE:
+        emit_gate(view, record, output->node);
+        break;
+    case SHIP_WEAPON_REFLECTOR:
+        emit_reflector(view, weapons, record, output->node);
+        break;
+    case SHIP_WEAPON_SHIELD:
+        emit_shield(view, weapons, record, output->node);
+        break;
+    case SHIP_WEAPON_DRAIN:
+        ship_effect_marker(view->effects, view->markers, weapons->ships, output->target, 1);
+        break;
+    case SHIP_WEAPON_BURST:
+        ship_effect_burst_billboards(view, weapons, record, &output->burst);
+        break;
+    }
+}

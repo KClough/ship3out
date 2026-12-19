@@ -128,10 +128,10 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
         Ship *ship = &ships[id];
         uint32_t flags = ship->flags_ec;
         if (((flags & 0x10000) && id != state->active->ship_index) ||
-            (id == state->active->ship_index && (ship->flags & 0x10004)) ||
+            (!state->spectator_mask && id == state->active->ship_index && (ship->flags & 0x10004)) ||
             (flags & (0x2000 | 0x8000)) || (ship->flags & 0x10))
             continue;
-        const bool classic = ship->view_mask & mask;
+        const bool classic = (state->spectator_mask ? state->spectator_mask[id] : ship->view_mask) & mask;
         const bool record = ship_scene_on && ((state->classic_grid && classic) ||
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz));
         if (!classic && !record) continue;

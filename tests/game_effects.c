@@ -816,8 +816,8 @@ static void shadow_cases(FILE *out, heap_blk *heap, unsigned alternate)
             }
             circuit->points = points;
             circuit->faces = face;
-            ShipShadowEffects state = {shadows, circuit, racers,      &racers[0], order,
-                                       phase,   3,       variant & 1, 0};
+            ShipShadowEffects state = {.shadows = shadows, .circuit = circuit, .racers = racers,
+                .active = &racers[0], .order = order, .phase = phase, .count = 3, .buffer = variant & 1};
             ship_effect_shadows(&effects, &state, ships);
             word(out, shadows[0].intensity);
             snapshot(out);
@@ -2626,10 +2626,14 @@ static void burst_cases(FILE *out)
         random_state = seed;
         scene = (ShipBillboards){.records = quads, .capacity = 96, .loaded = loaded, .count = count,
                                  .block_insertion = block == 1};
-        const ShipExpandingBurst inputs = {&effects, circuit, &scene, racers, entries,
-                                           &alternation, &random_state, start, length};
-        const ShipWeaponPresentation view = {.burst = ship_effect_burst_billboards};
-        ship_effect_expanding_burst(record, &(const ShipWeapons){.burst = &inputs, .present = &view});
+        const ShipExpandingBurst inputs = {.gte = gte, .circuit = circuit, .racers = racers,
+            .alternation = &alternation, .random_state = &random_state, .start = start, .length = length};
+        ShipWeaponOutput output = {0};
+        const ShipWeapons weapons = {.burst = &inputs, .output = &output};
+        ship_effect_expanding_burst(record, &weapons);
+        assert(output.kind == (type ? SHIP_WEAPON_NONE : SHIP_WEAPON_BURST));
+        const ShipWeaponView view = {.effects = &effects, .billboards = &scene, .entries = entries};
+        ship_weapon_emit(&view, &weapons, record, &output);
         word(out, (uint32_t)record->x);
         word(out, (uint32_t)record->y);
         word(out, (uint32_t)record->z);
@@ -2682,10 +2686,13 @@ static void drain_marker_cases(FILE *out)
                 for (unsigned i = 0; i < 8; ++i)
                     table[i] = &textures[i];
                 const ShipMarkerEffects marker = {table, phases, energy_values, 0, 0, 0};
-                const ShipDrain drain = {.effects = &effects, .markers = &marker};
+                const ShipWeaponView view = {.effects = &effects, .markers = &marker};
                 CallbackRecord record = {.kind_data = {(uint8_t)target, 0x5a}};
-                ship_drain_draw(&record, &(const ShipWeapons){.ships = ships, .drain = &drain,
-                    .present = &(const ShipWeaponPresentation){.marker = ship_effect_marker}});
+                ShipWeaponOutput output = {0};
+                const ShipWeapons weapons = {.ships = ships, .output = &output};
+                ship_drain_draw(&record, &weapons);
+                assert(output.kind == SHIP_WEAPON_DRAIN && output.target == target);
+                ship_weapon_emit(&view, &weapons, &record, &output);
                 snapshot(out);
             }
 }

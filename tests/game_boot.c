@@ -1205,10 +1205,9 @@ int main(int argc, char **argv)
                             if (menu_until >= 66) ship_game_race_view_trails_update(&game, i, game.race.first_view);
                             if (menu_until >= 67) {
                                 ship_game_race_view_controller(&game, i);
-                                ship_bird_project(&game.race.birds, race_split_screen, game.race.active_camera->object,
-                                                    &game.hud_packets, &game.game_renderer, &game.race.visual->model_queue);
+                                ship_game_race_view_birds(&game);
                                 ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
-                                                    race_active_racer, game.game_renderer.frame);
+                                                    race_active_racer, game.game_renderer.frame, NULL);
                             }
                             if (menu_until >= 68) {
                                 view_effects_rgb_untouched = game.race.visual->model_queue.count <= 49 &&

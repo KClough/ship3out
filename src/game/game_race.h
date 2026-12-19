@@ -30,14 +30,14 @@
 /* Independent route state for a spectator. The recorded player camera keeps
  * consuming its input and updating its filters even when it isn't drawn. */
 typedef struct {
-    ViewCamera camera, *player_camera;
+    ViewCamera camera;
     TransformObject position, rotation;
     CircuitView views[CIRCUIT_VIEW_COUNT];
     ShipCameraBlend blend;
     ShipDirectorBoom boom;
     ShipSoundTracking tracking[2];
     float basis[9];
-    int16_t left, right, player_left, player_right;
+    int16_t left, right;
 } ShipWatchCamera;
 
 typedef struct {
@@ -139,6 +139,12 @@ typedef struct {
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
     ShipRaceStepView step_views[2];
     uint8_t step_view_count;
+    ViewCamera *eye; /* Current output eye, never installed as the gameplay camera. */
+    ShipWatchCamera watch[SCENE_RACE_PLAYERS];
+    bool director, director_clearance;
+    ShipWatchVisibility watch_visibility;
+    Gte watch_gte;
+    uint8_t watch_mask[15];
 } ShipRaceVisual;
 
 typedef struct {
@@ -299,10 +305,5 @@ typedef struct {
     ShipCameraBlend camera_blend;
     uint16_t trackside_cameras;
     float trackside_rotation[SCENE_RACE_PLAYERS][9];
-    ShipWatchCamera watch[SCENE_RACE_PLAYERS];
-    bool director, director_clearance;
-    ShipWatchVisibility watch_visibility;
-    Gte watch_gte;
-    struct { uint32_t flags, effects; int32_t distance; uint8_t mask; } watch_cull[15];
 } ShipGameRace;
 #endif

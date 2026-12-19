@@ -11,6 +11,7 @@ typedef struct {
     ShipCircuitResources *circuit;
     const ShipTextureBank (*banks)[2];
     u32 frame;
+    const ShipWatchVisibility *watch;
     s32 aspect, screen, distance;
     ShipModelVertex models[256]; /* 8018f0cc: models of more than 128 vertices */
 } ShipGameRenderer;

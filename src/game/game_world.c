@@ -162,13 +162,8 @@ void ship_game_world_load(const ShipCircuitResources *resources)
             WorldBinding *binding = &inventory.bindings[inventory.count++];
             binding->id = SCENE_MESH_BATCH + j * 32 + i;
             binding->triangle = inventory.triangle_count++;
-            const u32 *owner = batch->triangles[i].owner_frame;
-            if (owner) {
-                size_t n = 0;
-                while (n < resources->object_count && (const void *)resources->objects[n] != owner) ++n;
-                /* Unlisted owners cannot be selected by a retail camera. */
-                binding->owner = n + 1;
-            }
+            const ShipCircuitTriangle *entry = &batch->triangles[i];
+            if (entry->owner_frame) binding->owner = entry->owner_index + 1;
             for (unsigned k = 0; k < 3; ++k)
                 binding->point[k] = (const TrackPoint *)(const void *)t->point[k] - c->points;
         }
@@ -427,7 +422,7 @@ static void world_end(void *context, const ShipWorldView *world)
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1;
         renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
         for (unsigned j = start; j < start + n; ++j) {
-            ship_circuit_draw_batch(&game->circuit->batches[j], renderer, world->stamp, word >> 13);
+            ship_circuit_draw_batch(&game->circuit->batches[j], renderer, world->stamp, word >> 13, world->seen);
         }
     }
     if (ship_scene_on) {

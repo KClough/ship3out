@@ -14,6 +14,7 @@ typedef struct {
     ShipRenderTriangle triangle;
     const u32 *owner_frame; /* NULL is the wire FFFFFFFF always-visible marker. */
     u32 owner_offset; /* Original packed object identifier; never a host pointer. */
+    u16 owner_index; /* Bound once after the object table exists. */
 } ShipCircuitTriangle;
 typedef struct { ShipCircuitTriangle *triangles; u16 count; } ShipCircuitBatch;
 typedef struct {
@@ -35,6 +36,17 @@ void ship_circuit_load_triangles(ShipCircuitResources *resources);
 void ship_circuit_fix_visibility(ShipCircuitResources *resources);
 void ship_circuit_fix_triangles(ShipCircuitResources *resources,const ShipSceneModels *scene,s16 texture_base);
 void ship_circuit_objects(ShipCircuitResources *resources,TrackObject *head);
+/* Unlisted owners get object_count, a bit that no section can set. */
+static inline u16 ship_circuit_object_index(const ShipCircuitResources *resources, const void *owner)
+{
+    size_t i = 0;
+    while (i < resources->object_count && resources->objects[i] != owner) ++i;
+    return (u16)i;
+}
+static inline bool ship_circuit_object_seen(const u32 *seen, unsigned index)
+{
+    return (seen[index / 32] & (1u << (index % 32))) != 0;
+}
 s32 ship_circuit_overlap(ShipCircuitResources *resources,Section *section,TrackObject *object);
 void ship_circuit_face_slots(ShipCircuitResources *resources,FaceSlot slots[24],s32 selected);
 Section *ship_circuit_nearest_section(const ShipCircuitResources *resources,
@@ -46,7 +58,7 @@ TrackObject *ship_circuit_nearest_object(const ShipCircuitResources *resources,
 s32 ship_circuit_number_routes(ShipCircuitResources *resources);
 void ship_circuit_laps(ShipCircuitResources *resources,LapSlot *slots,size_t capacity,s32 count,u16 origin);
 void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *renderer, u32 frame,
-                             unsigned selector);
+                             unsigned selector, const u32 *seen);
 SceneDraw ship_circuit_triangle_material(const ShipRenderTriangle *triangle);
 
 enum {

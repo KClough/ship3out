@@ -154,8 +154,10 @@ void ship_camera_update(ShipCameraUpdate *state, ViewCamera *camera,
         if ((uint32_t)mode >= CIRCUIT_VIEW_COUNT) abort();
         int32_t start[3], target[3], unused[3], roll;
         ship_camera_blend(blend, start, target, unused, &roll, ship, mode, gte);
-        if (state->boom)
-            director_clearance(state, ship, racer->camera_left, start, target, tracking->changed);
+        if (state->boom) {
+            const int16_t *lens = blend->route->lens_left;
+            director_clearance(state, ship, lens ? *lens : racer->camera_left, start, target, tracking->changed);
+        }
         int32_t delta[3];
         for (unsigned axis = 0; axis < 3; ++axis)
             delta[axis] = (int32_t)((uint32_t)target[axis] - (uint32_t)start[axis]);

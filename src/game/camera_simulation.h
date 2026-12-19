@@ -72,6 +72,8 @@ typedef struct {
     Racer *racers;
     int32_t class_width, class_height;
     ShipCameraRouteTrace trace;
+    /* Bind both for a spectator; otherwise use racers[ship->ship_index]. */
+    int16_t *lens_left, *lens_right;
 } ShipCameraRoute;
 /* 800f3cbc / 800f45c0. Native decoded records, never cast packed assets to
  * these structures. All evaluated entry/view/racer indices name real backing;

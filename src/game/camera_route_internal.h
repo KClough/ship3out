@@ -15,16 +15,32 @@ static inline int32_t ship_camera_route_div(int32_t numerator, int32_t divisor)
     if (!divisor || (numerator == INT32_MIN && divisor == -1)) abort();
     return numerator / divisor;
 }
+
+typedef struct {
+    int16_t *left, *right;
+} ShipCameraLens;
+
+static inline ShipCameraLens ship_camera_route_lens(const ShipCameraRoute *context, const Ship *ship)
+{
+    if (context->lens_left)
+        return (ShipCameraLens){context->lens_left, context->lens_right};
+    Racer *racer = &context->racers[ship->ship_index];
+    return (ShipCameraLens){&racer->camera_left, &racer->camera_right};
+}
+
+static inline void ship_camera_set_lens(ShipCameraLens lens, int32_t width, int32_t height)
+{
+    *lens.left = (int16_t)(uint16_t)width;
+    *lens.right = (int16_t)(uint16_t)height;
+}
+
 static inline void ship_camera_route_viewport(ShipCameraRoute *context,
                                                const Ship *ship, const CircuitEntry *entry)
 {
-    Racer *racer = &context->racers[ship->ship_index];
-    if (racer->camera_left == context->class_width &&
-        racer->camera_right == context->class_height &&
-        (entry->viewport_width.word != racer->camera_left ||
-         entry->viewport_height.word == racer->camera_right)) {
-        racer->camera_left = (int16_t)(uint16_t)entry->viewport_width.word;
-        racer->camera_right = (int16_t)(uint16_t)entry->viewport_height.word;
+    const ShipCameraLens lens = ship_camera_route_lens(context, ship);
+    if (*lens.left == context->class_width && *lens.right == context->class_height &&
+        (entry->viewport_width.word != *lens.left || entry->viewport_height.word == *lens.right)) {
+        ship_camera_set_lens(lens, entry->viewport_width.word, entry->viewport_height.word);
     }
 }
 static inline void ship_camera_route_offsets(int32_t pos[3], const Ship *ship,

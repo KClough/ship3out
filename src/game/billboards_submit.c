@@ -80,9 +80,13 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
         copy.gte = &scratch;
         renderer = &copy;
     }
+    const ShipWatchVisibility *watch = scene->watch;
+    const u32 *seen = watch ? watch->seen[camera == watch->view.cameras[1]] : NULL;
     for (s32 i = 0; i < scene->loaded; ++i) {
         QuadRecord *record = &scene->records[i];
-        if (ship_track_object_stamp(record->owner) == (u32)scene->stamp) record->flags |= 0x8000;
+        const bool visible = seen ? ship_circuit_object_seen(seen, scene->owner_indices[i])
+                                  : ship_track_object_stamp(record->owner) == (u32)scene->stamp;
+        if (visible) record->flags |= 0x8000;
         else record->flags &= 0x7fff;
     }
     const TransformObject *root = (const TransformObject *)camera->object->rotation;

@@ -25,5 +25,6 @@ void ship_racer_clone_stamp_draw(CallbackRecord *record, const ShipWeapons *weap
                                  weapons->control, weapons->stamp_base, weapons->textures,
                                  weapons->texture_count) != 0;
     const bool own_view = (ship->flags & 4) && record->ship_index == weapons->viewed_ship;
-    if (weapons->present && stamped && !own_view) weapons->present->reflector(weapons, record, node);
+    if (stamped && !own_view)
+        *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_REFLECTOR, .node = node};
 }

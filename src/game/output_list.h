@@ -2,6 +2,7 @@
 #define SHIP_GAME_OUTPUT_LIST_H
 #include <libgte.h>
 #include "effects.h"
+#include "game_visibility.h"
 #include "heap.h"
 #include "output_list_entry.h"
 #include "sound_geometry.h"
@@ -51,5 +52,5 @@ void ship_output_update(ShipOutputList *, const ShipOutputStep *);
  * eligible kind 7 has no prior vertex, and helper-local color CODE is zero.
  * No camera/GTE far-color or scratch reset. Records and index lists unchanged. */
 void ship_output_render(const ShipOutputList *, ShipEffects *, const ViewCamera *,
-                         const Racer *, uint32_t state);
+                         const Racer *, uint32_t state, const ShipWatchVisibility *);
 #endif

@@ -8,9 +8,8 @@
 #include "quad_texture.h"
 #include <stddef.h>
 
-/* Notify hooks that place one scene entry's model and queue it in mode 0
- * through ship_model_queue_push. They are typed weapon-record hooks reading
- * the renderer, the model queue and the 92 scene entries (DAT_801d7344, the
+/* Notify hooks that place one scene entry's model and report it for a
+ * mode-0 queue push. They read the 92 scene entries (DAT_801d7344, the
  * notify dispatcher 8015b338's second argument) from `ShipWeapons`
  * (weapon_dispatch.h). Positions go through ship_view_position and rotations
  * through ship_effect_rotation on the entry's transform; both set its +0x40
@@ -33,7 +32,7 @@ void ship_record_model_first_draw(CallbackRecord *record, const ShipWeapons *wea
  * queued; the record is not read. */
 void ship_gate_hazard_draw(CallbackRecord *record, const ShipWeapons *weapons);
 
-/* The racer clone hooks read ships, entries, game, queue, timers5/timers11
+/* The racer clone hooks read ships, entries, timers5/timers11
  * (through their low halfwords), control, stamp_base, animate_base, the
  * textures and viewed_ship from `ShipWeapons` (weapon_dispatch.h).
  * 80153400 (8015300c installs it for entry 76 + ship): the record's entry

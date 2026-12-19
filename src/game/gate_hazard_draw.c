@@ -5,9 +5,10 @@
 
 void ship_gate_hazard_draw(CallbackRecord *record, const ShipWeapons *weapons)
 {
+    (void)record;
     const Position *gate = weapons->gate_hazard->gate;
     ObjectHeader *node = weapons->entries[1].node;
     ship_view_position((ViewObject *)node->transform, gate->grid[4].vx, gate->grid[4].vy,
                        gate->grid[4].vz);
-    if (weapons->present) weapons->present->gate(weapons, record, node);
+    *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_GATE, .node = node};
 }

@@ -126,6 +126,7 @@ typedef struct {
  * flags 0x10004 == 4 is skipped, as is a non-type-zero ship with flags_ec
  * 0x8000. */
 void ship_view_proximity(const ShipViewProximity *, Gte *);
+int32_t ship_view_distance(const Ship *ship, const ViewObject *eye, Gte *gte);
 
 /* 800f8278: weapon records 0..14 whose active is -1 or -2 emit a particle
  * burst at their position and section, then become inactive. */

@@ -41,7 +41,7 @@ void ship_effect_expanding_burst(CallbackRecord *record, const ShipWeapons *weap
     } else {
         sample.depth = ship_effect_random(in->random_state) & 0x7ff;
         VECTOR position = {record->x, record->y, record->z, 0};
-        sample.face = ship_effect_surface_anchor(in->effects->renderer->gte, in->circuit, record->section, &position);
+        sample.face = ship_effect_surface_anchor(in->gte, in->circuit, record->section, &position);
         record->x = position.vx;
         record->y = position.vy;
         record->z = position.vz;
@@ -49,16 +49,16 @@ void ship_effect_expanding_burst(CallbackRecord *record, const ShipWeapons *weap
     }
     /* The 32 particle toggles cancel. Only the core pair changes parity. */
     *in->alternation ^= 1;
-    if (weapons->present) weapons->present->burst(weapons, record, &sample);
+    *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_BURST, .burst = sample};
 }
 
-void ship_effect_burst_billboards(const ShipWeapons *weapons, const CallbackRecord *record,
-                                   const ShipBurstSample *sample)
+void ship_effect_burst_billboards(const ShipWeaponView *view, const ShipWeapons *weapons,
+                                  const CallbackRecord *record, const ShipBurstSample *sample)
 {
     const ShipExpandingBurst *in = weapons->burst;
     const uint32_t owner = ship_weapon_scene_owner(weapons, record);
     const uint32_t key = owner ? SCENE_EFFECT_KEY_WEAPON | ((owner & 0xffffu) << 6) : 0;
-    Gte *g = in->effects->renderer->gte;
+    Gte *g = view->effects->renderer->gte;
     CVECTOR color = {16, 96, 192, 0};
     const int16_t angle = (int16_t)((uint16_t)record->active << 4);
     int32_t i = sample->size;
@@ -66,14 +66,14 @@ void ship_effect_burst_billboards(const ShipWeapons *weapons, const CallbackReco
         static const int32_t far[3] = {48, 28, 92};
         const int32_t multiplier = sample->multiplier, depth = sample->depth;
         if (ship_scene_classic_live && owner) {
-            int32_t *origin = in->billboards->burst_origin[owner & 31u];
+            int32_t *origin = view->billboards->burst_origin[owner & 31u];
             origin[0] = record->x;
             origin[1] = record->y;
             origin[2] = record->z;
         }
         for (unsigned k = 0; k < 32; ++k) {
             color = depth_cue(g, color, far, depth);
-            const RandomEntry *entry = &in->entries[k];
+            const RandomEntry *entry = &view->entries[k];
             const int16_t offset[3] = {entry->x, entry->y, entry->z};
             const int32_t base[3] = {record->x, record->y, record->z};
             s32 pos[3];
@@ -81,18 +81,18 @@ void ship_effect_burst_billboards(const ShipWeapons *weapons, const CallbackReco
                 pos[a] = (int32_t)((uint32_t)base[a] +
                                    (uint32_t)((int32_t)((uint32_t)offset[a] * (uint32_t)multiplier) >> 4));
             const u8 rgb[3] = {color.r, color.g, color.b};
-            ship_billboards_insert(in->billboards, pos, (u16)entry->size, (u16)entry->size, 1, angle, 1,
+            ship_billboards_insert(view->billboards, pos, (u16)entry->size, (u16)entry->size, 1, angle, 1,
                                    rgb, key ? key | k : 0);
         }
     } else {
         static const int32_t black[3] = {0, 0, 0};
         color = depth_cue(g, (CVECTOR){28, 60, 224, color.cd}, black, sample->depth);
         const VECTOR position = {record->x, record->y, record->z, 0};
-        const uint8_t *begin = in->effects->renderer->packets;
-        ship_effect_surface_glow(in->effects, in->circuit, sample->face, &position, color,
+        const uint8_t *begin = view->effects->renderer->packets;
+        ship_effect_surface_glow(view->effects, in->circuit, sample->face, &position, color,
                                  true, key ? key | 36u : 0);
         if (ship_scene_classic_live && key)
-            ship_scene_classic_replace(begin, in->effects->renderer->packets);
+            ship_scene_classic_replace(begin, view->effects->renderer->packets);
     }
     u8 rgb[3] = {0x30, 0x6c, 0xf8};
     if (i > 0x200)
@@ -115,11 +115,11 @@ void ship_effect_burst_billboards(const ShipWeapons *weapons, const CallbackReco
             }
         }
     }
-    ship_billboards_insert(in->billboards, origin, (u16)half, (u16)half, 1, angle, 1, rgb, core ? core | 32u : 0);
+    ship_billboards_insert(view->billboards, origin, (u16)half, (u16)half, 1, angle, 1, rgb, core ? core | 32u : 0);
     const unsigned shift = *in->alternation ? 2 : 4;
     for (unsigned c = 0; c < 3; ++c)
         rgb[c] >>= shift;
     const int32_t width = *in->alternation ? half : i;
-    ship_billboards_insert(in->billboards, origin, (u16)width, (u16)width, 1, (s16)-angle, 1, rgb,
+    ship_billboards_insert(view->billboards, origin, (u16)width, (u16)width, 1, (s16)-angle, 1, rgb,
                            core ? core | 33u : 0);
 }

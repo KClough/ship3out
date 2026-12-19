@@ -91,6 +91,7 @@ static void reset(unsigned pattern)
     camera->object=object; camera->section=sections; object->rotation=(MATRIX *)matrix;
     matrix->parent=NULL;
     memset(&route,byte,sizeof route); route.entries=entries; route.entry=entries; route.views=config->view; route.racers=racers;
+    route.lens_left=NULL; route.lens_right=NULL;
     route.class_width=512; route.class_height=256;
     gte_reset(gte);
     for(unsigned i=0;i<32;++i) {
@@ -274,6 +275,32 @@ static void blend_cases(void)
             if(blend_mode==2 && initial==1 && state==2) ++blend_static_calls;
             if(blend_mode==0 && view==0 && !(config->view[0].limit==-1 || (ships[source].timer>0 && replay==0))) ++blend_held_calls;
         }
+}
+
+static void spectator_lens(void)
+{
+    const CircuitEntry keys[] = {
+        {.duration = 4, .next_index = 1, .viewport_width.word = 400, .viewport_height.word = 200},
+        {.next_index = -1, .viewport_width.word = 600, .viewport_height.word = 300},
+        {.next_index = -1, .viewport_width.word = 700, .viewport_height.word = 350},
+    };
+    CircuitView view = {.mode = 1, .entry_b = 2};
+    Racer racer = {.camera_left = 123, .camera_right = 456};
+    Ship ship = {.timer = 330};
+    int16_t left = 0, right = 0;
+    ShipCameraRoute route = {.entries = keys, .views = &view, .racers = &racer,
+        .class_width = 512, .class_height = 256, .lens_left = &left, .lens_right = &right};
+    ShipCameraBlend blend = {.route = &route, .ships = &ship, .blend_mode = 1};
+    int32_t eye[3], a[3], b[3], roll;
+    /* Entry B must retain the interpolated lens from A. */
+    ship_camera_blend(&blend, eye, a, b, &roll, &ship, 0, gte);
+    assert(left == 500 && right == 250);
+    assert(racer.camera_left == 123 && racer.camera_right == 456);
+    /* The next shot starts at class defaults, so a terminal key can set its lens. */
+    view.entry_a = 2;
+    ship_camera_blend(&blend, eye, a, b, &roll, &ship, 0, gte);
+    assert(left == 700 && right == 350);
+    assert(racer.camera_left == 123 && racer.camera_right == 456);
 }
 
 static void timed_route_substeps(void)
@@ -3615,6 +3642,7 @@ int main(int argc,char **argv)
     helper_cases();
     blend_cases();
     wall_slide_cases();
+    spectator_lens();
     timed_route_substeps();
     distance_route_substeps();
     mixed_route_substeps();

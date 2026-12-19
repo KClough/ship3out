@@ -52,6 +52,7 @@ typedef struct {
     const Circuit *circuit;
     const Racer *racers, *active;
     const int16_t *order, *phase;
+    const uint8_t *spectator_mask;
     unsigned count, buffer;
     unsigned phase_step; /* PAL 2X-8X: the phase's advance by the next update */
     int32_t enabled;
@@ -217,7 +218,7 @@ typedef struct {
 } ShipSpawnProjection;
 typedef struct {
     ShipSpawnProjection slots[4];
-    unsigned visible;
+    unsigned candidates, visible;
 } ShipSpawnView;
 /* The last position advance is conditional on retail RTPS acceptance.
  * Keep the accepted pre-advance anchors, including life's final frame.
@@ -225,6 +226,8 @@ typedef struct {
  * random_state to project only, including when resampling a moving eye. */
 void ship_effect_spawns_update(Gte *, const ViewObject *, SpawnRecord records[4], const Ship *ships,
                                 uint32_t *random_state, ShipSpawnView *);
+void ship_effect_spawns_reproject(Gte *, const ViewObject *source, const ViewObject *eye,
+                                   const SpawnRecord records[4], ShipSpawnView *);
 void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *, const ShipSpawnView *);
 /* 80157be0: projects the target's position plus the camera object's
  * translation (wrapping, then truncated to halfwords) with RTPS on the bound

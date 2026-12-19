@@ -22,12 +22,13 @@ typedef struct {
     const ViewCamera *camera;
     unsigned direction;
     u32 stamp;
+    u32 *seen; /* Director only: object bits for this camera, independent of model names. */
 } ShipWorldView;
 
 /* begin receives NULL for an unregistered camera (no further callbacks).
  * Return true to also see entries already tagged, e.g. a repeated camera.
- * Fresh entries have their pose installed but are not tagged until object
- * returns. All tags are final by end, before dependent triangle batches. */
+ * Driving visits install poses before object and tag afterwards. Director
+ * visits only set seen bits. Tags are final by end, before triangle batches. */
 typedef struct {
     bool (*begin)(void *, const ShipWorldView *);
     void (*object)(void *, const ShipWorldView *, const TrackObject *, unsigned index, bool fresh);
@@ -41,19 +42,27 @@ s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera)
 void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit,
                           s32 first_mode, ViewCamera *first, s32 second_mode, ViewCamera *second);
 
-/* Legacy culling reads stamps directly from the track. Save only sections
- * touched by the spectator, including those outside both driving views.
- * A visibility word contains a 10-bit start and a run of 1..8 sections. */
+/* A visibility word contains a 10-bit start and a run of 1..8 sections.
+ * Object indices are nonnegative signed halfwords. */
 enum { SHIP_VISIBILITY_SECTIONS = 0x3ff + 8 };
-typedef struct {
+typedef struct ShipWatchVisibility {
     ShipGameVisibility view;
-    u32 saved[SHIP_VISIBILITY_SECTIONS];
-    u32 changed[(SHIP_VISIBILITY_SECTIONS + 31) / 32];
+    const Section *sections;
+    u32 stamps[SHIP_VISIBILITY_SECTIONS];
+    u32 seen[2][(INT16_MAX + 1) / 32];
 } ShipWatchVisibility;
 
 void ship_game_watch_visibility(ShipWatchVisibility *watch, const Circuit *circuit,
                                 const ShipGameVisibility *players, ViewCamera *first, ViewCamera *second);
-void ship_game_watch_restore(ShipWatchVisibility *watch, const Circuit *circuit);
+void ship_game_visit_watch_world(const ShipCircuitResources *, ShipWatchVisibility *, ViewCamera *,
+                                 const ShipWorldSink *sink, void *context);
+
+static inline u32 ship_game_watch_stamp(const ShipWatchVisibility *watch, const Section *section)
+{
+    if (!watch) return section->visibility_stamp;
+    const size_t index = section - watch->sections;
+    return index < SHIP_VISIBILITY_SECTIONS ? watch->stamps[index] : 0;
+}
 
 typedef struct {
     int32_t screen, aspect, distance;

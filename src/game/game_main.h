@@ -120,6 +120,7 @@ typedef struct ShipGame {
     ShipRenderer renderer;
     ShipGameRenderer game_renderer;
     Gte sim_gte;                /* Race arithmetic; never projection or particle scratch. */
+    Gte view_gte;               /* Authored player visibility, independent of the output lens. */
     Gte gte;                    /* SDK, resource construction and presentation. */
     Gte *previous_gte;
     ShipHudPackets hud_packets;
@@ -322,7 +323,7 @@ void ship_game_race_frame_ships(ShipGame *);
 bool ship_game_race_integrate(ShipGame *, unsigned phase, const ShipRaceInput *);
 bool ship_game_race_substep(ShipGame *, unsigned phase);
 /* steps: the published substeps per PAL update (a replay's may exceed motion_step's). */
-void ship_game_watch_draw(ShipGame *, bool begin);
+void ship_game_watch_prepare(ShipGame *);
 void ship_game_race_motion(ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
 void ship_game_race_frame_progress(ShipGame *, int32_t poll_clock);
 void ship_game_race_frame_finish(ShipGame *, int32_t (*clock)(ShipGame *));
@@ -342,6 +343,7 @@ void ship_game_race_view_shadows(ShipGame *);
 bool ship_game_race_trails_advance(ShipGame *, int32_t index, Gte *);
 void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
 void ship_game_race_view_controller(ShipGame *, int32_t index);
+void ship_game_race_view_birds(ShipGame *);
 void ship_game_race_pause(ShipGame *);
 void ship_game_race_results(ShipGame *);
 /* 8012c100 from 8012ba1c: the countdown's two text lines (0x109, 0xea). */
@@ -350,8 +352,6 @@ void ship_game_race_countdown_text(ShipGame *);
  * starts; RUNNING false under the pause menu. */
 void ship_game_race_music_banner(ShipGame *, bool running);
 void ship_game_race_view_droid(ShipGame *);
-struct ShipWeaponPresentation;
-int32_t ship_game_race_notifications(ShipGame *, const struct ShipWeaponPresentation *);
 void ship_game_race_view_notifies(ShipGame *);
 void ship_game_race_view_effects(ShipGame *);
 /* PAL 2X-8X: R's effects at substep `phase`, drawn again from copies through

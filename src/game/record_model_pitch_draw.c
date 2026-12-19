@@ -15,5 +15,5 @@ void ship_record_model_pitch_draw(CallbackRecord *record, const ShipWeapons *wea
     TransformObject *transform = node->transform;
     ship_effect_rotation((MATRIX *)transform, (ViewObject *)transform, record->angle_x, 0, 0);
     ship_view_position((ViewObject *)transform, record->x, record->y, record->z);
-    if (weapons->present) weapons->present->pulse(weapons, record, node);
+    *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_PULSE, .node = node};
 }

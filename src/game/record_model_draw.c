@@ -16,5 +16,7 @@ void ship_record_model_draw(CallbackRecord *record, const ShipWeapons *weapons)
     ship_view_position((ViewObject *)transform, record->x, record->y, record->z);
     ship_effect_rotation((MATRIX *)transform, (ViewObject *)transform, record->angle_x,
                          record->angle_y, record->angle_z);
-    if (weapons->present) weapons->present->missile(weapons, record, node);
+    *weapons->output = (ShipWeaponOutput){
+        .kind = record->callback == ship_targeted_missile_update ? SHIP_WEAPON_TARGETED_MISSILE : SHIP_WEAPON_MISSILE,
+        .node = node};
 }

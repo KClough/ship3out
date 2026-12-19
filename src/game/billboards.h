@@ -8,6 +8,7 @@
 #include "view.h"
 #include "transform_object.h"
 #include "circuit_resources.h"
+#include "game_visibility.h"
 #include "wipe/scene.h"
 
 /* The first 24 record bytes remain scalar projection input. Only the owner
@@ -19,6 +20,8 @@ typedef struct {
     size_t capacity;
     s16 inserted_texture_base, loaded_texture_base;
     s32 stamp;
+    const ShipWatchVisibility *watch;
+    u16 owner_indices[511];
     bool block_insertion;
     s32 aspect, screen, distance;
     MATRIX matrix;

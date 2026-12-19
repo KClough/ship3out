@@ -68,8 +68,7 @@ void ship_camera_route_ticks(ShipCameraRoute *context, int32_t pos[3], int32_t *
         lateral = route_lerp(entry->lateral_offset, next->lateral_offset, remaining, duration, denominator);
         int32_t width = route_lerp(entry->viewport_width.word, next->viewport_width.word, remaining, duration, denominator);
         int32_t height = route_lerp(entry->viewport_height.word, next->viewport_height.word, remaining, duration, denominator);
-        context->racers[ship->ship_index].camera_left = (int16_t)(uint16_t)width;
-        context->racers[ship->ship_index].camera_right = (int16_t)(uint16_t)height;
+        ship_camera_set_lens(ship_camera_route_lens(context, ship), width, height);
     } else {
         *blend = entry->blend * scale; *pull = entry->pull * scale; *distance = entry->distance;
         forward = entry->forward_offset; vertical = entry->vertical_offset; lateral = entry->lateral_offset;

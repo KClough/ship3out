@@ -2,7 +2,6 @@
 #ifndef SHIP_GAME_WEAPON_DRAIN_H
 #define SHIP_GAME_WEAPON_DRAIN_H
 #include "callback.h"
-#include "effects.h"
 #include "lap_slot.h"
 #include "racer_damage.h"
 #include "ship_scan.h"
@@ -24,8 +23,6 @@ typedef struct {
     const ShipDamage *damage;
     uint32_t *scores;               /* 8017c484, for 80104750 */
     uint8_t *tallies, *league;      /* 8018ad64, 8018ad88 */
-    ShipEffects *effects;           /* the notify's marker (80152878) */
-    const ShipMarkerEffects *markers;
 } ShipDrain;
 
 /* The follow window shared by the launcher and the update: both ships'
@@ -76,8 +73,8 @@ void ship_drain_launch(CallbackRecord *record, const ShipWeapons *weapons);
  * ship_damage and ship_kill_credit contracts apply. */
 void ship_drain_update(CallbackRecord *record, const ShipWeapons *weapons);
 
-/* 8015ba80: the drain's notify, the marker (80152878, ship_effect_marker)
- * over target kind_data[0] in mode 1. A target outside 0..14 aborts: retail
+/* 8015ba80: the drain's notify reports target kind_data[0] for the mode-1
+ * marker (80152878). A target outside 0..14 aborts: retail
  * reads past the 15 ships and their phases and energies. */
 void ship_drain_draw(CallbackRecord *record, const ShipWeapons *weapons);
 #endif

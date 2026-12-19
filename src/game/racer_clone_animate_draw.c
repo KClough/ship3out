@@ -19,5 +19,5 @@ void ship_racer_clone_animate_draw(CallbackRecord *record, const ShipWeapons *we
     ship_material_animate(&node->list, (int16_t)weapons->timers5[record->ship_index],
                           (int32_t)weapons->control, weapons->animate_base, weapons->textures,
                           weapons->texture_count);
-    if (weapons->present) weapons->present->shield(weapons, record, node);
+    *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_SHIELD, .node = node};
 }

@@ -123,7 +123,7 @@ static unsigned race_ship_visual_index(const ShipGameRace *race, const Ship *shi
 /* Both exterior representations leave trail points and a resident pose.
  * The full representation also articulates the entrant's own brake chain,
  * even when the visible body belongs to a preview slot. */
-static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned selected, bool full)
+static ObjectHeader *race_ship_model_pose(ShipGame *game, unsigned index, unsigned selected, bool full)
 {
     ShipGameRace *race = &game->race;
     Ship *ship = &race_ships[index];
@@ -138,6 +138,14 @@ static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned sel
         ship_matrix_euler(&race->models.slots[index * 3 + 2].local, 0, angles[1], 0);
         race_model_update(&game->gte, &race->models.slots[index * 3]);
     }
+    return node;
+}
+
+static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned selected, bool full)
+{
+    ShipGameRace *race = &game->race;
+    Ship *ship = &race_ships[index];
+    const ObjectHeader *node = race_ship_model_pose(game, index, selected, full);
     if (!full || (!race_split_screen && ship_racer_type_zero_mode_one(race_racers, index))) {
         const int16_t tilt = (int32_t)((uint32_t)rsin(race->models.phases[index] * 8) << 9) >> 16;
         for (unsigned side = 0; side < 2; ++side) {
@@ -312,6 +320,16 @@ static void race_ship_draw(ShipGame *game, int32_t view, unsigned index, RaceShi
     ShipGameRace *race = &game->race;
     const Racer *racer = &race_racers[view];
     const Ship *ship = &race_ships[index];
+    if (race->visual->director) {
+        /* Independent exterior LOD. Never redo the driver's trail, energy or phase writes. */
+        const uint8_t bits = race->visual->watch_mask[index] >> (racer->local_view_slot == 1 ? 0 : 4);
+        const RaceShipPose exterior = (bits & 2) ? RACE_SHIP_FULL : (bits & 1) ? RACE_SHIP_DISTANT : RACE_SHIP_OMITTED;
+        if (exterior != pose && exterior != RACE_SHIP_OMITTED) {
+            selected = race_ship_visual_index(race, ship, index);
+            race_ship_model_pose(game, index, selected, exterior == RACE_SHIP_FULL);
+        }
+        pose = exterior;
+    }
     if (pose == RACE_SHIP_COCKPIT) {
         race_ship_cockpit_draw(game, index, racer->camera, ship_scene_on && index == (unsigned)racer->ship_index);
         return;
@@ -322,14 +340,14 @@ static void race_ship_draw(ShipGame *game, int32_t view, unsigned index, RaceShi
         ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
     const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
     /* Only the independent director camera can lift a hull away from its driving pose. */
-    const bool director = race->director && !ship_scene_classic;
+    const bool director = race->visual->director && !ship_scene_classic;
     const bool world_pose = game->motion_step.count > 1 || wreck_on_track || director;
     const bool full = pose == RACE_SHIP_FULL;
     if (full || pose == RACE_SHIP_DISTANT)
         race_ship_queue(game, index, selected, full, record && (ship_scene_classic || !world_pose));
-    if (!record || (ship->flags & 0x10000)) return;
+    if (!record || (!race->visual->director && (ship->flags & 0x10000))) return;
 
-    const bool hide_own = race->playback_mode != 2 && index == (unsigned)view && (ship->flags & 0x10004) == 4;
+    const bool hide_own = !race->visual->director && race->playback_mode != 2 && index == (unsigned)view && (ship->flags & 0x10004) == 4;
     /* Full replaces only the distant pulse and omitted exteriors. Keep
      * a queued close ship's exact PAL transform and submission order. */
     const bool exterior = ship_scene_classic ? ship_scene_classic_full && !full && !hide_own :
@@ -425,13 +443,14 @@ void ship_game_race_view_shadows(ShipGame *game)
     ship_ai_setup();
     ShipGameRace *race = &game->race;
     if (race->effects_update.debris_enabled || race_cheat_flags.boosted_handling) return;
-    race->effects.camera = race->active_camera;
+    race->effects.camera = race->visual->eye;
     race->effects.dither = game->display.dither_enabled;
     const bool stepped = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1;
     const ShipShadowEffects shadows = {
         .shadows = race->shadows, .circuit = &race->circuit.circuit,
         .racers = race_racers, .active = race_active_racer,
         .order = race->grid_order, .phase = race->models.phases,
+        .spectator_mask = race->visual->director ? race->visual->watch_mask : NULL,
         .count = game->entry.entrant_count, .buffer = game->frame.index,
         .enabled = game->display.dither_bits, .phase_step = !race_countdown_state.halt,
         .classic_grid = stepped,

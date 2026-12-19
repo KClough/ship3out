@@ -274,7 +274,12 @@ void ship_bird_update(ShipBirds *birds, int32_t link_mode, const Ship ships[15],
  * clears; at 1 a 1x1 point in the bird's colours 0xb4-0xb6 is queued at
  * SXY2 and SZ3 (8011fd1c). Then every projected bird at 2 turns (800f8cd4)
  * and draws with its frames; without a callback set it aborts. */
-void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *view, ShipHudPackets *hud,
-                        ShipGameRenderer *game, ShipModelQueue *queue);
+enum { SHIP_BIRD_SLOTS = 17 }; /* Largest authored flock (track 18). */
+typedef struct {
+    uint32_t projected;
+    struct { uint32_t xy; int32_t depth; } point[SHIP_BIRD_SLOTS];
+} ShipBirdSamples;
+void ship_bird_observe(ShipBirds *, int32_t link_mode, const ViewObject *, Gte *, ShipBirdSamples *);
+void ship_bird_emit(const ShipBirds *, const ShipBirdSamples *, ShipHudPackets *, ShipGameRenderer *, ShipModelQueue *);
 
 #endif

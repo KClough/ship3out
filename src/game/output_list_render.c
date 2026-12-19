@@ -92,10 +92,10 @@ static void render_entries(const ShipOutputList *list, ShipEffects *effects,
 }
 
 void ship_output_render(const ShipOutputList *list, ShipEffects *effects,
-                         const ViewCamera *camera, const Racer *racer, uint32_t state)
+                         const ViewCamera *camera, const Racer *racer, uint32_t state, const ShipWatchVisibility *watch)
 {
     if (list->count <= 0 || !list->section) return;
-    if (ship_effect_eligible(racer, list->section->visibility_stamp, state)) {
+    if (ship_effect_eligible(racer, ship_game_watch_stamp(watch, list->section), state)) {
         render_entries(list, effects, camera, false);
         return;
     }

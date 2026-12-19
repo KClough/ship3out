@@ -7,7 +7,8 @@ void ship_route_marker_draw(ShipGameRenderer *game, ShipModelQueue *queue, int32
                             const ShipRouteMarkerDraw *draw, unsigned slot_index)
 {
     const uint32_t ignored = mode == 1 ? 2u : 1u, slot = mode == 1 ? 1u : 2u;
-    const bool shown = (marker->section->visibility_stamp & ~ignored) == (game->frame | slot);
+    const uint32_t stamp = ship_game_watch_stamp(game->watch, marker->section);
+    const bool shown = (stamp & ~ignored) == (game->frame | slot);
     const uint32_t owner = SCENE_OWNER_MARKER + slot_index;
     if (shown) {
         node->transform->parent = draw->parent;

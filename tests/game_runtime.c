@@ -448,6 +448,35 @@ static void index_case(FILE *out,u16 initial){arenas();
  u16 count=initial;s16 (*rows)[21]=ship_texture_indices(&count);word(out,count);word(out,ship_archive.next);assert(fwrite(rows,42,16,out)==16);
 }
 
+typedef struct {
+    unsigned fresh, repeated;
+    u32 stamp;
+} WatchVisit;
+
+static bool watch_begin(void *context, const ShipWorldView *view)
+{
+    WatchVisit *visit = context;
+    *visit = (WatchVisit){.stamp = view->stamp};
+    return true;
+}
+
+static void watch_object(void *context, const ShipWorldView *view, const TrackObject *object,
+                         unsigned index, bool fresh)
+{
+    WatchVisit *visit = context;
+    assert(index == 0 && ship_circuit_object_seen(view->seen, index) == !fresh);
+    assert(ship_track_object_stamp(object) == 0xfeed);
+    assert(object->view->x == 0 && object->view->y == 0 && object->view->z == 0);
+    if (fresh) ++visit->fresh;
+    else ++visit->repeated;
+}
+
+static void watch_end(void *context, const ShipWorldView *view)
+{
+    const WatchVisit *visit = context;
+    assert(visit->stamp == view->stamp && ship_circuit_object_seen(view->seen, 0));
+}
+
 static void watch_visibility_case(void)
 {
     TrackPoint points[] = {{0, 0, 256}, {0, 0, 0}};
@@ -475,19 +504,30 @@ static void watch_visibility_case(void)
     assert(ship_track_object_stamp(&object) == 0xfeed && pose.x == 0); /* selector zero */
     ShipWatchVisibility watch;
     ship_game_watch_visibility(&watch, &circuit, &players, &first, &second);
-    assert(track[0].visibility_stamp == (watch.view.frame | 1));
-    assert(track[1].visibility_stamp == (watch.view.frame | 1));
-    assert(track[2].visibility_stamp == (watch.view.frame | 3));
-    assert(track[3].visibility_stamp == (watch.view.frame | 2));
-    ship_game_visit_world(&resources, &watch.view, &first, NULL, NULL);
-    assert(ship_track_object_stamp(&object) == watch.view.frame);
-    assert(pose.x == 17 && pose.y == -5 && pose.z == 29);
-    object.x = 22;
-    ship_game_visit_world(&resources, &watch.view, &first, NULL, NULL);
-    assert(pose.x == 17); /* same tag, no second pose write */
-    ship_game_visit_world(&resources, &watch.view, &second, NULL, NULL);
-    assert(ship_track_object_stamp(&object) == (watch.view.frame | 1) && pose.x == 22);
-    ship_game_watch_restore(&watch, &circuit);
+    assert(ship_game_watch_stamp(&watch, &track[0]) == (watch.view.frame | 1));
+    assert(ship_game_watch_stamp(&watch, &track[1]) == (watch.view.frame | 1));
+    assert(ship_game_watch_stamp(&watch, &track[2]) == (watch.view.frame | 3));
+    assert(ship_game_watch_stamp(&watch, &track[3]) == (watch.view.frame | 2));
+    assert(ship_game_watch_stamp(NULL, &track[2]) == 0x7892);
+    const ShipWorldSink sink = {watch_begin, watch_object, watch_end};
+    WatchVisit visit;
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    assert(visit.stamp == watch.view.frame && visit.fresh == 1 && visit.repeated == 1);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    assert(visit.fresh == 0 && visit.repeated == 2);
+    ship_game_visit_watch_world(&resources, &watch, &second, &sink, &visit);
+    assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 0);
+
+    /* A new spectator pass forgets the previous views, even at the same
+     * driving frame. Aliased cameras both use the second slot. */
+    ship_game_watch_visibility(&watch, &circuit, &players, &first, &first);
+    assert(ship_game_watch_stamp(&watch, &track[3]) == 0);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 1);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    assert(visit.fresh == 0 && visit.repeated == 2);
+    assert(ship_track_object_stamp(&object) == 0xfeed && object.x == 17 && object.y == -5 && object.z == 29);
+    assert(pose.x == 0 && pose.y == 0 && pose.z == 0);
     assert(track[0].visibility_stamp == 1 && track[1].visibility_stamp == 0x1235);
     assert(track[2].visibility_stamp == 0x7892 && track[3].visibility_stamp == 0x567b);
     assert(players.frame == 0 && players.cameras[0] == &player && !players.cameras[1]);
@@ -497,6 +537,13 @@ static void watch_visibility_case(void)
 typedef ShipBirdRecord BirdRecord;
 /* No call writes the model word; its low half keeps the fill pattern. */
 #define BIRD_RECORD_WORD(r) ((u32)(uintptr_t)(r).model)
+static void notify_model(const ShipWeaponView *view,const ShipWeapons *weapons,CallbackRecord *record,
+                         void (*notify)(CallbackRecord *,const ShipWeapons *))
+{
+ weapons->output->kind=SHIP_WEAPON_NONE;
+ notify(record,weapons);
+ ship_weapon_emit(view,weapons,record,weapons->output);
+}
 /* kind 0: world and model pipeline; 1: record/gate notify hooks over the
  * model queue; 2: bird draws over the model queue; 3: bird projection
  * with HUD points and draws over the model queue. */
@@ -582,18 +629,21 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  s32 preset=presets[selector];
  static ShipModelQueue queue;queue.count=0;static Position gate;
  const ShipGateHazard hazard={.gate=&gate};
- const ShipWeapons notify={.entries=entries,.game=&game,.queue=&queue,.gate_hazard=&hazard,.present=&ship_weapon_presentation};
+ ShipWeaponOutput output;
+ const ShipWeapons notify={.entries=entries,.gate_hazard=&hazard,.output=&output};
+ const ShipWeaponView view={.game=&game,.queue=&queue};
  for(s32 j=0;j<preset;++j)ship_model_queue_push(&game,&queue,&nodes[j%NODES],(u8)(j%3),0x7733aa+j,0);
  for(unsigned k=0;k<9;++k)gate.grid[k]=(VECTOR){(s32)(k*1000+selector),-(s32)(k*300),(s32)(k*77-400),0};
  for(unsigned step=0;step<7;++step){
   switch((step+selector)%7){
-  case 0:ship_record_model_draw(&records[0],&notify);break;
-  case 1:ship_record_model_pitch_draw(&records[1],&notify);break;
-  case 2:ship_record_model_first_draw(&records[1],&notify);break;
-  case 3:ship_gate_hazard_draw(&records[2],&notify);break;
-  case 4:ship_record_model_draw(&records[3],&notify);break;
-  case 5:ship_record_model_draw(&records[3],&notify);ship_record_model_draw(&records[2],&notify);break;
-  default:ship_record_model_pitch_draw(&records[3],&notify);break;}
+  case 0:notify_model(&view,&notify,&records[0],ship_record_model_draw);break;
+  case 1:notify_model(&view,&notify,&records[1],ship_record_model_pitch_draw);break;
+  case 2:notify_model(&view,&notify,&records[1],ship_record_model_first_draw);break;
+  case 3:notify_model(&view,&notify,&records[2],ship_gate_hazard_draw);break;
+  case 4:notify_model(&view,&notify,&records[3],ship_record_model_draw);break;
+  case 5:notify_model(&view,&notify,&records[3],ship_record_model_draw);
+         notify_model(&view,&notify,&records[2],ship_record_model_draw);break;
+  default:notify_model(&view,&notify,&records[3],ship_record_model_pitch_draw);break;}
   word(out,queue.count);
  }
  for(s32 j=0;j<queue.count;++j){word(out,(u32)(queue.nodes[j]-nodes));word(out,queue.modes[j]);if(queue.modes[j]==1)word(out,queue.colors[j]);}
@@ -663,7 +713,10 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  s32 link=selector==6?2:0,count=selector==7?NODES-1:NODES;
  hud.display=&display;ship_hud_points_init(&hud);hud.buffer=(s16)buffer;hud.point_count=hud_presets[selector];
  ShipBirds set={.entries=birds,.count=count,.gte=&gte};
- ship_bird_project(&set,link,view,&hud,&game,&queue);word(out,(u32)hud.point_count);word(out,(u32)queue.count);
+ ShipBirdSamples samples;
+ ship_bird_observe(&set,link,view,game.renderer->gte,&samples);
+ if(!link)ship_bird_emit(&set,&samples,&hud,&game,&queue);
+ word(out,(u32)hud.point_count);word(out,(u32)queue.count);
  for(unsigned k=0;k<NODES;++k){const BirdEntry *c=&birds[k];
   word(out,(u32)c->depth_class);word(out,c->shown);word(out,(u16)c->angle_x);word(out,(u16)c->angle_y);word(out,(u16)c->angle_z);
   word(out,(u16)c->yaw_error);word(out,(u16)c->pitch_error);word(out,(u16)c->roll_rate);}
@@ -724,11 +777,11 @@ static unsigned clone_draw_cases(FILE *out,unsigned *retextured)
   u16 stamp_base=1+scenario%16,animate_base=scenario%16;s32 preset=(s32)(scenario%40);
   timers5[ship]=timer5;timers11[ship]=timer11;queue.count=0;
   for(s32 j=0;j<preset;++j)ship_model_queue_push(NULL,&queue,&nodes[0],2,0,0);
-  ShipWeapons clone={.ships=ships,.entries=entries,.timers5=timers5,.timers11=timers11,.queue=&queue,.control=control,
-   .present=&ship_weapon_presentation,
+  ShipWeaponOutput output;
+  const ShipWeaponView view={.queue=&queue};
+  ShipWeapons clone={.ships=ships,.entries=entries,.timers5=timers5,.timers11=timers11,.output=&output,.control=control,
    .stamp_base=stamp_base,.animate_base=animate_base,.textures=table,.texture_count=32,.viewed_ship=(u8)viewed};
-  if(animate)ship_racer_clone_animate_draw(record,&clone);
-  else ship_racer_clone_stamp_draw(record,&clone);
+  notify_model(&view,&clone,record,animate?ship_racer_clone_animate_draw:ship_racer_clone_stamp_draw);
   s32 count=queue.count;word(out,count);
   if(count>preset){word(out,(u32)(queue.nodes[count-1]-nodes));word(out,queue.modes[count-1]);}
   queued+=count>preset;
@@ -1039,7 +1092,9 @@ static void bird_scene_cases(void)
    ship_scene_classic_runs(display.ot[0],SCENE_CLASSIC_EARLY);
    ship_scene_classic_mark(display.ot[0]);
   }
-  ship_bird_project(&birds,0,&view,&points,&game,&queue);
+  ShipBirdSamples samples;
+  ship_bird_observe(&birds,0,&view,&gte,&samples);
+  ship_bird_emit(&birds,&samples,&points,&game,&queue);
   assert(points.point_count==1&&!queue.count&&gte_read_data(&gte,19)==0x6000);
   assert(gte_read_data(&g,19)==0);
   assert(flock[0].shown&&flock[0].depth_class==1&&!flock[1].shown&&!flock[1].depth_class);
@@ -2178,7 +2233,15 @@ static unsigned weapon_dispatch_cases(FILE *out,unsigned *notified){
   for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
   hud.amounts[viewed]=amounts[n%6];hud.force_flash=n%3==0;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
   ClearOTagR(display.ot[buffer],1074);
-  int32_t flash=ship_weapon_notifies(&dispatch_weapons,&hud);
+  static ShipWeaponOutput output;
+  dispatch_weapons.output=&output;
+  unsigned next=0;
+  const CallbackRecord *record;
+  while((record=ship_weapon_notify_next(&dispatch_weapons,&next))){
+   assert(record==&records[dispatch_log[dispatch_logged-1][1]]);
+   assert(output.kind==SHIP_WEAPON_NONE);
+  }
+  int32_t flash=ship_hud_flash_advance(&hud);
   ship_hud_flash_emit(&hud,flash);
   word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
   capture=out;

@@ -86,6 +86,13 @@ def compare(build, assets, tape):
             SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host)
         summary = run([build / 'ship3out-sim', assets, tape, start], SHIP3OUT_RACE_AUDIT=sim)
         run([build / 'race-state-compare', host, sim])
+        if tape.name in ('race1.dmo', 'porta-kora-pal8x.dmo'):
+            for view, resolution in (('c', '--c-resolution'), ('r', '--resolution')):
+                observed = root / f'director-{view}.bin'
+                run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
+                     '--replay', tape, '--fps', 'pal', '--no-verify', '--director-camera', 'on', '--hud', 'off',
+                     '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed)
+                run([build / 'race-state-compare', observed, sim])
         return summary
 
 

@@ -52,8 +52,21 @@ static int32_t distance_adjust(int32_t z)
     return adjust;
 }
 
+static bool spawn_project(Gte *g, const SpawnRecord *record, ShipSpawnProjection *sample)
+{
+    const int32_t x = sample->anchor[0], y = sample->anchor[1], z = sample->anchor[2];
+    if (ship_abs(x) > 32767 || ship_abs(z) > 32767) return false;
+    ship_gte_vector(g, 0, x, y, z);
+    gte_execute(g, SHIP_GTE_RTPS);
+    if (gte_read_ctrl(g, 31) & 0x80460000) return false;
+    if ((unsigned)record->enabled > 2) return false;
+    sample->depth = (int32_t)gte_read_data(g, 19);
+    sample->sxy = gte_read_data(g, 14);
+    return true;
+}
+
 static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord *record,
-                                     const Ship *ships, uint32_t *random_state, ShipSpawnProjection *sample)
+                                     const Ship *ships, uint32_t *random_state, ShipSpawnView *view, unsigned slot)
 {
     if (record->life <= 0) return false;
     if (random_state) {
@@ -73,12 +86,12 @@ static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord 
         y = add(y, pos->vy);
         z = add(z, pos->vz);
     }
-    if (ship_abs(x) > 32767 || ship_abs(z) > 32767) return false;
-    ship_gte_vector(g, 0, x, y, z);
-    gte_execute(g, SHIP_GTE_RTPS);
-    if (gte_read_ctrl(g, 31) & 0x80460000) return false;
-    if ((unsigned)record->enabled > 2) return false;
-    *sample = (ShipSpawnProjection){{x, y, z}, (int32_t)gte_read_data(g, 19), gte_read_data(g, 14)};
+    view->candidates |= 1u << slot;
+    ShipSpawnProjection *sample = &view->slots[slot];
+    sample->anchor[0] = x;
+    sample->anchor[1] = y;
+    sample->anchor[2] = z;
+    if (!spawn_project(g, record, sample)) return false;
     if (random_state) {
         record->x = add(record->x, record->a.vx);
         record->y = add(record->y, record->a.vy);
@@ -90,10 +103,25 @@ static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord 
 void ship_effect_spawns_update(Gte *g, const ViewObject *eye, SpawnRecord records[4], const Ship *ships,
                                 uint32_t *random_state, ShipSpawnView *view)
 {
-    view->visible = 0;
+    view->candidates = view->visible = 0;
     for (unsigned slot = 0; slot < 4; ++slot)
-        if (ship_effect_spawn_sample(g, eye, &records[slot], ships, random_state, &view->slots[slot]))
+        if (ship_effect_spawn_sample(g, eye, &records[slot], ships, random_state, view, slot))
             view->visible |= 1u << slot;
+}
+
+/* Reuse pre-advance positions, including particles outside the driver's frustum. */
+void ship_effect_spawns_reproject(Gte *g, const ViewObject *source, const ViewObject *eye,
+                                   const SpawnRecord records[4], ShipSpawnView *view)
+{
+    view->visible = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!(view->candidates & (1u << i))) continue;
+        ShipSpawnProjection *sample = &view->slots[i];
+        sample->anchor[0] = (uint32_t)sample->anchor[0] + (uint32_t)eye->x - (uint32_t)source->x;
+        sample->anchor[1] = (uint32_t)sample->anchor[1] + (uint32_t)eye->y - (uint32_t)source->y;
+        sample->anchor[2] = (uint32_t)sample->anchor[2] + (uint32_t)eye->z - (uint32_t)source->z;
+        if (spawn_project(g, &records[i], sample)) view->visible |= 1u << i;
+    }
 }
 
 void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpawnFrame *frame,
