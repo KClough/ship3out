@@ -1,9 +1,13 @@
-/* The PlayStation's GTE (COP2): saturation, overflow flags, the reciprocal-table
- * division and the MVMVA far-colour bug are all reproduced. */
 #ifndef WIPE_GTE_H
 #define WIPE_GTE_H
 
 #include <stdint.h>
+
+#ifdef SHIP_PSX
+#include <gte_hw.h>
+#else
+/* The PlayStation's GTE (COP2): saturation, overflow flags, the reciprocal-table
+ * division and the MVMVA far-colour bug are all reproduced. */
 
 typedef struct {
     /* Data registers, held in the shapes the operations use.  The raw-word
@@ -67,5 +71,6 @@ void     gte_write_ctrl(Gte *g, unsigned index, uint32_t value);
 
 /* Run one COP2 command word (the full instruction, including the opcode). */
 void     gte_execute(Gte *g, uint32_t word);
+#endif
 
 #endif /* WIPE_GTE_H */

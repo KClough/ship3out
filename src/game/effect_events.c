@@ -10,7 +10,8 @@ static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor
     SceneEffect draw;
     if (!xy && id == 4) {
         draw = (SceneEffect){.kind = SCENE_EFFECT_SIZED, .corners = 4,
-            .sprite.scale = {.mode = SCENE_SIZE_SMOKE, .size = size, .dqa = g->dqa, .dqb = g->dqb}};
+            .sprite.scale = {.mode = SCENE_SIZE_SMOKE, .size = size,
+                             .dqa = (int16_t)gte_read_ctrl(g, 27), .dqb = (int32_t)gte_read_ctrl(g, 28)}};
         memcpy(draw.sprite.anchor, anchor, sizeof draw.sprite.anchor);
     } else {
         const int32_t offset = -(size >> 1);

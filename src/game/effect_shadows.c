@@ -177,7 +177,7 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
             magnitude = 1;
         const TrackPoint *origin = &state->circuit->points[face->point[0]];
         const int32_t plane[3] = {origin->vx, origin->vy, origin->vz};
-        if (state->classic_grid || !classic)
+        if (ship_scene_on && (state->classic_grid || !classic))
             record_grid(id, quads, intensity >= 0 ? intensity : quads[0].r0, state->enabled,
                         plane, normal, magnitude);
         if (!classic) continue;
@@ -186,7 +186,7 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
         int32_t depth[3];
         const ViewObject *camera = ctx->camera->object;
         if (!shadow_project(g, corners, camera, screen, depth)) continue;
-        if (ship_scene_check_projection()) check_shadow(g, camera, corners, screen);
+        if (ship_scene_on && ship_scene_check_projection()) check_shadow(g, camera, corners, screen);
         shadow_grid(ctx, screen);
         for (unsigned row = 0; row < 4; ++row) {
             DR_MODE *mode = (void *)ctx->renderer->packets;

@@ -42,7 +42,7 @@ static void frontend_records(ShipGame *game, ShipExtendedTextRenderer *text)
     const ShipExecutableData *exe = &game->executable;
     const int mode = front->screen == 29;
     const unsigned id = ship_asset_u16(front->pages[front->screen].title + 0x4a);
-    int family = 0;
+    int32_t family = 0;
     const int circuit = ship_challenge_class((int32_t)id, &family);
     const unsigned track = ship_challenge_track(circuit, family);
     const char (*tracks)[8][64] = (const char (*)[8][64])ship_executable_at(exe, 0x80174df8, 3 * 8 * 64);
@@ -878,7 +878,7 @@ static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
         const char (*classes)[8] = (const char (*)[8])ship_executable_at(exe, 0x801749b8, 4 * 8);
         const bool split = file->team[1] != LINK_RACE_NO_TEAM;
         const char *mode = split && file->mode == LINK_RACE_SINGLE ? "TWO PLAYER" : modes[file->mode];
-        int family = 0;
+        int32_t family = 0;
         const int track = file->track - 1;
         int course = ship_challenge_class(track, &family);
         if (family == 1) {
@@ -1070,7 +1070,7 @@ void ship_game_frontend_draw(ShipGame *game)
         if (trial->selected < trial->count) {
             const ShipTrialFile *file = &trial->files[trial->selected];
             const int color = file->detached ? SHIP_TEXT_SIDE_AMBER : 7;
-            int family = 0;
+            int32_t family = 0;
             const int course = ship_challenge_class(file->track - 1, &family);
             const unsigned time = (unsigned)file->clock;
             char line[144];

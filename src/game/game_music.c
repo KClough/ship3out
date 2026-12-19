@@ -73,10 +73,12 @@ bool ship_game_music_choose(ShipGame *game, const ShipMenuInput *input)
             game->music_folder = ship_music_track(&game->playlist, anchor)->folder_first;
             next = 0;
         }
+#ifndef SHIP_PSX
     } else if (folder_step) {
         const unsigned target = ship_music_folder_step(&game->playlist, track ? track : old_folder, folder_step);
         if (track) next = target;
         else game->music_folder = target;
+#endif
     } else if (ship_menu_input(input, 2)) {
         next = track == 0 ? old_folder : track == 1 ? last : track - 1;
     } else if (ship_menu_input(input, 3)) {
@@ -183,9 +185,11 @@ static void music_label(const ShipGame *game, unsigned track, ShipMusicLabel kin
         } else if (entry) {
             label = "original";
         }
+#ifndef SHIP_PSX
     } else if (entry && entry->path) {
         const ShipMusicTags *tags = ship_music_track_labels(entry);
         label = artist ? tags->artist : tags->title;
+#endif
     } else if (!game->playlist.count) {
         label = artist ? "" : "NO TRACKS";
     } else if (track <= 1) {

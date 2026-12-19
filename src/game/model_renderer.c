@@ -169,15 +169,19 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
             v[i] = &workspace[indices[i]];
             outside &= v[i]->outside;
             near |= v[i]->depth < (settings->track_space ? 1700u : 250u);
-            if (i < 3) {
-                uint32_t xy = (uint16_t)v[i]->sx | ((uint32_t)(uint16_t)v[i]->sy << 16);
-                gte_write_data(g, 12 + i, xy);
-            }
         }
+        /* COP2 register numbers are instruction operands. Keep them
+         * constant so a face doesn't need seven register dispatches. */
+        gte_write_data(g, 12, model_native_word((const uint8_t *)v[0]));
+        gte_write_data(g, 13, model_native_word((const uint8_t *)v[1]));
+        gte_write_data(g, 14, model_native_word((const uint8_t *)v[2]));
         gte_execute(g, 0x4b400006u);
         if (!outside) {
             const uint8_t *before = settings->verify_projection ? ctx->packets : NULL;
-            for (unsigned i = 0; i < corners; ++i) gte_write_data(g, (corners == 3 ? 17 : 16) + i, v[i]->depth);
+            if (corners == 4) gte_write_data(g, 16, v[0]->depth);
+            gte_write_data(g, 17, v[corners - 3]->depth);
+            gte_write_data(g, 18, v[corners - 2]->depth);
+            gte_write_data(g, 19, v[corners - 1]->depth);
             if (near) {
                 clip->vertices = model->vertices;
                 memcpy(clip->indices, indices, 4);
@@ -198,7 +202,8 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
             } else {
                 bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
                 if (!textured || !backface) {
-                    gte_execute(g, corners == 3 ? 0x4b58002du : 0x4b68002eu);
+                    if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
+                    else gte_execute(g, SHIP_GTE_AVSZ4);
                     if (!backface) {
                         uint8_t *packet = ctx->packets;
                         uint8_t *payload = packet + offsetof(POLY_F3, r0);
@@ -221,7 +226,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                                 ++word;
                             }
                         }
-                        ((OT_TYPE *)packet)->len = lengths[kind];
+                        setlen(packet, lengths[kind]);
                         ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(g, 7) >> 6)], packet);
                         ctx->packets += sizes[kind];
                     }

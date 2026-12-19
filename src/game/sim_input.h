@@ -21,7 +21,7 @@ typedef struct {
     ShipRaceSchedule schedule;
     uint64_t next_field;
     uint32_t phase, update, last_poll;
-    bool begun, late, early, second, published, pending_poll;
+    bool begun, late, early, second, pending_poll;
     uint8_t samples[2][8];
 } ShipSimInput;
 
@@ -30,10 +30,11 @@ typedef struct {
 bool ship_sim_input_open(ShipSimInput *, const char *demo, const char *optional_setup);
 void ship_sim_input_bind(ShipSimInput *, ShipControllerPoll *);
 /* One call per PAL update. Returned pad storage lasts until the next read. */
-bool ship_sim_input_next(ShipSimInput *, ShipRaceInput *);
+bool ship_sim_input_next(ShipSimInput *, ShipRaceInput *, bool can_step);
+bool ship_sim_input_restart(ShipSimInput *);
+bool ship_sim_input_resume(ShipSimInput *);
 /* Call for phases 1..steps-1, including Original input. Pass NULL for a
  * phase suppressed by the countdown or halt (no published step). */
-bool ship_sim_input_restart(ShipSimInput *);
 bool ship_sim_input_substep(ShipSimInput *, ShipRaceInput *);
 void ship_sim_input_close(ShipSimInput *);
 #endif

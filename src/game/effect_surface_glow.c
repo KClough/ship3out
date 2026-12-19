@@ -27,7 +27,7 @@ static void surface_glow(ShipEffects *ctx, const Circuit *circuit, const TrackFa
            forward = {p3->vx - p2->vx, p3->vy - p2->vy, p3->vz - p2->vz, 0};
     ship_effect_normalize(g, &side);
     ship_effect_normalize(g, &forward);
-    if (road && road->scene_ship) {
+    if (ship_scene_on && road && road->scene_ship) {
         /* Classic uses the single native receiver, not R's smoothed mesh. */
         const SceneEffect draw = {.kind = SCENE_EFFECT_ROAD_GLOW, .road = {
             .center = {position->vx, position->vy, position->vz}, .ship = road->scene_ship - 1,

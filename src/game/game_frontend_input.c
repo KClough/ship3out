@@ -228,6 +228,7 @@ static void frontend_eliminator_target(ShipGame *game)
     }
 }
 
+#ifndef SHIP_PSX
 /* Retail code 13 in 80100094 plays both reward movies without leaving the
  * frontend. The reset invalidates the menu frame being built. */
 static void frontend_movie_cheat(ShipGame *game)
@@ -246,6 +247,7 @@ static void frontend_movie_cheat(ShipGame *game)
     front->presentation_mode = 2;
     front->name_flash = true;
 }
+#endif
 
 /* 800d4538: screen 36 edits page 12's selected player name (row 4 first,
  * row 5 second) through 801006e4 as player -1, then returns to 12 the
@@ -295,7 +297,9 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
     game->renderer.packets = (uint8_t *)basic.next;
     game->frame.primitive_count = (int32_t)(text->base.next - game->text_packets) - game->frame.primitive_base;
     if (result) {
+#ifndef SHIP_PSX
         if (name.movie_cheat) frontend_movie_cheat(game);
+#endif
         frontend_sound(game, 7);
         if (result == 1) {
             CodeState *c = &frontend_code_state;
@@ -333,13 +337,18 @@ static void frontend_race_start(ShipGame *game)
         game->entry.ship_class_pool[0] = trial->ship;
         game->entry.track_group = trial->track >= 15 ? 0 : 1;
     }
+#ifdef SHIP_PSX
+    if (race_phase == 1) {
+#else
     if (race_phase == 1 && getenv("SHIP3OUT_TRIALS")) {
+#endif
         char name[64];
         ship_frontend_save_name(game->entry.speed_class, game->entry.track_id - 1, game->entry.ship_class_pool[0], name);
         ship_frontend_save_header(game->frontend.trial.header, name, game->frontend.icon, false);
     }
 }
 
+#ifndef SHIP_PSX
 /* MainFeLoop's attract movie (800dc0b0 at phase 5). Retail first runs CD init
  * 80138188 while 8017627c is clear: CD-controller commands only, and nothing
  * else reads the flag; G streams the extracted file without a CD controller. */
@@ -360,6 +369,7 @@ static void frontend_attract_movie(ShipGame *game)
     front->scene_flags = 0;
     front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
 }
+#endif
 
 /* MainFeLoop after 800d4d04 (800dcfd0..800dd9f0): screen handlers, row
  * navigation, confirm/cancel, the start screen and attract accounting. */
@@ -427,8 +437,11 @@ void ship_game_frontend_input(ShipGame *game)
         if (*delete_choice) {
             if (cancel || confirm) {
                 if (!cancel && *delete_choice == SHIP_TRIAL_DELETE_YES) {
+#ifndef SHIP_PSX
                     if (browser->open) ship_recording_browser_delete(browser);
-                    else ship_trial_delete(trial);
+                    else
+#endif
+                        ship_trial_delete(trial);
                 }
                 *delete_choice = SHIP_TRIAL_DELETE_CLOSED;
                 frontend_sound(game, 7);
@@ -440,7 +453,9 @@ void ship_game_frontend_input(ShipGame *game)
         } else if (cancel || (confirm && *selected == count)) {
             frontend_sound(game, 7);
             if (browser->open) {
+#ifndef SHIP_PSX
                 ship_recording_browser_close(browser);
+#endif
                 front->scene_flags = 0;
                 front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
             } else {
@@ -534,7 +549,9 @@ void ship_game_frontend_input(ShipGame *game)
             ? (settings->open ? settings->page : SHIP_SETTINGS_OPTIONS) : SHIP_SETTINGS_LEGACY;
         const ShipSettingsAction action = ship_port_settings_input(game, section, &input, false);
         if (action == SHIP_SETTINGS_BACK || action == SHIP_SETTINGS_NAME_MOVIES) {
+#ifndef SHIP_PSX
             if (action == SHIP_SETTINGS_NAME_MOVIES) frontend_movie_cheat(game);
+#endif
             const ShipSettingsPage parent = ship_settings_parent(section);
             if (parent != SHIP_SETTINGS_OPTIONS) {
                 settings->page = parent;
@@ -751,11 +768,13 @@ void ship_game_frontend_input(ShipGame *game)
         if (frontend_chosen(front) == 4 && pages[3].selected == 3)
             while (!pages[5].items[pages[5].selected].enabled && pages[5].selected > 0) --pages[5].selected;
         const int16_t chosen = frontend_chosen(front);
+#ifndef SHIP_PSX
         if (chosen == LINK_SCREEN_RECORDINGS) {
             ship_recording_browser_list(browser);
             frontend_sound(game, 7);
             return;
         }
+#endif
         if (chosen == SHIP_FRONTEND_EXIT) {
             frontend_sound(game, 7);
             if (menu_back) front->quit_prompt = SHIP_QUIT_NO;
@@ -892,6 +911,9 @@ void ship_game_frontend_input(ShipGame *game)
         } else if (front->scene_flags == (front->attract_shown ? 62 : 125) && !race_link_enabled) {
             front->scene_flags = 0;
             ++front->attract_phase;
+#ifdef SHIP_PSX
+            if (front->attract_phase >= 5) front->quit = 1;
+#else
             if (!front->attract_movie) {
                 /* Retail's font_override and exit (one native flag), then
                  * the movie for the next attract. */
@@ -908,6 +930,7 @@ void ship_game_frontend_input(ShipGame *game)
                     front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
                 }
             }
+#endif
         }
     }
 }

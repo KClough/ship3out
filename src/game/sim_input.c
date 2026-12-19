@@ -143,16 +143,19 @@ static bool poll_field(ShipSimInput *input)
     return true;
 }
 
-/* Native races record requests, not just fields. Resuming a published step
- * takes a word, then each PAL boundary up to and including the deadline
- * takes another. Only the latter enter the Original pad history. */
-static bool wait_deadline(ShipSimInput *input)
+/* Every published phase yields, even the last one. Consume its resume
+ * request before starting another update: a tape can end at the yield. */
+bool ship_sim_input_resume(ShipSimInput *input)
 {
     if (input->pending_poll) {
         if (!poll_field(input)) return false;
         input->pending_poll = false;
     }
-    if (input->published && !request(input)) return false;
+    return request(input);
+}
+
+static bool wait_deadline(ShipSimInput *input)
+{
     while (input->next_field <= input->schedule.deadline)
         if (!poll_field(input)) return false;
     return true;
@@ -192,11 +195,15 @@ bool ship_sim_input_restart(ShipSimInput *input)
     return true;
 }
 
-bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls)
+bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_step)
 {
     if (!input->native && demo_part_over(input->demo, &input->cursor)) return false;
     if (input->steps) {
-        if (!wait_deadline(input)) return false;
+        if (can_step) {
+            if (!wait_deadline(input)) return false;
+        } else {
+            input->schedule = (ShipRaceSchedule){0};
+        }
     } else {
         /* The first update normally runs on release; the next starts one
          * field later. A late second still leaves the third on its field. */
@@ -213,7 +220,7 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls)
     }
     const uint32_t flags = input->settings.flags;
     if (input->native && !input->update) input->early = ship_race_early_flip(flags);
-    input->steps = (flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+    input->steps = can_step ? (flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
     input->immediate = input->steps && (flags & LINK_SETTINGS_INPUT_LAG) && !(flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL);
     if (input->steps) {
         /* The step clock starts at phase zero; the PAL bus keeps the
@@ -222,7 +229,6 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls)
          * its checkpoint, rather than in the following step's wait. */
         input->pending_poll = input->next_field == input->schedule.deadline + 1;
         ship_race_schedule_begin(&input->schedule, input->schedule.deadline, input->steps);
-        input->published = true;
     }
     ++input->update;
     latch(input, controls, false);
@@ -233,7 +239,6 @@ bool ship_sim_input_substep(ShipSimInput *input, ShipRaceInput *controls)
 {
     if (!wait_deadline(input)) return false;
     ship_race_schedule_advance(&input->schedule);
-    input->published = controls != NULL;
     if (controls) latch(input, controls, true);
     return true;
 }

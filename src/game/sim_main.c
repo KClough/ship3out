@@ -90,7 +90,7 @@ static bool run(void)
     ShipRaceInput controls;
     for (;;) {
         sample(SEM_AT_UPDATE);
-        if (!ship_sim_input_next(&input, &controls)) goto tape_end;
+        if (!ship_sim_input_next(&input, &controls, ship_game_race_can_step(&game))) goto tape_end;
         if (input.native) {
             game.port_settings.values = input.settings;
             game.race_menu.blind = true;
@@ -113,11 +113,13 @@ static bool run(void)
             break;
         }
         ship_game_race_advance_views(&game);
-        if (ship_game_race_end_tick(&game)) {
+        const bool restart = ship_game_race_end_tick(&game);
+        if (input.steps && !ship_sim_input_resume(&input)) goto tape_end;
+        if (restart) {
             if (!ship_sim_input_restart(&input)) goto tape_end;
             ship_game_race_reset(&game, game.race.playback_mode == 2 ? 2 : 0, poll_clock(&game));
             sample(SEM_AT_START);
-        } else {
+        } else if (input.steps && ship_game_race_can_step(&game)) {
             for (unsigned phase = 1; phase < input.steps; ++phase) {
                 bool advance = !race_countdown_state.countdown_phase &&
                     !(tick.substep_actions && (!tick.running || race_countdown_state.halt == 1));
@@ -125,6 +127,7 @@ static bool run(void)
                 if (advance && (game.race.replay.capture || game.race.trackside_cameras ||
                                 game.motion_players || game.motion_ai || game.motion_weapons))
                     ship_game_race_integrate(&game, phase, input.immediate ? &controls : NULL);
+                if (advance && !ship_sim_input_resume(&input)) goto tape_end;
             }
         }
         elapsed += now() - started;

@@ -5,6 +5,9 @@
 #include <stdbool.h>
 #include <string.h>
 #include <time.h>
+#ifdef SHIP_PSX
+#include <libetc.h>
+#endif
 
 /* Active service elapsed time, not CPU utilization. Only G's machine thread
  * changes this state. Raster helpers are included in their caller's elapsed
@@ -25,9 +28,13 @@ extern ShipCpuProfile ship_cpu_profile;
 
 static inline uint64_t ship_cpu_now(void)
 {
+#ifdef SHIP_PSX
+    return (uint32_t)VSync(-1) * UINT64_C(20000000);
+#else
     struct timespec time;
     clock_gettime(CLOCK_MONOTONIC, &time);
     return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
+#endif
 }
 
 static inline ShipCpuPhase ship_cpu_enter(ShipCpuPhase phase)

@@ -3,15 +3,21 @@
 #include "game_state.h"
 #include "race_selection.h"
 #include "card.h"
+#ifndef SHIP_PSX
 #include <dirent.h>
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef SHIP_PSX
 #include <unistd.h>
 #include <sys/stat.h>
+#endif
 #include "asset.h"
 #include <libapi.h>
+#ifndef SHIP_PSX
 #include "wipe/file_replace.h"
+#endif
 #include "wipe/trial_card.h"
 #undef close
 
@@ -163,6 +169,7 @@ void ship_trial_list(ShipTrial *t)
                 trial_add(t, &capacity, path, image, &r, false, false, NULL, true);
         }
     }
+#ifndef SHIP_PSX
     const char *directory = getenv("SHIP3OUT_TRIALS");
     DIR *d = directory ? opendir(directory) : NULL;
     if (d) {
@@ -187,6 +194,7 @@ void ship_trial_list(ShipTrial *t)
         }
         closedir(d);
     }
+#endif
     if (t->count) qsort(t->files, t->count, sizeof *t->files, compare_file);
 }
 
@@ -195,7 +203,11 @@ void ship_trial_delete(ShipTrial *t)
     const size_t selected = t->selected;
     bool ok = true;
     for (ShipTrialCopy *copy = t->files[selected].copies; copy; copy = copy->next) {
+#ifdef SHIP_PSX
+        if (!erase(copy->path)) ok = false;
+#else
         if (copy->card ? !erase(copy->path) : remove(copy->path) != 0) ok = false;
+#endif
     }
     ship_trial_list(t);
     if (t->count) t->focus = t->selected = selected < t->count ? selected : t->count - 1;
@@ -238,6 +250,9 @@ static bool load_trial(ShipTrial *t, const char *path, bool detached, bool poses
     if (!strncmp(path, "bu", 2) && path[4] == ':')
         return read_card_trial(path, t->image) && read_header(t->image, r) &&
             valid_controls(t->image + CONTROL_OFFSET, r);
+#ifdef SHIP_PSX
+    return false;
+#else
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     bool ok = fread(t->image, 1, sizeof t->image, f) == sizeof t->image && read_header(t->image, r) &&
@@ -260,6 +275,7 @@ static bool load_trial(ShipTrial *t, const char *path, bool detached, bool poses
     }
     fclose(f);
     return ok;
+#endif
 }
 
 bool ship_trial_load(ShipTrial *t)
@@ -281,6 +297,7 @@ void ship_trial_restore(const ShipTrial *t, Recording *remote)
     memcpy(remote->bits, t->image + CONTROL_OFFSET, CONTROL_BYTES);
 }
 
+#ifndef SHIP_PSX
 static bool pose_write(FILE *f, const ShipReplaySample *s, const ShipGameRace *race, int32_t clock, unsigned phase)
 {
     ShipTrialPose p = {.clock = clock, .phase = phase, .section = s->section ? (int32_t)(s->section - race->circuit.circuit.sections) : -1};
@@ -288,11 +305,14 @@ static bool pose_write(FILE *f, const ShipReplaySample *s, const ShipGameRace *r
     memcpy(p.angle, s->angle, sizeof p.angle);
     return fwrite(&p, sizeof p, 1, f) == 1;
 }
+#endif
 
 void ship_game_trial_save(ShipGame *game)
 {
+#ifndef SHIP_PSX
     const char *directory = getenv("SHIP3OUT_TRIALS");
     if (!directory) return;
+#endif
     ShipTrial *t = &game->frontend.trial;
     unsigned player = race_primary_racer_index;
     const Recording *r = &race_racers[player].recording;
@@ -307,9 +327,11 @@ void ship_game_trial_save(ShipGame *game)
     memcpy(image + CONTROL_OFFSET, r->bits, CONTROL_BYTES);
     if (!detached && (game->port_settings.values.input_devices & LINK_INPUT_RETAIL_TRIAL))
         memcpy(image + INPUT_MAGIC_OFFSET, RETAIL_INPUT_MAGIC, 4);
+#ifndef SHIP_PSX
     char path[1536], tmp[1552];
     snprintf(path, sizeof path, "%s/%02u-%u-%u-%d-%s.trial", directory, r->track_id, r->speed_class,
              r->classes[0], clock, detached ? "native" : "pal");
+#endif
     bool card_ok = detached;
     if (!detached && ship_psyz_card_present(0)) {
         /* SCES-02845 allocates this remote buffer in the permanent heap
@@ -332,6 +354,9 @@ void ship_game_trial_save(ShipGame *game)
         card_ok = (unsigned)clock <= 99999 && blocks <= 13 &&
             ship_psyz_card_replace_named(card, *old ? old : NULL, image, sizeof image);
     }
+#ifdef SHIP_PSX
+    t->notice = !detached && card_ok ? "Time trial saved" : "Card save failed";
+#else
     if (replay->count) memcpy(image + MAGIC_OFFSET, detached ? DETACHED_MAGIC : PAL_POSE_MAGIC, 4);
     snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
     int fd = mkstemp(tmp);
@@ -354,6 +379,7 @@ void ship_game_trial_save(ShipGame *game)
     if (!ok) unlink(tmp);
     t->notice = !ok ? "Trial file save failed" : !card_ok ? "File saved / card unavailable" : "Time trial saved";
     fprintf(stderr, "[G] %s: %s\n", t->notice, path);
+#endif
 }
 
 void ship_game_trial_pose(ShipGame *game, unsigned phase)

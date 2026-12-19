@@ -49,7 +49,8 @@ void ship_effect_hull(ShipRenderer *ctx, const ShipHull *hull, const ViewCamera 
             xy[first + j] = gte_read_data(g, 12 + j);
         gte_execute(g, 0x4b400006);
         int32_t winding = gte_read_data(g, 24);
-        gte_execute(g, kind == 2 ? 0x4b58002d : 0x4b68002e);
+        if (kind == 2) gte_execute(g, SHIP_GTE_AVSZ3);
+        else gte_execute(g, SHIP_GTE_AVSZ4);
         const uint8_t *before = hull->observe ? ctx->packets : NULL;
         if (kind == 2) {
             POLY_FT3 *p = (void *)ctx->packets;

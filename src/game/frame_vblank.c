@@ -10,11 +10,13 @@ static void flip(ShipFrame *frame, int32_t taken)
     if(frame->commands[taken].display){
         PutDispEnv(frame->commands[taken].display);
         frame->shown_scene=frame->queued_scene[taken];
+#ifndef SHIP_PSX
         frame->shown_puts=ship_psyz_display_puts();
         frame->menu_shown.count = frame->menu_queue[taken].count;
         frame->menu_shown.menu.view = frame->menu_queue[taken].menu.view;
         const size_t size = link_menu_bytes(frame->menu_shown.count, frame->menu_shown.menu.view);
         if (size) memcpy(&frame->menu_shown.menu, &frame->menu_queue[taken].menu, size);
+#endif
     }
     frame->tail=taken;
     taken=(taken+1)&7;

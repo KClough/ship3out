@@ -599,9 +599,11 @@ void ship_game_race_setup(ShipGame *game)
         .banks = race->banks, .bank_capacity = sizeof race->banks / sizeof *race->banks};
     ship_texture_banks(&race->render, &game->textures, (const int16_t (*)[21])race->chunk_indices,
                        (int16_t)race->chunk_count, (int16_t)frame->index);
-    ship_scene_circuit(); /* G can enable scene publication after the circuit loads. */
-    ship_game_world_load(&race->circuit);
-    ship_billboards_prepare(&race->billboards);
+    if (SHIP_SCENE_AVAILABLE) {
+        ship_scene_circuit(); /* G can enable scene publication after the circuit loads. */
+        ship_game_world_load(&race->circuit);
+        ship_billboards_prepare(&race->billboards);
+    }
     for (unsigned i = 0; i < 2; ++i) {
         frame->buffers[i].quads = race->render.quad_buffers[i];
         frame->buffers[i].triangles = race->render.split_buffers[i];

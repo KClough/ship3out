@@ -42,7 +42,7 @@ typedef struct {
  * Vector with 32-bit coordinates.
  */
 typedef struct {
-    int vx, vy, vz; /**< Vector coordinates */
+    int32_t vx, vy, vz; /**< Vector coordinates */
     int pad;        /**< System reserved */
 } VECTOR;
 

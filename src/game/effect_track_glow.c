@@ -75,7 +75,7 @@ static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, const in
             *channels[i] = value < 0 ? 0 : value > 255 ? 255 : value;
         }
     }
-    if (in->scene_ship) {
+    if (ship_scene_on && in->scene_ship) {
         SceneEffect draw = road_glint(ctx->event_texture);
         draw.motion_key = SCENE_EFFECT_KEY_GLINT | ((in->scene_ship - 1) * SCENE_ROAD_GLINTS + index);
         draw.glint.center[0] = at.vx;

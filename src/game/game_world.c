@@ -344,7 +344,7 @@ static void world_object(void *opaque, TrackObject *object, unsigned index)
         (u32)camera->object->x + (u32)object->x, (u32)camera->object->y + (u32)object->y,
         (u32)camera->object->z + (u32)object->z}};
     const int32_t origin[3] = {object->x, object->y, object->z};
-    const bool record = view->observe && ship_scene_in_range(object->x, object->y, object->z);
+    const bool record = SHIP_SCENE_AVAILABLE && view->observe && ship_scene_in_range(object->x, object->y, object->z);
     ship_game_model(view->game, &object->list, NULL, &settings,
                     record ? SCENE_OWNER_TRACK + index : SHIP_MODEL_QUEUE_ONLY, origin, NULL);
 }
@@ -358,7 +358,7 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
     game->frame|=slot;
     ship_game_camera_matrix(game,(TransformObject *)camera->object->rotation);
     if(ship_scene_on)scene_camera(game,camera);
-    game->renderer->scratch_only = game->renderer->scratch_only && ship_scene_replaces_world();
+    game->renderer->scratch_only = ship_scene_on && game->renderer->scratch_only && ship_scene_replaces_world();
     Section *view=camera->section;unsigned direction=game->directions[slot];
     if(direction>=3)abort();
     const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];
@@ -406,7 +406,7 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
             const POLY_FT4 *packet=renderer->quads;
             const bool visible=ship_renderer_track(renderer,(const ShipTrackPoint *)c->points,(const ShipTrackFace *)c->faces,
                 section->face,section->face_count,selector,(const u8 *)game->banks);
-            if (ship_scene_check_projection()) {
+            if (observe) {
                 const uint64_t timer = ship_scene_time();
                 verify_strip(game,c,section,selector,visible,packet);
                 ship_scene_timed(timer);

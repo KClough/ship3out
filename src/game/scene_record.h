@@ -20,10 +20,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef SHIP_PSX
+/* The GPU consumes the Legacy list directly. There is no host recorder
+ * to attach mid-race, so its mesh inventory and edit log are absent too. */
+enum { SHIP_SCENE_AVAILABLE = 0, ship_scene_on = 0, ship_scene_classic = 0,
+       ship_scene_classic_full = 0, ship_scene_classic_live = 0 };
+#else
+enum { SHIP_SCENE_AVAILABLE = 1 };
 extern bool ship_scene_on;
 extern bool ship_scene_classic; /* capture the geometry Classic actually submits */
 extern bool ship_scene_classic_full; /* extend presentation only, never retail stamps */
 extern bool ship_scene_classic_live; /* a race view with substep presentation */
+#endif
 /* Annotate only the presentation copy. Packet addresses never cross the link. */
 void ship_scene_classic_replace(const void *first, const void *end);
 void ship_scene_classic_patch(const void *packet, unsigned kind, unsigned index);

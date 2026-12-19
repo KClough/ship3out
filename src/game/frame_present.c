@@ -22,12 +22,16 @@ void ship_frame_flip(ShipFramePresentation *presentation, const int32_t *loading
     ship_psyz_advance_by(1);
     ship_psyz_advance_atomic(2);
     ship_frame_barrier(presentation->frame, &presentation->display->display[page]);
+#ifdef SHIP_PSX
+    int32_t wait = *loading == 0;
+#else
     if (presentation->frame->fast_menu) Psyz_GpuField();
     if (page == 0) ship_psyz_advance_atomic(2);
     else ship_psyz_advance_by(1);
     const bool deferred = presentation->frame->fixed_race && presentation->frame->defer_race_flip;
     if (presentation->frame->fixed_race && !deferred) ship_frame_flush_race(presentation->frame);
     int32_t wait = *loading == 0 && !deferred;
+#endif
     ship_psyz_advance_by(2);
     ship_psyz_advance_atomic(2);
     if (wait) {

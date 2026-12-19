@@ -41,7 +41,7 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
     /* 80171be8: models of up to 128 vertices project into the shared words. */
     ShipModelVertex *workspace = model.vertex_count <= 128 ? (ShipModelVertex *)game->renderer->shared : game->models;
     ship_renderer_model(game->renderer,&model,workspace,settings);
-    if (settings->observe) ship_scene_model_end();
+    if (ship_scene_on && settings->observe) ship_scene_model_end();
 }
 
 void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,

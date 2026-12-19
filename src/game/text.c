@@ -31,6 +31,7 @@ static void glyph_material(const ShipTextRenderer *ctx, int32_t mode, POLY_FT4 *
     poly->clut = getClut(tex->palette_x, tex->palette_y);
 }
 
+#ifndef SHIP_PSX
 static void menu_shape(const ShipTextRenderer *ctx, LinkMenuShape *shape, const Glyph *g)
 {
     if (!shape->width) {
@@ -58,6 +59,7 @@ static void menu_glyph(const ShipTextRenderer *ctx, unsigned code, const Glyph *
     assert(frame->menu_pending.count < LINK_MENU_GLYPHS);
     menu->glyphs[frame->menu_pending.count++] = (LinkMenuGlyph){x, y, width, height, code, style};
 }
+#endif
 
 static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int height, uint8_t shade)
 {
@@ -75,6 +77,19 @@ static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int hei
     if ((poly->pad2 & ~1u) == SHIP_TEXT_TINT_MARK) poly->pad2 = 0;
     return poly;
 }
+
+#ifdef SHIP_PSX
+/* There is no host compositor. Scale the atlas quad in the ordering table. */
+static void menu_glyph(ShipTextRenderer *ctx, unsigned code, const Glyph *g,
+                       int x, int y, int width, int height, unsigned style)
+{
+    const bool muted = style == LINK_MENU_MUTED || style == LINK_MENU_FRONT_MUTED;
+    POLY_FT4 *p = glyph_packet(ctx, g, 16, muted ? 0x58 : 0x80);
+    glyph_material(ctx, style == LINK_MENU_SELECTED || style == LINK_MENU_FRONT_SELECTED ? 16 : 15, p);
+    setXYWH(p, x, y, width, height);
+    ship_renderer_link(ctx->head, p);
+}
+#endif
 
 static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, bool compact, uint8_t shade)
 {
@@ -247,8 +262,20 @@ static int mark_width(int height)
     return (height * MARK_WIDTH + LINK_MENU_ROWS / 2) / LINK_MENU_ROWS;
 }
 
-static void scroll_mark(int x, int y, int height, bool down, unsigned style)
+static void scroll_mark(ShipTextRenderer *ctx, int x, int y, int height, bool down, unsigned style)
 {
+#ifdef SHIP_PSX
+    POLY_F3 *p = (POLY_F3 *)ctx->next++;
+    const int top = y + height * MARK_TOP / LINK_MENU_ROWS;
+    const int bottom = y + height * (MARK_TOP + MARK_ROWS) / LINK_MENU_ROWS;
+    const int base = down ? top : bottom;
+    const int width = mark_width(height);
+    setPolyF3(p);
+    setRGB0(p, 0x58, 0x58, 0x58);
+    setXY3(p, x, base, x + width, base, x + width / 2, down ? bottom : top);
+    ship_renderer_link(ctx->head, p);
+#else
+    (void)ctx;
     ShipFrame *frame = ship_frame_current;
     LinkMenu *menu = &frame->menu_pending.menu;
     const unsigned code = down ? MARK_SHAPE_DOWN : MARK_SHAPE_UP;
@@ -262,6 +289,7 @@ static void scroll_mark(int x, int y, int height, bool down, unsigned style)
     }
     assert(frame->menu_pending.count < LINK_MENU_GLYPHS);
     menu->glyphs[frame->menu_pending.count++] = (LinkMenuGlyph){x, y, mark_width(height), height, code, style};
+#endif
 }
 
 void ship_text_fit_rows(ShipTextRenderer *ctx, ShipExtendedTextRenderer *icons, const ShipTextRow *rows, unsigned count,
@@ -298,6 +326,6 @@ void ship_text_fit_rows(ShipTextRenderer *ctx, ShipExtendedTextRenderer *icons, 
     }
     const unsigned muted = LINK_MENU_MUTED + (frontend ? LINK_MENU_FRONT_NORMAL : 0);
     const int mark_x = right - mark_width(height);
-    if (first) scroll_mark(mark_x, y, height, false, muted);
-    if (end < count) scroll_mark(mark_x, y + (int)(window - 1) * stride, height, true, muted);
+    if (first) scroll_mark(ctx, mark_x, y, height, false, muted);
+    if (end < count) scroll_mark(ctx, mark_x, y + (int)(window - 1) * stride, height, true, muted);
 }

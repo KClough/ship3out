@@ -85,7 +85,7 @@ void ship_hud_race_timer(ShipHudWidgets *ctx, const Ship *ship, int32_t race_pha
     banner->y2 = points[2][1];
     banner->x3 = points[3][0];
     banner->y3 = points[3][1];
-    if (ctx->precise_clock && race_phase != 7)
+    if (ship_scene_on && ctx->precise_clock && race_phase != 7)
         precise_banner(banner);
     else
         ship_overlay_ft4(banner);

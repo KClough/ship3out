@@ -26,7 +26,7 @@ void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *vi
         if (!bird->shown) {
             /* Only birds still stepped by ship_bird_update have a live pose.
              * Bypass RTPS entirely: the relative coordinates may not fit. */
-            if (bird->update_offscreen && (ship_scene_classic_full || ship_scene_full_world()))
+            if (ship_scene_on && bird->update_offscreen && (ship_scene_classic_full || ship_scene_full_world()))
                 bird_detail(game, bird, (unsigned)i);
             continue;
         }

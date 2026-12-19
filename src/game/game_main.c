@@ -28,6 +28,9 @@
 #include "ship_abort.h"
 #include <string.h>
 #include <stdlib.h>
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 
 /* Retail 8016ce4c and 8016dbf0. */
 static const RECT startup_clear[2] = {{0, 0, 1024, 256}, {0, 256, 1024, 256}};
@@ -72,6 +75,10 @@ bool ship_game_open(ShipGame *game, const char *assets)
 
 static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
 {
+#ifdef SHIP_PSX
+    /* The console's single game is already zeroed by startup. */
+    if (!psx_load_banks(game)) return false;
+#else
     memset(game, 0, sizeof *game);
     if (image) {
         game->disc = *image;
@@ -101,6 +108,7 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
         ship_disc_close(&game->disc);
         return false;
     }
+#endif
     const ShipExecutableData *exe = &game->executable;
     /* These retail owners live outside ShipGame. A second open must not
      * inherit the previous grid, model dialect or pointers into its heaps. */
@@ -271,6 +279,7 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         .text = &game->fonts.renderer.base,
     };
     if (ship_loading_bind(&game->loading)) abort();
+#ifndef SHIP_PSX
     const char *music_assets = getenv("SHIP3OUT_MUSIC_ASSETS");
 #ifdef __ANDROID__
     /* Opening every cached document through its provider stalls startup. */
@@ -279,6 +288,7 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
     const bool verify_music = true;
 #endif
     ship_music_playlist_open(&game->playlist, &game->disc, image && music_assets ? NULL : assets, music_assets, verify_music);
+#endif
     return true;
 }
 
@@ -307,6 +317,7 @@ void ship_game_close(ShipGame *game)
     ship_sim_close(game);
 }
 
+#ifndef SHIP_PSX
 static void audio_run(unsigned frames)
 {
     const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_AUDIO);
@@ -322,13 +333,16 @@ static void audio_run(unsigned frames)
     }
     ship_cpu_enter(previous);
 }
+#endif
 
 void ship_game_boot(ShipGame *game, uint32_t music_seed)
 {
+#ifndef SHIP_PSX
     ship_psyz_clock_reset();
     ship_psyz_audio_start(audio_run);
 
     ResetCallback();
+#endif
     ResetGraph(0);
     SetGraphDebug(0);
     ship_startup_clear(startup_clear);
@@ -354,19 +368,30 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         uint8_t *pixels = ship_executable_at(&game->executable, LOGO, (uint32_t)logo.w * logo.h * 2);
         LoadImage(&logo, pixels);
         DrawSync(0);
+#ifndef SHIP_PSX
         ship_video_logo(&logo, pixels);
+#endif
         VSync(0);
     }
 
+#ifndef SHIP_PSX
     for (unsigned i = 0; i < sizeof ship_movie_names / sizeof *ship_movie_names; ++i)
         ship_movie_sectors(&game->disc, ship_movie_names[i], &game->movie_start[i], &game->movie_end[i]);
+#endif
     game_heaps(game);
     if (!skip_presents)
         for (unsigned i = 0; i < 120; ++i) VSync(0);
 
+#ifndef SHIP_PSX
     ship_video_hide();
+#endif
     ship_startup_clear(startup_clear);
     ship_display_init(&game->display);
+#ifdef SHIP_PSX
+    /* Leave the 24-bit logo mode before the pad driver enables scanout.
+     * Texture uploads use the right half of VRAM during frontend loading. */
+    PutDispEnv(&game->display.display[0]);
+#endif
     ShipSoundStartup startup = {
         .sound = &game->sound, .sample_map = game->spatial.samples,
         .current = game->spatial.current, .target = game->spatial.target,
@@ -605,7 +630,11 @@ void ship_game_startup(ShipGame *game)
     ship_startup_fonts_load(&fonts);
     texture_slot_count = (uint16_t)game->textures.count;
 
+#ifdef SHIP_PSX
+    psx_music_init(game);
+#else
     ship_movie_toc(&game->disc, game->music_toc, &game->music_toc_count);
+#endif
     startup_listeners(game);
     ship_sound_engine_start(&game->sound, &game->spatial, &game->sound_geometry, &game->sound_engine);
     /* BIOS srand: the seed is root counter 1 (horizontal blanks). */
@@ -642,8 +671,16 @@ void ship_game_frontend_open(ShipGame *game)
      * field wait have no native part, the BIOS patches none, and native has
      * no GS work base, so InitCARD2 gets retail's 0. */
     ship_controller_stop(&game->controller);
+#ifdef SHIP_PSX
+    /* PadStopCom gives VBlank acknowledgement back to the BIOS. Let
+     * PSY-Q receive the field InitCARD waits for before starting SIO. */
+    ChangeClearRCnt(3, 0);
+    InitCARD(0);
+    StartCARD();
+#else
     InitCARD2(0);
     StartCARD2();
+#endif
     _bu_init();
     ship_controller_install(&game->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
 

@@ -54,7 +54,7 @@ void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *render
             }
         }
     }
-    const bool check = ship_scene_check_projection();
+    const bool check = ship_scene_on && ship_scene_check_projection();
     for (unsigned i = 0; i < batch->count; ++i) {
         const ShipCircuitTriangle *entry = &batch->triangles[i];
         if (entry->owner_frame && *entry->owner_frame != frame) continue;

@@ -60,7 +60,7 @@ void ship_game_model_detail(const VariableRecordList *list, const SceneInstance 
                             const ShipModelLater *later)
 {
     /* Classic needs the native packed records, not expanded scene faces. */
-    if (ship_scene_classic) return;
+    if (!ship_scene_on || ship_scene_classic) return;
     if (!ship_scene_model_begin(instance, (const int16_t *)list->table, (unsigned)list->vertex_count + 1)) return;
     const ShipModelSettings settings = { .override_color = tint != NULL, .color = tint ? *tint : 0,
                                         .later = later, .observe = ship_scene_model_face };

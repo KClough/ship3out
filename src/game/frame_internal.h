@@ -6,8 +6,12 @@
 #include "pal.h"
 #include <assert.h>
 
+#ifdef SHIP_PSX
+#define SHIP_FRAME_WAIT_FIELD() VSync(0)
+#else
 /* Native blocking waits service the next field deadline explicitly. */
 #define SHIP_FRAME_WAIT_FIELD() ship_psyz_advance_to(ship_psyz_clock()->next_field)
+#endif
 
 static inline void ship_frame_start(ShipFrame *frame,ShipFrameCommand *command)
 {

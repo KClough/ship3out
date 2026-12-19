@@ -86,7 +86,7 @@ void ship_effect_halo(ShipEffects *effects, unsigned index, const VECTOR *pos, C
 {
     const CVECTOR black = {0};
     const int32_t half = volume >> 1;
-    const bool record = output & SHIP_FLARE_SCENE;
+    const bool record = ship_scene_on && (output & SHIP_FLARE_SCENE);
     if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_INNER);
     ship_effect_screen_fan(effects, pos, half, 8, black, color, volume, output);
     if (record) ship_scene_exhaust_begin(index, SCENE_EXHAUST_OUTER);

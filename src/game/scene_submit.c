@@ -194,7 +194,6 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     TransformObject saved;
     Gte *gte = renderer->gte;
     ShipOrderingTag *entry = renderer->ot;
-    uintptr_t link;
     s32 cell;
     s32 i;
     s32 off;
@@ -212,8 +211,6 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     for (unsigned axis = 0; axis < 3; ++axis)
         gte_write_ctrl(gte, 5 + axis, view->t[axis]);
     setaddr(rec->strip_last, rec->strip_first);
-    link = entry->tag;
-    entry->tag = (uintptr_t)&rec->grid[0][0];
     cell = (rotation[0] + scene_grid_azimuth_offset) >> 6;
     i = cell & 0x3f;
     off = (i + 24) % 64;
@@ -231,7 +228,7 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
             gte_execute(gte, 0x4a180001);
         }
     } else project_sky(gte, rec, cell);
-    setaddr(rec->strip_last, link);
+    addPrims(entry, &rec->grid[0][0], rec->strip_last);
     if (observe) record_sky(renderer, rec, view, cell);
     *camera = saved;
 }

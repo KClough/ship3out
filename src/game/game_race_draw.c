@@ -301,7 +301,7 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
                 hull.observe = ship_scene_model_face;
         }
         ship_effect_hull(&game->renderer, &hull, camera, color);
-        if (hull.observe) ship_scene_model_end();
+        if (ship_scene_on && hull.observe) ship_scene_model_end();
     }
 }
 

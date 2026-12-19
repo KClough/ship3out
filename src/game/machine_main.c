@@ -271,8 +271,7 @@ static void line_park(void)
 
 static bool fixed_race_enabled(void)
 {
-    return race_steps_requested && (game.race.playback_mode == 1 || game.race.playback_mode == 2) &&
-           game.frontend_result == 0 && race_countdown_state.halt == 0 && !game.resources.loading;
+    return race_steps_requested && ship_game_race_can_step(&game);
 }
 
 static void race_wait_deadline(void)

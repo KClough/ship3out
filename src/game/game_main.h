@@ -32,8 +32,14 @@
  * span) and native has no 2 MB map, so both are sized generously. The temp
  * heap's extra 128 KiB holds PAL 2X-8X's wider event ring (effects.h). */
 enum {
+#ifdef SHIP_PSX
+    /* Leave room for the disc banks, packed archive and decoder scratch. */
+    SHIP_GAME_TEMP_BYTES = 0x180000,
+    SHIP_GAME_MAIN_BYTES = 0x100000,
+#else
     SHIP_GAME_TEMP_BYTES = 0x220000,
     SHIP_GAME_MAIN_BYTES = 0x400000,
+#endif
 };
 
 typedef struct ShipGame {
@@ -161,6 +167,7 @@ typedef struct {
 void ship_game_race_begin_tick(ShipGame *);
 bool ship_game_race_controls(ShipGame *, const ShipRaceInput *);
 ShipRaceTick ship_game_race_tick(ShipGame *, int32_t (*clock)(ShipGame *));
+bool ship_game_race_can_step(const ShipGame *);
 bool ship_game_race_end_tick(ShipGame *);
 bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
 bool ship_game_race_draw(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);

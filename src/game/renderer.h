@@ -101,12 +101,7 @@ _Static_assert(sizeof(ShipTriangleWorkspace) == 188, "triangle lookup layout");
 
 static inline void ship_renderer_link(ShipOrderingTag *bucket, void *packet)
 {
-    /* The tag is the first word of both the native OT entry and the guest
-     * 32-bit ordering-table word. */
-    u_long *header = packet;
-    u_long *tag = (u_long *)bucket;
-    header[0] = tag[0];
-    tag[0] = (uintptr_t)packet;
+    addPrim(bucket, packet);
 }
 
 /* The track buffers are preinitialised FT4/FT3 arrays, as in the game.

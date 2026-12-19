@@ -30,6 +30,10 @@ bool ship_executable_load(ShipExecutableData *data, ShipFiles *files, const char
 
 uint8_t *ship_executable_at(const ShipExecutableData *data, uint32_t address, uint32_t bytes)
 {
+#ifdef SHIP_PSX
+    if (address >= 0x8016cc00 && address < 0x8017c000 && bytes <= 0x8017c000 - address)
+        return (uint8_t *)address;
+#endif
     if (address < data->base || bytes > data->size || address - data->base > data->size - bytes) abort();
     return data->image + (address - data->base);
 }
@@ -43,7 +47,11 @@ uint32_t ship_executable_word(const ShipExecutableData *data, uint32_t address)
 char *ship_executable_string(const ShipExecutableData *data, uint32_t address)
 {
     const uint8_t *s = ship_executable_at(data, address, 1);
-    if (!memchr(s, 0, data->size - (address - data->base))) abort();
+    uint32_t end = data->base + data->size;
+#ifdef SHIP_PSX
+    if (address >= 0x8016cc00) end = 0x8017c000;
+#endif
+    if (!memchr(s, 0, end - address)) abort();
     return (char *)s;
 }
 

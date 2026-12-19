@@ -38,7 +38,7 @@ void ship_lock_on_project(ShipLockOn *lock, int32_t slot, const Ship *target, co
         rx = 8;
     lock->visible[slot] = 1;
     const int32_t phase = (int16_t)lock->phase[slot];
-    if (overlay) {
+    if (ship_scene_on && overlay) {
         overlay->view = ship_scene_effect_camera(gte);
         overlay->anchor[0] = x;
         overlay->anchor[1] = y;

@@ -217,8 +217,12 @@ void ship_game_race_music_banner(ShipGame *game, bool running)
     if (race->music_banner != 1) return;
     /* Named native recordings check Classic pixels. Their fly-by must not
      * depend on how fast the host records or plays the fields. */
+#ifdef SHIP_PSX
+    const uint64_t now = ship_cpu_now();
+#else
     const uint64_t now = game->port_settings.values.input_devices & LINK_INPUT_SIM_LOCKED
         ? ship_psyz_clock()->fields * FIELD_MS * ms : ship_cpu_now();
+#endif
     if (running && race->music_banner_at) race->music_banner_ns += now - race->music_banner_at;
     race->music_banner_at = now;
     const uint64_t shown = race->music_banner_ns;
@@ -410,7 +414,9 @@ void ship_game_race_results(ShipGame *game)
                 ship_sound_reverb_depth(&game->sound.reverb, 0);
                 ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
                 ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
+#ifndef SHIP_PSX
                 ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
+#endif
             }
             game->frontend.special_reward = 0;
             state->reward_seen[(uint8_t)game->entry.track_group] = 1;

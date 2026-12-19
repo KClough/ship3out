@@ -1115,3 +1115,5 @@ check-game-resident: $(BUILD)/game/check-resident-native
 	$(BUILD)/game/check-resident-native
 game-checks: check-game-resident
 .PHONY: check-game-resident
+
+include src/psx/build.mk

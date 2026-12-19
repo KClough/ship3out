@@ -1671,6 +1671,13 @@ ShipRaceExit ship_game_race_frame_feedback(ShipGame *game)
     return SHIP_RACE_STAY;
 }
 
+/* A halt or exit can cancel the remaining substeps during the PAL tick. */
+bool ship_game_race_can_step(const ShipGame *game)
+{
+    return (game->race.playback_mode == 1 || game->race.playback_mode == 2) &&
+           !game->frontend_result && !race_countdown_state.halt && !game->resources.loading;
+}
+
 ShipRaceTick ship_game_race_tick(ShipGame *game, int32_t (*clock)(ShipGame *))
 {
     ShipRaceTick tick = {
