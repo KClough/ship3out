@@ -28,6 +28,26 @@ typedef struct {
     int16_t outside;
 } ShipTrackVertex;
 
+/* Keep preparation of the next vertex ahead of the interlocking read.
+ * On hardware the second transfer fills the first load-delay slot. */
+static inline uint32_t projection_result(Gte *g, uint32_t next_xy, uint32_t next_z,
+                                         uint32_t *depth)
+{
+#ifdef SHIP_PSX
+    (void)g;
+    uint32_t xy;
+    __asm__ volatile ("mfc2 %0,$14\n\tmfc2 %1,$19\n\tnop"
+                      : "=r"(xy), "=r"(*depth) : "r"(next_xy), "r"(next_z));
+    return xy;
+#else
+    (void)next_xy;
+    (void)next_z;
+    uint32_t xy = gte_read_data(g, 14);
+    *depth = gte_read_data(g, 19);
+    return xy;
+#endif
+}
+
 typedef struct {
     uint32_t sxy;
     int16_t x, y, z, pad;

@@ -5,15 +5,25 @@
 
 /* Fixed-width geometry stays separate from native packet/asset pointers.
  * Arithmetic right shifts deliberately retain the original floor rounding. */
-static void project_track(ShipRenderer *ctx, ShipTrackVertex *v)
+static void start_track(Gte *g, const ShipTrackVertex *v)
 {
-    Gte *g = ctx->gte;
-    gte_write_data(g, 0, (uint16_t)v->x | ((uint32_t)(uint16_t)v->y << 16));
-    gte_write_data(g, 1, (uint16_t)v->z);
-    gte_execute(g, 0x4a180001u);
-    uint32_t xy = gte_read_data(g, 14);
+    ship_gte_vector(g, 0, v->x, v->y, v->z);
+    gte_execute(g, SHIP_GTE_RTPS);
+}
+
+static void finish_track(ShipRenderer *ctx, ShipTrackVertex *v, const ShipTrackVertex *next)
+{
+    uint32_t depth;
+    const uint32_t next_xy = next ? (uint16_t)next->x | ((uint32_t)(uint16_t)next->y << 16) : 0;
+    const uint32_t next_z = next ? (uint16_t)next->z : 0;
+    uint32_t xy = projection_result(ctx->gte, next_xy, next_z, &depth);
+    if (next) {
+        gte_write_data(ctx->gte, 0, next_xy);
+        gte_write_data(ctx->gte, 1, next_z);
+        gte_execute(ctx->gte, SHIP_GTE_RTPS);
+    }
     v->sx = (int16_t)xy; v->sy = (int16_t)(xy >> 16);
-    v->depth = (uint16_t)gte_read_data(g, 19);
+    v->depth = (uint16_t)depth;
     v->outside = (int16_t)((v->sx > ctx->width) | ((v->sx < 0) << 1) |
                            ((v->sy > ctx->height) << 2) | ((v->sy < 0) << 3));
 }
@@ -36,7 +46,9 @@ static void subdivide_track(ShipRenderer *ctx, ShipTrackVertex *out,
             else out[i].z = value[i];
         }
     }
-    for (unsigned i = 0; i < 5; ++i) project_track(ctx, &out[i]);
+    start_track(ctx->gte, out);
+    for (unsigned i = 0; i < 4; ++i) finish_track(ctx, &out[i], &out[i + 1]);
+    finish_track(ctx, &out[4], NULL);
 }
 
 /* Distant strips and scenery can project beyond the frame's 1074 tags.
@@ -147,9 +159,15 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
         work[i].x = (int16_t)((int32_t)((uint32_t)p->x + (uint32_t)ctx->translation[0]) >> 1);
         work[i].y = (int16_t)((int32_t)((uint32_t)p->y + (uint32_t)ctx->translation[1]) >> 1);
         work[i].z = (int16_t)((int32_t)((uint32_t)p->z + (uint32_t)ctx->translation[2]) >> 1);
-        project_track(ctx, &work[i]);
-        common &= (unsigned)work[i].outside;
+        if (!i) start_track(ctx->gte, work);
+        else {
+            finish_track(ctx, &work[i - 1], &work[i]);
+            common &= (unsigned)work[i - 1].outside;
+        }
     }
+    ShipTrackVertex *last = &work[1 + face_count * 2];
+    finish_track(ctx, last, NULL);
+    common &= (unsigned)last->outside;
     if (common) return false;
     if (ctx->scratch_only && face_count >= 3) return true;
     ShipTrackVertex *mid = &work[2 + face_count * 2];

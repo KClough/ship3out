@@ -113,35 +113,83 @@ typedef union {
     struct { uint16_t uv, texture; };
 } ModelPacketWord;
 
-static inline bool model_project(ShipRenderer *ctx, ShipModelVertex *out, const ShipModelSettings *settings,
-                                 int32_t x, int32_t y, int32_t z, bool live, unsigned *common)
-{
-    if (settings->track_space) {
-        x = (int32_t)((uint32_t)x + settings->translation[0]) >> 1;
-        y = (int32_t)((uint32_t)y + settings->translation[1]) >> 1;
-        z = (int32_t)((uint32_t)z + settings->translation[2]) >> 1;
-    }
-    Gte *g = ctx->gte;
-    ship_gte_vector(g, 0, x, y, z);
-    gte_execute(g, SHIP_GTE_RTPS);
-    const uint32_t xy = gte_read_data(g, 14);
-    out->sx = (int16_t)xy;
-    out->sy = (int16_t)(xy >> 16);
-    const uint32_t depth = gte_read_data(g, 19) << settings->track_space;
-    if (depth > UINT16_MAX && settings->reject_depth_wrap && live) return false;
-    out->depth = (uint16_t)depth;
-    out->outside = model_outside(ctx, out->sx, out->sy);
-    *common &= out->outside;
-    return true;
-}
-
-int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
-                            ShipModelVertex *workspace, const ShipModelSettings *settings)
+static inline __attribute__((always_inline)) void emit_model_packet(
+    ShipRenderer *ctx, const ShipModelSettings *settings, const uint8_t *record,
+    unsigned kind, unsigned flags, uint32_t xy0, uint32_t xy1, uint32_t xy2,
+    const ShipModelVertex *d)
 {
     static const uint8_t codes[9] = {0,0x20,0x24,0x28,0x2c,0x30,0x34,0x38,0x3c};
     static const uint8_t lengths[9] = {0,4,7,5,9,6,9,8,12};
     static const size_t sizes[9] = {0,sizeof(POLY_F3),sizeof(POLY_FT3),sizeof(POLY_F4),
         sizeof(POLY_FT4),sizeof(POLY_G3),sizeof(POLY_GT3),sizeof(POLY_G4),sizeof(POLY_GT4)};
+    const bool textured = !(kind & 1), gouraud = kind >= 5, quad = (kind - 1) & 2;
+    ShipOrderingTag *packet = (ShipOrderingTag *)ctx->packets;
+    /* XY always starts at word 1. Successive corners add one
+     * colour for Gouraud and one UV word for textured faces. */
+    ModelPacketWord *payload = (ModelPacketWord *)(ctx->packets + offsetof(POLY_F3, r0));
+    const unsigned stride = 1 + gouraud + textured;
+    const uint8_t *colors = record + color_offsets[kind];
+    const uint32_t color = settings->override_color && !gouraud ? settings->color : ship_asset_u32(colors);
+    payload[0].word = (color & 0xffffffu) | ((uint32_t)(codes[kind] | ((flags & 4) >> 1)) << 24);
+    payload[1].word = xy0;
+    payload[stride + 1].word = xy1;
+    payload[2 * stride + 1].word = xy2;
+    if (quad) payload[3 * stride + 1].word = d->sxy;
+    if (gouraud) {
+        payload[stride].word = ship_asset_u32(colors + 4);
+        payload[2 * stride].word = ship_asset_u32(colors + 8);
+        if (quad) payload[3 * stride].word = ship_asset_u32(colors + 12);
+    }
+    if (textured) {
+        const uint8_t *uv = record + (kind == 6 ? 4 : 8);
+        payload[2].uv = ship_asset_u16(uv);
+        payload[2].texture = ship_asset_u16(record + (kind == 6 ? 10 : 4));
+        payload[stride + 2].uv = ship_asset_u16(uv + 2);
+        payload[stride + 2].texture = ship_asset_u16(record + (kind == 6 ? 2 : 6));
+        payload[2 * stride + 2].uv = ship_asset_u16(uv + 4);
+        if (quad) payload[3 * stride + 2].uv = ship_asset_u16(uv + 6);
+    }
+    setlen(packet, lengths[kind]);
+    ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(ctx->gte, 7) >> 6)], packet);
+    ctx->packets += sizes[kind];
+}
+
+static inline __attribute__((always_inline)) unsigned project_pairs(
+    ShipRenderer *ctx, ShipModelVertex *out, const int16_t (*pair)[6],
+    unsigned count, const ShipModelSettings *settings, bool track)
+{
+    Gte *g = ctx->gte;
+    const uint32_t tx = track ? settings->translation[0] : 0;
+    const uint32_t ty = track ? settings->translation[1] : 0;
+    const uint32_t tz = track ? settings->translation[2] : 0;
+    unsigned common = 15;
+    for (; count >= 2; count -= 2, ++pair, out += 2) {
+        const int16_t *p = *pair;
+        ship_gte_vector(g, 0, (int32_t)(p[0] + tx) >> track,
+                        (int32_t)(p[1] + ty) >> track, (int32_t)(p[2] + tz) >> track);
+        gte_execute(g, SHIP_GTE_RTPS);
+        const uint32_t xy = (uint16_t)((int32_t)(p[4] + tx) >> track) |
+                            ((uint32_t)((int32_t)(p[5] + ty) >> track) << 16);
+        const uint32_t z = (uint16_t)((int32_t)(p[3] + tz) >> track);
+        uint32_t depth;
+        out[0].sxy = projection_result(g, xy, z, &depth);
+        out[0].depth = depth << track;
+        gte_write_data(g, 0, xy);
+        gte_write_data(g, 1, z);
+        gte_execute(g, SHIP_GTE_RTPS);
+        out[0].outside = model_outside(ctx, out[0].sx, out[0].sy);
+        common &= out[0].outside;
+        out[1].sxy = projection_result(g, common, 0, &depth);
+        out[1].depth = depth << track;
+        out[1].outside = model_outside(ctx, out[1].sx, out[1].sy);
+        common &= out[1].outside;
+    }
+    return common;
+}
+
+int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
+                            ShipModelVertex *workspace, const ShipModelSettings *settings)
+{
     Gte *g = ctx->gte;
     ShipClipInput *clip = ctx->clip;
     if (model->matrix) {
@@ -170,13 +218,34 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
     /* Packed pairs are x0,y0,z0,z1,x1,y1. Only the partial scratch pass
      * can stop halfway through the last pair. */
     const int16_t (*pair)[6] = model->vertices;
-    for (unsigned i = 0; i < count; i += 2, ++pair) {
-        const int16_t *p = *pair;
-        if (!model_project(ctx, &workspace[i], settings, p[0], p[1], p[2], true, &common))
+    unsigned i = 0;
+    if (!settings->reject_depth_wrap) {
+        common = settings->track_space ? project_pairs(ctx, workspace, pair, count, settings, true)
+                                       : project_pairs(ctx, workspace, pair, count, settings, false);
+        i = count & ~1u;
+    }
+    /* Depth rejection must stop before issuing the next RTPS, even in
+     * the middle of a pair. Leave the rejected vertex's depth untouched. */
+    for (; i < count; ++i) {
+        const int16_t *p = pair[i / 2];
+        const unsigned offset = (i & 1) * 4;
+        const bool track = settings->track_space;
+        int32_t x = p[offset], y = p[offset + 1], z = p[2 + (i & 1)];
+        if (track) {
+            x = (int32_t)((uint32_t)x + settings->translation[0]) >> 1;
+            y = (int32_t)((uint32_t)y + settings->translation[1]) >> 1;
+            z = (int32_t)((uint32_t)z + settings->translation[2]) >> 1;
+        }
+        ship_gte_vector(g, 0, x, y, z);
+        gte_execute(g, SHIP_GTE_RTPS);
+        uint32_t depth;
+        workspace[i].sxy = projection_result(g, 0, 0, &depth);
+        depth <<= track;
+        if (depth > UINT16_MAX && settings->reject_depth_wrap && i < model->vertex_count)
             return model->primitives[0];
-        if (i + 1 < count && !model_project(ctx, &workspace[i + 1], settings, p[4], p[5], p[3],
-                                           i + 1 < model->vertex_count, &common))
-            return model->primitives[0];
+        workspace[i].depth = depth;
+        workspace[i].outside = model_outside(ctx, workspace[i].sx, workspace[i].sy);
+        common &= workspace[i].outside;
     }
     /* Neither NCLIP/AVSZ nor the clipper writes the shared vertex scratch.
      * Their data FIFOs are reloaded by the next primitive. */
@@ -242,35 +311,17 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                     if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
                     else gte_execute(g, SHIP_GTE_AVSZ4);
                     if (!backface) {
-                        ShipOrderingTag *packet = (ShipOrderingTag *)ctx->packets;
-                        /* XY always starts at word 1. Successive corners add one
-                         * colour for Gouraud and one UV word for textured faces. */
-                        ModelPacketWord *payload = (ModelPacketWord *)(ctx->packets + offsetof(POLY_F3, r0));
-                        const unsigned stride = 1 + gouraud + textured;
-                        const uint8_t *colors = record + color_offsets[kind];
-                        const uint32_t color = settings->override_color && !gouraud ? settings->color : ship_asset_u32(colors);
-                        payload[0].word = (color & 0xffffffu) | ((uint32_t)(codes[kind] | ((flags & 4) >> 1)) << 24);
-                        payload[1].word = xy0;
-                        payload[stride + 1].word = xy1;
-                        payload[2 * stride + 1].word = xy2;
-                        if (quad) payload[3 * stride + 1].word = d->sxy;
-                        if (gouraud) {
-                            payload[stride].word = ship_asset_u32(colors + 4);
-                            payload[2 * stride].word = ship_asset_u32(colors + 8);
-                            if (quad) payload[3 * stride].word = ship_asset_u32(colors + 12);
+                        /* Dispatch once; every packet offset is then constant. */
+                        switch (kind) {
+                        case 1: emit_model_packet(ctx, settings, record, 1, flags, xy0, xy1, xy2, d); break;
+                        case 2: emit_model_packet(ctx, settings, record, 2, flags, xy0, xy1, xy2, d); break;
+                        case 3: emit_model_packet(ctx, settings, record, 3, flags, xy0, xy1, xy2, d); break;
+                        case 4: emit_model_packet(ctx, settings, record, 4, flags, xy0, xy1, xy2, d); break;
+                        case 5: emit_model_packet(ctx, settings, record, 5, flags, xy0, xy1, xy2, d); break;
+                        case 6: emit_model_packet(ctx, settings, record, 6, flags, xy0, xy1, xy2, d); break;
+                        case 7: emit_model_packet(ctx, settings, record, 7, flags, xy0, xy1, xy2, d); break;
+                        case 8: emit_model_packet(ctx, settings, record, 8, flags, xy0, xy1, xy2, d); break;
                         }
-                        if (textured) {
-                            const uint8_t *uv = record + (kind == 6 ? 4 : 8);
-                            payload[2].uv = ship_asset_u16(uv);
-                            payload[2].texture = ship_asset_u16(record + (kind == 6 ? 10 : 4));
-                            payload[stride + 2].uv = ship_asset_u16(uv + 2);
-                            payload[stride + 2].texture = ship_asset_u16(record + (kind == 6 ? 2 : 6));
-                            payload[2 * stride + 2].uv = ship_asset_u16(uv + 4);
-                            if (quad) payload[3 * stride + 2].uv = ship_asset_u16(uv + 6);
-                        }
-                        setlen(packet, lengths[kind]);
-                        ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(g, 7) >> 6)], packet);
-                        ctx->packets += sizes[kind];
                     }
                 }
             }
