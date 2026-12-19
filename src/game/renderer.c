@@ -39,6 +39,13 @@ static void subdivide_track(ShipRenderer *ctx, ShipTrackVertex *out,
     for (unsigned i = 0; i < 5; ++i) project_track(ctx, &out[i]);
 }
 
+/* Distant strips and scenery can project beyond the frame's 1074 tags.
+ * Keep the packet sequence for projection witnesses, but don't link them. */
+static ShipOrderingTag *track_bucket(ShipRenderer *ctx, unsigned index)
+{
+    return index < 1074 ? &ctx->ot[index] : NULL;
+}
+
 static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
                        const ShipTrackVertex *const corner[4],
                        const uint8_t *material, unsigned fragment,
@@ -70,10 +77,7 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         ship_renderer_clip(ctx);
         return;
     }
-    /* Distant strips can project beyond the frame's 1074 tags. Keep the
-     * packet sequence for projection witnesses, but don't link those faces. */
-    const unsigned index = 15 + (depth >> 7);
-    ShipOrderingTag *bucket = index < 1074 ? &ctx->ot[index] : NULL;
+    ShipOrderingTag *bucket = track_bucket(ctx, 15 + (depth >> 7));
     if (!fragment) {
         POLY_FT4 *p = ctx->quads++;
         memcpy(&p->r0, face->color, 3);
@@ -198,6 +202,7 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
 static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3],
                           ShipOrderingTag *bucket, unsigned flags, uint32_t texture)
 {
+    uint8_t *packet = ctx->packets;
     switch (flags >> 6) {
     case 0: {
         POLY_F3 *p = (POLY_F3 *)ctx->packets;
@@ -205,7 +210,6 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyF3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
-        ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
     }
@@ -217,7 +221,6 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyFT3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
-        ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
     }
@@ -227,7 +230,6 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyG3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
-        ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
     }
@@ -239,11 +241,11 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyGT3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
-        ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
     }
     }
+    if (bucket) ship_renderer_link(bucket, packet);
 }
 
 void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangle,
@@ -305,10 +307,11 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
         for (unsigned i = 0; i < 3; ++i) v[i + 3].sxy = gte_read_data(g, 12 + i);
     }
     const uint8_t *indices = work->indices + level * 12;
+    ShipOrderingTag *bucket = track_bucket(ctx, depth + 20);
     for (unsigned i = 0; i < (1u << level); ++i, indices += 3) {
         const ShipTriangleVertex *vertices[3] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
         if (direct) {
-            emit_triangle(ctx, vertices, &ctx->ot[depth + 20], triangle->flags, triangle->texture);
+            emit_triangle(ctx, vertices, bucket, triangle->flags, triangle->texture);
         } else {
             ShipClipInput *c = ctx->clip;
             c->flags = triangle->flags;

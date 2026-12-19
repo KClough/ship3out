@@ -5,17 +5,20 @@
 #include <libgte.h>
 #include "transform_ops.h"
 void ship_camera_replay_orbit(ViewCamera *camera, Racer *racer, const Ship *ships,
-                              uint8_t override, void (*reselect)(ViewCamera *, Racer *), Gte *gte)
+                              uint8_t override, void (*reselect)(ViewCamera *, Racer *), Gte *gte, ShipMotionStep step)
 {
     const Ship *ship = &ships[racer->ship_index];
     camera->section = ship->section;
-    if (racer->replay_camera_timer == 0) racer->replay_camera_timer = 150;
-    racer->replay_camera_timer = (int16_t)(uint16_t)((uint16_t)racer->replay_camera_timer - 1u);
-    if (override != 0) racer->replay_camera_timer = 0;
-    if (racer->replay_camera_timer == 0) racer->f39c = reselect;
+    if (!step.phase) {
+        if (racer->replay_camera_timer == 0) racer->replay_camera_timer = 150;
+        racer->replay_camera_timer = (int16_t)(uint16_t)((uint16_t)racer->replay_camera_timer - 1u);
+        if (override != 0) racer->replay_camera_timer = 0;
+        if (racer->replay_camera_timer == 0) racer->f39c = reselect;
+    }
     int32_t up[3];
     ship_camera_up(up, ship);
     int32_t phase = (int32_t)racer->replay_camera_timer * 8;
+    if (step.phase && phase > 0) phase -= (int32_t)(8 * step.phase / step.count);
     int32_t position[3] = {
         (int32_t)((uint32_t)ship->pos.vx + (uint32_t)(rsin(ship->angle[0]) / 6)),
         (int32_t)((uint32_t)ship->pos.vy - 200u + (uint32_t)(ship->angle[1] >> 2)),

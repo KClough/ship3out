@@ -189,9 +189,9 @@ void ship_game_frontend_assets(ShipGame *game)
             break;
         case 8:
             refresh = true; front->screen = 3; pages[3].selected = 2;
-            if (front->result_class < 4) {
+            if (game->challenge.kind < 4) {
                 static const int16_t selections[4] = {0, 2, 1, 3};
-                pages[8].selected = selections[front->result_class];
+                pages[8].selected = selections[game->challenge.kind];
             }
             break;
         default:

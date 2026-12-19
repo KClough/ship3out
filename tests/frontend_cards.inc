@@ -78,6 +78,7 @@ static void frontend_game_save_check(const char *directory)
     }
 
     player_profile.records[0][0][0][0].time = 5000;
+    rewards[1] = 1;
     assert(ship_game_autosave(&game));
     CardImageFile file;
     assert(mc_read(path, raw) && mc_find(raw, CARD_GAME_FILE, &file) &&
@@ -87,6 +88,9 @@ static void frontend_game_save_check(const char *directory)
     assert(ship_asset_u16(first + 0x100) == 63 && ship_asset_u32(first + 0x130) == 5000);
     assert(!memcmp(second + 0x400, save + 0x2400, 38));
     assert(!memcmp(second + 0x42f, save + 0x242f, MC_BLOCK - 0x42f));
+    rewards[0] = rewards[1] = 0;
+    ship_game_autoload(&game);
+    assert(rewards[0] == 2 && rewards[1] == 1);
     assert(ship_psyz_card_insert(0, NULL));
 
     /* A logical file may stop at the end of the retail transfer while still

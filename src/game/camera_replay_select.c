@@ -18,5 +18,4 @@ void ship_camera_replay_select(const ShipReplaySelection *context, Racer *racer)
         ship->flags &= ~4u;
         *context->override = 0;
     }
-    racer->f39c(racer->camera, racer);
 }

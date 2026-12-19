@@ -362,10 +362,11 @@ static ShipReplaySelection selection;
 static void replay_select(ViewCamera *cam,Racer *racer)
 {
     (void)cam; ship_camera_replay_select(&selection,racer);
+    racer->f39c(racer->camera,racer);
 }
 static void replay_moving(ViewCamera *cam,Racer *racer)
 {
-    ship_camera_replay_orbit(cam,racer,ships,replay_override,replay_select,gte);
+    ship_camera_replay_orbit(cam,racer,ships,replay_override,replay_select,gte,(ShipMotionStep){0});
 }
 static void replay_orbit(ViewCamera *cam,Racer *racer)
 {
@@ -377,7 +378,7 @@ static void replay_chase(ViewCamera *cam,Racer *racer)
 }
 static void replay_stationary(ViewCamera *cam,Racer *racer)
 {
-    ship_camera_replay_fixed(cam,racer,ships,stationary_position,replay_override,replay_select,gte);
+    ship_camera_replay_fixed(cam,racer,ships,stationary_position,replay_override,replay_select,gte,(ShipMotionStep){0});
 }
 static unsigned handler_id(const Racer *racer)
 {
@@ -426,7 +427,7 @@ static void replay_call(unsigned which)
     if(which==0) replay_moving(camera,&racers[2]);
     else if(which==1) replay_chase(camera,&racers[2]);
     else if(which==2) replay_stationary(camera,&racers[2]);
-    else ship_camera_replay_select(&selection,&racers[2]);
+    else replay_select(camera,&racers[2]);
     assert(!memcmp(&selection_before,&selection,sizeof selection));
     assert(!memcmp(sections_before,sections,sizeof sections_before));
     for(unsigned i=0;i<3;++i) {
@@ -482,6 +483,37 @@ static void replay_cases(void)
                 ships[racers[2].ship_index].flags=(uint32_t[]){0,4,0x10004,UINT32_MAX}[style%4];
                 replay_call(3);
             }
+}
+
+static void replay_substeps(void)
+{
+    for (unsigned fixed = 0; fixed < 2; ++fixed) {
+        replay_setup(1, 9, 0);
+        Racer *racer = &racers[2];
+        Ship *ship = &ships[racer->ship_index];
+        racer->f39c = fixed ? replay_stationary : replay_moving;
+        racer->replay_camera_timer = 0;
+        for (int tick = 0; tick < 150; ++tick) {
+            for (unsigned phase = 0; phase < 8; ++phase) {
+                const ShipMotionStep step = {8, phase};
+                ship->section = &sections[(1 + tick + phase) % 32];
+                ship->pos.vx = 1000 * tick + 100 * (int32_t)phase;
+                if (fixed) {
+                    ship_camera_replay_fixed(camera, racer, ships, stationary_position, 0, replay_select, gte, step);
+                    assert(camera->section == &sections[12]);
+                    assert(object->x == (int32_t)(0u - (uint32_t)sections[12].pos[0]));
+                } else {
+                    ship_camera_replay_orbit(camera, racer, ships, 0, replay_select, gte, step);
+                    assert(camera->section == ship->section);
+                }
+                assert(racer->replay_camera_timer == 149 - tick);
+                assert(racer->f39c == (tick == 149 ? replay_select : fixed ? replay_stationary : replay_moving));
+            }
+        }
+        replay_override = 1;
+        racer->f39c(camera, racer);
+        assert(!replay_override && racer->f39c == replay_orbit && camera->section == ships[selected_ship].section);
+    }
 }
 static void peek_cases(void)
 {
@@ -3679,6 +3711,7 @@ alternate_camera:
     printf("alternate camera: %u calls; retained history, transform and full GTE\n",
            alternate_camera_calls);
     assert(!fclose(output));
+    replay_substeps();
     printf("ship geometry: %u nearest, %u containment-aware, %u orientation batches, %u vector angles, %u race placements\n",nearest_calls,contact_calls,orientation_calls,angle_calls,place_calls);
     printf("camera: %u up vectors, %u attached, %u orbit, %u interpolated routes, %u fixed routes; owners/retained scalars/full GTE\n",up_calls,attached_calls,orbit_calls,route_calls,fixed_calls);
     printf("replay cameras: %u moving, %u chase, %u stationary, %u actual selections, %u non-mutating random queries\n",replay_calls,chase_calls,stationary_calls,selection_calls,peek_calls);

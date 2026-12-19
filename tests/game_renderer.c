@@ -302,6 +302,18 @@ int main(int argc, char **argv)
     ship_renderer_track(&f->ctx, f->points, f->faces, 0, 1, 1, f->texture_table);
     assert(!tags[1074].tag && f->ctx.quads == f->quads + 2);
 
+    /* Phenitia Park scenery uses AVSZ3 and a different depth bias. */
+    prepare(f, 0, 0, 3, false);
+    tags[1073].tag = 0;
+    f->ctx.ot = tags;
+    f->triangle_workspace.subdivision[0] = 0;
+    f->gte.tr[2] = (1073 - 20) * 32 + 16 - 96; /* allow for ZSF3 rounding */
+    ship_renderer_triangle(&f->ctx, &f->triangle, 0);
+    assert(tags[1073].tag == (uintptr_t)f->packets);
+    f->gte.tr[2] += 32;
+    ship_renderer_triangle(&f->ctx, &f->triangle, 0);
+    assert(!tags[1074].tag && f->ctx.packets == f->packets + 2 * sizeof(POLY_GT3));
+
     for (unsigned triangles = 0; triangles < 2; ++triangles)
         for (unsigned material = 0; material < (triangles ? 4u : 1u); ++material)
             for (unsigned selector = 0; selector < 8; ++selector)

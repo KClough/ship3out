@@ -362,6 +362,28 @@ static void race_camera_trackside(ShipGame *game, Racer *racer, ShipMotionStep s
     if (update.rotation) r->trackside_cameras |= 1u << racer->ship_index;
 }
 
+/* The winner's timed shots install the selector on their last PAL update.
+ * Keep sampling that last shot, not the next one, through its substeps. */
+static void race_camera_replay(ShipGame *game, Racer *racer, ShipMotionStep step)
+{
+    ShipGameRace *race = &game->race;
+    const unsigned port = racer->ship_index != race_primary_racer_index;
+    void (*shot)(ViewCamera *, Racer *) = step.phase ? race->replay_shot[port] : racer->f39c;
+    void (*select)(ViewCamera *, Racer *) = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select;
+    if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit)
+        ship_camera_replay_orbit(racer->camera, racer, race_ships, race->replay_override, select, &game->gte, step);
+    else if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed)
+        ship_camera_replay_fixed(racer->camera, racer, race_ships, &race->replay_position,
+                                 race->replay_override, select, &game->gte, step);
+    else if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit)
+        ship_camera_orbit(racer->camera, racer, race_ships, race_remote_primary_index, &game->gte);
+    else {
+        fprintf(stderr, "[G] unported race camera handler\n");
+        abort();
+    }
+    if (!step.phase && step.count > 1) race->replay_shot[port] = shot;
+}
+
 static void race_camera(ShipGame *game, Racer *racer)
 {
     ShipGameRace *r = &game->race;
@@ -371,6 +393,16 @@ static void race_camera(ShipGame *game, Racer *racer)
     /* A substepped player's camera filters take the update's phase 0. */
     const ShipMotionStep step = ship_index < SCENE_SHIP_COUNT && (game->motion_players & (1u << ship_index))
         ? game->motion_step : (ShipMotionStep){0};
+    if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select) {
+        const ShipReplaySelection selection = {.ships = race_ships, .random_a = game->random_query,
+            .random_b = r->frame_clock, .override = (uint8_t *)&r->replay_override,
+            .handlers = {(void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed}};
+        ship_camera_replay_select(&selection, racer);
+        handler = racer->f39c;
+    }
     if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown) {
         const ShipCameraStart start = {.ships = race_ships, .circuit = &r->circuit,
             .mode = race_phase, .section_mode = game->frontend_result, .alternate_blocked = race_split_screen,
@@ -391,10 +423,8 @@ static void race_camera(ShipGame *game, Racer *racer)
         ship_camera_attached(camera, racer, race_ships);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate)
         ship_camera_alternate_step(camera, racer, race_ships, &race_camera_tracking, &game->gte, step);
-    else {
-        fprintf(stderr, "[G] unported race camera handler\n");
-        abort();
-    }
+    else
+        race_camera_replay(game, racer, step);
 }
 
 static void race_streak_camera(ShipGame *game, ShipEffectUpdate *update)
@@ -743,6 +773,7 @@ void ship_game_race_frame_ships(ShipGame *game)
     game->motion_ai = 0;
     game->motion_weapons = 0;
     game->race.trackside_cameras = 0;
+    for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) game->race.replay_shot[p] = NULL;
     for (unsigned i = 0; i < 15; ++i) {
         game->race.ai_motion[i].active = false;
         if (game->motion_step.count <= 1 || race_ships[i].handler != ship_ai_control)
@@ -1013,6 +1044,10 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     for (unsigned i = 0; i < race_racer_count; ++i) {
         Racer *racer = &race_racers[i];
         if (!racer->local_view_slot) continue;
+        if (race->replay_shot[racer->ship_index != race_primary_racer_index]) {
+            race_camera_replay(game, racer, ai.physics.surface.step);
+            continue;
+        }
         if (racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_update)
             race_camera_trackside(game, racer, ai.physics.surface.step);
         else if (replayed)
@@ -1347,6 +1382,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         const bool follow = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player;
         const bool attached = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached;
         const bool chase = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase;
+        const bool replay_shot = race->replay_shot[racer->ship_index != race_primary_racer_index] != NULL;
         if (race->director) continue; /* camera sampled independently above */
         const bool cockpit = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate;
         const bool live_cockpit = cockpit && phase && ship_game_race_substep_actions(game);
@@ -1363,7 +1399,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         } else if ((cockpit && !live_cockpit) || rear_chase) {
             motion->view = view;
             race_motion_filtered_eye(motion, reference, racer, ship, cockpit, phase);
-        } else if (follow || attached || chase || live_cockpit) {
+        } else if (follow || attached || chase || live_cockpit || replay_shot) {
             const ViewObject *camera = racer->camera->object;
             root = (const TransformObject *)camera->rotation;
             while (root->parent) root = root->parent;
@@ -1373,7 +1409,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             motion->camera[2] = camera->z;
         }
         if (root) {
-            const float turn = chase ? 0 : fraction;
+            const float turn = chase || replay_shot ? 0 : fraction;
             TransformObject next;
             if (turn) {
                 if (follow) ship_transform_camera_rotation(&next, -pitch - 1, -yaw, 0);

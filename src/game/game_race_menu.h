@@ -13,7 +13,6 @@ typedef struct {
     uint8_t music, effects, track;
     int16_t challenge_slot, challenge_group;
     int8_t advance_race, advance_challenge, course_state; /* 80175ee4, 80175ee5, 80175f81 */
-    uint8_t reward_seen[4];
     Standing standings[15];
     int32_t saved_scores[15];
     ShipNameRepeat name_repeat;

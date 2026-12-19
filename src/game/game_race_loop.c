@@ -141,6 +141,9 @@ static int32_t race_feedback_enabled(const ShipGame *game, int32_t index, uint8_
 /* 8012bffc: finish queued drawing before releasing the live race owners. */
 void ship_game_race_exit(ShipGame *game, bool reset_session)
 {
+    /* The music fade can run the loading callback before race_main returns.
+     * Its display barriers belong to VBlank, not the live race deadline. */
+    game->frame.fixed_race = false;
     ship_frame_reset(&game->frame);
     ship_frame_mask(&game->frame, 0);
     ship_frame_resize(&game->frame, ship_temp_heap, 2);

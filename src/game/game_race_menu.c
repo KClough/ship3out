@@ -394,17 +394,20 @@ void ship_game_race_results(ShipGame *game)
             *screen = game->frontend.special_reward && frontend_code_state.medal_index ? 11 : 2;
         }
         break;
-    case 11:
-        if (!state->reward_seen[(uint8_t)game->entry.track_group]) {
+    case 11: {
+        const uint8_t group = (uint8_t)game->entry.track_group;
+        uint8_t *rewards = ship_executable_at(&game->executable, 0x80175eec, 2);
+        if (group < 2 && !rewards[group]) {
             ship_sound_reverb_depth(&game->sound.reverb, 0);
             ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
             ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
-            ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
+            ship_game_reward_movie(game, group == 0 ? 4 : 3);
             game->frontend.special_reward = 0;
-            state->reward_seen[(uint8_t)game->entry.track_group] = 1;
+            rewards[group] = 1;
         }
         *screen = 2;
         break;
+    }
     case 2:
     case 10:
         if (race->fade_value == -1) {

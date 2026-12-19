@@ -375,7 +375,7 @@ void ship_game_movie_cheat(ShipGame *game)
 
 int32_t ship_game_reward_movie(ShipGame *game, unsigned index)
 {
-    int32_t result = game_movie_play(game, index, 0, true);
+    int32_t result = game_movie_play(game, index, 0, false);
     for (unsigned i = 0; i < 2; ++i)
         for (unsigned j = 0; j < 750; ++j)
             SetPolyFT4(&game->frame.buffers[i].quads[j]);
