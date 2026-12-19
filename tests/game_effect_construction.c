@@ -583,6 +583,7 @@ static void reset_pal_event_ring(ShipEventStorage *events,unsigned byte,uint32_t
     memset(events->records,byte,RETAIL_EVENT_SLOTS*sizeof *events->records);
     memset(events->lifetimes,0,RETAIL_EVENT_SLOTS*sizeof *events->lifetimes);
     events->mask=RETAIL_EVENT_SLOTS-1;
+    memset(events->live,0,sizeof events->live);
 }
 
 static void dispatcher_cases(void)
@@ -662,6 +663,7 @@ static void dispatcher_cases(void)
             EventRec48 *e=&event_owner->records[i]; e->active=(i<4 || i>=254)?1:0;
             e->id=i&1?3:0; e->word_24=i&1?4095:0; e->stack_arg1=1;
         }
+        ship_effect_event_reindex(event_owner);
         seed(c&8?0x9432abcd:8);
         VECTOR position={100,200,300,0x17171717},velocity={11,-13,17,0x27272727};
         ship_effect_debris_spawn(debris_ring,&random_state,2,&position,&velocity,NULL);

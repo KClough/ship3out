@@ -173,7 +173,8 @@ static void emission_cases(void)
         ParticlePoolRecord records[32],expected_records[32];
         ShipEventStorage events,expected_events;
         memset(records,0x5b,sizeof records);memset(expected_records,0x5b,sizeof expected_records);
-        memset(&events,0x5b,sizeof events);events.index=254;events.mask=255;expected_events=events;
+        memset(&events,0x5b,sizeof events);events.index=254;events.mask=255;
+        ship_effect_event_reindex(&events);expected_events=events;
         ShipParticleStorage particles={.records=records,.free_count=c==3?0:1,.free_indices={5}};
         uint32_t random=c==4?0x12345678:0x12345670,expected_random=random;
         scene.emitters.count=1;

@@ -696,9 +696,10 @@ void ship_game_race_view_effects(ShipGame *game)
     (void)weather_offset;
 #endif
     bool projected_spark = false;
-    for (unsigned i = 0; i < race->event_records->mask; ++i) {
-        EventRec48 *record = &race->event_records->records[i];
-        if (!record->active || !record->pad_2c) continue;
+    ShipEventStorage *events = race->event_records;
+    for (unsigned i = 0; (i = ship_effect_event_next(events, i)) < events->mask; ++i) {
+        EventRec48 *record = &events->records[i];
+        if (!record->pad_2c) continue;
         if (!projected_spark) {
             race_driving_lens(game, race_active_racer);
             projected_spark = true;

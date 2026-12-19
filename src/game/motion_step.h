@@ -24,7 +24,10 @@ static inline int32_t ship_motion_delta(ShipMotionStep step, int32_t delta)
     if (step.count <= 1) return delta;
     const int32_t count = (int32_t)step.count, phase = (int32_t)step.phase;
     const int32_t remainder = delta % count;
-    return delta / count + (remainder * (phase + 1)) / count - (remainder * phase) / count;
+    /* Only a carry across a whole unit changes this phase's share. Keep
+     * the residue signed: truncation toward zero must mirror negative deltas. */
+    const int32_t carry = (remainder * phase) % count + remainder;
+    return delta / count + (carry >= count) - (carry <= -count);
 }
 
 /* A PAL relaxation x' = x + delta(x), with retention 1 - loss, has

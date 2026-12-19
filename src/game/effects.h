@@ -89,7 +89,36 @@ typedef struct {
     EventRec48 records[SHIP_EVENT_CAPACITY];
     uint16_t lifetimes[SHIP_EVENT_CAPACITY]; /* R motion identity across ring reuse */
     uint32_t mask; /* native, after retail's index and records */
+    /* Derived index, not part of the retail image. Slot mask may be written
+     * but is never visited. Traversal order determines RNG assignment. */
+    uint32_t live[SHIP_EVENT_CAPACITY / 32];
 } ShipEventStorage;
+
+/* Rebuild after changing ring width or importing raw retail records. */
+static inline void ship_effect_event_reindex(ShipEventStorage *events)
+{
+    for (unsigned w = 0; w < SHIP_EVENT_CAPACITY / 32; ++w) events->live[w] = 0;
+    for (unsigned i = 0; i < events->mask; ++i)
+        if (events->records[i].active) events->live[i / 32] |= 1u << (i % 32);
+}
+
+/* First live index at or after start, or the non-visited end slot. */
+static inline unsigned ship_effect_event_next(const ShipEventStorage *events, unsigned start)
+{
+    unsigned word = start / 32;
+    uint32_t bits = events->live[word] & (UINT32_MAX << (start % 32));
+    while (!bits) {
+        if (++word > events->mask / 32) return events->mask;
+        bits = events->live[word];
+    }
+    return word * 32 + (unsigned)__builtin_ctz(bits);
+}
+
+static inline void ship_effect_event_expire(ShipEventStorage *events, unsigned i)
+{
+    events->records[i].active = 0;
+    events->live[i / 32] &= ~(1u << (i % 32));
+}
 
 typedef struct {
     const QuadTextureResource *const *textures;

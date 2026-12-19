@@ -39,7 +39,6 @@ static void steer(Ship *ship, const ShipAiMotion *motion, const ShipAiControl *i
                   int32_t kick[3])
 {
     const int32_t scale = in->speed_scale, shift = in->physics_shift, gain = mul(scale, 77);
-    const double fraction = ldexp(gain, -(int)(((uint32_t)shift + 6) & 31));
     const int32_t *const dir = motion->dir;
     int32_t *velocity[3] = {&ship->vel.vx,&ship->vel.vy,&ship->vel.vz};
     if (step.count > 1)
@@ -88,6 +87,7 @@ static void steer(Ship *ship, const ShipAiMotion *motion, const ShipAiControl *i
     if (yaw > 2048) yaw -= 4096;
     else if (yaw < -2048) yaw += 4096;
     yaw = sra(mul(yaw,gain),add(shift,6));
+    const double fraction = step.count > 1 ? ldexp(gain, -(int)(((uint32_t)shift + 6) & 31)) : 0;
     ship->angle[0] += ship_motion_turn(step, yaw >> 3, yaw / 8.0, fraction / 8);
     int16_t pitch = -ratan2(dir[1],horizontal) - ship->angle[1];
     pitch = sra(mul(pitch,gain),add(shift,6));
@@ -426,7 +426,8 @@ void ship_ai_control(Ship *ships, int32_t index, const volatile ControlState *co
     Ship *ship = checked_ship(ships, index);
     /* steer() turns yaw by rate[0] >> 3 grounded (rate[0] already scaled
      * by the gain), by error >> 4 airborne; pitch by rate[1] >> 4. */
-    const double gain = ldexp(mul(in->speed_scale, 77), -(int)(((uint32_t)in->physics_shift + 6) & 31));
+    const double gain = in->step.count > 1
+        ? ldexp(mul(in->speed_scale, 77), -(int)(((uint32_t)in->physics_shift + 6) & 31)) : 0;
     const bool flying = ship->flags & 0x10;
     motion->rate[0] = held_rate(in->step, ship->rate[0], flying ? 1.0 / 16 : gain / 8);
     motion->rate[1] = held_rate(in->step, ship->rate[1], flying ? 1.0 / 16 : gain / 16);

@@ -2047,9 +2047,11 @@ static void wave_cases(void)
         uint8_t distance = (uint8_t)game_random();
         uint8_t reservation = (uint8_t)game_random();
         ShipEventStorage *events = &game->wave_events;
-        for (unsigned b = 0; b < sizeof *events; ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
+        /* The derived index must not consume fixture RNG draws. */
+        for (unsigned b = 0; b < offsetof(ShipEventStorage, live); ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
         events->index = n % 23 == 0 ? game_random() : n % 9 == 0 ? 200 + game_random() % 56 : game_random() % 256;
         events->mask = 255;
+        ship_effect_event_reindex(events);
         memset(game->wave_particles, 0, sizeof game->wave_particles);
         for (unsigned i = 0; i < 32; ++i) {
             game->wave_particles[i].slot_prefix = 0x7700 + i;
@@ -2446,9 +2448,11 @@ static void missile_cases(bool targeted)
         const int32_t target = (int32_t)(game_random() % 16) - 1;
         const int8_t control = (int8_t)(game_random() % (targeted ? 4 : 8));
         ShipEventStorage *events = &game->wave_events;
-        for (unsigned b = 0; b < sizeof *events; ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
+        /* The derived index must not consume fixture RNG draws. */
+        for (unsigned b = 0; b < offsetof(ShipEventStorage, live); ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
         events->index = n % 23 == 0 ? game_random() : n % 9 == 0 ? 250 + game_random() % 6 : game_random() % 256;
         events->mask = 255;
+        ship_effect_event_reindex(events);
         for (unsigned b = 0; b < sizeof game->missile_debris; ++b) ((uint8_t *)game->missile_debris)[b] = (uint8_t)game_random();
         DebrisRing debris = {.mask = masks[game_random() % 4], .records = game->missile_debris};
         debris.index = n % 19 == 0 ? (int32_t)game_random() : (int32_t)(game_random() % 128);

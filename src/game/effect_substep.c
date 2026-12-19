@@ -132,17 +132,15 @@ static void particle_step(ShipParticleStorage *storage, ShipEffectBirths *births
 static void event_step(ShipEventStorage *storage, uint32_t *random_state, ShipEffectBirths *births,
                        ShipMotionStep step)
 {
-    for (unsigned i = 0; i < storage->mask; ++i) {
+    for (unsigned i = 0; (i = ship_effect_event_next(storage, i)) < storage->mask; ++i) {
         EventRec48 *record = &storage->records[i];
-        if (record->active == 0)
-            continue;
         /* A sparkle shows for the sample after the step that drew it. */
         if (record->id == 3)
             record->pad_2c = 0;
         const bool counted = tick(&births->event_seen[i], &births->event[i], storage->lifetimes[i], step);
         record->word_24 += (uint32_t)ship_motion_delta(step, (int32_t)record->stack_arg1);
         if (expire(&record->word_24, &births->event[i], counted)) {
-            record->active = 0;
+            ship_effect_event_expire(storage, i);
         } else {
             const bool decays = record->id != 0 && (uint8_t)(record->id - 4) < 2;
             for (unsigned a = 0; a < 3; ++a) {
@@ -489,9 +487,8 @@ void ship_effect_update_births(ShipEffectUpdate *state, unsigned phase, bool def
     const uint8_t value = (uint8_t)(phase | (deferred ? DEFERRED : 0));
     ShipEffectBirths *births = &state->births;
     const ShipEventStorage *events = state->events;
-    for (unsigned i = 0; i < events->mask; ++i)
-        if (events->records[i].active)
-            mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], value);
+    for (unsigned i = 0; (i = ship_effect_event_next(events, i)) < events->mask; ++i)
+        mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], value);
     const ShipParticleStorage *particles = state->particles;
     for (unsigned i = 0; i < 31; ++i)
         if (particles->records[i].body.active)
@@ -591,9 +588,9 @@ void ship_full_effects_update(ShipFullEffects *full, ShipMotionStep step)
     if (step.phase == 1) {
         /* Scenery births in the view tail belong to phase zero, even
          * though they first move in phase one. No private weapon spawns. */
-        for (unsigned i = 0; i < full->events.mask; ++i)
-            if (full->events.records[i].active)
-                mark(&births->event_seen[i], &births->event[i], full->events.lifetimes[i], 0);
+        const ShipEventStorage *events = &full->events;
+        for (unsigned i = 0; (i = ship_effect_event_next(events, i)) < events->mask; ++i)
+            mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], 0);
         for (unsigned i = 0; i < SCENE_PARTICLE_COUNT; ++i)
             if (full->puffs[i].body.active)
                 mark(&births->particle_seen[i], &births->particle[i], full->particles.lifetimes[i], 0);

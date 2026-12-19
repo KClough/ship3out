@@ -3,13 +3,11 @@
 
 void ship_effect_event_update(ShipEventStorage *storage, uint32_t *random_state)
 {
-    for (unsigned i = 0; i < storage->mask; ++i) {
+    for (unsigned i = 0; (i = ship_effect_event_next(storage, i)) < storage->mask; ++i) {
         EventRec48 *record = &storage->records[i];
-        if (record->active == 0)
-            continue;
         record->word_24 += record->stack_arg1;
         if (record->word_24 >= 4096 && record->word_24 <= INT32_MAX) {
-            record->active = 0;
+            ship_effect_event_expire(storage, i);
         } else if (record->id != 0) {
             uint16_t bx = record->h_b[0], by = record->h_b[1], bz = record->h_b[2];
             int32_t ax = record->h_a[0] + ((int16_t)bx >> 2);
