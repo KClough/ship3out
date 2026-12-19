@@ -323,7 +323,7 @@ void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsig
     if (!last) return;
     ShipWorldSample sample = {.section = camera->section, .eye = {eye[0], eye[1], eye[2]}};
     if (ship_scene_original_distance() || ship_scene_classic) {
-        sample.direction = override ? 2 : ship_game_camera_direction(game->circuit, camera);
+        sample.direction = override ? 2 : ship_game_camera_direction(&game->circuit->circuit, camera);
         if (last->section == sample.section && last->direction == sample.direction) return;
     } else if (!radius_changed(game->circuit, last->eye, eye)) return;
     ship_scene_world_replace(view, &sample, record_sample, game);

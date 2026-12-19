@@ -4,7 +4,7 @@
 #include "scene_submit.h"
 #include "render_resources.h"
 #include "object_header.h"
-#include "view.h"
+#include "game_visibility.h"
 #include "wipe/scene.h"
 typedef struct {
     ShipRenderer *renderer;
@@ -14,6 +14,17 @@ typedef struct {
     s32 aspect, screen, distance;
     ShipModelVertex models[256]; /* 8018f0cc: models of more than 128 vertices */
 } ShipGameRenderer;
+
+/* The world pass uses the low frame bits as a temporary object tag. */
+static inline void ship_game_render_visibility(ShipGameRenderer *game, const ShipGameVisibility *visibility)
+{
+    game->frame = visibility->frame;
+    for (unsigned i = 0; i < 2; ++i) {
+        game->cameras[i] = visibility->cameras[i];
+        game->directions[i] = visibility->directions[i];
+    }
+}
+
 /* Retail's model queue: nodes 801e2624, modes 801e248c, colours 801e24cc and
  * count 801762d0. count stays within 0..64. */
 typedef struct {
@@ -30,18 +41,9 @@ void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, Object
                            u8 mode, u32 color, uint32_t scene_owner);
 /* What the last pushed node shows at the next PAL update (see ShipModelSettings). */
 void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later);
-typedef struct {
-    int32_t screen, aspect, distance;
-} ShipViewProjection;
-ShipViewProjection ship_game_view_projection(s16 left, s16 right, s32 width,
-                                             s16 height, s16 horizontal_scale, s16 vertical_scale);
-/* Retail 80135b8c: width uses its signed low half; division faults are fatal. */
 void ship_game_projection(ShipGameRenderer *game,s16 left,s16 right,s32 width,
                           s16 height,s16 horizontal_scale,s16 vertical_scale);
 void ship_game_camera_matrix(ShipGameRenderer *game, TransformObject *object);
-s32 ship_game_camera_direction(const ShipCircuitResources *resources, const ViewCamera *camera);
-void ship_game_visibility(ShipGameRenderer *game, s32 first_mode, ViewCamera *first,
-                         s32 second_mode, ViewCamera *second);
 void ship_game_world_load(const ShipCircuitResources *resources);
 void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera);
 void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,

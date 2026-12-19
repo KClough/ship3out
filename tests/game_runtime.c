@@ -448,6 +448,33 @@ static void index_case(FILE *out,u16 initial){arenas();
  u16 count=initial;s16 (*rows)[21]=ship_texture_indices(&count);word(out,count);word(out,ship_archive.next);assert(fwrite(rows,42,16,out)==16);
 }
 
+static void watch_visibility_case(void)
+{
+    TrackPoint points[] = {{0, 0, 256}, {0, 0, 0}};
+    TrackFace face = {.flags = 1, .point = {0, 1}};
+    u16 forward[] = {2 << 10, 1}, backward[] = {1 << 10 | 2}, driving[] = {0};
+    Section track[4] = {
+        {.visibility_lists = {forward, backward, driving}, .visibility_counts = {2, 1, 1}},
+        {.visibility_stamp = 0x1235}, {.visibility_stamp = 0x7892}, {.visibility_stamp = 0x567b},
+    };
+    Circuit circuit = {.faces = &face, .face_count = 1, .points = points, .sections = track, .section_count = 4};
+    ViewCamera player = {.section = track}, first = {.section = track}, second = {.section = track, .rot = {2048}};
+    ShipGameVisibility players = {.frame = 0xfffffffcu, .directions = {0, 1}};
+    ship_game_visibility(&players, &circuit, 1, &player, 0, NULL);
+    assert(players.frame == 0 && track[0].visibility_stamp == 1);
+    ShipWatchVisibility watch;
+    ship_game_watch_visibility(&watch, &circuit, &players, &first, &second);
+    assert(track[0].visibility_stamp == (watch.view.frame | 1));
+    assert(track[1].visibility_stamp == (watch.view.frame | 1));
+    assert(track[2].visibility_stamp == (watch.view.frame | 3));
+    assert(track[3].visibility_stamp == (watch.view.frame | 2));
+    ship_game_watch_restore(&watch, &circuit);
+    assert(track[0].visibility_stamp == 1 && track[1].visibility_stamp == 0x1235);
+    assert(track[2].visibility_stamp == 0x7892 && track[3].visibility_stamp == 0x567b);
+    assert(players.frame == 0 && players.cameras[0] == &player && !players.cameras[1]);
+    assert(players.directions[0] == 2 && players.directions[1] == 1);
+}
+
 typedef ShipBirdRecord BirdRecord;
 /* No call writes the model word; its low half keeps the fill pattern. */
 #define BIRD_RECORD_WORD(r) ((u32)(uintptr_t)(r).model)
@@ -490,7 +517,8 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   for(unsigned j=0;j<3;++j){triangles[i].triangle.point[j]=(const ShipTrackPoint *)&points[j];triangles[i].triangle.color[j]=(CVECTOR){31,147,201,0};}
   batches[i]=(ShipCircuitBatch){.triangles=&triangles[i],.count=1};}
  ShipCircuitResources resources={.circuit=*c,.objects=table,.object_count=1,.batches=batches};
- game=(ShipGameRenderer){.renderer=&renderer,.circuit=&resources,.banks=banks,.frame=0x100+selector*16,.aspect=256,.screen=256,.distance=0};
+ game=(ShipGameRenderer){.renderer=&renderer,.circuit=&resources,.banks=banks,.aspect=256,.screen=256,.distance=0};
+ ShipGameVisibility views_visible={.frame=0x100+selector*16};
  ShipClipInput clip={0};ShipTrackVertex track[32];ShipTriangleWorkspace triangle;
  renderer=(ShipRenderer){.gte=&gte,.ot=display.ot[buffer],.packets=display.packets[buffer],.quads=render_resources.quad_buffers[buffer],
   .split=render_resources.split_buffers[buffer],.clip=&clip,.track_workspace=track,.triangle_workspace=&triangle,.shared=shared_words,
@@ -500,7 +528,9 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  gte_write_ctrl(live_gte,24,256<<16);gte_write_ctrl(live_gte,25,128<<16);gte_write_ctrl(live_gte,26,256);
  gte_write_ctrl(live_gte,27,-4194);gte_write_ctrl(live_gte,28,0x1400000);gte_write_ctrl(live_gte,29,1365);gte_write_ctrl(live_gte,30,1024);
  unsigned alias=selector==5;
- ship_game_visibility(&game,0,&cameras[0],1,&cameras[alias?0:1]);word(out,game.frame);word(out,game.directions[0]);word(out,game.directions[1]);
+ ship_game_visibility(&views_visible,c,0,&cameras[0],1,&cameras[alias?0:1]);
+ ship_game_render_visibility(&game,&views_visible);
+ word(out,game.frame);word(out,game.directions[0]);word(out,game.directions[1]);
  ship_game_render_world(&game,&cameras[0]);ship_game_render_world(&game,&cameras[alias?0:1]);
  word(out,game.frame);
  word(out,ship_track_object_stamp(object));word(out,sections[0].visibility_stamp);word(out,sections[1].visibility_stamp);assert(fwrite(&views[2].x,4,3,out)==3);
@@ -3281,6 +3311,7 @@ int main(int argc,char **argv){
  }
  display_case(out);for(unsigned buffer=0;buffer<2;++buffer)for(unsigned count=0;count<=4;++count)texture_case(out,buffer,count);
  for(unsigned viewport=0;viewport<3;++viewport)for(unsigned primary=0;primary<3;++primary)for(unsigned mode=0;mode<2;++mode)for(unsigned participant=0;participant<2;++participant)racer_case(out,viewport,primary,mode,participant);
+ watch_visibility_case();
  for(unsigned selector=0;selector<8;++selector)world_case(out,selector,0);
  libc_cases(out);projection_cases(out);
  if(track_archive){index_case(out,0);index_case(out,5);index_case(out,65519);}

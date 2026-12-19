@@ -1569,8 +1569,8 @@ int main(int argc, char **argv)
                     for (unsigned i = 0; i < 8; ++i) word(Psyz_GteCtrlRead(i));
                 }
                 if (menu_until >= 55) {
-                    word(game.game_renderer.frame);
-                    bytes(&game.game_renderer.directions[0], 2);
+                    word(race->visibility.frame);
+                    bytes(&race->visibility.directions[0], 2);
                     for (int i = 0; i < circuit->section_count; ++i)
                         word(circuit->sections[i].visibility_stamp);
                     word((uint32_t)race->timing.delta);

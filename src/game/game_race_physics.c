@@ -824,13 +824,7 @@ void ship_game_race_frame_ships(ShipGame *game)
         if (!racer->local_view_slot) continue;
         racer->camera_left = racer_class_camera_left[racer_class_index];
         racer->camera_right = racer_class_camera_right[racer_class_index];
-        if (race->retail_director) {
-            /* Override this call, not the racer's selected driving camera. */
-            if (race->camera_views[0].limit == -1) race->camera_views[0].limit = 0;
-            race_camera_trackside(game, racer, (ShipMotionStep){game->presentation_steps, 0});
-        } else {
-            race_camera(game, racer);
-        }
+        race_camera(game, racer);
         race_pause_request(game, (int32_t)i);
     }
 }
@@ -1198,7 +1192,7 @@ static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionSte
     w->player_right = racer->camera_right;
     racer->camera_left = route.class_width;
     racer->camera_right = route.class_height;
-    ship_camera_update(&update, &w->camera, racer, &game->gte);
+    ship_camera_update(&update, &w->camera, racer, &race->watch_gte);
     w->left = racer->camera_left;
     w->right = racer->camera_right;
     if (update.boom && w->boom.lens_scale < 1.0)
@@ -1239,17 +1233,14 @@ void ship_game_watch_draw(ShipGame *game, bool begin)
             racer->camera_right = w->player_right;
         }
     }
-    /* Keep spectator visibility stamps distinct from racing stamps. Restore
-     * the player's visibility lists before physics consumes the next step. */
-    game->game_renderer.frame = ((game->game_renderer.frame & ~3u) ^ 0x40000000u) - 4;
-    Racer *first = &race_racers[ports[0]], *second = race_split_screen ? &race_racers[ports[1]] : NULL;
-    ship_game_visibility(&game->game_renderer, begin ? 0 : first->visibility_override, first->camera,
-                         !begin && second ? second->visibility_override : 0, second ? second->camera : NULL);
     if (begin) {
+        ship_game_watch_visibility(&r->watch_visibility, &r->circuit.circuit, &r->visibility,
+                                   &r->watch[0].camera, race_split_screen ? &r->watch[1].camera : NULL);
         const ShipViewProximity proximity = {.ships = race_ships, .racers = race_racers, .order = r->grid_order,
-            .count = game->entry.entrant_count, .viewers = race_racer_count, .frame = game->game_renderer.frame, .mode = 2};
-        ship_view_proximity(&proximity, &game->gte);
+            .count = game->entry.entrant_count, .viewers = race_racer_count, .frame = r->watch_visibility.view.frame, .mode = 2};
+        ship_view_proximity(&proximity, &r->watch_gte);
     } else {
+        ship_game_watch_restore(&r->watch_visibility, &r->circuit.circuit);
         for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
             const int id = r->grid_order[i];
             Ship *s = &race_ships[id];
@@ -1258,7 +1249,8 @@ void ship_game_watch_draw(ShipGame *game, bool begin)
             s->camera_distance_sq = r->watch_cull[id].distance;
             s->view_mask = r->watch_cull[id].mask;
         }
-        r->active_camera = second ? second->camera : first->camera;
+        r->active_camera = race_active_racer->camera;
+        r->effects.camera = r->active_camera;
         *(TransformObject *)(void *)r->camera.object = *(TransformObject *)(void *)r->active_camera->object;
     }
 }
@@ -1286,22 +1278,16 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         SceneRacePlayer *motion = &out->player[view - 1];
         SceneRacePlayer *reference = &anchor->player[view - 1];
         const bool trackside = race->trackside_cameras & (1u << racer->ship_index);
+        const ShipWatchCamera *w = NULL;
         if (race->director) {
-            ShipWatchCamera *w = phase ? watch_camera(game, &race_racers[index], (ShipMotionStep){steps, phase})
-                                       : &race->watch[view - 1];
+            w = phase ? watch_camera(game, &race_racers[index], (ShipMotionStep){steps, phase})
+                      : &race->watch[view - 1];
             motion->view = view;
             motion->camera[0] = w->position.local_tx;
             motion->camera[1] = w->position.local_ty;
             motion->camera[2] = w->position.local_tz;
             memcpy(motion->camera_rotation, w->basis, sizeof w->basis);
-            const unsigned cls = racer_class_index;
-            const ShipViewProjection lens = ship_game_view_projection(w->left, w->right,
-                racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
-            motion->camera_screen = lens.screen;
-            motion->camera_aspect = lens.aspect;
-            motion->camera_distance = lens.distance;
-        } else
-        if (trackside) {
+        } else if (trackside) {
             const ViewObject *camera = racer->camera->object;
             motion->view = view;
             motion->camera[0] = camera->x;
@@ -1309,9 +1295,13 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             motion->camera[2] = camera->z;
             const unsigned port = racer->ship_index != race_primary_racer_index;
             memcpy(motion->camera_rotation, race->trackside_rotation[port], sizeof motion->camera_rotation);
+        }
+        if (w || trackside) {
             const unsigned cls = racer_class_index;
-            const ShipViewProjection lens = ship_game_view_projection(racer->camera_left, racer->camera_right,
-                racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
+            const ShipViewProjection lens = ship_game_view_projection(
+                w ? w->left : racer->camera_left, w ? w->right : racer->camera_right,
+                racer_class_projection_width[cls], racer_class_projection_height[cls],
+                racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
             motion->camera_screen = lens.screen;
             motion->camera_aspect = lens.aspect;
             motion->camera_distance = lens.distance;
@@ -1424,11 +1414,11 @@ void ship_game_race_frame_progress(ShipGame *game)
                            race->playback_mode, game->frontend_result);
     Racer *primary = &race_racers[race_primary_racer_index];
     Racer *secondary = race_split_screen ? &race_racers[race_secondary_racer_index] : NULL;
-    ship_game_visibility(&game->game_renderer, primary->visibility_override, primary->camera,
+    ship_game_visibility(&race->visibility, &race->circuit.circuit, primary->visibility_override, primary->camera,
                          secondary ? secondary->visibility_override : 0, secondary ? secondary->camera : NULL);
     const ShipViewProximity proximity = {.ships = race_ships, .racers = race_racers,
         .order = race->grid_order, .count = game->entry.entrant_count, .viewers = race_racer_count,
-        .frame = game->game_renderer.frame, .mode = race->playback_mode};
+        .frame = race->visibility.frame, .mode = race->playback_mode};
     ship_view_proximity(&proximity, &game->sim_gte);
     ShipRaceTiming *timing = &race->timing;
     timing->speed_scale = race->speed_scale;

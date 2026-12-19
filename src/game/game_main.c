@@ -115,9 +115,9 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
     race->timing.pulse_clock = (int32_t)ship_executable_word(exe, 0x80174830);
     race->timing.ticks = (int32_t)ship_executable_word(exe, 0x80173ae8);
     race->fade_value = (int32_t)ship_executable_word(exe, 0x80175f70);
-    game->game_renderer.frame = ship_executable_word(exe, 0x801762cc);
+    race->visibility.frame = ship_executable_word(exe, 0x801762cc);
     for (unsigned i = 0; i < 2; ++i)
-        game->game_renderer.directions[i] = (int16_t)ship_asset_u16(ship_executable_at(exe, 0x801762dc + i * 2, 2));
+        race->visibility.directions[i] = (int16_t)ship_asset_u16(ship_executable_at(exe, 0x801762dc + i * 2, 2));
     race->elimination_active = *ship_executable_at(exe, 0x80175f48, 1);
     race->round = *ship_executable_at(exe, 0x801749a8, 1);
     race->event_clock = (ShipEventClock){

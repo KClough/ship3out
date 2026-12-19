@@ -226,6 +226,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
                              .tri_order = {{0, 1, 2, 0}}};
     ShipGameRenderer game = {
         .renderer = &renderer, .circuit = &circuit, .banks = banks, .aspect = 256, .screen = 256};
+    ShipGameVisibility visibility = {0};
     /* A/B/A: prepare A at load, activate B and the reloaded A late. */
     if (!cycle) ship_scene_enable(SCENE_DRAW_ALL);
     ship_scene_circuit();
@@ -288,7 +289,8 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         s16 sky_angles[3] = {(s16)(frame * 16), 0, 0};
         ship_scene_submit(&renderer, &scene_grid_primitives[buffer], &root, sky_angles, 256, 0);
         renderer.ot = display.ot[buffer];
-        ship_game_visibility(&game, 1, &camera, 1, NULL);
+        ship_game_visibility(&visibility, &circuit.circuit, 1, &camera, 1, NULL);
+        ship_game_render_visibility(&game, &visibility);
         if (frame < 2) {
             ship_scene_enable(SCENE_DRAW_ALL);
             ship_scene_discard();

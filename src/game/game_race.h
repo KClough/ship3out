@@ -4,6 +4,7 @@
 #include <libgte.h>
 #include "race_assets.h"
 #include "circuit_resources.h"
+#include "game_visibility.h"
 #include "event_scene.h"
 #include "billboards.h"
 #include "route_markers.h"
@@ -207,6 +208,7 @@ typedef struct {
     int32_t first_view; /* 80175eb8, cleared after the first submitted view */
     /* 8012268c's frame-loop owners, reset by 8012bb58. */
     ShipRaceTiming timing;        /* 80173ae0/e4/e8 clocks, 801cda30 */
+    ShipGameVisibility visibility;
     ViewCamera *active_camera;    /* 80194b94 */
     int32_t frame_clock;          /* 80173aec: race-loop frames, stored in replays */
     int32_t unknown_d75c0;        /* 801d75c0 */
@@ -291,7 +293,9 @@ typedef struct {
     uint16_t trackside_cameras;
     float trackside_rotation[SCENE_RACE_PLAYERS][9];
     ShipWatchCamera watch[SCENE_RACE_PLAYERS];
-    bool director, retail_director, director_clearance;
+    bool director, director_clearance;
+    ShipWatchVisibility watch_visibility;
+    Gte watch_gte;
     struct { uint32_t flags, effects; int32_t distance; uint8_t mask; } watch_cull[15];
 } ShipGameRace;
 #endif

@@ -264,6 +264,9 @@ bool ship_game_race_frame_input(ShipGame *game)
 /* 80123ecc..80123ee4, once per active view, after its rumble step. */
 void ship_game_race_view_begin(ShipGame *game)
 {
+    const ShipGameRace *race = &game->race;
+    ship_game_render_visibility(&game->game_renderer,
+                                race->director ? &race->watch_visibility.view : &race->visibility);
     ship_frame_claim(&game->frame);
     game->hud_packets.buffer = (int16_t)game->frame.index;
     game->race.text_index = (uint32_t)game->frame.primitive_base;

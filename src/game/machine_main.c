@@ -575,7 +575,6 @@ static bool race_main(bool park, bool late)
         if (sample_game) semantic_native_sample(&game, SEM_AT_UPDATE);
         /* Latch presentation for the entire update, even across a VBlank. */
         game.race_menu.director = (race_view & LINK_RACE_DIRECTOR) != 0;
-        game.race.retail_director = semantic_enabled && game.race_menu.director;
         game.race_menu.hide_hud = (race_view & LINK_RACE_HIDE_HUD) != 0;
         if (second == LINK_SECOND_CLOCK) ship_psyz_advance_to(ship_psyz_clock()->next_field);
         if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && !fixed_race_enabled()) dev_autopilot(); /* dev: */
@@ -636,15 +635,12 @@ static bool race_main(bool park, bool late)
         game.frame.fast_menu = game.frame.pause_menu &&
                                (game.port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
         bool drawn = false;
-        game.race.director = game.race_menu.director && !game.race.retail_director;
+        game.race.director = game.race_menu.director;
         if (game.race.director) ship_game_watch_draw(&game, true);
         for (int32_t i = 0; i < race_racer_count; ++i) {
             if (race_racers[i].local_view_slot == 0) continue;
             ship_game_race_view_begin(&game);
             ship_game_race_view_prepare(&game, i);
-            Ship *viewed = &race_ships[race_racers[i].ship_index];
-            const uint32_t cockpit = viewed->flags & 0x10004u;
-            if (game.race.retail_director) viewed->flags &= ~0x10004u;
             /* Exhaust brightness reads the preceding raster page. Observation
              * must not change which pages are produced. */
             const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
@@ -671,7 +667,6 @@ static bool race_main(bool park, bool late)
             const int32_t fade = ship_game_race_trail_fade(&game);
             ship_game_race_view_trails_draw(&game, fade);
             ship_game_race_view_tail(&game, i);
-            if (game.race.retail_director) viewed->flags |= cockpit;
             ship_game_race_view_flush(&game);
             ship_scene_classic_live = false;
             /* Retail's frame work before its first draw (800eea44) usually
