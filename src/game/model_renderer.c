@@ -187,6 +187,106 @@ static inline __attribute__((always_inline)) unsigned project_pairs(
     return common;
 }
 
+static void clip_model_face(ShipRenderer *ctx, const ShipModel *model,
+                            const ShipModelSettings *settings, const uint8_t *record)
+{
+    ShipClipInput *clip = ctx->clip;
+    const unsigned kind = record[0], flags = record[1];
+    bool textured = !(kind & 1), gouraud = kind >= 5;
+    const bool quad = (kind - 1) & 2;
+    const unsigned corners = quad ? 4 : 3;
+    const uint8_t *indices = record + ship_model_indices[kind];
+    clip->vertices = model->vertices;
+    memcpy(clip->indices, indices, 4);
+    clip->attributes = textured | (gouraud << 1);
+    clip->flags = flags;
+    clip->count = corners;
+    for (unsigned i = 0; i < (gouraud ? corners : 1); ++i) {
+        uint32_t color = settings->override_color && !gouraud ? settings->color & 0xffffffu :
+            ship_asset_u32(record + color_offsets[kind] + 4 * i);
+        memcpy(&clip->colors[i], &color, 4);
+    }
+    if (textured) {
+        clip->clut = ship_asset_u16(record + (kind == 6 ? 10 : 4));
+        clip->tpage = ship_asset_u16(record + (kind == 6 ? 2 : 6));
+        memcpy(clip->uv, record + (kind == 6 ? 4 : 8), 8);
+    }
+    ship_renderer_clip(ctx);
+}
+
+static void observe_model_face(const ShipModelSettings *settings, const uint8_t *record,
+                               const ShipModelVertex *workspace, bool near, const uint8_t *before)
+{
+    const unsigned kind = record[0];
+    bool textured = !(kind & 1), gouraud = kind >= 5;
+    const bool quad = (kind - 1) & 2;
+    const unsigned corners = quad ? 4 : 3;
+    const uint8_t *indices = record + ship_model_indices[kind];
+    const SceneModelFace face = model_face(record, NULL, NULL, settings);
+    uint32_t xy[4];
+    const uint8_t *at = before + offsetof(POLY_F3, r0);
+    for (unsigned i = 0; i < corners; i++) {
+        at += (!i || gouraud) ? 4 : 0;
+        memcpy(&xy[i], near ? (const void *)&workspace[indices[i]] : at, sizeof xy[i]);
+        at += textured ? 8 : 4;
+    }
+    settings->observe(&face, xy);
+}
+
+/* Specialize the whole direct path, not just the final packet stores. */
+static inline __attribute__((always_inline)) void render_model_face(
+    ShipRenderer *ctx, const ShipModel *model, const ShipModelSettings *settings,
+    const ShipModelVertex *workspace, const uint8_t *record, unsigned kind, unsigned near_limit)
+{
+    Gte *g = ctx->gte;
+    unsigned flags = record[1];
+    const bool textured = !(kind & 1);
+    const bool quad = (kind - 1) & 2;
+    const unsigned corners = quad ? 4 : 3;
+    const uint8_t *indices = record + ship_model_indices[kind];
+    const ShipModelVertex *a = &workspace[indices[0]], *b = &workspace[indices[1]];
+    const ShipModelVertex *c = &workspace[indices[2]], *d = quad ? &workspace[indices[3]] : NULL;
+    /* COP2 register numbers are instruction operands. Keep them
+     * constant so a face doesn't need seven register dispatches. */
+    const uint32_t xy0 = a->sxy, xy1 = b->sxy, xy2 = c->sxy;
+    gte_write_data(g, 12, xy0);
+    gte_write_data(g, 13, xy1);
+    gte_write_data(g, 14, xy2);
+    gte_execute(g, 0x4b400006u);
+    unsigned outside = a->outside & b->outside & c->outside;
+    if (quad) outside &= d->outside;
+    if (outside) return;
+    const uint8_t *before = settings->verify_projection ? ctx->packets : NULL;
+    const unsigned z0 = a->depth, z1 = b->depth, z2 = c->depth;
+    bool near = z0 < near_limit || z1 < near_limit || z2 < near_limit;
+    if (quad) {
+        const unsigned z3 = d->depth;
+        near |= z3 < near_limit;
+        gte_write_data(g, 16, z0);
+        gte_write_data(g, 17, z1);
+        gte_write_data(g, 18, z2);
+        gte_write_data(g, 19, z3);
+    } else {
+        gte_write_data(g, 17, z0);
+        gte_write_data(g, 18, z1);
+        gte_write_data(g, 19, z2);
+    }
+    if (near) {
+        clip_model_face(ctx, model, settings, record);
+    } else {
+        bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
+        if (!textured || !backface) {
+            if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
+            else gte_execute(g, SHIP_GTE_AVSZ4);
+            if (!backface) {
+                emit_model_packet(ctx, settings, record, kind, flags, xy0, xy1, xy2, d);
+            }
+        }
+    }
+    if (before && before != ctx->packets)
+        observe_model_face(settings, record, workspace, near, before);
+}
+
 int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                             ShipModelVertex *workspace, const ShipModelSettings *settings)
 {
@@ -255,87 +355,17 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
     const unsigned near_limit = settings->track_space ? 1700 : 250;
     int32_t remaining = model->primitive_count;
     do {
-        unsigned kind = record[0], flags = record[1];
-        if (!kind || kind > 8) return kind ? (int32_t)kind : -1;
-        bool textured = !(kind & 1), gouraud = kind >= 5;
-        const bool quad = (kind - 1) & 2;
-        const unsigned corners = quad ? 4 : 3;
-        const uint8_t *indices = record + ship_model_indices[kind];
-        const ShipModelVertex *a = &workspace[indices[0]], *b = &workspace[indices[1]];
-        const ShipModelVertex *c = &workspace[indices[2]], *d = quad ? &workspace[indices[3]] : NULL;
-        unsigned outside = a->outside & b->outside & c->outside;
-        if (quad) outside &= d->outside;
-        /* COP2 register numbers are instruction operands. Keep them
-         * constant so a face doesn't need seven register dispatches. */
-        const uint32_t xy0 = a->sxy, xy1 = b->sxy, xy2 = c->sxy;
-        gte_write_data(g, 12, xy0);
-        gte_write_data(g, 13, xy1);
-        gte_write_data(g, 14, xy2);
-        gte_execute(g, 0x4b400006u);
-        if (!outside) {
-            const uint8_t *before = settings->verify_projection ? ctx->packets : NULL;
-            const unsigned z0 = a->depth, z1 = b->depth, z2 = c->depth;
-            bool near = z0 < near_limit || z1 < near_limit || z2 < near_limit;
-            if (quad) {
-                const unsigned z3 = d->depth;
-                near |= z3 < near_limit;
-                gte_write_data(g, 16, z0);
-                gte_write_data(g, 17, z1);
-                gte_write_data(g, 18, z2);
-                gte_write_data(g, 19, z3);
-            } else {
-                gte_write_data(g, 17, z0);
-                gte_write_data(g, 18, z1);
-                gte_write_data(g, 19, z2);
-            }
-            if (near) {
-                clip->vertices = model->vertices;
-                memcpy(clip->indices, indices, 4);
-                clip->attributes = textured | (gouraud << 1);
-                clip->flags = flags;
-                clip->count = corners;
-                for (unsigned i = 0; i < (gouraud ? corners : 1); ++i) {
-                    uint32_t color = settings->override_color && !gouraud ? settings->color & 0xffffffu :
-                        ship_asset_u32(record + color_offsets[kind] + 4 * i);
-                    memcpy(&clip->colors[i], &color, 4);
-                }
-                if (textured) {
-                    clip->clut = ship_asset_u16(record + (kind == 6 ? 10 : 4));
-                    clip->tpage = ship_asset_u16(record + (kind == 6 ? 2 : 6));
-                    memcpy(clip->uv, record + (kind == 6 ? 4 : 8), 8);
-                }
-                ship_renderer_clip(ctx);
-            } else {
-                bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
-                if (!textured || !backface) {
-                    if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
-                    else gte_execute(g, SHIP_GTE_AVSZ4);
-                    if (!backface) {
-                        /* Dispatch once; every packet offset is then constant. */
-                        switch (kind) {
-                        case 1: emit_model_packet(ctx, settings, record, 1, flags, xy0, xy1, xy2, d); break;
-                        case 2: emit_model_packet(ctx, settings, record, 2, flags, xy0, xy1, xy2, d); break;
-                        case 3: emit_model_packet(ctx, settings, record, 3, flags, xy0, xy1, xy2, d); break;
-                        case 4: emit_model_packet(ctx, settings, record, 4, flags, xy0, xy1, xy2, d); break;
-                        case 5: emit_model_packet(ctx, settings, record, 5, flags, xy0, xy1, xy2, d); break;
-                        case 6: emit_model_packet(ctx, settings, record, 6, flags, xy0, xy1, xy2, d); break;
-                        case 7: emit_model_packet(ctx, settings, record, 7, flags, xy0, xy1, xy2, d); break;
-                        case 8: emit_model_packet(ctx, settings, record, 8, flags, xy0, xy1, xy2, d); break;
-                        }
-                    }
-                }
-            }
-            if (before && before != ctx->packets) {
-                const SceneModelFace face = model_face(record, NULL, NULL, settings);
-                uint32_t xy[4];
-                const uint8_t *at = before + offsetof(POLY_F3, r0);
-                for (unsigned i = 0; i < corners; i++) {
-                    at += (!i || gouraud) ? 4 : 0;
-                    memcpy(&xy[i], near ? (const void *)&workspace[indices[i]] : at, sizeof xy[i]);
-                    at += textured ? 8 : 4;
-                }
-                settings->observe(&face, xy);
-            }
+        unsigned kind = record[0];
+        switch (kind) {
+        case 1: render_model_face(ctx, model, settings, workspace, record, 1, near_limit); break;
+        case 2: render_model_face(ctx, model, settings, workspace, record, 2, near_limit); break;
+        case 3: render_model_face(ctx, model, settings, workspace, record, 3, near_limit); break;
+        case 4: render_model_face(ctx, model, settings, workspace, record, 4, near_limit); break;
+        case 5: render_model_face(ctx, model, settings, workspace, record, 5, near_limit); break;
+        case 6: render_model_face(ctx, model, settings, workspace, record, 6, near_limit); break;
+        case 7: render_model_face(ctx, model, settings, workspace, record, 7, near_limit); break;
+        case 8: render_model_face(ctx, model, settings, workspace, record, 8, near_limit); break;
+        default: return kind ? (int32_t)kind : -1;
         }
         record += ship_model_stride[kind];
     } while (--remaining > 0);

@@ -28,26 +28,29 @@ static void finish_track(ShipRenderer *ctx, ShipTrackVertex *v, const ShipTrackV
                            ((v->sy > ctx->height) << 2) | ((v->sy < 0) << 3));
 }
 
+static inline void track_midpoint(ShipTrackVertex *out, const ShipTrackVertex *a,
+                                  const ShipTrackVertex *b)
+{
+    out->x = (a->x + b->x) >> 1;
+    out->y = (a->y + b->y) >> 1;
+    out->z = (a->z + b->z) >> 1;
+}
+
 /* 801704f0: four edge midpoints and the centre. The centre is the average
  * of two already-rounded edge midpoints, not the average of all corners. */
 static void subdivide_track(ShipRenderer *ctx, ShipTrackVertex *out,
                             const ShipTrackVertex *const corner[4])
 {
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        int a, b, c, d;
-        if (axis == 0) { a = corner[0]->x; b = corner[1]->x; c = corner[2]->x; d = corner[3]->x; }
-        else if (axis == 1) { a = corner[0]->y; b = corner[1]->y; c = corner[2]->y; d = corner[3]->y; }
-        else { a = corner[0]->z; b = corner[1]->z; c = corner[2]->z; d = corner[3]->z; }
-        int16_t value[5] = { (a + b) >> 1, (a + c) >> 1, (b + d) >> 1,
-                             (c + d) >> 1, (((a + c) >> 1) + ((b + d) >> 1)) >> 1 };
-        for (unsigned i = 0; i < 5; ++i) {
-            if (axis == 0) out[i].x = value[i];
-            else if (axis == 1) out[i].y = value[i];
-            else out[i].z = value[i];
-        }
-    }
+    track_midpoint(out, corner[0], corner[1]);
     start_track(ctx->gte, out);
-    for (unsigned i = 0; i < 4; ++i) finish_track(ctx, &out[i], &out[i + 1]);
+    track_midpoint(out + 1, corner[0], corner[2]);
+    finish_track(ctx, out, out + 1);
+    track_midpoint(out + 2, corner[1], corner[3]);
+    finish_track(ctx, out + 1, out + 2);
+    track_midpoint(out + 3, corner[2], corner[3]);
+    finish_track(ctx, out + 2, out + 3);
+    track_midpoint(out + 4, out + 1, out + 2);
+    finish_track(ctx, out + 3, out + 4);
     finish_track(ctx, &out[4], NULL);
 }
 
@@ -93,10 +96,10 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
     if (!fragment) {
         POLY_FT4 *p = ctx->quads++;
         memcpy(&p->r0, face->color, 3);
-        p->x0 = corner[0]->sx; p->y0 = corner[0]->sy;
-        p->x1 = corner[1]->sx; p->y1 = corner[1]->sy;
-        p->x2 = corner[2]->sx; p->y2 = corner[2]->sy;
-        p->x3 = corner[3]->sx; p->y3 = corner[3]->sy;
+        memcpy(&p->x0, &corner[0]->sx, 4);
+        memcpy(&p->x1, &corner[1]->sx, 4);
+        memcpy(&p->x2, &corner[2]->sx, 4);
+        memcpy(&p->x3, &corner[3]->sx, 4);
         p->tpage = uv[0]; p->clut = uv[1];
         memcpy(&p->u0, &uv[2], 2); memcpy(&p->u1, &uv[3], 2);
         memcpy(&p->u2, &uv[4], 2); memcpy(&p->u3, &uv[5], 2);
@@ -140,6 +143,14 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
     }
 }
 
+static inline void translate_track(ShipTrackVertex *v, const ShipTrackPoint *p,
+                                   uint32_t tx, uint32_t ty, uint32_t tz)
+{
+    v->x = (int32_t)(p->x + tx) >> 1;
+    v->y = (int32_t)(p->y + ty) >> 1;
+    v->z = (int32_t)(p->z + tz) >> 1;
+}
+
 bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                          const ShipTrackFace *faces, unsigned first,
                          unsigned face_count, unsigned selector,
@@ -152,22 +163,23 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
     ctx->clip->depth_bias = 15;
     /* 80170254 projects the first face's trailing pair, then every face's
      * leading pair. Preserve this sequence: the GTE FIFOs are observable. */
-    for (unsigned i = 0; i < 2 + face_count * 2; ++i) {
-        unsigned index = i < 2 ? (unsigned)strip[0].point[3 - i]
-                               : (unsigned)strip[(i - 2) / 2].point[(i - 2) & 1];
-        const ShipTrackPoint *p = &points[index];
-        work[i].x = (int16_t)((int32_t)((uint32_t)p->x + (uint32_t)ctx->translation[0]) >> 1);
-        work[i].y = (int16_t)((int32_t)((uint32_t)p->y + (uint32_t)ctx->translation[1]) >> 1);
-        work[i].z = (int16_t)((int32_t)((uint32_t)p->z + (uint32_t)ctx->translation[2]) >> 1);
-        if (!i) start_track(ctx->gte, work);
-        else {
-            finish_track(ctx, &work[i - 1], &work[i]);
-            common &= (unsigned)work[i - 1].outside;
-        }
+    const uint32_t tx = ctx->translation[0], ty = ctx->translation[1], tz = ctx->translation[2];
+    translate_track(work, &points[strip->point[3]], tx, ty, tz);
+    start_track(ctx->gte, work);
+    translate_track(work + 1, &points[strip->point[2]], tx, ty, tz);
+    finish_track(ctx, work, work + 1);
+    common &= work->outside;
+    ShipTrackVertex *last = work + 1;
+    for (unsigned i = 0; i < face_count; ++i, last += 2) {
+        translate_track(last + 1, &points[strip[i].point[0]], tx, ty, tz);
+        finish_track(ctx, last, last + 1);
+        common &= last->outside;
+        translate_track(last + 2, &points[strip[i].point[1]], tx, ty, tz);
+        finish_track(ctx, last + 1, last + 2);
+        common &= last[1].outside;
     }
-    ShipTrackVertex *last = &work[1 + face_count * 2];
     finish_track(ctx, last, NULL);
-    common &= (unsigned)last->outside;
+    common &= last->outside;
     if (common) return false;
     if (ctx->scratch_only && face_count >= 3) return true;
     ShipTrackVertex *mid = &work[2 + face_count * 2];
@@ -210,8 +222,8 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                 const ShipTrackVertex *s[4];
                 for (unsigned i = 0; i < 4; ++i) s[i] = nested[child[sub][i]];
                 unsigned tile = (quadrant / 2) * 8 + (quadrant % 2) * 2 + (sub / 2) * 4 + sub % 2;
-                emit_track(ctx, f, s, material + 60 + tile * 12,
-                            fragments[(quadrant / 2) * 2 + sub / 2], mid + 10);
+                /* Only selector 3 reaches this level; it has no split edges. */
+                emit_track(ctx, f, s, material + 60 + tile * 12, 0, mid + 10);
             }
         }
     }
