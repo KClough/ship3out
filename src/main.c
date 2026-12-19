@@ -3849,7 +3849,7 @@ int main(int argc, char **argv)
                 HostGamepad *pad = &gamepads[g];
                 if (!pad->handle) continue;
                 const int p = route.pads[0] >> g & 1 ? 0 : route.pads[1] >> g & 1 ? 1 : -1;
-                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p]
+                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p] && cfg.rumble[p]
                                      ? feedback_frame->motors[p] : 0, now);
                 unsigned triggers = 0;
                 const unsigned feedback = game_only && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
@@ -4024,8 +4024,7 @@ int main(int argc, char **argv)
                     controllers.airbrakes |= (uint32_t)brakes << (p * 16);
                 }
                 if (in_menu && controllers.axes[p]) controllers.axes[p] = 0x80808080;
-                if (game_pad && pad && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle),
-                                                                SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false))
+                if (game_pad && pad && host_pad_rumbles(pad))
                     controllers.rumble |= 1u << p;
             }
 #ifdef SHIP_TOUCH_PAD
@@ -4385,6 +4384,10 @@ int main(int argc, char **argv)
 #else
                     if (!read_only_assets) music_setup_command(&music_setup, window, command);
 #endif
+                }
+                if (settings_available && command.op == LINK_RUMBLE_SET && command.port < 2) {
+                    cfg.rumble[command.port] = command.value != 0;
+                    config_save(&cfg);
                 }
                 if (settings_available && command.op && command.kind == LINK_BIND_MAP && command.port < LINK_MAP_PAGES &&
                     command.value < config_map_rows(command.port)) {
