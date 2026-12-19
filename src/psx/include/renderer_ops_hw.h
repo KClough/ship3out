@@ -1,0 +1,113 @@
+#ifndef SHIP_PSX_RENDERER_OPS_HW_H
+#define SHIP_PSX_RENDERER_OPS_HW_H
+
+#include "renderer.h"
+#include "asset.h"
+#include <string.h>
+
+/* Included by renderer_ops.h. Native face records, vertex pairs and
+ * 12-byte texture tiles all start at word boundaries. */
+#define RENDERER_ALIGNED(p) __builtin_assume_aligned((p), 4)
+enum { RENDERER_OBSERVE = 0 };
+
+static inline void load_model_pair(const int16_t *pair, uint32_t *first, uint32_t *zz, uint32_t *second)
+{
+    const uint8_t *p = RENDERER_ALIGNED(pair);
+    memcpy(first, p, 4);
+    memcpy(zz, p + 4, 4);
+    memcpy(second, p + 8, 4);
+}
+
+static inline void track_indices(const ShipTrackFace *face, int *left, int *right)
+{
+    const uint32_t pair = ship_asset_u32(RENDERER_ALIGNED(face->point));
+    *left = (int16_t)pair;
+    *right = (int32_t)pair >> 16;
+}
+
+static inline void start_track(Gte *g, const ShipTrackVertex *v)
+{
+    /* VZ0 consumes the low halfword only. Leave the scratch pad intact. */
+    __asm__ volatile ("lwc2 $0,0(%0)\n\tlwc2 $1,4(%0)" : : "r"(v), "m"(*v));
+    gte_execute(g, SHIP_GTE_RTPS);
+}
+
+static inline uint32_t read_track(Gte *g, ShipTrackVertex *v, const ShipTrackVertex *next)
+{
+    (void)g;
+    uint32_t depth;
+    if (next) {
+        /* V0 is independent of the pending result. Cover its input delay
+         * with the two transfers, and the MFC2 load delay with SWC2. */
+        __asm__ volatile ("lwc2 $0,0(%2)\n\tlwc2 $1,4(%2)\n\t"
+                          "mfc2 %0,$19\n\tswc2 $14,8(%3)\n\t.word %4"
+                          : "=&r"(depth), "=m"(v->sxy)
+                          : "r"(next), "r"(v), "i"(SHIP_GTE_RTPS), "m"(*next));
+    } else {
+        __asm__ volatile ("mfc2 %0,$19\n\tswc2 $14,8(%2)"
+                          : "=&r"(depth), "=m"(v->sxy) : "r"(v));
+    }
+    return depth;
+}
+
+static inline uint32_t projection_result(Gte *g, uint32_t *depth)
+{
+    (void)g;
+    uint32_t xy;
+    __asm__ volatile ("mfc2 %0,$14\n\tmfc2 %1,$19\n\tnop" : "=r"(xy), "=r"(*depth));
+    return xy;
+}
+
+/* RTPS has latched V0. The two reads cover the next input's delay slots;
+ * launching the next RTPS covers the CPU load delay on depth. */
+static inline uint32_t next_projection(Gte *g, uint32_t next_xy, uint32_t next_z, uint32_t *depth)
+{
+    (void)g;
+    uint32_t xy;
+    __asm__ volatile (".set push\n\t.set noreorder\n\t"
+                      "mtc2 %2,$0\n\tmtc2 %3,$1\n\t"
+                      "mfc2 %0,$14\n\tmfc2 %1,$19\n\t.word %4\n\t.set pop"
+                      : "=r"(xy), "=r"(*depth)
+                      : "r"(next_xy), "r"(next_z), "i"(SHIP_GTE_RTPS));
+    return xy;
+}
+
+/* Suppress GAS padding between independent writes. gte_execute still
+ * supplies the two slots required before the command. */
+static inline void load_face_xy(Gte *g, uint32_t a, uint32_t b, uint32_t c)
+{
+    (void)g;
+    __asm__ volatile (".set push\n\t.set noreorder\n\t"
+                      "mtc2 %0,$12\n\tmtc2 %1,$13\n\tmtc2 %2,$14\n\t.set pop"
+                      : : "r"(a), "r"(b), "r"(c));
+}
+
+static inline void load_face_depth(Gte *g, bool quad, unsigned a, unsigned b, unsigned c, unsigned d)
+{
+    (void)g;
+    if (quad) {
+        __asm__ volatile (".set push\n\t.set noreorder\n\t"
+                          "mtc2 %0,$16\n\tmtc2 %1,$17\n\tmtc2 %2,$18\n\tmtc2 %3,$19\n\t.set pop"
+                          : : "r"(a), "r"(b), "r"(c), "r"(d));
+    } else {
+        __asm__ volatile (".set push\n\t.set noreorder\n\t"
+                          "mtc2 %0,$17\n\tmtc2 %1,$18\n\tmtc2 %2,$19\n\t.set pop"
+                          : : "r"(a), "r"(b), "r"(c));
+    }
+}
+
+static inline void track_color(ShipPacketWord *word, const uint8_t *color, unsigned code)
+{
+    word->word = (ship_asset_u32(color) & 0xffffffu) | (code << 24);
+}
+
+static inline void link_packet(ShipOrderingTag *bucket, void *packet, unsigned length, bool preset)
+{
+    (void)preset;
+    _Static_assert(sizeof *bucket == sizeof(uint32_t), "PSX DMA tag");
+    ShipPacketWord *head = (ShipPacketWord *)bucket;
+    const uint32_t prev = head->word;
+    ((ShipPacketWord *)packet)->word = (prev & 0xffffffu) | (length << 24);
+    head->word = (prev & 0xff000000u) | ((uintptr_t)packet & 0xffffffu);
+}
+#endif

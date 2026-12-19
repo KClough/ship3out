@@ -638,6 +638,10 @@ $(BUILD)/game/check-circuit: tests/game_circuit.c $(BUILD)/game/resources.a $(BU
 $(BUILD)/game/check-circuit-sanitize: tests/game_circuit.c $(GAME_CIRCUIT_SRCS) $(RENDERER_CORE) $(GAME_SCENE_LOAD_SRCS) $(GAME_RECORD_SRCS) $(GAME_TEXTURE_SRCS) src/game/texture_upload.c src/game/graphics_state.c $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_CIRCUIT_SRCS) $(RENDERER_CORE) $(GAME_SCENE_LOAD_SRCS) $(GAME_RECORD_SRCS) $(GAME_TEXTURE_SRCS) src/game/texture_upload.c src/game/graphics_state.c $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
 
+$(BUILD)/game/renderer/renderer.o $(BUILD)/game/renderer/model_renderer.o \
+$(addprefix $(BUILD)/game/check-,$(addsuffix -sanitize,renderer billboards circuit \
+    racer-construction ship-construction effects effect-lifecycle game)): src/game/renderer_ops.h src/game/asset.h
+
 check-game-circuit: $(BUILD)/game/check-circuit-sanitize $(BUILD)/game/check-circuit
 	$(call RUN_CAPTURE,$(BUILD)/game/check-circuit,$(BUILD)/game/circuit-native.bin,circuit.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-circuit-sanitize,$(BUILD)/game/circuit-sanitize.bin,circuit.bin)

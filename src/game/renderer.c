@@ -1,30 +1,14 @@
-#include "renderer.h"
+#include "renderer_ops.h"
 #include "asset.h"
 
 #include <string.h>
 
 /* Fixed-width geometry stays separate from native packet/asset pointers.
  * Arithmetic right shifts deliberately retain the original floor rounding. */
-static void start_track(Gte *g, const ShipTrackVertex *v)
-{
-    ship_gte_vector(g, 0, v->x, v->y, v->z);
-    gte_execute(g, SHIP_GTE_RTPS);
-}
-
 static void finish_track(Gte *g, int width, int height,
                          ShipTrackVertex *v, const ShipTrackVertex *next)
 {
-    uint32_t depth;
-    const uint32_t next_xy = next ? (uint16_t)next->x | ((uint32_t)(uint16_t)next->y << 16) : 0;
-    const uint32_t next_z = next ? (uint16_t)next->z : 0;
-    uint32_t xy = projection_result(g, next_xy, next_z, &depth);
-    if (next) {
-        gte_write_data(g, 0, next_xy);
-        gte_write_data(g, 1, next_z);
-        gte_execute(g, SHIP_GTE_RTPS);
-    }
-    v->sx = (int16_t)xy; v->sy = (int16_t)(xy >> 16);
-    v->depth = (uint16_t)depth;
+    v->depth = read_track(g, v, next);
     v->outside = ship_vertex_outside(width, height, v->sx, v->sy);
 }
 
@@ -63,6 +47,20 @@ static ShipOrderingTag *track_bucket(ShipRenderer *ctx, unsigned index)
     return index < 1074 ? &ctx->ot[index] : NULL;
 }
 
+static inline __attribute__((always_inline)) void track_triangle(
+    POLY_FT3 *p, const uint8_t *color, uint32_t texture,
+    uint32_t a, uint16_t ua, uint32_t b, uint16_t ub, uint32_t c, uint16_t uc)
+{
+    ShipPacketWord *w = (ShipPacketWord *)((uint8_t *)p + offsetof(POLY_FT3, r0));
+    track_color(w, color, 0x24);
+    w[1].word = a;
+    w[2].uv = ua; w[2].texture = texture >> 16;
+    w[3].word = b;
+    w[4].uv = ub; w[4].texture = texture;
+    w[5].word = c;
+    w[6].uv = uc;
+}
+
 static __attribute__((noinline)) void emit_track_special(
     ShipRenderer *ctx, const ShipTrackFace *face, const ShipTrackVertex *const corner[4],
     const uint8_t *material, unsigned fragment, ShipTrackVertex *temporary,
@@ -91,58 +89,55 @@ static __attribute__((noinline)) void emit_track_special(
     unsigned a = fragment == 1 ? 2 : 0, b = a + 1;
     track_midpoint(temporary, corner[a], corner[b]);
     start_track(ctx->gte, temporary);
-    uint32_t xy = gte_read_data(ctx->gte, 14);
-    temporary->sx = (int16_t)xy; temporary->sy = (int16_t)(xy >> 16);
-    unsigned u = ((uv[a + 2] & 255u) + (uv[b + 2] & 255u)) >> 1;
-    unsigned v = ((uv[a + 2] >> 8) + (uv[b + 2] >> 8)) >> 1;
-    const ShipTrackVertex *vertices[5] = {corner[0], corner[1], corner[2], corner[3], temporary};
-    uint16_t texcoords[5] = {uv[2], uv[3], uv[4], uv[5], (uint16_t)(u | (v << 8))};
-    static const uint8_t order[2][3][3] = {
-        {{2, 0, 4}, {4, 0, 1}, {4, 1, 3}},
-        {{0, 4, 2}, {4, 1, 3}, {2, 4, 3}}
-    };
-    for (unsigned i = 0; i < 3; ++i) {
-        POLY_FT3 *p = ctx->split++;
-        unsigned i0 = order[fragment - 1][i][0];
-        unsigned i1 = order[fragment - 1][i][1];
-        unsigned i2 = order[fragment - 1][i][2];
-        memcpy(&p->r0, face->color, 3);
-        p->x0 = vertices[i0]->sx; p->y0 = vertices[i0]->sy;
-        p->x1 = vertices[i1]->sx; p->y1 = vertices[i1]->sy;
-        p->x2 = vertices[i2]->sx; p->y2 = vertices[i2]->sy;
-        p->tpage = uv[0]; p->clut = uv[1];
-        memcpy(&p->u0, &texcoords[i0], 2);
-        memcpy(&p->u1, &texcoords[i1], 2);
-        memcpy(&p->u2, &texcoords[i2], 2);
-        if (bucket) ship_renderer_link(bucket, p);
+    const unsigned u0 = uv[a + 2], u1 = uv[b + 2];
+    unsigned u = ((u0 & 255u) + (u1 & 255u)) >> 1;
+    unsigned v = ((u0 >> 8) + (u1 >> 8)) >> 1;
+    temporary->sxy = gte_read_data(ctx->gte, 14);
+    const uint16_t um = u | (v << 8);
+    const uint8_t *color = face->color;
+    const uint32_t texture = uv[0] | ((uint32_t)uv[1] << 16);
+    const uint32_t p0 = corner[0]->sxy, p1 = corner[1]->sxy;
+    const uint32_t p2 = corner[2]->sxy, p3 = corner[3]->sxy, m = temporary->sxy;
+    POLY_FT3 *p = ctx->split;
+    ctx->split += 3;
+    if (fragment == 1) {
+        track_triangle(p, color, texture, p2, uv[4], p0, uv[2], m, um);
+        track_triangle(p + 1, color, texture, m, um, p0, uv[2], p1, uv[3]);
+        track_triangle(p + 2, color, texture, m, um, p1, uv[3], p3, uv[5]);
+    } else {
+        track_triangle(p, color, texture, p0, uv[2], m, um, p2, uv[4]);
+        track_triangle(p + 1, color, texture, m, um, p1, uv[3], p3, uv[5]);
+        track_triangle(p + 2, color, texture, p2, uv[4], m, um, p3, uv[5]);
+    }
+    if (bucket) {
+        link_packet(bucket, p, 7, true);
+        link_packet(bucket, p + 1, 7, true);
+        link_packet(bucket, p + 2, 7, true);
     }
 }
 
-static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
-                       const ShipTrackVertex *const corner[4],
-                       const uint8_t *material, unsigned fragment,
-                       ShipTrackVertex *temporary)
+static inline __attribute__((always_inline)) void emit_track(
+    ShipRenderer *ctx, const ShipTrackFace *face, const ShipTrackVertex *const corner[4],
+    const uint8_t *material, unsigned fragment, ShipTrackVertex *temporary)
 {
     const ShipTrackVertex *a = corner[0], *b = corner[1], *c = corner[2], *d = corner[3];
     if (a->outside & b->outside & c->outside & d->outside) return;
-    const unsigned depth = a->depth + b->depth + c->depth + d->depth;
-    const bool near = (a->depth < 125) | (b->depth < 125) | (c->depth < 125) | (d->depth < 125);
+    const unsigned za = a->depth, zb = b->depth, zc = c->depth, zd = d->depth;
+    const unsigned depth = za + zb + zc + zd;
+    const bool near = (za < 125) | (zb < 125) | (zc < 125) | (zd < 125);
     ShipOrderingTag *bucket = track_bucket(ctx, 15 + (depth >> 7));
     if (near || fragment) {
         emit_track_special(ctx, face, corner, material, fragment, temporary, near, bucket);
         return;
     }
 
-#ifdef SHIP_PSX
-    /* Native ShipTextureBank entries and all 12-byte tiles are word-aligned. */
-    material = __builtin_assume_aligned(material, 4);
-#endif
+    material = RENDERER_ALIGNED(material);
     const uint32_t texture = ship_asset_u32(material);
     const uint32_t uv01 = ship_asset_u32(material + 4);
     const uint32_t uv23 = ship_asset_u32(material + 8);
     POLY_FT4 *p = ctx->quads++;
     ShipPacketWord *payload = (ShipPacketWord *)((uint8_t *)p + offsetof(POLY_FT4, r0));
-    memcpy(&p->r0, face->color, 3);
+    track_color(payload, face->color, 0x2c);
     payload[1].word = a->sxy;
     payload[2].uv = uv01;
     payload[2].texture = texture >> 16;
@@ -153,15 +148,53 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
     payload[6].uv = uv23;
     payload[7].word = d->sxy;
     payload[8].uv = uv23 >> 16;
-    if (bucket) ship_renderer_link(bucket, p);
+    if (bucket) link_packet(bucket, p, 9, true);
 }
 
 static inline void translate_track(ShipTrackVertex *v, const ShipTrackPoint *p,
                                    uint32_t tx, uint32_t ty, uint32_t tz)
 {
-    v->x = (int32_t)(p->x + tx) >> 1;
-    v->y = (int32_t)(p->y + ty) >> 1;
-    v->z = (int32_t)(p->z + tz) >> 1;
+    const uint32_t x = p->x, y = p->y, z = p->z;
+    v->x = (int32_t)(x + tx) >> 1;
+    v->y = (int32_t)(y + ty) >> 1;
+    v->z = (int32_t)(z + tz) >> 1;
+}
+
+/* Emit the four leaves in raster order. Level two uses a four-tile
+ * row pitch in the texture bank; level one uses two. */
+static __attribute__((noinline)) void emit_children(
+    ShipRenderer *ctx, const ShipTrackFace *face, const ShipTrackVertex *const v[4],
+    ShipTrackVertex *m, const uint8_t *tile, unsigned pitch, unsigned top, unsigned bottom)
+{
+    const ShipTrackVertex *children[4][4] = {
+        {v[0], m, m + 1, m + 4}, {m, v[1], m + 4, m + 2},
+        {m + 1, m + 4, v[2], m + 3}, {m + 4, m + 2, m + 3, v[3]}
+    };
+    for (unsigned i = 0; i < 4; ++i) {
+        const unsigned offset = (i & 1) * 12 + (i >= 2 ? pitch : 0);
+        emit_track(ctx, face, children[i], tile + offset, i >= 2 ? bottom : top, m + 5);
+    }
+}
+
+/* Isolate the two-level traversal so the common strip loop need not
+ * preserve nine vertex pointers across calls or unroll four quadrants. */
+static __attribute__((noinline)) void emit_quadrants(
+    ShipRenderer *ctx, const ShipTrackFace *f, const ShipTrackVertex *const corner[4],
+    ShipTrackVertex *mid, const uint8_t *material)
+{
+    static const uint8_t child[4][4] = {{0, 4, 5, 8}, {4, 1, 8, 6},
+                                       {5, 8, 2, 7}, {8, 6, 7, 3}};
+    const ShipTrackVertex *parent[9] = {corner[0], corner[1], corner[2], corner[3],
+                                       &mid[0], &mid[1], &mid[2], &mid[3], &mid[4]};
+    for (unsigned quadrant = 0; quadrant < 4; ++quadrant) {
+        const ShipTrackVertex *q[4];
+        for (unsigned i = 0; i < 4; ++i) q[i] = parent[child[quadrant][i]];
+        if (q[0]->outside & q[1]->outside & q[2]->outside & q[3]->outside)
+            continue;
+        subdivide_track(ctx, mid + 5, q);
+        const unsigned tile = (quadrant / 2) * 8 + (quadrant % 2) * 2;
+        emit_children(ctx, f, q, mid + 5, material + 60 + tile * 12, 48, 0, 0);
+    }
 }
 
 bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
@@ -186,10 +219,12 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
     common &= work->outside;
     ShipTrackVertex *last = work + 1;
     for (unsigned i = 0; i < face_count; ++i, last += 2) {
-        translate_track(last + 1, &points[strip[i].point[0]], tx, ty, tz);
+        int left, right;
+        track_indices(&strip[i], &left, &right);
+        translate_track(last + 1, &points[left], tx, ty, tz);
         finish_track(g, width, height, last, last + 1);
         common &= last->outside;
-        translate_track(last + 2, &points[strip[i].point[1]], tx, ty, tz);
+        translate_track(last + 2, &points[right], tx, ty, tz);
         finish_track(g, width, height, last + 1, last + 2);
         common &= last[1].outside;
     }
@@ -198,49 +233,25 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
     if (common) return false;
     if (ctx->scratch_only && face_count >= 3) return true;
     ShipTrackVertex *mid = &work[2 + face_count * 2];
-    unsigned fragments[4] = {0, 0, 0, 0};
-    if (selector == 4) fragments[1] = 1;
-    if (selector == 5) fragments[0] = 2;
-    if (selector == 6) fragments[0] = 1;
-    if (selector == 7) fragments[0] = 2;
-    unsigned level = selector == 3 ? 2 : (selector == 2 || selector == 4 || selector == 5);
-    static const uint8_t child[4][4] = {{0, 4, 5, 8}, {4, 1, 8, 6},
-                                       {5, 8, 2, 7}, {8, 6, 7, 3}};
+    const unsigned top = selector == 6 ? 1 : (selector == 5 || selector == 7 ? 2 : 0);
+    const unsigned bottom = selector == 4;
+    const bool subdivided = selector >= 2 && selector <= 5;
     for (unsigned face = 0; face < face_count; ++face) {
         const ShipTrackFace *f = &strip[face];
         const ShipTrackVertex *corner[4] = {&work[face * 2], &work[face * 2 + 2],
                                            &work[face * 2 + 1], &work[face * 2 + 3]};
         const uint8_t *material = texture_table + f->texture * 504 + ((f->flags & 4) ? 252 : 0);
-        if (!level) {
-            emit_track(ctx, f, corner, material, fragments[0], mid);
+        if (!subdivided) {
+            emit_track(ctx, f, corner, material, top, mid);
             continue;
         }
         if (corner[0]->outside & corner[1]->outside & corner[2]->outside & corner[3]->outside)
             continue;
         subdivide_track(ctx, mid, corner);
-        const ShipTrackVertex *parent[9] = {corner[0], corner[1], corner[2], corner[3],
-                                           &mid[0], &mid[1], &mid[2], &mid[3], &mid[4]};
-        for (unsigned quadrant = 0; quadrant < 4; ++quadrant) {
-            const ShipTrackVertex *q[4];
-            for (unsigned i = 0; i < 4; ++i) q[i] = parent[child[quadrant][i]];
-            if (level == 1) {
-                emit_track(ctx, f, q, material + 12 + quadrant * 12,
-                            fragments[quadrant / 2], mid + 5);
-                continue;
-            }
-            if (q[0]->outside & q[1]->outside & q[2]->outside & q[3]->outside)
-                continue;
-            subdivide_track(ctx, mid + 5, q);
-            const ShipTrackVertex *nested[9] = {q[0], q[1], q[2], q[3],
-                &mid[5], &mid[6], &mid[7], &mid[8], &mid[9]};
-            for (unsigned sub = 0; sub < 4; ++sub) {
-                const ShipTrackVertex *s[4];
-                for (unsigned i = 0; i < 4; ++i) s[i] = nested[child[sub][i]];
-                unsigned tile = (quadrant / 2) * 8 + (quadrant % 2) * 2 + (sub / 2) * 4 + sub % 2;
-                /* Only selector 3 reaches this level; it has no split edges. */
-                emit_track(ctx, f, s, material + 60 + tile * 12, 0, mid + 10);
-            }
-        }
+        if (selector == 3)
+            emit_quadrants(ctx, f, corner, mid, material);
+        else
+            emit_children(ctx, f, corner, mid, material + 12, 24, top, bottom);
     }
     return true;
 }

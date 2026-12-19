@@ -24,8 +24,7 @@ typedef struct {
 typedef struct {
     int16_t x, y, z, pad;
     union { struct { int16_t sx, sy; }; uint32_t sxy; };
-    uint16_t depth;
-    int16_t outside;
+    union { struct { uint16_t depth; int16_t outside; }; uint32_t depth_flags; };
 } ShipTrackVertex;
 
 /* GP0 payloads follow the native ordering tag. The final UVs share
@@ -39,26 +38,6 @@ static inline unsigned ship_vertex_outside(int width, int height, int16_t x, int
 {
     unsigned outside = (x > width) | ((x < 0) << 1);
     return outside | ((y > height) << 2) | ((y < 0) << 3);
-}
-
-/* Keep preparation of the next vertex ahead of the interlocking read.
- * On hardware the second transfer fills the first load-delay slot. */
-static inline uint32_t projection_result(Gte *g, uint32_t next_xy, uint32_t next_z,
-                                         uint32_t *depth)
-{
-#ifdef SHIP_PSX
-    (void)g;
-    uint32_t xy;
-    __asm__ volatile ("mfc2 %0,$14\n\tmfc2 %1,$19\n\tnop"
-                      : "=r"(xy), "=r"(*depth) : "r"(next_xy), "r"(next_z));
-    return xy;
-#else
-    (void)next_xy;
-    (void)next_z;
-    uint32_t xy = gte_read_data(g, 14);
-    *depth = gte_read_data(g, 19);
-    return xy;
-#endif
 }
 
 typedef struct {
@@ -152,7 +131,7 @@ void ship_renderer_clip(ShipRenderer *ctx);
 
 typedef struct {
     union { struct { int16_t sx, sy; }; uint32_t sxy; };
-    uint16_t depth, outside;
+    union { struct { uint16_t depth, outside; }; uint32_t depth_flags; };
 } ShipModelVertex;
 typedef struct { uint32_t rotation[5]; int32_t translation[3]; } ShipModelMatrix;
 typedef struct {
