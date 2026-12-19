@@ -6,7 +6,7 @@
 
 /* The renderer reads material tables as LE bytes, including on big-endian
  * hosts. Packet arrays instead use the SDK's native link/alignment ABI. */
-typedef struct { u8 bytes[252]; } ShipTextureBank;
+typedef struct { _Alignas(uint32_t) u8 bytes[252]; } ShipTextureBank;
 typedef struct {
     ShipTextureBank (*banks)[2]; size_t bank_capacity;
     POLY_FT4 *quad_buffers[2], *quads;

@@ -20,12 +20,6 @@ static uint16_t model_native_half(const uint8_t *p)
     return value;
 }
 
-static unsigned model_outside(const ShipRenderer *ctx, int16_t x, int16_t y)
-{
-    unsigned outside = (x > ctx->width) | ((x < 0) << 1);
-    return outside | ((y > ctx->height) << 2) | ((y < 0) << 3);
-}
-
 static const uint8_t color_offsets[9] = {0,8,20,8,20,8,16,8,20};
 
 static SceneModelFace model_face(const uint8_t *record, const uint8_t *next, const uint8_t *fade,
@@ -106,13 +100,6 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
     }
 }
 
-/* Model payloads start after the native ordering tag. For the last
- * one or two UVs only the low half is written: preserve the padding. */
-typedef union {
-    uint32_t word;
-    struct { uint16_t uv, texture; };
-} ModelPacketWord;
-
 static inline __attribute__((always_inline)) void emit_model_packet(
     ShipRenderer *ctx, const ShipModelSettings *settings, const uint8_t *record,
     unsigned kind, unsigned flags, uint32_t xy0, uint32_t xy1, uint32_t xy2,
@@ -126,10 +113,10 @@ static inline __attribute__((always_inline)) void emit_model_packet(
     ShipOrderingTag *packet = (ShipOrderingTag *)ctx->packets;
     /* XY always starts at word 1. Successive corners add one
      * colour for Gouraud and one UV word for textured faces. */
-    ModelPacketWord *payload = (ModelPacketWord *)(ctx->packets + offsetof(POLY_F3, r0));
+    ShipPacketWord *payload = (ShipPacketWord *)(ctx->packets + offsetof(POLY_F3, r0));
     const unsigned stride = 1 + gouraud + textured;
     const uint8_t *colors = record + color_offsets[kind];
-    const uint32_t color = settings->override_color && !gouraud ? settings->color : ship_asset_u32(colors);
+    const uint32_t color = !gouraud && settings->override_color ? settings->color : ship_asset_u32(colors);
     payload[0].word = (color & 0xffffffu) | ((uint32_t)(codes[kind] | ((flags & 4) >> 1)) << 24);
     payload[1].word = xy0;
     payload[stride + 1].word = xy1;
@@ -141,17 +128,31 @@ static inline __attribute__((always_inline)) void emit_model_packet(
         if (quad) payload[3 * stride].word = ship_asset_u32(colors + 12);
     }
     if (textured) {
-        const uint8_t *uv = record + (kind == 6 ? 4 : 8);
-        payload[2].uv = ship_asset_u16(uv);
-        payload[2].texture = ship_asset_u16(record + (kind == 6 ? 10 : 4));
-        payload[stride + 2].uv = ship_asset_u16(uv + 2);
-        payload[stride + 2].texture = ship_asset_u16(record + (kind == 6 ? 2 : 6));
-        payload[2 * stride + 2].uv = ship_asset_u16(uv + 4);
-        if (quad) payload[3 * stride + 2].uv = ship_asset_u16(uv + 6);
+        /* GT3 interleaves the page and palette with the UV words. */
+        const uint32_t uv01 = ship_asset_u32(record + (kind == 6 ? 4 : 8));
+        const uint32_t uv23 = ship_asset_u32(record + (kind == 6 ? 8 : 12));
+        const uint32_t texture = kind == 6 ? ship_asset_u32(record) : ship_asset_u32(record + 4);
+        payload[2].uv = uv01;
+        payload[2].texture = kind == 6 ? uv23 >> 16 : (uint16_t)texture;
+        payload[stride + 2].uv = uv01 >> 16;
+        payload[stride + 2].texture = texture >> 16;
+        payload[2 * stride + 2].uv = uv23;
+        if (quad) payload[3 * stride + 2].uv = uv23 >> 16;
     }
+    ShipOrderingTag *bucket = &ctx->ot[settings->depth_bias + (gte_read_data(ctx->gte, 7) >> 6)];
+#ifdef SHIP_PSX
+    /* One read and two writes. Assigning the 24-bit link and 8-bit
+     * length as bitfields makes GCC reread both DMA headers. */
+    _Static_assert(sizeof *bucket == sizeof(uint32_t), "PSX DMA tag");
+    ShipPacketWord *head = (ShipPacketWord *)bucket;
+    const uint32_t prev = head->word;
+    ((ShipPacketWord *)packet)->word = (prev & 0xffffffu) | ((uint32_t)lengths[kind] << 24);
+    head->word = (prev & 0xff000000u) | ((uintptr_t)packet & 0xffffffu);
+#else
     setlen(packet, lengths[kind]);
-    ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(ctx->gte, 7) >> 6)], packet);
-    ctx->packets += sizes[kind];
+    ship_renderer_link(bucket, packet);
+#endif
+    ctx->packets = (uint8_t *)packet + sizes[kind];
 }
 
 static inline __attribute__((always_inline)) unsigned project_pairs(
@@ -162,26 +163,40 @@ static inline __attribute__((always_inline)) unsigned project_pairs(
     const uint32_t tx = track ? settings->translation[0] : 0;
     const uint32_t ty = track ? settings->translation[1] : 0;
     const uint32_t tz = track ? settings->translation[2] : 0;
+    const int width = ctx->width, height = ctx->height;
     unsigned common = 15;
     for (; count >= 2; count -= 2, ++pair, out += 2) {
+        /* Native pairs are three adjacent words: XY0, Z0/Z1, XY1.
+         * Extract signed halves only when applying world translation. */
+#ifdef SHIP_PSX
+        const uint8_t *p = __builtin_assume_aligned(*pair, 4);
+        const uint32_t first = model_native_word(p);
+        const uint32_t zz = model_native_word(p + 4);
+        const uint32_t second = model_native_word(p + 8);
+        const int16_t x0 = first, y0 = first >> 16, z0 = zz;
+        const int16_t x1 = second, y1 = second >> 16, z1 = zz >> 16;
+#else
         const int16_t *p = *pair;
-        ship_gte_vector(g, 0, (int32_t)(p[0] + tx) >> track,
-                        (int32_t)(p[1] + ty) >> track, (int32_t)(p[2] + tz) >> track);
+        const int16_t x0 = p[0], y0 = p[1], z0 = p[2];
+        const int16_t x1 = p[4], y1 = p[5], z1 = p[3];
+#endif
+        ship_gte_vector(g, 0, (int32_t)(x0 + tx) >> track,
+                        (int32_t)(y0 + ty) >> track, (int32_t)(z0 + tz) >> track);
         gte_execute(g, SHIP_GTE_RTPS);
-        const uint32_t xy = (uint16_t)((int32_t)(p[4] + tx) >> track) |
-                            ((uint32_t)((int32_t)(p[5] + ty) >> track) << 16);
-        const uint32_t z = (uint16_t)((int32_t)(p[3] + tz) >> track);
+        const uint32_t xy = (uint16_t)((int32_t)(x1 + tx) >> track) |
+                            ((uint32_t)((int32_t)(y1 + ty) >> track) << 16);
+        const uint32_t z = (uint16_t)((int32_t)(z1 + tz) >> track);
         uint32_t depth;
         out[0].sxy = projection_result(g, xy, z, &depth);
         out[0].depth = depth << track;
         gte_write_data(g, 0, xy);
         gte_write_data(g, 1, z);
         gte_execute(g, SHIP_GTE_RTPS);
-        out[0].outside = model_outside(ctx, out[0].sx, out[0].sy);
+        out[0].outside = ship_vertex_outside(width, height, out[0].sx, out[0].sy);
         common &= out[0].outside;
         out[1].sxy = projection_result(g, common, 0, &depth);
         out[1].depth = depth << track;
-        out[1].outside = model_outside(ctx, out[1].sx, out[1].sy);
+        out[1].outside = ship_vertex_outside(width, height, out[1].sx, out[1].sy);
         common &= out[1].outside;
     }
     return common;
@@ -243,9 +258,11 @@ static inline __attribute__((always_inline)) void render_model_face(
     const bool textured = !(kind & 1);
     const bool quad = (kind - 1) & 2;
     const unsigned corners = quad ? 4 : 3;
-    const uint8_t *indices = record + ship_model_indices[kind];
-    const ShipModelVertex *a = &workspace[indices[0]], *b = &workspace[indices[1]];
-    const ShipModelVertex *c = &workspace[indices[2]], *d = quad ? &workspace[indices[3]] : NULL;
+    const uint32_t indices = ship_asset_u32(record + ship_model_indices[kind]);
+    const ShipModelVertex *a = &workspace[indices & 255];
+    const ShipModelVertex *b = &workspace[(indices >> 8) & 255];
+    const ShipModelVertex *c = &workspace[(indices >> 16) & 255];
+    const ShipModelVertex *d = quad ? &workspace[indices >> 24] : NULL;
     /* COP2 register numbers are instruction operands. Keep them
      * constant so a face doesn't need seven register dispatches. */
     const uint32_t xy0 = a->sxy, xy1 = b->sxy, xy2 = c->sxy;
@@ -258,7 +275,7 @@ static inline __attribute__((always_inline)) void render_model_face(
     if (outside) return;
     const uint8_t *before = settings->verify_projection ? ctx->packets : NULL;
     const unsigned z0 = a->depth, z1 = b->depth, z2 = c->depth;
-    bool near = z0 < near_limit || z1 < near_limit || z2 < near_limit;
+    bool near = (z0 < near_limit) | (z1 < near_limit) | (z2 < near_limit);
     if (quad) {
         const unsigned z3 = d->depth;
         near |= z3 < near_limit;
@@ -344,7 +361,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
         if (depth > UINT16_MAX && settings->reject_depth_wrap && i < model->vertex_count)
             return model->primitives[0];
         workspace[i].depth = depth;
-        workspace[i].outside = model_outside(ctx, workspace[i].sx, workspace[i].sy);
+        workspace[i].outside = ship_vertex_outside(ctx->width, ctx->height, workspace[i].sx, workspace[i].sy);
         common &= workspace[i].outside;
     }
     /* Neither NCLIP/AVSZ nor the clipper writes the shared vertex scratch.
@@ -355,6 +372,11 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
     const unsigned near_limit = settings->track_space ? 1700 : 250;
     int32_t remaining = model->primitive_count;
     do {
+#ifdef SHIP_PSX
+        /* The native loader pads vertex pairs to 12 bytes and the eight
+         * supported face strides are all multiples of four. */
+        record = __builtin_assume_aligned(record, 4);
+#endif
         unsigned kind = record[0];
         switch (kind) {
         case 1: render_model_face(ctx, model, settings, workspace, record, 1, near_limit); break;
@@ -432,7 +454,7 @@ int32_t ship_renderer_billboards(ShipRenderer *ctx, const void *records,
             gte_execute(g, 0x4a180001u);
             uint32_t xy = gte_read_data(g, 14);
             output[accepted].sxy[i] = xy;
-            common &= model_outside(ctx, (int16_t)xy, (int16_t)(xy >> 16));
+            common &= ship_vertex_outside(ctx->width, ctx->height, (int16_t)xy, (int16_t)(xy >> 16));
         }
         output[accepted].index = index;
         output[accepted].depth = gte_read_data(g, 19) >> 5;

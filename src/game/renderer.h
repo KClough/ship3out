@@ -23,10 +23,23 @@ typedef struct {
 
 typedef struct {
     int16_t x, y, z, pad;
-    int16_t sx, sy;
+    union { struct { int16_t sx, sy; }; uint32_t sxy; };
     uint16_t depth;
     int16_t outside;
 } ShipTrackVertex;
+
+/* GP0 payloads follow the native ordering tag. The final UVs share
+ * words with padding, so only write their low halfwords. */
+typedef union __attribute__((may_alias)) {
+    uint32_t word;
+    struct { uint16_t uv, texture; };
+} ShipPacketWord;
+
+static inline unsigned ship_vertex_outside(int width, int height, int16_t x, int16_t y)
+{
+    unsigned outside = (x > width) | ((x < 0) << 1);
+    return outside | ((y > height) << 2) | ((y < 0) << 3);
+}
 
 /* Keep preparation of the next vertex ahead of the interlocking read.
  * On hardware the second transfer fills the first load-delay slot. */
