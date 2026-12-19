@@ -28,10 +28,7 @@ void ship_effect_marker(ShipEffects *ctx, const ShipMarkerEffects *state, const 
         (uint32_t)ship->pos.vx - (uint32_t)(ship->up_axis[0] >> 4) + (uint32_t)camera->x,
         (uint32_t)ship->pos.vy - (uint32_t)(ship->up_axis[1] >> 4) + (uint32_t)camera->y,
         (uint32_t)ship->pos.vz - (uint32_t)(ship->up_axis[2] >> 4) + (uint32_t)camera->z};
-    for (unsigned a = 0; a < 3; ++a)
-        gte_write_data(g, 9 + a, position[a] >> 3);
-    gte_execute(g, 0x4aa00428);
-    int32_t distance = gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27);
+    int32_t distance = gte_square_sum(g, position[0] >> 3, position[1] >> 3, position[2] >> 3, 0);
     if (distance > 0x80538f)
         return;
     ship_gte_vector(g, 0, position[0], position[1], position[2]);

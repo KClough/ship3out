@@ -40,6 +40,20 @@ typedef struct {
 } Gte;
 
 void     gte_reset(Gte *g);
+
+/* LZCS write and LZCR read, including the all-sign-bits cases. */
+static inline unsigned gte_leading_sign(Gte *g, int32_t value)
+{
+    const uint32_t other = value < 0 ? ~(uint32_t)value : (uint32_t)value;
+    g->lzcs = value;
+    g->lzcr = other ? __builtin_clz(other) : 32;
+    return g->lzcr;
+}
+
+/* Load IR1..3, SQR with the requested shift (0 or 12), then sum MAC1..3
+ * modulo 2^32. Retains the instruction's IR, MAC and FLAG side effects. */
+int32_t gte_square_sum(Gte *, int16_t x, int16_t y, int16_t z, unsigned shift);
+
 /* Full-word game reads abort if CODE has no native source. */
 uint32_t gte_read_data(const Gte *g, unsigned index);
 /* Inspection only: does not consume CODE or waive the game-read guard. */

@@ -32,14 +32,7 @@ void ship_view_proximity(const ShipViewProximity *state, Gte *gte)
             uint32_t range = (dx < 0) | (abs(dx) < 3001) << 1;
             if (range & 2)
                 range |= (dy < 0) << 2 | (abs(dy) < 3001) << 3;
-            if (range & 8) {
-                gte_write_data(gte, 9, (uint32_t)dx);
-                gte_write_data(gte, 10, (uint32_t)dy);
-                gte_write_data(gte, 11, (uint32_t)dz);
-                gte_execute(gte, 0x4aa00428);
-                distance = (int32_t)(gte_read_data(gte, 25) + gte_read_data(gte, 26) +
-                                     gte_read_data(gte, 27));
-            }
+            if (range & 8) distance = gte_square_sum(gte, dx, dy, dz, 0);
             ship->camera_distance_sq = distance;
             /* Stage: 0 mode 2, 1 flags not 4, 2 other ship, 3 own ship (skipped). */
             const uint32_t stage = state->mode == 2 ? 0 : (ship->flags & 0x10004) != 4 ? 1 : id == (int32_t)j ? 3 : 2;

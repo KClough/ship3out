@@ -37,13 +37,6 @@ static const uint8_t unr_table[257] = {
 #undef UNR4
 #undef UNR
 
-/* Leading bits equal to the sign bit, 1..32.  This is what LZCR holds. */
-static int32_t count_leading_bits(uint32_t value)
-{
-    const uint32_t other = value >> 31 ? ~value : value;
-    return other ? __builtin_clz(other) : 32;
-}
-
 void gte_reset(Gte *g)
 {
     memset(g, 0, sizeof(*g));
@@ -191,8 +184,7 @@ void gte_write_data(Gte *g, unsigned index, uint32_t value)
         break;
     case 29: break;                                  /* ORGB is read-only */
     case 30:
-        g->lzcs = s32_of(value);
-        g->lzcr = count_leading_bits(value);
+        gte_leading_sign(g, s32_of(value));
         break;
     default: break;                                  /* LZCR is read-only */
     }
@@ -656,9 +648,24 @@ static void op_dcpl(Gte *g, int sf, int lm)
 
 static void op_sqr(Gte *g, int sf, int lm)
 {
-    for (int n = 1; n <= 3; n++)
-        store_mac(g, n, sar(check_mac(g, n, (int64_t)g->ir[n] * g->ir[n]), sf));
-    mac_to_ir(g, lm);
+    /* Signed halfwords square into 31 bits. Neither 44-bit MAC overflow
+     * nor a negative IR is possible, including for -32768. */
+    for (int n = 1; n <= 3; n++) {
+        int32_t value = g->ir[n];
+        g->mac[n] = (value * value) >> sf;
+        g->ir[n] = saturate_ir(g, n, g->mac[n], lm);
+    }
+}
+
+int32_t gte_square_sum(Gte *g, int16_t x, int16_t y, int16_t z, unsigned shift)
+{
+    g->ir[1] = x;
+    g->ir[2] = y;
+    g->ir[3] = z;
+    g->flag = 0;
+    op_sqr(g, shift, 1);
+    refresh_error_bit(g);
+    return (int32_t)((uint32_t)g->mac[1] + (uint32_t)g->mac[2] + (uint32_t)g->mac[3]);
 }
 
 static void op_avsz(Gte *g, int count)

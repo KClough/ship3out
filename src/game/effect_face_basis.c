@@ -10,11 +10,7 @@ void ship_effect_face_basis(Gte *g, int16_t matrix[9], const TrackPoint *points,
                      *three = &points[face->point[3]];
     int32_t delta[3] = {(uint32_t)two->vx - (uint32_t)one->vx, (uint32_t)two->vy - (uint32_t)one->vy,
                         (uint32_t)two->vz - (uint32_t)one->vz};
-    for (unsigned a = 0; a < 3; ++a)
-        gte_write_data(g, 9 + a, delta[a]);
-    gte_execute(g, 0x4aa00428);
-    int32_t length =
-        ship_square_root0(g, gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27));
+    int32_t length = ship_square_root0(g, gte_square_sum(g, delta[0], delta[1], delta[2], 0));
     if (!length)
         abort();
     for (unsigned a = 0; a < 3; ++a)

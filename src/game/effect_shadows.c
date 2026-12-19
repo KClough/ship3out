@@ -172,10 +172,7 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship 
         Gte scratch;
         Gte *projection = classic ? g : &scratch;
         if (!classic) scratch = *g;
-        for (unsigned a = 0; a < 3; ++a)
-            gte_write_data(projection, 9 + a, (uint16_t)normal[a]);
-        gte_execute(projection, 0x4aa80428);
-        int32_t magnitude = gte_read_data(projection, 25) + gte_read_data(projection, 26) + gte_read_data(projection, 27);
+        int32_t magnitude = gte_square_sum(projection, normal[0], normal[1], normal[2], 12);
         if (!magnitude)
             magnitude = 1;
         const TrackPoint *origin = &state->circuit->points[face->point[0]];

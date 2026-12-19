@@ -321,11 +321,10 @@ static void trail_step(Gte *g, ShipDebrisEffects *state, ShipEffectBirths *birth
         }
         if (counted && --record[1].lifecycle[1] == 0)
             record[1].lifecycle[0] = 0;
-        for (unsigned a = 0; a < 3; ++a)
-            gte_write_data(g, 9 + a,
-                           (uint32_t)record->position[a] - (uint32_t)record[1].velocity[a]);
-        gte_execute(g, 0x4aa80428);
-        int32_t distance = gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27);
+        int32_t distance = gte_square_sum(g,
+            (uint32_t)record->position[0] - (uint32_t)record[1].velocity[0],
+            (uint32_t)record->position[1] - (uint32_t)record[1].velocity[1],
+            (uint32_t)record->position[2] - (uint32_t)record[1].velocity[2], 12);
         if (distance >= 3)
             record->lifecycle[0] = record[1].lifecycle[0] = 0;
         for (unsigned pair = 0; pair < 2; ++pair)
