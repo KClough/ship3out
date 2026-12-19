@@ -1427,7 +1427,7 @@ void ship_game_race_frame_progress(ShipGame *game, int32_t poll_clock)
     race->crossings_pending = 0;
 }
 
-void ship_game_race_frame_finish(ShipGame *game, int32_t (*clock)(ShipGame *))
+bool ship_game_race_frame_finish(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     RaceWeapons physics;
@@ -1465,11 +1465,15 @@ void ship_game_race_frame_finish(ShipGame *game, int32_t (*clock)(ShipGame *))
         .replay = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select};
     bool racing_trial = race_phase == 1 && race->playback_mode == 1 && !race_racers[race_primary_racer_index].destroyed;
     ship_race_finish(&finish, &game->sim_gte);
-    if (game->save_trial && !game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
-        race_ships[race_primary_racer_index].lap_number > records.laps)
-        game->save_trial(game);
+    return !game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
+           race_ships[race_primary_racer_index].lap_number > records.laps;
+}
+
+void ship_game_race_event_time(ShipGame *game, int32_t poll_clock)
+{
+    ShipGameRace *race = &game->race;
     event_script_timer = race->animations.timer = ship_event_clock(&race->event_clock, &race->animations.pending,
-        clock(game), race_countdown_state.halt == 1, race->speed_scale);
+        poll_clock, race_countdown_state.halt == 1, race->speed_scale);
 }
 
 /* 8011dd7c. Keep the independent expiry tests: 2 reaches 1 and then 0
@@ -1621,7 +1625,7 @@ void ship_game_race_frame_world(ShipGame *game)
 
 /* 80123d20..80123e78: once per PAL update, even without a picture.
  * All race-exit gates precede feedback on either controller. */
-ShipRaceExit ship_game_race_frame_feedback(ShipGame *game)
+ShipRaceExit ship_game_race_frame_feedback(ShipGame *game, uint8_t *actuators)
 {
     uint8_t *countdown = &race_countdown_state.exit_timer;
     if (*countdown >= 4) {
@@ -1643,7 +1647,6 @@ ShipRaceExit ship_game_race_frame_feedback(ShipGame *game)
             return race_link_mode >= 2 ? SHIP_RACE_RESET : SHIP_RACE_LEAVE;
         }
     }
-    uint8_t *actuators = game->host ? game->host->controller.actuators : NULL;
     ship_rumble_state_step(&race_racers[race_primary_racer_index].feedback, 0, actuators);
     if (race_split_screen)
         ship_rumble_state_step(&race_racers[race_secondary_racer_index].feedback, 4, actuators);
@@ -1657,31 +1660,14 @@ bool ship_game_race_can_step(const ShipGame *game)
            !game->frontend_result && !race_countdown_state.halt;
 }
 
-ShipRaceTick ship_game_race_tick(ShipGame *game, int32_t (*clock)(ShipGame *))
+/* A skipped phase still consumes its deadline. A sample without motion
+ * still publishes the corresponding scene and resume boundary. */
+ShipRacePhase ship_game_race_phase(const ShipGame *game, const ShipRaceTick *tick)
 {
-    ShipRaceTick tick = {
-        .substep_actions = ship_game_race_substep_actions(game),
-        .running = !race_countdown_state.halt || race_countdown_state.run_on,
-    };
-    ship_game_race_frame_ships(game);
-    ship_game_race_frame_progress(game, clock(game));
-    ship_game_race_frame_finish(game, clock);
-    if (!game->frontend_result && game->race.playback_mode == 1 && race_countdown_state.started == 2) {
-        tick.finished = true;
-        for (unsigned i = 0; i < game->racers.count; ++i) {
-            if (!ship_racer_type_zero(race_racers, i)) continue;
-            const uint8_t status = race_racers[i].destroyed;
-            if (status == 0) {
-                tick.finished = false;
-                break;
-            }
-            tick.classified |= status == 1 || status == 2 || status == 5;
-        }
-    }
-    ship_game_race_frame_post(game);
-    ship_game_race_frame_effects(game);
-    ship_game_race_frame_world(game);
-    tick.exit = ship_game_race_frame_feedback(game);
-    return tick;
+    if (race_countdown_state.countdown_phase ||
+        (tick->substep_actions && (!tick->running || race_countdown_state.halt == 1))) return SHIP_STEP_SKIP;
+    if (game->motion_step.count > 1 && (game->race.replay.capture || game->race.trackside_cameras ||
+        game->motion_players || game->motion_ai || game->motion_weapons)) return SHIP_STEP_MOTION;
+    return game->race.trackside_cameras ? SHIP_STEP_CAMERA : SHIP_STEP_SAMPLE;
 }
 

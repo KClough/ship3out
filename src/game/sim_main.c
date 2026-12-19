@@ -123,13 +123,12 @@ static bool run(void)
             sample(SEM_AT_START);
         } else if (input.steps && ship_game_race_can_step(&game)) {
             for (unsigned phase = 1; phase < input.steps; ++phase) {
-                bool advance = !race_countdown_state.countdown_phase &&
-                    !(tick.substep_actions && (!tick.running || race_countdown_state.halt == 1));
-                if (!ship_sim_input_substep(&input, advance ? &controls : NULL)) goto tape_end;
-                if (advance && (game.race.replay.capture || game.race.trackside_cameras ||
-                                game.motion_players || game.motion_ai || game.motion_weapons))
+                const ShipRacePhase action = ship_game_race_phase(&game, &tick);
+                if (!ship_sim_input_substep(&input, action == SHIP_STEP_SKIP ? NULL : &controls)) goto tape_end;
+                if (action == SHIP_STEP_SKIP) continue;
+                if (action == SHIP_STEP_CAMERA || action == SHIP_STEP_MOTION)
                     ship_game_race_integrate(&game, phase, input.immediate ? &controls : NULL);
-                if (advance && !ship_sim_input_resume(&input)) goto tape_end;
+                if (!ship_sim_input_resume(&input)) goto tape_end;
             }
         }
         elapsed += now() - started;

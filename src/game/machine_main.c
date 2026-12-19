@@ -768,26 +768,20 @@ static bool race_main(bool park, bool late)
             for (unsigned substep = 1; substep < steps && schedule.deadline; ++substep) {
                 race_wait_deadline();
                 ship_race_schedule_advance(&schedule);
-                if (race_countdown_state.countdown_phase) continue;
-                if (tick.substep_actions && (!tick.running || race_countdown_state.halt == 1)) continue;
-                const bool effects = game.motion_step.count > 1 &&
-                    (game.race.replay.capture || game.race.trackside_cameras ||
-                     (game.motion_players | game.motion_ai | game.motion_weapons));
-                if (effects) {
+                const ShipRacePhase phase = ship_game_race_phase(&game, &tick);
+                if (phase == SHIP_STEP_SKIP) continue;
+                if (phase == SHIP_STEP_MOTION || phase == SHIP_STEP_CAMERA) {
                     const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
                     ship_game_race_substep(&game, substep);
                     ship_cpu_enter(before_step);
-                    SHIP_EMIT(&game, "substep trails", ship_game_race_step_trails(&game, substep));
-                } else if (game.race.trackside_cameras) {
-                    const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
-                    ship_game_race_substep(&game, substep);
-                    ship_cpu_enter(before_step);
+                    if (phase == SHIP_STEP_MOTION)
+                        SHIP_EMIT(&game, "substep trails", ship_game_race_step_trails(&game, substep));
                 }
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
                 SHIP_EMIT(&game, "substep motion",
                     ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps));
                 ship_cpu_enter(before_motion);
-                if (effects && !game.host->frame.classic_pal)
+                if (phase == SHIP_STEP_MOTION && !game.host->frame.classic_pal)
                     SHIP_EMIT(&game, "substep effects",
                         ship_game_race_step_effects(&game, &race_motion));
                 race_publish(LINK_RACE_CHECKPOINT + substep);

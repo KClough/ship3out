@@ -243,7 +243,6 @@ bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *asset
     host->frame.enabled = 1;
     host->renderer.gte = &game->gte;
     game->texture_batch.images = host->texture_images;
-    game->save_trial = ship_game_trial_save;
     const ShipExecutableData *exe = &game->executable;
     memcpy(game->host->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);
     memcpy(game->host->frontend.medals, ship_executable_at(exe, 0x801739b0, 4 * 32), 4 * 32);

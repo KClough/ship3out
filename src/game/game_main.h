@@ -84,7 +84,6 @@ typedef struct ShipGame {
     ShipRaceSession session;
     ShipViewport views[3][2]; /* local players and overlay, two page identities */
     bool fixed_race; /* explicit detached timing policy */
-    void (*save_trial)(struct ShipGame *);
     /* Disc-backed files replace CdInit and the CD callbacks. */
     char root[1024];
     ShipFiles files;
@@ -222,6 +221,10 @@ void ship_game_race_begin_tick(ShipGame *);
 bool ship_game_race_controls(ShipGame *, const ShipRaceInput *);
 ShipRaceTick ship_game_race_tick(ShipGame *, int32_t (*clock)(ShipGame *));
 bool ship_game_race_can_step(const ShipGame *);
+typedef enum { SHIP_STEP_SKIP, SHIP_STEP_SAMPLE, SHIP_STEP_CAMERA, SHIP_STEP_MOTION } ShipRacePhase;
+ShipRacePhase ship_game_race_phase(const ShipGame *, const ShipRaceTick *);
+void ship_game_race_clear_delay(ShipGame *);
+uint64_t ship_game_banner_time(const ShipGame *);
 bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
 bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
 int32_t ship_game_race_clock(ShipGame *);
@@ -364,12 +367,13 @@ bool ship_game_race_substep(ShipGame *, unsigned phase);
 void ship_game_watch_prepare(const ShipGame *);
 void ship_game_race_motion(const ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
 void ship_game_race_frame_progress(ShipGame *, int32_t poll_clock);
-void ship_game_race_frame_finish(ShipGame *, int32_t (*clock)(ShipGame *));
+bool ship_game_race_frame_finish(ShipGame *); /* a completed trial needs saving */
+void ship_game_race_event_time(ShipGame *, int32_t poll_clock);
 void ship_game_race_frame_post(ShipGame *);
 void ship_game_race_frame_effects(ShipGame *);
 void ship_game_race_frame_world(ShipGame *);
 void ship_game_race_publish_world(ShipGame *);
-ShipRaceExit ship_game_race_frame_feedback(ShipGame *);
+ShipRaceExit ship_game_race_frame_feedback(ShipGame *, uint8_t *actuators);
 void ship_game_race_view_begin(const ShipGame *);
 void ship_game_race_view_prepare(ShipGame *, int32_t index);
 bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, ShipHudFrame *, ShipHudPlan *);

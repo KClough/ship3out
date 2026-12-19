@@ -10,8 +10,6 @@
 #include "challenge_summary.h"
 #include "sound_reverb.h"
 #include "frontend_state.h"
-#include "cpu_profile.h"
-#include "pal.h"
 
 extern const char challenge_alphabet_e[40], challenge_alphabet[40];
 
@@ -221,14 +219,7 @@ void ship_game_race_music_banner(const ShipGame *game, bool running)
     const uint64_t ms = 1000000, slide = SLIDE_MS * ms, end = (2 * SLIDE_MS + HOLD_MS) * ms;
     const ShipGameRace *race = &game->race;
     if (race->visual->music_banner != 1) return;
-    /* Named native recordings check Classic pixels. Their fly-by must not
-     * depend on how fast the host records or plays the fields. */
-#ifdef SHIP_PSX
-    const uint64_t now = ship_cpu_now();
-#else
-    const uint64_t now = game->port_settings.values.input_devices & LINK_INPUT_SIM_LOCKED
-        ? ship_psyz_clock()->fields * FIELD_MS * ms : ship_cpu_now();
-#endif
+    const uint64_t now = ship_game_banner_time(game);
     if (running && race->visual->music_banner_at) race->visual->music_banner_ns += now - race->visual->music_banner_at;
     race->visual->music_banner_at = now;
     const uint64_t shown = race->visual->music_banner_ns;

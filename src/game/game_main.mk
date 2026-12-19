@@ -1,5 +1,5 @@
 # Native game entry (retail main 80116128) and staged boot captures.
-GAME_MAIN_UNITS := game_main game_state game_frontend game_frontend_draw game_frontend_input game_race game_race_loop game_race_menu game_race_physics game_race_draw game_race_trails game_music game_movie nfe_cards executable_data port_settings settings_game
+GAME_MAIN_UNITS := game_main game_state game_frontend game_frontend_draw game_frontend_input game_race game_race_loop game_race_driver game_race_menu game_race_physics game_race_draw game_race_trails game_music game_movie nfe_cards executable_data port_settings settings_game
 GAME_MAIN_UNITS += time_trial race_entry recording_browser cdda music_playlist music_decode
 ifeq ($(findstring emcc,$(CC)),)
 GAME_MAIN_UNITS += music_source
@@ -135,7 +135,7 @@ GAME_BOOT_SPLIT_STAGES := split split-eliminator split-legacy
 GAME_BOOT_CHECKS := $(BUILD)/game/check-game-boot $(BUILD)/game/check-game-boot-sanitize
 # The last retail checkpoint is viewflush. Instrument submission, presentation
 # and the race loop for the full-frame native/sanitized comparison beyond it.
-GAME_BOOT_PRESENT := src/game/game_race_loop.c src/game/frame_draw.c src/game/frame_submit.c src/game/frame_present.c
+GAME_BOOT_PRESENT := src/game/game_race_loop.c src/game/game_race_driver.c src/game/frame_draw.c src/game/frame_submit.c src/game/frame_present.c
 $(BUILD)/game/check-game-boot-sanitize: GAME_BOOT_EXTRA := -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer $(GAME_BOOT_PRESENT)
 $(GAME_BOOT_CHECKS): tests/game_boot.c tests/frontend_cards.inc tests/frontend_music.inc tests/frontend_movies.inc tests/frontend_split.inc $(GAME_MAIN_LIBS) $(GAME_MAIN_HEADERS) $(GAME_MAIN_HOST) src/demo.c include/wipe/race_action_pad.h src/game/game_main.mk Makefile $(DISC_IMAGE_OBJS) $(BUILD)/config.o
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $< $(GAME_BOOT_EXTRA) $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) $(GAME_MAIN_HOST) src/demo.c $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm

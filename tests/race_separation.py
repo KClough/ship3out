@@ -97,6 +97,16 @@ def compare(build, assets, tape):
                      '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed,
                     SHIP3OUT_DRAW_AUDIT='1')
                 run([build / 'race-state-compare', observed, sim])
+        if tape.name in ('race1.dmo', 'native-8x.dmo'):
+            for view in ('c', 'r'):
+                # Ten-update intervals, then irregular gaps and repeated draws.
+                observed = root / f'scheduled-{view}.bin'
+                output = run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
+                              '--replay', tape, '--fps', 'pal', '--no-verify'], SHIP3OUT_RACE_AUDIT=observed,
+                             SHIP3OUT_PRESENT_PATTERN='100000000010000000003002011')
+                if not re.search(r'Presentation schedule: [1-9]\d* skipped, [1-9]\d* repeated, 1 recreated', output):
+                    raise RuntimeError(f'{view}: incomplete presentation stress run: {output[-500:]}')
+                run([build / 'race-state-compare', observed, sim])
         return summary
 
 

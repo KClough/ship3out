@@ -3017,6 +3017,15 @@ int main(int argc, char **argv)
     const bool sparse_mirror = check_mirror && !check_classic && cli.headless && turbo && no_checkpoints &&
         !dev.on && !record_path && !perf_path && !r_diagnostic && !shot && getenv("SHIP3OUT_SPARSE_REPLAY");
     const bool no_renderer = sparse_mirror && !shot_frame_n;
+    /* Consumer stress diagnostic: cycle draws per new race picture. The
+     * worker, page feedback and checkpoint paths never see the pattern. */
+    const char *pattern = solo_game && played && cli.headless && turbo && !dev.on && !record_path &&
+        !perf_path && !r_diagnostic && !shot && !shot_frame_n ? getenv("SHIP3OUT_PRESENT_PATTERN") : NULL;
+    if (pattern && (!*pattern || pattern[strspn(pattern, "0123456789")])) pattern = NULL;
+    const char *draw_count = pattern;
+    uint32_t sampled_scene = 0;
+    unsigned dropped = 0, repeated = 0;
+    bool recreated = false;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
     uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
@@ -5204,6 +5213,19 @@ int main(int argc, char **argv)
 #ifdef __EMSCRIPTEN__
         web_frame_seen = web_frame;
 #endif
+        unsigned draws = 1;
+        if (pattern && sim->last.phase == PHASE_RACE && !sim->last.loading && r_scene.field.serial &&
+            !(r_scene.field.head.flags & SCENE_FIELD_UI)) {
+            if (sampled_scene == r_scene.held) goto next_turn;
+            sampled_scene = r_scene.held;
+            draws = *draw_count++ - '0';
+            if (!*draw_count) draw_count = pattern;
+            if (!draws) {
+                ++dropped;
+                goto next_turn;
+            }
+        }
+    redraw:;
         int ow, oh;
         SDL_GetRenderOutputSize(renderer, &ow, &oh);
         if (changing_bank) {
@@ -5223,7 +5245,7 @@ int main(int argc, char **argv)
 #ifdef SHIP_TOUCH_PAD
         if (!playing) race_window = false;
 #endif
-        const bool defer_clear = !announce_switch && !renderer_notice && race_window && last_race_present && presented_osd == osd_mode &&
+        const bool defer_clear = !pattern && !announce_switch && !renderer_notice && race_window && last_race_present && presented_osd == osd_mode &&
             SDL_GetTicksNS() - last_race_present < 100 * SDL_NS_PER_MS;
         if (!defer_clear) {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
@@ -5598,6 +5620,30 @@ int main(int argc, char **argv)
             }
             osd_present(&osd, now);
         }
+        if (draws > 1 && presented && running) {
+            /* Repeat from the same decoded scene, once with a cold consumer.
+             * Do not advance the worker, sample a pad or replay a field. */
+            if (use_classic && classic_cache.renderer) {
+                classic_cache.serial = 0;
+                if (!recreated) {
+                    classic_present_free(classic_cache.renderer);
+                    classic_cache.renderer = NULL;
+                    recreated = true;
+                }
+            } else if (use_r && r_drawn && !recreated) {
+                r_gpu_destroy(r_gpu);
+                r_gpu = r_gpu_create(renderer);
+                if (!r_gpu) {
+                    log_printf(stderr, LOG_DIFFERENCE, "[R] cannot recreate renderer: %s\n", SDL_GetError());
+                    failed = true;
+                    break;
+                }
+                recreated = true;
+            }
+            --draws;
+            ++repeated;
+            goto redraw;
+        }
 #ifdef __EMSCRIPTEN__
         /* Let the browser present and dispatch input even when simulation is paused. */
         emscripten_sleep(0);
@@ -5720,6 +5766,8 @@ int main(int argc, char **argv)
         else log_printf(stdout, LOG_NEUTRAL, "L vs C: no Classic pictures to compare\n");
     }
     bool semantic_ok = true;
+    if (pattern) log_printf(stdout, LOG_NEUTRAL, "Presentation schedule: %u skipped, %u repeated, %u recreated\n",
+                            dropped, repeated, (unsigned)recreated);
     if (check_mirror) {
         semantic_ok = !failed && mirror_samples[SEM_AT_SESSION_ENTER] && mirror_samples[SEM_AT_START] &&
                       mirror_samples[SEM_AT_UPDATE];
