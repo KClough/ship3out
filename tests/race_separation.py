@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Compare Classic and standalone gameplay at every recorded race update."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+DEMOS = Path(__file__).resolve().with_name('demos')
+
+
+def excerpt(name, frame):
+    with (DEMOS / name).open() as source:
+        lines = []
+        for line in source:
+            if line.startswith(f'check {frame} '):
+                return ''.join(lines)
+            if not line.startswith('check '):
+                lines.append(line)
+    raise ValueError(f'{name}: missing check {frame}')
+
+
+def variants(root):
+    # Stop at a published input request, not a rounded number of PAL updates.
+    # Only change LINK_SETTINGS_SIM_MASK (session flags bits 17..20).
+    native = excerpt('porta-kora-pal8x.dmo', 1940)
+    session = re.search(r'^session (\d+) ', native, re.MULTILINE)
+    if not session:
+        raise ValueError('porta-kora-pal8x.dmo: missing session flags')
+    flags = int(session[1]) & ~(0xf << 17)
+    for rate in range(1, 9):
+        path = root / f'native-{rate}x.dmo'
+        path.write_text(native[:session.start(1)] + str(flags | (rate << 17)) + native[session.end(1):])
+        yield path
+
+    # Stock input reaches the controller one field after the request.
+    # Exercise both halves of a PAL update at EOF, including the grid.
+    for field in (1164, 1261):
+        path = root / f'grid-{field}.dmo'
+        path.write_text(excerpt('race1.dmo', field))
+        yield path
+
+    # The recorded second start is idle. Pulse the pad just after the
+    # restart to expose an extra word spent while parked at the line.
+    restart = excerpt('race2.dmo', 5140)
+    held = 'hold 0000 95 80808080 00000000'
+    before, sep, after = restart.rpartition(held)
+    if not sep:
+        raise ValueError('race2.dmo: missing restart idle interval')
+    path = root / 'restart-pulse.dmo'
+    path.write_text(before + 'hold 0000 33 80808080 00000000\n'
+                    'hold 4000 5 80808080 00000000\nhold 0000 57 80808080 00000000' + after)
+    yield path
+
+    # Run past the start signal. Keep menu choices and loading pad identical.
+    drive = excerpt('race1.dmo', 2231)
+    menu, marker, race = drive.partition('\nsync race ')
+    coast = race.replace('\nhold 4000 ', '\nhold 0000 ')
+    if not marker or coast == race:
+        raise ValueError('race1.dmo: missing throttle holds after the race line')
+    for name, text in [('drive', drive), ('coast', menu + marker + coast)]:
+        path = root / f'{name}.dmo'
+        path.write_text(text)
+        yield path
+
+
+def run(command, **env):
+    result = subprocess.run(command, env={**os.environ, **env}, timeout=90,
+                            capture_output=True, text=True, errors='replace')
+    if result.returncode:
+        details = (result.stdout + '\n' + result.stderr).strip()
+        raise RuntimeError(f'{command[0].name} exited {result.returncode}: {details[-1500:]}')
+    return result.stdout
+
+
+def compare(build, assets, tape):
+    with TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        start, host, sim = root / 'start', root / 'host.bin', root / 'sim.bin'
+        source = ['--disc', assets] if assets.is_file() else [assets]
+        run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', 'c',
+             '--replay', tape, '--fps', 'pal', '--no-verify'],
+            SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host)
+        summary = run([build / 'ship3out-sim', assets, tape, start], SHIP3OUT_RACE_AUDIT=sim)
+        run([build / 'race-state-compare', host, sim])
+        return summary
+
+
+def outcome(summary):
+    match = re.search(r'^updates=([1-9]\d*) .*\bposition=(-?\d+,-?\d+,-?\d+)\b', summary, re.MULTILINE)
+    if not match:
+        raise ValueError(f'missing standalone ship outcome: {summary.strip()}')
+    return match.groups()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('build', type=Path, metavar='BUILD')
+    default = Path(os.getenv('XDG_DATA_HOME', Path.home() / '.local/share')) / 'ship3out/assets'
+    parser.add_argument('assets', type=Path, metavar='ASSETS_OR_CHD', nargs='?', default=default)
+    args = parser.parse_args()
+    build, assets = args.build.resolve(), args.assets.resolve()
+    if not assets.is_dir() and not assets.is_file():
+        parser.error(f'not an asset directory or disc: {assets}')
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        tapes = sorted(DEMOS.glob('*.dmo')) + list(variants(root))
+        results = {}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = {tape: pool.submit(compare, build, assets, tape) for tape in tapes}
+            for tape, job in jobs.items():
+                try:
+                    results[tape] = job.result()
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                    print(f'FAIL {tape.name}: {error}', file=sys.stderr)
+        if len(results) != len(tapes):
+            return 1
+        updates, driven = outcome(results[root / 'drive.dmo'])
+        coast_updates, coasted = outcome(results[root / 'coast.dmo'])
+        if updates != coast_updates or driven == coasted:
+            raise ValueError(f'throttle control: drive {updates} updates at {driven}, '
+                             f'coast {coast_updates} updates at {coasted}')
+        print(f'PASS race separation: {len(tapes)} replays matched; coasting changed ship position')
+        return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        sys.exit(f'FAIL race separation: {error}')

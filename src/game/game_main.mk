@@ -78,6 +78,13 @@ sim:
 	+$(MAKE) BUILD=$(BUILD)/sim CFLAGS="$(CFLAGS) -DSHIP_NO_SPU -DSHIP_NO_DISPLAY -ffunction-sections -fdata-sections" $(BUILD)/sim/ship3out-sim
 	cp $(BUILD)/sim/ship3out-sim $(BUILD)/ship3out-sim
 
+$(BUILD)/race-state-compare: tests/race_state_compare.c src/semantic_registry.c include/wipe/semantic.h include/wipe/semantic_fields.h include/wipe/semantic_pools.h | $(BUILD)
+	$(CC) $(WARN) -Iinclude $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: check-race-separation
+check-race-separation: $(BUILD)/ship3out $(BUILD)/ship3out-machine-g $(BUILD)/race-state-compare sim
+	python3 tests/race_separation.py $(BUILD) $(if $(ASSETS),"$(ASSETS)")
+
 SIM_SRCS := src/game/sim_main.c src/game/sim_input.c src/game/semantic_native.c src/semantic_registry.c
 # VectorNormal's out-of-table coefficients overlap the SDK's display cache.
 # sys.o contributes that zero-initialized data, not any GPU functions.

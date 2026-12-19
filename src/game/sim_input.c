@@ -87,9 +87,9 @@ fail:
 static bool request(ShipSimInput *input)
 {
     DemoCursor *cursor = &input->cursor;
-    /* The tape may hand off to a menu while the final PAL update is
-     * running. demo_pad releases the buttons without taking menu words. */
-    if (demo_part_over(input->demo, cursor) && !demo_has_next_part(input->demo, cursor)) return false;
+    /* Stock checkpoints can extend a race beyond its last held word.
+     * The shared cursor releases the pad on those fields and at a handoff. */
+    if (demo_over(input->demo, cursor)) return false;
     demo_pad(input->demo, cursor, PHASE_RACE, UINT32_MAX);
     if (input->native) input->settings = cursor->settings;
     return true;
@@ -130,12 +130,15 @@ static bool poll_field(ShipSimInput *input)
         const uint64_t ticks = PSX_FRAME_PAL_NUM + input->phase;
         input->next_field += ticks / PSX_FRAME_PAL_DEN;
         input->phase = ticks % PSX_FRAME_PAL_DEN;
-    } else if (input->field >= 3u + input->begun) {
+    } else if (input->field >= 3u + input->begun && (input->update || !input->restarts)) {
         /* Release, line, then the first shared word. G sees that word one
          * field later. A changed race clock on frame 1 skips a tape word. */
         if (!request(input)) return false;
         if (input->cursor.race_frames == 1 && (input->late || input->early || input->second))
             demo_skip(input->demo, &input->cursor);
+        /* The host finishes on the request, one field before the stock
+         * controller would latch that word. A following menu keeps polling. */
+        if (demo_over(input->demo, &input->cursor)) return false;
     }
     ++input->field;
     input->clock = (int32_t)((uint32_t)input->clock + 20u);
@@ -185,7 +188,8 @@ static void latch(ShipSimInput *input, ShipRaceInput *controls, bool substep)
 bool ship_sim_input_restart(ShipSimInput *input)
 {
     /* A stock restart finishes the current PAL frame before reset. Loading
-     * then holds the pad for the two fields retiring the queued picture. */
+     * then holds the pad for the two fields retiring the queued picture
+     * and the poll at the line. Only PHASE_RACE spends another word. */
     if (!input->native && (!poll_field(input) || !poll_field(input))) return false;
     input->update = 0;
     input->begun = input->late = false;
@@ -197,7 +201,8 @@ bool ship_sim_input_restart(ShipSimInput *input)
 
 bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_step)
 {
-    if (!input->native && demo_part_over(input->demo, &input->cursor)) return false;
+    if (!input->native && demo_has_next_part(input->demo, &input->cursor) &&
+        demo_part_over(input->demo, &input->cursor)) return false;
     if (input->steps) {
         if (can_step) {
             if (!wait_deadline(input)) return false;

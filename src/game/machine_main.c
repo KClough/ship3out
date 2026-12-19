@@ -578,6 +578,13 @@ static void race_before_submit(unsigned update)
 /* True when an auto-recorded attempt needs a fresh load of the same race. */
 static bool race_main(bool park, bool late)
 {
+    const bool audit = getenv("SHIP3OUT_DRAW_AUDIT") != NULL;
+    static uint64_t before[SEM_OBS_COUNT], after[SEM_OBS_COUNT];
+    static bool reported[SEM_OBS_COUNT];
+    if (audit) {
+        memset(reported, 0, sizeof reported);
+        fprintf(stderr, "draw-audit: game=%zu race=%zu bytes\n", sizeof game, sizeof game.race);
+    }
     bool finished = false;
     bool reload = false;
     for (uint32_t update = 0;; ++update) {
@@ -620,7 +627,16 @@ static bool race_main(bool park, bool late)
         }
         ship_cpu_enter(before_physics);
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
+        if (audit) semantic_native_fingerprint(&game, before);
         const bool restart = ship_game_race_draw(&game, skip_scene_draw, race_before_submit, update);
+        if (audit) {
+            semantic_native_fingerprint(&game, after);
+            for (unsigned i = 0; i < SEM_OBS_COUNT; ++i)
+                if (!reported[i] && before[i] != after[i]) {
+                    fprintf(stderr, "draw-audit: update %u changed %s\n", update, SEM_REGISTRY[i].name);
+                    reported[i] = true;
+                }
+        }
         ship_cpu_enter(before_draw);
         if (game.frame.fixed_race) {
             if (restart || !fixed_race_enabled()) schedule.deadline = 0;

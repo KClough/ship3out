@@ -89,8 +89,11 @@ static bool run(void)
     unsigned updates = 0;
     ShipRaceInput controls;
     for (;;) {
-        sample(SEM_AT_UPDATE);
+        /* Detached updates yield at the deadline after the boundary;
+         * stock tapes can instead run out before the next pad latch. */
+        if (input.native) sample(SEM_AT_UPDATE);
         if (!ship_sim_input_next(&input, &controls, ship_game_race_can_step(&game))) goto tape_end;
+        if (!input.native) sample(SEM_AT_UPDATE);
         if (input.native) {
             game.port_settings.values = input.settings;
             game.race_menu.blind = true;
