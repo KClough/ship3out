@@ -252,6 +252,8 @@ typedef struct {
     int32_t unknown_8f0ac, menu_page, dim_value, fade_step, fade_value;
     int32_t menu_state;           /* 80174938 */
     int8_t replay_override;       /* 80175cc0 */
+    VECTOR replay_position;       /* 8017ed28: fixed shot's eye across PAL updates */
+    void (*replay_shot[SCENE_RACE_PLAYERS])(ViewCamera *, Racer *); /* shot sampled at phase zero */
     int8_t exit_pending;         /* 8018f0a4: ends the race loop */
     int16_t attract_idle_ticks;
     uint8_t four_reserved, type8; /* 80178364, 80176328 */

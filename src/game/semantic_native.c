@@ -372,6 +372,8 @@ static SemStatus callback(const uint8_t *at, int32_t *value)
         FUNCTION(ship_camera_update, 0x800f2ff4), FUNCTION(ship_camera_reverse, 0x800e9510),
         FUNCTION(ship_camera_player, 0x800e8e14), FUNCTION(ship_camera_attached, 0x800ea760),
         FUNCTION(ship_camera_alternate, 0x800e913c), FUNCTION(ship_camera_chase, 0x800ea0c8),
+        FUNCTION(ship_camera_replay_orbit, 0x800e9cb4), FUNCTION(ship_camera_orbit, 0x800e9f14),
+        FUNCTION(ship_camera_replay_fixed, 0x800ea3b4), FUNCTION(ship_camera_replay_select, 0x800ea56c),
         FUNCTION(ship_weapon_idle, 0x8015bc90), FUNCTION(ship_weapon_idle_launch, 0x8015bc7c),
         FUNCTION(ship_shield_launch, 0x8015baa4), FUNCTION(ship_shield_update, 0x8015bb58),
         FUNCTION(ship_pickup5_launch, 0x801535e4), FUNCTION(ship_pickup5_status_update, 0x80153780),

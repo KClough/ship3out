@@ -731,7 +731,6 @@ static bool race_main(bool park, bool late)
         }
         race_wait_tick();
         if (race_browser_stop) {
-            game.fixed_race = false;
             ship_game_race_exit(&game, false);
             break;
         }

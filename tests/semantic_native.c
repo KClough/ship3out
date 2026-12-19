@@ -3,6 +3,7 @@
 #include "semantic_native.h"
 #include "game_state.h"
 #include "ai_control.h"
+#include "camera_simulation.h"
 #include "random_records.h"
 #include "pal.h"
 #include "ship_physics.h"
@@ -225,6 +226,18 @@ int main(void)
            sem_get32(trail_position.values) == 0x12345678);
     assert(value(SEM_TRAIL_POSITION, 62).status == SEM_ABSENT);
     assert(value(SEM_TRAIL_POSITION, 63).status == SEM_ABSENT);
+
+    /* A winning racer can change shots while a temporary view retains the old one. */
+    race_racers[0].f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select;
+    race_racers[0].saved_f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit;
+    capture(SEM_AT_UPDATE);
+    equals(SEM_RACER_CAMERA_HANDLER, 0, 0x800ea56cu);
+    equals(SEM_RACER_CAMERA_SAVED_HANDLER, 0, 0x800e9cb4u);
+    race_racers[0].f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit;
+    race_racers[0].saved_f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed;
+    capture(SEM_AT_UPDATE);
+    equals(SEM_RACER_CAMERA_HANDLER, 0, 0x800e9f14u);
+    equals(SEM_RACER_CAMERA_SAVED_HANDLER, 0, 0x800ea3b4u);
 
     ship->flags = 0x40;
     ship->thrust_scalar = -255;

@@ -110,7 +110,19 @@ static void split_menu_check(bool eliminator)
         split_menu_tap(0, 43);
         split_menu_race(7);
         assert(game.challenge_tallies[0x1e] == 98);
-        puts("native split eliminator: displayed target, hold bounds, and phase-7 entry");
+        ship_game_race_restart(&game, 0, ship_game_race_clock(&game));
+        race_countdown_state.halt = race_countdown_state.countdown_phase = 0;
+        race_ships[race_secondary_racer_index].flags |= 0x40;
+        game.challenge_tallies[race_secondary_racer_index] = 98;
+        assert(!ship_game_race_frame_finish(&game));
+        ship_game_race_event_time(&game, ship_game_race_clock(&game));
+        const Racer *winner = &race_racers[race_secondary_racer_index];
+        assert(winner->destroyed == 2);
+        ship_game_race_frame_ships(&game);
+        assert(winner->replay_camera_timer == 149 && winner->camera->section);
+        ship_game_race_frame_ships(&game);
+        assert(winner->replay_camera_timer == 148);
+        puts("native split eliminator: target bounds, phase-7 entry and player two victory camera");
         return;
     }
 

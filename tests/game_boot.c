@@ -992,6 +992,16 @@ static void detached_actions_check(void)
     const VECTOR paused = ship->pos;
     detached_action_step(1, 0, axes);
     assert(ship->pos.vx == paused.vx && ship->pos.vy == paused.vy && ship->pos.vz == paused.vz);
+
+    /* The final Tournament fade switches to loading before the race loop
+     * returns. Let the first loading frame submit on that same boundary. */
+    race_phase = 6;
+    race_countdown_state.exit_timer = 1;
+    ShipRaceTick tick;
+    assert(!ship_game_race_frame(&game, &tick));
+    assert(race_phase == 99 && !game.fixed_race && game.host->resources.loading);
+    game.host->resources.callback();
+    ship_frame_wait(&game.host->frame);
 }
 
 int main(int argc, char **argv)

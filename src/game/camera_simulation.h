@@ -24,11 +24,12 @@ void ship_camera_orbit(ViewCamera *, const Racer *, const Ship *ships,
  * The caller supplies the actual reselection handler installed at expiry;
  * it is not invoked by these two handlers. Fixed owns a persistent VECTOR,
  * whose pad and all coordinates survive unless the phase starts at zero.
- * The section chain must cover the eleven next links used at startup. */
+ * The section chain must cover the eleven next links used at startup.
+ * Phase zero advances the timer; later phases only sample the same shot. */
 void ship_camera_replay_orbit(ViewCamera *, Racer *, const Ship *, uint8_t override,
-                              void (*reselect)(ViewCamera *, Racer *), Gte *);
+                              void (*reselect)(ViewCamera *, Racer *), Gte *, ShipMotionStep);
 void ship_camera_replay_fixed(ViewCamera *, Racer *, const Ship *, VECTOR *position,
-                              uint8_t override, void (*reselect)(ViewCamera *, Racer *), Gte *);
+                              uint8_t override, void (*reselect)(ViewCamera *, Racer *), Gte *, ShipMotionStep);
 /* 800ea0c8: real section walk, mode==1 long search, signed-halfword lag
  * narrowing before division toward zero, and wrapped full-word vertical lag. */
 void ship_camera_chase(ViewCamera *, Racer *, const Ship *, int32_t section_mode, Gte *);
@@ -48,14 +49,12 @@ typedef struct {
     Ship *ships;
     int32_t random_a, random_b;
     uint8_t *override;
-    /* Actual bound native callbacks, in moving/orbit/chase/stationary order.
-     * Their owner provides machine context; callbacks execute immediately on
-     * racer->camera, not the unused original first camera argument. */
+    /* Handler identities in moving/orbit/chase/stationary order. */
     void (*handlers[4])(ViewCamera *, Racer *);
 } ShipReplaySelection;
-/* 800ea56c: reset phase, original flags/RNG/override precedence and real
- * two-argument callback invocation. Original third operand is unused by all
- * four selected retail handlers and is omitted, not stored as guest state. */
+/* 800ea56c: reset phase and install the shot with retail flags/RNG/override
+ * precedence. Its caller immediately dispatches racer->f39c on racer->camera
+ * with the native arguments of that shot, never through a cast identity. */
 void ship_camera_replay_select(const ShipReplaySelection *, Racer *);
 
 typedef struct {

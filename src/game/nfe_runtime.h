@@ -36,7 +36,7 @@ typedef struct {
     /* 80175820 attract phase, 8017581c screen it
      * returns to, 8017580f movie (not demo race) next, 8017580e the demo
      * race's course index. */
-    uint8_t attract_phase, attract_movie, attract_course, result_class, input_active;
+    uint8_t attract_phase, attract_movie, attract_course, input_active;
     int32_t attract_return;
     int8_t link_selection;       /* Retail aliases CountdownState.link_setup_state at 801d1b48. */
     ShipFrontendCards cards;
