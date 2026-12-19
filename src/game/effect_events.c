@@ -59,7 +59,7 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
     for (unsigned i = 0; i < *ctx->event_mask; ++i) {
-        EventRec48 *record = &ctx->events[i];
+        const EventRec48 *record = &ctx->events[i];
         if (!record->active)
             continue;
         unsigned id = record->id;
@@ -166,7 +166,6 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     ship_renderer_link(renderer->ot + (ctx->scratch[4] >> 6), line);
                     if (observe && !full) scene_spark(ctx, i, anchor, ctx->scratch + 3, 0);
                     else if (verify) ship_effect_sprite_check(ctx, anchor, "event spark");
-                    record->pad_2c = 0;
                 }
             }
         }

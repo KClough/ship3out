@@ -5,14 +5,41 @@
 #include "ship_abort.h"
 #include <stdlib.h>
 #include <string.h>
-void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
+
+/* Model parents include the live camera. Resolve a dirty chain in output
+ * storage; neither its matrices nor its dirty flags belong to the queue. */
+static const MATRIX *resolve_parent(Gte *gte, const TransformObject *node, MATRIX *out)
+{
+    if (!node->parent) return (const MATRIX *)node;
+    if (!node->transform_dirty) return (const MATRIX *)node->cached_transform;
+    MATRIX scratch;
+    const MATRIX *parent = resolve_parent(gte, node->parent, &scratch);
+    ship_gte_compose_transform(gte, parent, (const MATRIX *)node, out);
+    return out;
+}
+
+static void render_models(ShipGameRenderer *game, ShipModelQueue *queue)
 {
     if(queue->count>64)abort();
     if (ship_scene_classic) ship_scene_classic_runs(game->renderer->ot, SCENE_CLASSIC_MIDDLE);
     for(s32 i=0;i<queue->count;++i){
-        TransformObject *transform=queue->nodes[i]->transform;transform->transform_dirty=1;
-        /* The parent's loop head is charged here, before the routed scale. */
-        ship_scene_scale_transform(game->renderer->gte,transform,game->aspect,game->distance);
+        TransformObject *transform = queue->nodes[i]->transform;
+        const TransformObject *parent = transform->parent;
+        Gte *gte = game->renderer->gte;
+        const unsigned slot = queue->parents[0] && queue->parents[0] != parent;
+        MATRIX *pose = &queue->parent_pose[slot];
+        const MATRIX *view = pose;
+        if (queue->parents[slot] != parent) {
+            view = resolve_parent(gte, parent, pose);
+            if (view == pose) queue->parents[slot] = parent;
+        }
+        /* Only the leaf's projection cache is renderer-owned. The pose
+         * itself can still be in use by the driving view and its trails. */
+        const MATRIX *local = queue->poses[i] ? queue->poses[i] : (const MATRIX *)transform;
+        MATRIX *projected = (MATRIX *)transform->cached_transform;
+        ship_gte_compose_transform(gte, view, local, projected);
+        transform->transform_dirty = 0;
+        ship_scene_scale_matrix(projected, game->aspect, game->distance);
     }
     gte_write_ctrl(game->renderer->gte,26,game->screen);
     for(s32 i=0;i<queue->count;++i){
@@ -23,26 +50,35 @@ void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
         ShipModelSettings settings={.depth_bias=mode==1?5:mode==2?20:0,
             .color=mode==1?queue->colors[i]:0,.override_color=mode==1,
             .later=ship_scene_on&&(later->records||later->fade)?later:NULL};
-        ObjectHeader *node=queue->nodes[i];
+        const ObjectHeader *node=queue->nodes[i];
         const uint32_t owner = ship_scene_on ? queue->scene_owners[i] : 0;
         const bool mover = (owner >> 16) == (SCENE_OWNER_SHIP >> 16) ||
             (owner >> 16) == (SCENE_OWNER_SHIP_EFFECT >> 16) || (owner >> 16) == (SCENE_OWNER_TRAIL >> 16) ||
             (owner >> 16) == (SCENE_OWNER_WEAPON >> 16);
+        const MATRIX *local = queue->poses[i] ? queue->poses[i] : (const MATRIX *)node->transform;
         ship_game_model(game, &node->list, (const MATRIX *)node->transform->cached_transform, &settings, owner, NULL,
-                        ship_scene_classic && mover ? (const MATRIX *)node->transform : NULL);
+                        ship_scene_classic && mover ? local : NULL);
     }
     if (ship_scene_classic) ship_scene_classic_mark(game->renderer->ot);
     queue->count=0;
 }
-void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, ObjectHeader *node,
+
+void ship_game_render_models(ShipGameRenderer *game, ShipModelQueue *queue)
+{
+    render_models(game, queue);
+    queue->parents[0] = queue->parents[1] = NULL;
+}
+
+void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, const ObjectHeader *node,
                            u8 mode, u32 color, uint32_t scene_owner)
 {
     if(queue->count<0||queue->count>64)abort();
     if(queue->count==64){
         /* The flush's own body; each caller charges its inline call path. */
-        ship_game_render_models(game,queue);
+        render_models(game,queue);
     }
     queue->nodes[queue->count]=node;queue->modes[queue->count]=mode;
+    queue->poses[queue->count] = NULL;
     if (ship_scene_on) {
         queue->scene_owners[queue->count] = scene_owner;
         queue->scene_later[queue->count] = (ShipModelLater){0};

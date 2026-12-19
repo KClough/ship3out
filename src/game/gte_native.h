@@ -83,4 +83,22 @@ static inline void ship_gte_store_column(const Gte *g, MATRIX *matrix, unsigned 
     for (unsigned row = 0; row < 3; ++row)
         matrix->m[row][column] = (int16_t)gte_read_data(g, 9 + row);
 }
+
+/* Shared by resident airbrake articulation and model projection. Retail
+ * wraps each translation sum at 32 bits, then rotates the three columns. */
+static inline void ship_gte_compose_transform(Gte *gte, const MATRIX *parent, const MATRIX *local, MATRIX *out)
+{
+    for (unsigned row = 0; row < 3; ++row) {
+        uint32_t sum = 0;
+        for (unsigned col = 0; col < 3; ++col)
+            sum += (uint32_t)local->t[col] * (uint32_t)(int32_t)parent->m[row][col];
+        out->t[row] = (uint32_t)parent->t[row] + ((int32_t)sum >> 12);
+    }
+    ship_gte_matrix(gte, 8, parent);
+    for (unsigned col = 0; col < 3; ++col) {
+        ship_gte_load_column(gte, local, col);
+        gte_execute(gte, SHIP_GTE_LLIR);
+        ship_gte_store_column(gte, out, col);
+    }
+}
 #endif

@@ -398,9 +398,8 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
             ship_asset_put32(record->head_rgb, 0x000000ad);
             ship_asset_put32(record->tail_rgb, 0x00009700);
         }
-        debris.buffer = buffer;
         ship_effect_debris_update(gte, &debris);
-        ship_effect_debris(&effects, &debris);
+        ship_effect_debris(&effects, &debris, buffer);
         effect_bytes = (size_t)(renderer.packets - before_effects);
         assert(effect_bytes > 0);
         packet_bytes = (size_t)(renderer.packets - display.packets[buffer]);

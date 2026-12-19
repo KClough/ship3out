@@ -102,7 +102,7 @@ static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, const in
                               (CVECTOR){(uint8_t)red, (uint8_t)green, (uint8_t)blue, 0}, 255, NULL);
 }
 
-void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *section,
+void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, const Section *section,
                             const VECTOR *position, CVECTOR color)
 {
     Gte *g = ctx->renderer->gte;

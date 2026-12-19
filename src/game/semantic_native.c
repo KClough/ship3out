@@ -171,18 +171,9 @@ static void word(uint32_t value)
     sn.used += 4;
 }
 
-static uint64_t *fingerprint;
-
 static void item(SemObs obs, unsigned entity, SemStatus status, const int32_t *values)
 {
     unsigned n = status == SEM_OK ? SEM_REGISTRY[obs].arity : 0;
-    if (fingerprint) {
-        const uint64_t prime = UINT64_C(1099511628211);
-        uint64_t hash = (fingerprint[obs] ^ (entity << 16) ^ status) * prime;
-        for (unsigned i = 0; i < n; ++i) hash = (hash ^ (uint32_t)values[i]) * prime;
-        fingerprint[obs] = hash;
-        return;
-    }
     word((uint32_t)obs | entity << 16);
     word((uint32_t)status | n << 8);
     for (unsigned i = 0; i < n; ++i) word((uint32_t)values[i]);
@@ -576,16 +567,6 @@ static void fields(const ShipGame *game, SemBoundary boundary)
             values(game, obs, k, row + offset);
         }
     }
-}
-
-void semantic_native_fingerprint(const ShipGame *game, uint64_t out[SEM_OBS_COUNT])
-{
-    for (unsigned i = 0; i < SEM_OBS_COUNT; ++i) out[i] = UINT64_C(14695981039346656037);
-    out[SEM_RNG_BIOS_STATE] = game->bios_random.state;
-    out[SEM_RNG_SESSION_DRAWS] = game->bios_random.draws;
-    fingerprint = out;
-    fields(game, SEM_AT_UPDATE);
-    fingerprint = NULL;
 }
 
 void semantic_native_sample(const ShipGame *game, SemBoundary boundary)

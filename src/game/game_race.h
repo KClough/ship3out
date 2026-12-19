@@ -136,6 +136,7 @@ typedef struct {
     RacerTrailState trail_state[15];
     RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
     ShipTrailHistory scene_trail_samples[15];
+    ObjectHeader *trail_models;
     uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
     uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
@@ -155,6 +156,15 @@ typedef struct {
     ShipShadow *shadows;
     uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
     int32_t trail_quads;         /* 801e5684 */
+    MATRIX director_poses[14][3];
+    ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
+    ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
+    uint32_t text_index;
+    /* The playing track's banner: 0 before the fly-by, 1 showing, 2 done.
+     * music_banner_ns counts the wall clock it has shown, not under the
+     * pause menu, from music_banner_at (0 until it first draws). */
+    uint8_t music_banner;
+    uint64_t music_banner_ns, music_banner_at;
     ShipLockOnOverlay lock_overlays[15][2];
     uint16_t weapon_scene_lifetimes[30];
     SceneWallPlane weapon_scene_impacts[15];
@@ -200,8 +210,6 @@ typedef struct {
     uint8_t trails_first;        /* 8012268c's persistent first local */
     int32_t menu_columns[4], menu_rows[16]; /* initialized 80175ef8/80175f08 */
     RacerTrailPair trail_pairs[15];
-    ObjectHeader *trail_models;
-    ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
     uint8_t pickup_profile;
     int16_t pickup_thresholds[2][8];
     uint8_t pad_phases[64]; /* PAL 2X-8X: each pickup pad's collection phase */
@@ -254,7 +262,6 @@ typedef struct {
     int8_t speed_class;           /* 801910cc: roster +8 */
     int32_t link_timeout;         /* 80174918 */
     uint32_t quit_claim;          /* 80175f90 */
-    ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
     int32_t effect_aspect;        /* initialized 80173af0, not projection aspect */
     /* Live simulation owners; retained across frames, not PSX address views. */
     int32_t physics_shift, start_timer, collision_probes;
@@ -263,7 +270,6 @@ typedef struct {
     int16_t controls[15];
     uint8_t elimination_active, round;
     int16_t droid_clock;
-    uint32_t text_index;
     int32_t hud_mode;            /* 80173f98 */
     ShipWallImpact wall_impacts[15];
     ShipTrackMotion track_motion[15];
@@ -295,11 +301,6 @@ typedef struct {
     int32_t frames_left, dim_step;
     uint8_t pause_initial;
     int32_t pause_frames;
-    /* The playing track's banner: 0 before the fly-by, 1 showing, 2 done.
-     * music_banner_ns counts the wall clock it has shown, not under the
-     * pause menu, from music_banner_at (0 until it first draws). */
-    uint8_t music_banner;
-    uint64_t music_banner_ns, music_banner_at;
     uint16_t pause_fields; /* pause updates, scrolling its playing track */
     ShipGameRaceMenu results;
     uint16_t event_page; /* alternating script bank, seeded on entry */

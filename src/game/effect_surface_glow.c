@@ -1,7 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
-const TrackFace *ship_effect_surface_anchor(Gte *g, const Circuit *circuit, Section *section, VECTOR *position)
+const TrackFace *ship_effect_surface_anchor(Gte *g, const Circuit *circuit, const Section *section, VECTOR *position)
 {
     section = ship_effect_near_section(section, *position);
     const TrackFace *face = &circuit->faces[section->face];
@@ -122,7 +122,7 @@ void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, const Tr
     surface_glow(ctx, circuit, face, position, color, record, motion_key, NULL);
 }
 
-void ship_effect_road_glow(ShipEffects *ctx, const ShipTrackGlow *road, Section *section,
+void ship_effect_road_glow(ShipEffects *ctx, const ShipTrackGlow *road, const Section *section,
                            VECTOR *position, CVECTOR color)
 {
     const TrackFace *face = ship_effect_surface_anchor(ctx->renderer->gte, road->circuit, section, position);

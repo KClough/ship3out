@@ -62,6 +62,17 @@ typedef struct {
     int32_t game_mode;          /* DAT_80194b90 */
 } ShipRouteMarkerDraw;
 
+static inline bool ship_route_markers_enabled(uint8_t option, int32_t mode)
+{
+    return (option || mode == 8) && mode != 7;
+}
+
+static inline bool ship_route_marker_visible(int32_t mode, uint32_t frame, uint32_t stamp)
+{
+    const uint32_t slot = mode == 1 ? 1u : 2u;
+    return (stamp & ~(3u ^ slot)) == (frame | slot);
+}
+
 /* 801268bc: mode 1 makes the slot bit 1 and ignores bit 2; any other mode
  * makes it 2 and ignores bit 1. A marker whose section word, without the
  * ignored bit, equals game->frame | slot bit takes draw->parent as its node's

@@ -1305,7 +1305,7 @@ int main(int argc, char **argv)
                     for (unsigned i = 0; i < 15; ++i)
                         trail_reset_record(&race_racers[race_primary_racer_index].engine_trail_bank[i], (unsigned)race->trail_count);
                     for (unsigned i = 0; i < 15; ++i) {
-                        const ObjectHeader *model = &race->trail_models[i];
+                        const ObjectHeader *model = &race->visual->trail_models[i];
                         bytes(model->list.name, sizeof "Trail"); word(model->list.vertex_count);
                         word((uint16_t)model->list.count); word((uint32_t)model->list.xz_radius);
                         const uint8_t *quad = (const uint8_t *)model->list.records;
@@ -1530,8 +1530,8 @@ int main(int argc, char **argv)
                     word(race->particles.free_count);
                     if (race->particles.free_count) bytes(race->particles.free_indices, race->particles.free_count * 4);
                     word((uint32_t)game.race.visual->hud_packets.point_count);
-                    word((uint32_t)race->effect_banks.tile); word((uint32_t)race->effect_banks.dot);
-                    word((uint32_t)race->effect_banks.quad);
+                    word((uint32_t)race->visual->effect_banks.tile); word((uint32_t)race->visual->effect_banks.dot);
+                    word((uint32_t)race->visual->effect_banks.quad);
                     word((uint32_t)race->speed_scale); word((uint32_t)race->timing.ticks);
                     word((uint32_t)race->link_timeout); bytes(&game.session.input_pending, 1);
                     bytes(&game.session.input_latched, 1); bytes(&race->attract_idle_ticks, 2);
@@ -1658,7 +1658,7 @@ int main(int argc, char **argv)
                 }
                 if (menu_until >= 63) {
                     word((uint32_t)race->hud_mode); word((uint32_t)game.text_shade);
-                    word(race->text_index);
+                    word(race->visual->text_index);
                     bytes(game.hud.route_icon_blinks, sizeof game.hud.route_icon_blinks);
                     bytes(game.hud.energy_icon_blinks, sizeof game.hud.energy_icon_blinks);
                     bytes(game.hud.standing_flash_timers, sizeof game.hud.standing_flash_timers);
@@ -1730,7 +1730,7 @@ int main(int argc, char **argv)
                             if (node == nodes[j]) identity = j + 1;
                         if (node && menu_until >= 69)
                             for (unsigned j = 0; j < 15; ++j)
-                                if (node == &race->trail_models[j]) identity = 107 + j;
+                                if (node == &race->visual->trail_models[j]) identity = 107 + j;
                         if (node && menu_until >= 70) {
                             for (unsigned j = 0; j < 3; ++j)
                                 if (node == &race->route_models[j]) identity = 122 + j;
@@ -1835,14 +1835,14 @@ int main(int argc, char **argv)
                             race->wrecks[i] == -1 && (!(ship->flags_ec & 0x10000) || self) &&
                             (ship->view_mask & mask) &&
                             (self ? !(ship->flags & 0x10004) : (ship->view_mask & (mask << 1)));
-                        const ObjectHeader *model = &race->trail_models[i];
+                        const ObjectHeader *model = &race->visual->trail_models[i];
                         trail_mesh_record(&race_racers[race_primary_racer_index].engine_trail_bank[i],
                             (unsigned)race->trail_count, called, self && oriented,
                             model->list.table, model->transform, model->list.records);
                     }
                 }
                 if (menu_until >= 70) {
-                    for (unsigned i = 0; i < 15; ++i) lock_on_record(&race->locks[i]);
+                    for (unsigned i = 0; i < 15; ++i) lock_on_record(&race->visual->locks[i]);
                     word(race->events.states != NULL);
                     if (race->events.states)
                         for (int32_t i = 0; i < race->animations.count; ++i) {

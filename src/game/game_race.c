@@ -373,10 +373,10 @@ void ship_game_race_trails(ShipGame *game)
     for (unsigned i = 0; i < race_racer_count; ++i)
         race->visual->trail_state[i] = (RacerTrailState){.glow_box_clock = -2};
     heap_blk *heap = ship_temp_heap;
-    race->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->trail_models);
-    if (!race->trail_models) abort();
+    race->visual->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->visual->trail_models);
+    if (!race->visual->trail_models) abort();
     for (unsigned i = 0; i < 15; ++i) {
-        ObjectHeader *model = &race->trail_models[i];
+        ObjectHeader *model = &race->visual->trail_models[i];
         memcpy(model->list.name, "Trail", sizeof "Trail");
         model->list.vertex_count = (uint8_t)(race->trail_count * 4);
         model->list.count = (int16_t)((race->trail_count - 1) * 4);

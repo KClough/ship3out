@@ -119,13 +119,13 @@ static void check_shadow(const Gte *gte, const ViewObject *camera, const int32_t
     ship_scene_effect_verify(&view, &draw, xy, "shadow");
 }
 
-void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, Ship *ships)
+void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const Ship *ships)
 {
     Gte *g = ctx->renderer->gte;
     unsigned mask = state->racers[state->active->ship_index].local_view_slot == 1 ? 2 : 32;
     for (unsigned index = 0; index < state->count; ++index) {
         unsigned id = state->order[index];
-        Ship *ship = &ships[id];
+        const Ship *ship = &ships[id];
         uint32_t flags = ship->flags_ec;
         if (((flags & 0x10000) && id != state->active->ship_index) ||
             (!state->spectator_mask && id == state->active->ship_index && (ship->flags & 0x10004)) ||

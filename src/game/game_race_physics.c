@@ -340,9 +340,9 @@ void ship_game_race_view_notifies(ShipGame *game)
     unsigned next = 0;
     const CallbackRecord *record;
     while ((record = ship_weapon_notify_next(&contexts.weapons, &next)))
-        if (capture) ship_weapon_emit(&view, &contexts.weapons, record, &output);
+        if (capture) SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &contexts.weapons, record, &output));
     const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
-    if (capture) ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash);
+    if (capture) SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash));
 }
 
 
@@ -441,11 +441,11 @@ static void race_streak_camera(ShipGame *game, ShipEffectUpdate *update)
 /* Keep the retail replay's cameras, UI and game events, but replay the
  * motion actually recorded at each detached step. Re-running the solver
  * between recorded PAL checkpoints can disagree with the next checkpoint. */
-static ShipReplayFrame *race_replay_frame(ShipRaceReplay *replay, int32_t clock)
+static const ShipReplayFrame *race_replay_frame(const ShipRaceReplay *replay, int32_t clock)
 {
-    while (replay->cursor < replay->count && replay->frames[replay->cursor].clock < clock) ++replay->cursor;
-    return replay->cursor < replay->count && replay->frames[replay->cursor].clock == clock
-        ? &replay->frames[replay->cursor] : NULL;
+    for (size_t i = replay->cursor; i < replay->count && replay->frames[i].clock <= clock; ++i)
+        if (replay->frames[i].clock == clock) return &replay->frames[i];
+    return NULL;
 }
 
 unsigned ship_game_race_replay_steps(const ShipGame *game)
@@ -455,8 +455,8 @@ unsigned ship_game_race_replay_steps(const ShipGame *game)
     if (race->playback_mode != 2 || !replay->detached || !replay->count) return 0;
     /* The coming update's clock, as ship_game_race_frame_input advances it. */
     const int32_t clock = race->frame_clock + (race_countdown_state.halt == 0 || race_countdown_state.run_on != 0);
-    for (size_t i = replay->cursor; i < replay->count && replay->frames[i].clock <= clock; ++i)
-        if (replay->frames[i].clock == clock) return replay->frames[i].steps;
+    const ShipReplayFrame *next = race_replay_frame(replay, clock);
+    if (next) return next->steps;
     /* The results camera keeps following the ships after the recording ends.
      * Continue with the same solver and cadence instead of switching to PAL. */
     const ShipReplayFrame *last = &replay->frames[replay->count - 1];
@@ -897,7 +897,8 @@ static void race_targets(ShipGame *game, unsigned i)
     ShipSoundState *sound = race->lock_notified & (1u << i) ? NULL : &game->sound;
     const bool assigned = ship->pickup == 7
         ? ship_missile_lock_on_refresh(sound, &game->spatial, race_ships, race->active,
-            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->locks, index)
+            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
+            ship_game_capturing(game) ? race->visual->locks : NULL, index)
         : ship_target_acquire(sound, &game->spatial, race_ships, race->active,
             race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->targeted, index);
     if (assigned) race->lock_notified |= 1u << i;
@@ -1171,9 +1172,9 @@ static void race_motion_pose(SceneRacePose *motion, SceneRacePose *reference, co
             motion->rotation[a * 3 + k] = (a == k ? 4096 : 0) + dot * (1.0f / 4096);
         }
 }
-static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionStep step)
+static ShipWatchCamera *watch_camera(const ShipGame *game, const Racer *racer, ShipMotionStep step)
 {
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     const unsigned port = racer->ship_index != race_primary_racer_index;
     ShipWatchCamera *w = &race->visual->watch[port];
     if (!w->camera.object) {
@@ -1218,9 +1219,9 @@ static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionSte
     return w;
 }
 
-void ship_game_watch_prepare(ShipGame *game)
+void ship_game_watch_prepare(const ShipGame *game)
 {
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     ShipRaceVisual *visual = race->visual;
     const int ports[2] = {race_primary_racer_index, race_secondary_racer_index};
     const unsigned views = race_split_screen ? 2 : 1;
@@ -1243,7 +1244,7 @@ void ship_game_watch_prepare(ShipGame *game)
 }
 
 
-void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion *anchor, unsigned phase,
+void ship_game_race_motion(const ShipGame *game, SceneRaceMotion *out, SceneRaceMotion *anchor, unsigned phase,
                            unsigned steps)
 {
     *out = (SceneRaceMotion){.head = {SCENE_RACE_MOTION, 0, sizeof *out}, .phase = phase, .steps = steps};
@@ -1251,7 +1252,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) anchor->player[p].pose.ship = 0;
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i) anchor->opponent[i].ship = 0;
     }
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     const ShipReplayFrame *replayed = race->playback_mode == 2 && race->replay.detached
         ? race_replay_frame(&race->replay, race->frame_clock) : NULL;
     const bool recorded = steps > 1 && replayed && replayed->steps == steps && phase <= replayed->phases;

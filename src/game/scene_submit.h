@@ -9,6 +9,7 @@
 /* TransformObject retains its original first 0x44 scalar bytes, including a
  * cached 32-byte matrix at +0x20; only its parent pointer widens. A cached matrix
  * is not a second TransformObject and must never be accessed as one. */
+void ship_scene_scale_matrix(MATRIX *matrix, s32 aspect, s32 depth);
 MATRIX *ship_scene_resolve_transform(Gte *gte, TransformObject *transform);
 void ship_scene_scale_transform(Gte *gte, TransformObject *transform,
                                 s32 aspect, s32 depth);
@@ -17,12 +18,12 @@ void ship_scene_scale_transform(Gte *gte, TransformObject *transform,
 
 /* Retail 8012dea4. Insert the complete grid and selected 25-strip window after
  * head, preserving its previous successor and header length. Repeated calls
- * repair the previous ring cut before making the next. Local camera transform
- * is restored; ancestor cache updates and GTE register side effects remain.
+ * repair the previous ring cut before making the next. The local sky
+ * pose is private; ancestor cache updates and GTE side effects remain.
  * The renderer's GTE/head are explicit; no framebuffer layout or guest globals.
  * Caller supplies the actual camera TransformObject and three signed angles. */
 void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *record,
-                       TransformObject *camera, const s16 rotation[3],
+                       const TransformObject *camera, const s16 rotation[3],
                        s32 aspect, s32 depth);
 void ship_scene_record_sky(const GridPrimitiveSet *grid, const SceneSky *sky);
 void ship_sky_materialize(ShipSkyProjection *sky, GridPrimitiveSet *record);

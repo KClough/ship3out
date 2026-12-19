@@ -24,7 +24,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
     s32 vertical = ctx->vertical;
     s32 near = ctx->near;
     u8 flags = ctx->clip->flags;
-    s16 (*vertices)[6] = ctx->clip->vertices;
+    const s16 (*vertices)[6] = ctx->clip->vertices;
     ShipClipOrder quad_order, tri_order;
     s16 *order;
     s32 i, prev, a, b, fraction;

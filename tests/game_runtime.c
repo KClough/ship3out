@@ -548,6 +548,16 @@ static void watch_visibility_case(void)
     assert(track[2].visibility_stamp == 0x7892 && track[3].visibility_stamp == 0x567b);
     assert(players.frame == 0 && players.cameras[0] == &player && !players.cameras[1]);
     assert(players.directions[0] == 2 && players.directions[1] == 1);
+
+    /* Even without a sink the second slot wins, installs the pose once
+     * and leaves the stamp that gates a repeated visit and owned batches. */
+    ship_game_visibility(&players, &circuit, 1, &player, 0, &player);
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == (players.frame | 1));
+    assert(pose.x == 17 && pose.y == -5 && pose.z == 29);
+    object.x = 21;
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(pose.x == 17);
 }
 
 typedef ShipBirdRecord BirdRecord;

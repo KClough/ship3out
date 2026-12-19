@@ -45,6 +45,9 @@
 #include "ship_abort.h"
 #include <string.h>
 #include <inttypes.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #ifdef SHIP_PROCESSES
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -569,6 +572,130 @@ static void race_before_submit(unsigned update)
     }
 }
 
+/* Unlike replay comparison this checks raw native owners, including padding,
+ * pointers, inactive slots and inputs that don't have retail observations.
+ * Renderer-owned histories, SDK scratch and packet banks are not game state. */
+static unsigned draw_checks;
+
+static uint64_t draw_hash(uint64_t hash, const void *data, size_t bytes)
+{
+    const uint8_t *p = data;
+    while (bytes >= sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, p, sizeof word);
+        hash = (hash ^ word) * UINT64_C(1099511628211);
+        p += sizeof word;
+        bytes -= sizeof word;
+    }
+    while (bytes--) hash = (hash ^ *p++) * UINT64_C(1099511628211);
+    return hash;
+}
+
+#ifdef __linux__
+/* Protect only complete pages inside each owner. Shared end pages, small
+ * owners and platforms without mprotect still get the before/after check. */
+static void draw_protect(const void *data, size_t bytes, bool entering)
+{
+    static uintptr_t page;
+    if (!page) {
+        const long size = sysconf(_SC_PAGESIZE);
+        if (size <= 0) abort();
+        page = (uintptr_t)size;
+    }
+    const uintptr_t lo = ((uintptr_t)data + page - 1) / page * page;
+    const uintptr_t hi = ((uintptr_t)data + bytes) / page * page;
+    if (lo < hi && mprotect((void *)lo, hi - lo, entering ? PROT_READ : PROT_READ | PROT_WRITE)) {
+        perror("draw-audit: mprotect");
+        abort();
+    }
+}
+#endif
+
+static void audit_draw(const ShipGame *g, const char *stage, bool entering)
+{
+    const ShipGameRace *r = &g->race;
+    static const char *active;
+    static uint64_t before[8];
+    if (entering ? active != NULL : !active || strcmp(active, stage)) abort();
+    active = entering ? stage : NULL;
+    const size_t timeline = sizeof *r - offsetof(ShipGameRace, timing);
+#ifdef __linux__
+    draw_protect(&r->timing, timeline, entering);
+    draw_protect(race_racers, sizeof race_racers, entering);
+    draw_protect(race_ships, 15 * sizeof *race_ships, entering);
+    draw_protect(r->event_records, sizeof *r->event_records, entering);
+#endif
+    unsigned group = 0;
+    uint64_t hash = 0;
+#define BYTES(p, n) (hash = draw_hash(hash, (p), (n)))
+#define OWNER(x) BYTES(&(x), sizeof(x))
+#define ROWS(p, n) BYTES((p), (n) * sizeof *(p))
+#define CHECK(name) do { \
+        if (entering) before[group] = hash; \
+        else if (before[group] != hash) { \
+            fprintf(stderr, "draw-audit: frame %d: %s changed " name "\n", r->frame_clock, stage); \
+            abort(); \
+        } \
+        hash = 0; \
+        ++group; \
+    } while (0)
+    OWNER(race_countdown_state); OWNER(countdown_seconds); OWNER(countdown_frames);
+    OWNER(race_phase); OWNER(race_split_screen); OWNER(race_link_mode); OWNER(race_link_enabled);
+    OWNER(race_primary_racer_index); OWNER(race_secondary_racer_index); OWNER(race_replay_target_index);
+    OWNER(race_racer_count); OWNER(race_active_racer); OWNER(race_primary_racer); OWNER(race_secondary_racer);
+    OWNER(race_ships); OWNER(race_roster_entry); OWNER(racer_class_index); OWNER(racer_ship_by_slot);
+    OWNER(racer_class_projection_width); OWNER(racer_class_projection_height);
+    OWNER(racer_class_projection_scale_x); OWNER(racer_class_projection_scale_y);
+    OWNER(racer_class_camera_left); OWNER(racer_class_camera_right); OWNER(race_camera_tracking);
+    OWNER(event_script_flags); OWNER(cosmetic_random); OWNER(player_profile); OWNER(race_cheat_flags);
+    OWNER(frontend_code_state);
+    CHECK("shared globals");
+    OWNER(g->session); OWNER(g->poll); OWNER(g->controls); OWNER(g->motion_step);
+    OWNER(g->entry); OWNER(g->challenge); OWNER(g->challenge_scores); OWNER(g->challenge_tallies);
+    OWNER(g->bios_random); OWNER(g->random_master); OWNER(g->random_pickup); OWNER(g->random_query);
+    OWNER(g->sim_gte); OWNER(g->view_gte); OWNER(g->hud_flash); OWNER(g->racers);
+    ROWS(g->hud.energy_icon_blinks, 15); ROWS(g->hud.route_icon_blinks, 15);
+    CHECK("controls, setup or arithmetic");
+    OWNER(race_racers); ROWS(race_ships, 15);
+    OWNER(r->grid); OWNER(r->grid_order); OWNER(r->active); OWNER(r->tuning);
+    ROWS(r->laps, (unsigned)r->circuit.route_count);
+    CHECK("ships, racers or laps");
+    for (unsigned i = 0; i < race_racer_count; ++i) {
+        const ViewCamera *camera = race_racers[i].camera;
+        if (!camera) continue;
+        OWNER(*camera);
+        for (const TransformObject *o = (const TransformObject *)camera->object; o; o = o->parent)
+            OWNER(*o);
+    }
+    CHECK("driving cameras");
+    BYTES(&r->timing, timeline);
+    OWNER(r->playback_mode); OWNER(r->recording); OWNER(r->replay); OWNER(r->pad_phases);
+    OWNER(r->pickup_profile); OWNER(r->pickup_thresholds); OWNER(r->trail_pairs);
+    OWNER(r->trail_count); OWNER(r->trail_shade); OWNER(r->trails_first);
+    CHECK("race state");
+    OWNER(g->droid); ROWS(g->assets.weapons, 30); OWNER(r->spawn.records);
+    OWNER(*r->event_records); ROWS(r->particles.records, 31);
+    ROWS(r->debris.debris.records, 128);
+    if (r->debris.trails_enabled) ROWS(r->debris.trails.records, 64);
+    OWNER(r->debris); OWNER(r->weather.state); OWNER(r->backdrop.state);
+    CHECK("weapons or particles");
+    OWNER(r->birds);
+    for (int i = 0; i < r->birds.count; ++i) {
+        const BirdEntry *b = &r->birds.entries[i];
+        OWNER(*b);
+        if (b->state) BYTES(b->state, sizeof(ShipBirdRecord));
+    }
+    CHECK("birds");
+    OWNER(g->sound); OWNER(g->spatial); OWNER(g->sound_geometry); OWNER(g->sound_engine); OWNER(g->sound_random);
+    CHECK("sound");
+#undef CHECK
+#undef ROWS
+#undef OWNER
+#undef BYTES
+    if (!entering && ++draw_checks == 1)
+        fprintf(stderr, "draw-audit: read-only stages enabled; first verified: %s\n", stage);
+}
+
 /* `park`: the line park comes after the first update's sample (`begun`).
  * `late`: a recorded `late` start, where retail's first update (80123250 runs
  * 5 ticks after its start, 8012324c) crossed the line's field before its
@@ -579,13 +706,8 @@ static void race_before_submit(unsigned update)
 /* True when an auto-recorded attempt needs a fresh load of the same race. */
 static bool race_main(bool park, bool late)
 {
-    const bool audit = getenv("SHIP3OUT_DRAW_AUDIT") != NULL;
-    static uint64_t before[SEM_OBS_COUNT], after[SEM_OBS_COUNT];
-    static bool reported[SEM_OBS_COUNT];
-    if (audit) {
-        memset(reported, 0, sizeof reported);
-        fprintf(stderr, "draw-audit: game=%zu race=%zu bytes\n", sizeof game, sizeof game.race);
-    }
+    game.host->audit = getenv("SHIP3OUT_DRAW_AUDIT") ? audit_draw : NULL;
+    draw_checks = 0;
     bool finished = false;
     bool reload = false;
     for (uint32_t update = 0;; ++update) {
@@ -628,16 +750,7 @@ static bool race_main(bool park, bool late)
         }
         ship_cpu_enter(before_physics);
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
-        if (audit) semantic_native_fingerprint(&game, before);
         const bool restart = ship_game_race_complete(&game, skip_scene_draw, race_before_submit, update);
-        if (audit) {
-            semantic_native_fingerprint(&game, after);
-            for (unsigned i = 0; i < SEM_OBS_COUNT; ++i)
-                if (!reported[i] && before[i] != after[i]) {
-                    fprintf(stderr, "draw-audit: update %u changed %s\n", update, SEM_REGISTRY[i].name);
-                    reported[i] = true;
-                }
-        }
         ship_cpu_enter(before_draw);
         if (game.fixed_race) {
             if (restart || !fixed_race_enabled()) schedule.deadline = 0;
@@ -647,7 +760,7 @@ static bool race_main(bool park, bool late)
              * update captured from the previous scene to this one by phase. */
             if (schedule.deadline && (steps > 1 || (game.motion_players | game.motion_ai | game.motion_weapons))) {
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
-                ship_game_race_motion(&game, &race_motion, &race_anchor, 0, steps);
+                SHIP_EMIT(&game, "motion", ship_game_race_motion(&game, &race_motion, &race_anchor, 0, steps));
                 ship_cpu_enter(before_motion);
                 race_motion_serial = game.host->frame.shown_scene;
             }
@@ -664,16 +777,19 @@ static bool race_main(bool park, bool late)
                     const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
                     ship_game_race_substep(&game, substep);
                     ship_cpu_enter(before_step);
-                    ship_game_race_step_trails(&game, substep);
+                    SHIP_EMIT(&game, "substep trails", ship_game_race_step_trails(&game, substep));
                 } else if (game.race.trackside_cameras) {
                     const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
                     ship_game_race_substep(&game, substep);
                     ship_cpu_enter(before_step);
                 }
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
-                ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps);
+                SHIP_EMIT(&game, "substep motion",
+                    ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps));
                 ship_cpu_enter(before_motion);
-                if (effects && !game.host->frame.classic_pal) ship_game_race_step_effects(&game, &race_motion);
+                if (effects && !game.host->frame.classic_pal)
+                    SHIP_EMIT(&game, "substep effects",
+                        ship_game_race_step_effects(&game, &race_motion));
                 race_publish(LINK_RACE_CHECKPOINT + substep);
             }
         } else if (race_trace) {
@@ -703,6 +819,11 @@ static bool race_main(bool park, bool late)
             ++race_restarts;
             if (sample_game) semantic_native_sample(&game, SEM_AT_START);
         }
+    }
+    if (game.host->audit) {
+        fprintf(stderr, "draw-audit: %u read-only stages; game=%zu race=%zu bytes\n",
+                draw_checks, sizeof game, sizeof game.race);
+        game.host->audit = NULL;
     }
     schedule.deadline = 0;
     race_tick_busy = false;

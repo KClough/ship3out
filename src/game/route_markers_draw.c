@@ -6,7 +6,7 @@ void ship_route_markers_draw(ShipGameRenderer *game, ShipModelQueue *queue, int3
                              int32_t count, const RouteMarker markers[3], ObjectHeader nodes[3],
                              const ShipRouteMarkerDraw *draw)
 {
-    if ((draw->route_option == 0 && draw->game_mode != 8) || draw->game_mode == 7)
+    if (!ship_route_markers_enabled(draw->route_option, draw->game_mode))
         return;
     if (count > 3)
         abort(); /* 800f29e8 builds only markers 0..2 */

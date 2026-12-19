@@ -188,10 +188,10 @@ void ship_sky_redraw(const ShipClassicSky *saved)
 }
 
 void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
-                       TransformObject *camera, const s16 rotation[3],
+                       const TransformObject *camera, const s16 rotation[3],
                        s32 aspect, s32 depth)
 {
-    TransformObject saved;
+    TransformObject sky = *camera;
     Gte *gte = renderer->gte;
     ShipOrderingTag *entry = renderer->ot;
     s32 cell;
@@ -201,11 +201,10 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     frame_clear_red = scene_clear_red;
     frame_clear_green = scene_clear_green;
     frame_clear_blue = scene_clear_blue;
-    saved = *camera;
-    ship_transform_rotation(camera, rotation[2], rotation[1],
+    ship_transform_rotation(&sky, rotation[2], rotation[1],
                  rotation[0] & 0x3f);
-    ship_scene_scale_transform(gte, camera, aspect, depth);
-    const MATRIX *view = (const MATRIX *)camera;
+    ship_scene_scale_transform(gte, &sky, aspect, depth);
+    const MATRIX *view = (const MATRIX *)&sky;
     for (unsigned word = 0; word < 5; ++word)
         gte_write_ctrl(gte, word, ship_matrix_rotation_word(view, word));
     for (unsigned axis = 0; axis < 3; ++axis)
@@ -230,5 +229,4 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     } else project_sky(gte, rec, cell);
     addPrims(entry, &rec->grid[0][0], rec->strip_last);
     if (observe) record_sky(renderer, rec, view, cell);
-    *camera = saved;
 }

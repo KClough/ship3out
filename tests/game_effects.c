@@ -1,6 +1,7 @@
 /* Native effect packets, GTE state and scanout for the retail capture check. */
 #define _POSIX_C_SOURCE 200809L
 #include "effects.h"
+#include "effect_projection.h"
 #include "effect_simulation.h"
 #include "asset.h"
 #include "heap.h"
@@ -321,6 +322,11 @@ static void event_cases(FILE *out)
                 r->src_word = 0x7fe379a1;
                 r->word_24 = 1729;
                 ship_effect_events(&effects, NULL);
+                assert(r->pad_2c == line);
+                if (line) {
+                    Gte driving = *gte;
+                    ship_effect_consume_spark(&driving, effects.camera->object, r);
+                }
                 word(out, r->pad_2c);
                 snapshot(out);
             }
@@ -388,7 +394,7 @@ static void world_effects(void)
         ship_scene_enable(modes[m]);
         ship_scene_step_begin(1);
         ship_scene_step_view(0, &(const ShipSceneCamera){0});
-        ship_effect_debris(&effects, &debris);
+        ship_effect_debris(&effects, &debris, 0);
         ship_effect_events(&effects, NULL);
         ship_effect_particles(&effects);
         /* Same slots and lifetimes in the private pool, with no packet
@@ -581,13 +587,12 @@ static void debris_cases(FILE *out)
                                            .ships = ships,
                                            .lines = lines,
                                            .trail_lines = trail_lines,
-                                           .buffer = 0,
                                            .trails_enabled = trails,
                                            .random_state = &seed};
                 if (update)
                     ship_effect_debris_update(gte, &state);
                 else
-                    ship_effect_debris(&effects, &state);
+                    ship_effect_debris(&effects, &state, 0);
                 word(out, seed);
                 for (unsigned i = 0; i < 12; ++i) {
                     const DebrisRecord *r = i < 4 ? &records[i] : &trail[i - 4];

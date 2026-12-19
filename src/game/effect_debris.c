@@ -30,12 +30,12 @@ static void scene_debris(const ShipEffects *ctx, const ShipDebrisEffects *state,
     }
 }
 
-static void draw_debris(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool)
+static void draw_debris(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool, unsigned buffer)
 {
     if (!pool) ship_effect_camera(ctx);
     const bool full = ship_scene_on && (ship_scene_classic_full || ship_scene_full_world());
     const bool verify = full && ship_scene_check_projection();
-    LINE_G2 *line = pool ? NULL : state->lines + state->buffer * state->debris.mask;
+    LINE_G2 *line = pool ? NULL : state->lines + buffer * state->debris.mask;
     for (int32_t i = 0; i < state->debris.mask - 1; ++i) {
         const DebrisRecord *record = &state->debris.records[i];
         if (!record->lifecycle[0] || !record[1].lifecycle[0])
@@ -74,18 +74,18 @@ static void draw_debris(ShipEffects *ctx, const ShipDebrisEffects *state, uint32
     }
 }
 
-void ship_effect_debris(ShipEffects *ctx, const ShipDebrisEffects *state)
+void ship_effect_debris(ShipEffects *ctx, const ShipDebrisEffects *state, unsigned buffer)
 {
-    draw_debris(ctx, state, 0);
+    draw_debris(ctx, state, 0, buffer);
     if (state->trails_enabled)
-        ship_effect_trails(ctx, state);
+        ship_effect_trails(ctx, state, buffer);
 }
 
 void ship_full_lines(ShipEffects *ctx, const ShipDebrisEffects *state)
 {
     if (!ship_scene_on || !(ship_scene_classic_full || ship_scene_full_world())) return;
     ship_effect_translation(ctx);
-    draw_debris(ctx, state, SCENE_EFFECT_PRIVATE);
+    draw_debris(ctx, state, SCENE_EFFECT_PRIVATE, 0);
     if (state->trails_enabled) ship_full_trails(ctx, state);
 }
 #endif

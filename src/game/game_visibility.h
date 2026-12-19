@@ -7,22 +7,23 @@
 /* 801762cc advances once per PAL update. Its low bits belong to the two
  * viewers in Section.visibility_stamp, not to the camera update itself. */
 typedef struct {
-    ViewCamera *cameras[2];
+    const ViewCamera *cameras[2];
     s16 directions[2];
     u32 frame;
 } ShipGameVisibility;
 
-/* Raw authored order, including repeats. Frozen presentation samples can
- * read the same lists without advancing the live view's object tags. */
-typedef void ShipVisibleObject(void *, TrackObject *, unsigned);
+/* Authored object indices in retail order, including repeats. Only the
+ * driving visit needs write access to the objects behind these indices. */
+typedef void ShipVisibleObject(const void *context, unsigned index);
 void ship_game_visible_objects(const ShipCircuitResources *, const Section *view, unsigned direction,
-                               ShipVisibleObject *visit, void *context);
+                               ShipVisibleObject *visit, const void *context);
 
 typedef struct {
-    const ViewCamera *camera;
+    const ViewObject *eye;
+    const Section *section;
     unsigned direction;
     u32 stamp;
-    u32 *seen; /* Director only: object bits for this camera, independent of model names. */
+    const u32 *seen; /* Director only: this camera's object bits, independent of model names. */
 } ShipWorldView;
 
 /* begin receives NULL for an unregistered camera (no further callbacks).
@@ -35,12 +36,12 @@ typedef struct {
     void (*end)(void *, const ShipWorldView *);
 } ShipWorldSink;
 
-void ship_game_visit_world(const ShipCircuitResources *, const ShipGameVisibility *, ViewCamera *,
+void ship_game_visit_world(ShipCircuitResources *, const ShipGameVisibility *, const ViewCamera *,
                            const ShipWorldSink *sink, void *context);
 
 s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera);
-void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit,
-                          s32 first_mode, ViewCamera *first, s32 second_mode, ViewCamera *second);
+void ship_game_visibility(ShipGameVisibility *visibility, Circuit *circuit,
+                          s32 first_mode, const ViewCamera *first, s32 second_mode, const ViewCamera *second);
 
 /* A visibility word contains a 10-bit start and a run of 1..8 sections.
  * Object indices are nonnegative signed halfwords. */
@@ -53,8 +54,8 @@ typedef struct ShipWatchVisibility {
 } ShipWatchVisibility;
 
 void ship_game_watch_visibility(ShipWatchVisibility *watch, const Circuit *circuit,
-                                const ShipGameVisibility *players, ViewCamera *first, ViewCamera *second);
-void ship_game_visit_watch_world(const ShipCircuitResources *, ShipWatchVisibility *, ViewCamera *,
+                                const ShipGameVisibility *players, const ViewCamera *first, const ViewCamera *second);
+void ship_game_visit_watch_world(const ShipCircuitResources *, ShipWatchVisibility *, const ViewCamera *,
                                  const ShipWorldSink *sink, void *context);
 
 static inline u32 ship_game_watch_stamp(const ShipWatchVisibility *watch, const Section *section)

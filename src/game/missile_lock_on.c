@@ -13,7 +13,7 @@ bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
     if (index < 0 || index >= 15)
         abort(); /* past the fifteen ships and lock-on states */
     Ship *self = &ships[index];
-    ShipLockOn *lock = &locks[index];
+    ShipLockOn *lock = locks ? &locks[index] : NULL;
     const bool following = (self->flags & 8) != 0;
     const int32_t own = lap_slots[self->lap_slot].pos;
 
@@ -62,12 +62,12 @@ bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
                     current = candidate;
                     found = candidate;
                     target = candidate;
-                    lock->weight[slot] = 12 + (int32_t)slot * 3;
+                    if (lock) lock->weight[slot] = 12 + (int32_t)slot * 3;
                 }
             }
             if (!follows && found != -1) {
                 target = found;
-                lock->weight[slot] = fallback_weight;
+                if (lock) lock->weight[slot] = fallback_weight;
             }
             if (target != -1) {
                 self->target[slot] = (int8_t)target;

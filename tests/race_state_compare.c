@@ -109,9 +109,10 @@ static bool gameplay(SemObs obs)
         return obs != SEM_HUD_SHADE && d->guest.owner != SEM_OWNER_DRAWENV_A &&
                d->guest.owner != SEM_OWNER_DRAWENV_B;
     case SEM_SUB_CAMERA:
-        /* Driving view and its filters, not the projection caches. */
+        /* Driving camera, including its authored route-marker cache. */
         return obs == SEM_CAMERA_SECTION || obs == SEM_CAMERA_ROTATION || obs == SEM_CAMERA_LAG ||
                obs == SEM_CAMERA_POSITION || obs == SEM_CAMERA_MATRIX || obs == SEM_CAMERA_TRANSLATION ||
+               obs == SEM_CAMERA_OBJECT_CACHE || obs == SEM_CAMERA_OBJECT_UNKNOWN_40 ||
                obs == SEM_RACER_CAMERA_HANDLER || obs == SEM_RACER_CAMERA_SAVED_HANDLER;
     default:
         return false;

@@ -61,7 +61,7 @@ void ship_game_race_pause(ShipGame *game)
         text.next = (POLY_FT4 *)game->host->renderer.packets;
         text.head = game->host->renderer.ot;
         extended = &game->host->fonts.renderer;
-        extended->base.next = game->host->text_packets + race->text_index;
+        extended->base.next = game->host->text_packets + race->visual->text_index;
         extended->base.head = game->host->renderer.ot;
     }
     ShipMenuText menu = {
@@ -188,7 +188,7 @@ void ship_game_race_pause(ShipGame *game)
     state->next_course = pause.course;
     if (SHIP_MENU_GRAPHICS) {
         game->host->renderer.packets = (uint8_t *)text.next;
-        race->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+        race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
     }
     if (halt == 1 && race_countdown_state.halt == 0 && !game->race_menu.resumed.update) {
         LinkRaceResume r = {.update = update, .dim = race->dim_value, .dim_step = race->dim_step};
@@ -201,26 +201,26 @@ void ship_game_race_pause(ShipGame *game)
     }
 }
 
-void ship_game_race_countdown_text(ShipGame *game)
+void ship_game_race_countdown_text(const ShipGame *game)
 {
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     ShipExtendedTextRenderer *extended = &game->host->fonts.renderer;
-    extended->base.next = game->host->text_packets + race->text_index;
+    extended->base.next = game->host->text_packets + race->visual->text_index;
     extended->base.head = game->host->renderer.ot;
     ship_menu_countdown(extended,
                         game->language.strings[0x109], game->language.strings[0xea],
                         race->menu_columns[0], race->menu_rows[3], race->menu_rows[4], game->text_shade);
-    race->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+    race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
 }
 
 /* The playing track rises from the bottom edge with the fly-by, holds for
  * three seconds of wall clock and sinks again; the pause menu stops it. */
-void ship_game_race_music_banner(ShipGame *game, bool running)
+void ship_game_race_music_banner(const ShipGame *game, bool running)
 {
     enum { RISE = 11, LEFT = 16, RIGHT = 496, SLIDE_MS = 300, HOLD_MS = 3000, FIELD_MS = 20 };
     const uint64_t ms = 1000000, slide = SLIDE_MS * ms, end = (2 * SLIDE_MS + HOLD_MS) * ms;
-    ShipGameRace *race = &game->race;
-    if (race->music_banner != 1) return;
+    const ShipGameRace *race = &game->race;
+    if (race->visual->music_banner != 1) return;
     /* Named native recordings check Classic pixels. Their fly-by must not
      * depend on how fast the host records or plays the fields. */
 #ifdef SHIP_PSX
@@ -229,11 +229,11 @@ void ship_game_race_music_banner(ShipGame *game, bool running)
     const uint64_t now = game->port_settings.values.input_devices & LINK_INPUT_SIM_LOCKED
         ? ship_psyz_clock()->fields * FIELD_MS * ms : ship_cpu_now();
 #endif
-    if (running && race->music_banner_at) race->music_banner_ns += now - race->music_banner_at;
-    race->music_banner_at = now;
-    const uint64_t shown = race->music_banner_ns;
+    if (running && race->visual->music_banner_at) race->visual->music_banner_ns += now - race->visual->music_banner_at;
+    race->visual->music_banner_at = now;
+    const uint64_t shown = race->visual->music_banner_ns;
     if (shown >= end) {
-        race->music_banner = 2;
+        race->visual->music_banner = 2;
         return;
     }
     if (!running || game->music_track < 2 || game->race_menu.hide_hud) return;
@@ -243,14 +243,14 @@ void ship_game_race_music_banner(ShipGame *game, bool running)
     const float t = (float)(shown < slide ? shown : shown > end - slide ? end - shown : slide) / (float)slide;
     const int32_t y = 256 - (int32_t)(t * t * (3 - 2 * t) * RISE + 0.5f);
     ShipExtendedTextRenderer *extended = &game->host->fonts.renderer;
-    extended->base.next = game->host->text_packets + race->text_index;
+    extended->base.next = game->host->text_packets + race->visual->text_index;
     extended->base.head = game->host->renderer.ot;
     const int32_t width = ship_text_side_width(extended, (const uint8_t *)song, 7);
     const int32_t x = 256 - 2 - width / 2;
     ship_text_side_marquee(extended, (const uint8_t *)song, x < LEFT ? LEFT : x, RIGHT, y, 7,
                            game->text_shade,
                            shown > slide ? (unsigned)((shown - slide) / (FIELD_MS * ms)) : 0);
-    race->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+    race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
 }
 
 void ship_game_race_results(ShipGame *game)
@@ -271,7 +271,7 @@ void ship_game_race_results(ShipGame *game)
         text.next = (POLY_FT4 *)game->host->renderer.packets;
         text.head = game->host->renderer.ot;
         extended = &game->host->fonts.renderer;
-        extended->base.next = game->host->text_packets + race->text_index;
+        extended->base.next = game->host->text_packets + race->visual->text_index;
         extended->base.head = game->host->renderer.ot;
     }
     ShipMenuText menu = {
@@ -565,6 +565,6 @@ void ship_game_race_results(ShipGame *game)
     state->next_course = choices.course;
     if (SHIP_MENU_GRAPHICS) {
         game->host->renderer.packets = (uint8_t *)text.next;
-        race->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+        race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
     }
 }

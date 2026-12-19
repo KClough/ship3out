@@ -18,7 +18,7 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
         for (unsigned i=0;i<5;++i) packed.rotation[i]=ship_matrix_rotation_word(matrix,i);
         for (unsigned i=0;i<3;++i) packed.translation[i]=matrix->t[i];
     }
-    ShipModel model={.vertices=(s16 (*)[6])list->table,.primitives=(const u8 *)list->records,
+    const ShipModel model={.vertices=(const s16 (*)[6])list->table,.primitives=(const u8 *)list->records,
         .matrix=matrix?&packed:NULL,.vertex_count=(unsigned)list->vertex_count+1,
         .primitive_count=(u16)list->count};
     if (ship_scene_on && scene_owner != SHIP_MODEL_QUEUE_ONLY && (scene_owner || ship_scene_classic)) {

@@ -100,7 +100,7 @@ ShipBrakePressure ship_airbrakes_step(Ship *, const volatile uint32_t *buttons, 
 void ship_start_countdown(Ship *ship, const Racer *racers, int32_t speed_scale, int32_t *countdown);
 /* 800e5470: clears three words. */
 void ship_vector_zero(int32_t vector[3]);
-/* 800e5468: retail's per-racer AI setup is empty; scene setup still calls it. */
+/* 800e5468: empty retail AI setup, retained for the camera/control corpus. */
 void ship_ai_setup(void);
 /* 800e5088: AI start hover. last_section = section; at timer 0x14c, phase0
  * takes pos.vy and wander[index] clears. pos.vy = phase0 + rsin((timer>>1) *

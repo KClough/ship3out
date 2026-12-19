@@ -5,17 +5,13 @@
 #include <string.h>
 #include <stdlib.h>
 extern const u8 triangle_subdivision_levels[32], triangle_subdivision_vertex_indices[36];
-/* R: the inputs ship_game_camera_matrix and the track draw read, as they read
- * them; the geometry offset is the one SetGeomOffset left in the GTE. */
-static void scene_camera(const ShipGameRenderer *game, const ViewCamera *camera)
+/* Record the same root and geometry offset used for the projected strips. */
+static void scene_camera(const ShipGameRenderer *game, const ViewObject *eye, const MATRIX *rotation)
 {
-    const TransformObject *root=(const TransformObject *)camera->object->rotation;
-    while(root->parent)root=root->parent;
-    const MATRIX *rotation=(const MATRIX *)root;
     const Gte *gte=game->renderer->gte;
     ShipSceneCamera scene={
         .geometry={(int16_t)((int32_t)gte_read_ctrl(gte,24)>>16),(int16_t)((int32_t)gte_read_ctrl(gte,25)>>16)},
-        .position={camera->object->x,camera->object->y,camera->object->z},
+        .position={eye->x,eye->y,eye->z},
         .aspect=game->aspect,.screen=game->screen,.distance=game->distance,
     };
     for(unsigned i=0;i<9;++i)scene.rotation[i]=rotation->m[i/3][i%3];
@@ -270,10 +266,10 @@ static void select_object(const TrackObject *object, unsigned index)
     }
 }
 
-static void sample_object(void *context, TrackObject *object, unsigned index)
+static void sample_object(const void *context, unsigned index)
 {
-    (void)context;
-    select_object(object, index);
+    const ShipCircuitResources *resources = context;
+    select_object(resources->objects[index], index);
 }
 
 static void record_sample(const void *context, const ShipWorldSample *sample)
@@ -285,7 +281,7 @@ static void record_sample(const void *context, const ShipWorldSample *sample)
         begin_selection(game, false);
         const Section *view = sample->section;
         const unsigned direction = sample->direction;
-        ship_game_visible_objects(game->circuit, view, direction, sample_object, NULL);
+        ship_game_visible_objects(game->circuit, view, direction, sample_object, game->circuit);
         record_sections(game, view->visibility_lists[direction], view->visibility_counts[direction],
                         recording.visible);
     } else {
@@ -336,10 +332,9 @@ static void world_object(void *context, const ShipWorldView *view, const TrackOb
 {
     if (ship_scene_on) select_object(object, index);
     if (!fresh) return;
-    const ViewCamera *camera = view->camera;
+    const ViewObject *eye = view->eye;
     ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {
-        (u32)camera->object->x + (u32)object->x, (u32)camera->object->y + (u32)object->y,
-        (u32)camera->object->z + (u32)object->z}};
+        (u32)eye->x + (u32)object->x, (u32)eye->y + (u32)object->y, (u32)eye->z + (u32)object->z}};
     const int32_t origin[3] = {object->x, object->y, object->z};
     const bool record = ship_scene_on && recording.observe && ship_scene_in_range(object->x, object->y, object->z);
     ship_game_model(context, &object->list, NULL, &settings,
@@ -348,19 +343,20 @@ static void world_object(void *context, const ShipWorldView *view, const TrackOb
 
 static bool world_begin(void *context, const ShipWorldView *world)
 {
-    ShipGameRenderer *game = context;
+    const ShipGameRenderer *game = context;
     if (!world) {
         game->renderer->scratch_only = false;
         return false;
     }
-    const ViewCamera *camera = world->camera;
-    ship_game_camera_matrix(game,(TransformObject *)camera->object->rotation);
-    if(ship_scene_on)scene_camera(game,camera);
+    const ViewObject *eye = world->eye;
+    const MATRIX *rotation = ship_game_camera_matrix(game, (const TransformObject *)eye->rotation);
+    if (ship_scene_on) scene_camera(game, eye, rotation);
     game->renderer->scratch_only = ship_scene_on && game->renderer->scratch_only && ship_scene_replaces_world();
-    const Section *view = camera->section;
+    const Section *view = world->section;
     const unsigned direction = world->direction;
     const u16 *words=view->visibility_lists[direction];s16 count=view->visibility_counts[direction];
-    Circuit *c=&game->circuit->circuit;ShipRenderer *renderer=game->renderer;
+    const Circuit *c = &game->circuit->circuit;
+    ShipRenderer *renderer = game->renderer;
     /* Only the diagnostic needs to observe retail model submission. */
     const bool observe = ship_scene_on && ship_scene_check_projection();
     if (ship_scene_classic) {
@@ -393,7 +389,7 @@ static bool world_begin(void *context, const ShipWorldView *world)
     for(s16 i=first;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1,selector=word>>13;
         if(start+n>(u32)c->section_count)abort();
-        renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
+        renderer->translation[0]=eye->x;renderer->translation[1]=eye->y;renderer->translation[2]=eye->z;
         for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
             const POLY_FT4 *packet=renderer->quads;
             const bool visible=ship_renderer_track(renderer,(const ShipTrackPoint *)c->points,(const ShipTrackFace *)c->faces,
@@ -410,17 +406,17 @@ static bool world_begin(void *context, const ShipWorldView *world)
 
 static void world_end(void *context, const ShipWorldView *world)
 {
-    ShipGameRenderer *game = context;
+    const ShipGameRenderer *game = context;
     ShipRenderer *renderer = game->renderer;
-    const ViewCamera *camera = world->camera;
-    const u16 *words = camera->section->visibility_lists[world->direction];
-    const s16 count = camera->section->visibility_counts[world->direction];
+    const ViewObject *eye = world->eye;
+    const u16 *words = world->section->visibility_lists[world->direction];
+    const s16 count = world->section->visibility_counts[world->direction];
     memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
     memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
     renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;
     for(s16 i=0;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1;
-        renderer->translation[0]=camera->object->x;renderer->translation[1]=camera->object->y;renderer->translation[2]=camera->object->z;
+        renderer->translation[0]=eye->x;renderer->translation[1]=eye->y;renderer->translation[2]=eye->z;
         for (unsigned j = start; j < start + n; ++j) {
             ship_circuit_draw_batch(&game->circuit->batches[j], renderer, world->stamp, word >> 13, world->seen);
         }

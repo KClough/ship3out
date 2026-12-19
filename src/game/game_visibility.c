@@ -4,7 +4,7 @@
 #include <string.h>
 
 static void stamp_view(ShipGameVisibility *visibility, const Circuit *circuit, unsigned slot,
-                       s32 mode, ViewCamera *camera, u32 *stamps)
+                       s32 mode, const ViewCamera *camera, u32 *stamps)
 {
     visibility->cameras[slot] = camera;
     if (!camera) return;
@@ -23,8 +23,8 @@ static void stamp_view(ShipGameVisibility *visibility, const Circuit *circuit, u
     }
 }
 
-void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit,
-                          s32 first_mode, ViewCamera *first, s32 second_mode, ViewCamera *second)
+void ship_game_visibility(ShipGameVisibility *visibility, Circuit *circuit,
+                          s32 first_mode, const ViewCamera *first, s32 second_mode, const ViewCamera *second)
 {
     visibility->frame += 4;
     stamp_view(visibility, circuit, 0, first_mode, first, NULL);
@@ -32,7 +32,7 @@ void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit
 }
 
 void ship_game_watch_visibility(ShipWatchVisibility *watch, const Circuit *circuit,
-                                const ShipGameVisibility *players, ViewCamera *first, ViewCamera *second)
+                                const ShipGameVisibility *players, const ViewCamera *first, const ViewCamera *second)
 {
     watch->view = (ShipGameVisibility){.frame = players->frame};
     watch->sections = circuit->sections;
@@ -43,7 +43,7 @@ void ship_game_watch_visibility(ShipWatchVisibility *watch, const Circuit *circu
 }
 
 void ship_game_visible_objects(const ShipCircuitResources *resources, const Section *view,
-                               unsigned direction, ShipVisibleObject *visit, void *context)
+                               unsigned direction, ShipVisibleObject *visit, const void *context)
 {
     const Circuit *circuit = &resources->circuit;
     for (s16 i = 0; i < view->visibility_counts[direction]; ++i) {
@@ -56,7 +56,7 @@ void ship_game_visible_objects(const ShipCircuitResources *resources, const Sect
             for (s32 k = section->object_count - 1; k >= 0; --k) {
                 const s16 index = section->objects[k];
                 if ((size_t)index >= resources->object_count) abort();
-                visit(context, resources->objects[index], (unsigned)index);
+                visit(context, (unsigned)index);
             }
         }
     }
@@ -64,16 +64,19 @@ void ship_game_visible_objects(const ShipCircuitResources *resources, const Sect
 
 typedef struct {
     ShipWorldView view;
+    TrackObject *const *objects;
+    u32 *seen;
     const ShipWorldSink *sink;
     void *context;
     bool repeats;
 } WorldVisit;
 
-static void visit_object(void *opaque, TrackObject *object, unsigned index)
+static void visit_object(const void *opaque, unsigned index)
 {
     const WorldVisit *visit = opaque;
+    TrackObject *object = visit->objects[index];
     const u32 stamp = visit->view.stamp;
-    u32 *seen = visit->view.seen;
+    u32 *seen = visit->seen;
     const bool fresh = seen ? !ship_circuit_object_seen(seen, index) : ship_track_object_stamp(object) != stamp;
     if (fresh && !seen) {
         object->view->x = object->x;
@@ -89,7 +92,7 @@ static void visit_object(void *opaque, TrackObject *object, unsigned index)
 }
 
 static void visit_world(const ShipCircuitResources *resources, const ShipGameVisibility *visibility,
-                        ShipWatchVisibility *watch, ViewCamera *camera, const ShipWorldSink *sink, void *context)
+                        ShipWatchVisibility *watch, const ViewCamera *camera, const ShipWorldSink *sink, void *context)
 {
     /* Retail tests both slots; the second wins when cameras alias. */
     const unsigned slot = camera == visibility->cameras[1];
@@ -99,21 +102,25 @@ static void visit_world(const ShipCircuitResources *resources, const ShipGameVis
     }
     const unsigned direction = visibility->directions[slot];
     if (direction >= 3) abort();
-    WorldVisit visit = {.view = {camera, direction, visibility->frame | slot, watch ? watch->seen[slot] : NULL},
-                        .sink = sink, .context = context};
+    u32 *seen = watch ? watch->seen[slot] : NULL;
+    WorldVisit visit = {
+        .view = {.eye = camera->object, .section = camera->section, .direction = direction,
+                 .stamp = visibility->frame | slot, .seen = seen},
+        .objects = resources->objects, .seen = seen, .sink = sink, .context = context,
+    };
     if (sink) visit.repeats = sink->begin(context, &visit.view);
     ship_game_visible_objects(resources, camera->section, direction, visit_object, &visit);
     if (sink) sink->end(context, &visit.view);
 }
 
-void ship_game_visit_world(const ShipCircuitResources *resources, const ShipGameVisibility *visibility,
-                           ViewCamera *camera, const ShipWorldSink *sink, void *context)
+void ship_game_visit_world(ShipCircuitResources *resources, const ShipGameVisibility *visibility,
+                           const ViewCamera *camera, const ShipWorldSink *sink, void *context)
 {
     visit_world(resources, visibility, NULL, camera, sink, context);
 }
 
 void ship_game_visit_watch_world(const ShipCircuitResources *resources, ShipWatchVisibility *watch,
-                                 ViewCamera *camera, const ShipWorldSink *sink, void *context)
+                                 const ViewCamera *camera, const ShipWorldSink *sink, void *context)
 {
     visit_world(resources, &watch->view, watch, camera, sink, context);
 }

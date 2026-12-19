@@ -73,6 +73,8 @@ def run(command, **env):
     if result.returncode:
         details = (result.stdout + '\n' + result.stderr).strip()
         raise RuntimeError(f'{command[0].name} exited {result.returncode}: {details[-1500:]}')
+    if 'SHIP3OUT_DRAW_AUDIT' in env and 'draw-audit: read-only stages enabled' not in result.stderr:
+        raise RuntimeError('missing read-only draw audit')
     return result.stdout
 
 
@@ -83,7 +85,8 @@ def compare(build, assets, tape):
         source = ['--disc', assets] if assets.is_file() else [assets]
         run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', 'c',
              '--replay', tape, '--fps', 'pal', '--no-verify'],
-            SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host)
+            SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host,
+            **({'SHIP3OUT_DRAW_AUDIT': '1'} if tape.name in ('native-1x.dmo', 'native-8x.dmo') else {}))
         summary = run([build / 'ship3out-sim', assets, tape, start], SHIP3OUT_RACE_AUDIT=sim)
         run([build / 'race-state-compare', host, sim])
         if tape.name in ('race1.dmo', 'porta-kora-pal8x.dmo'):
@@ -91,7 +94,8 @@ def compare(build, assets, tape):
                 observed = root / f'director-{view}.bin'
                 run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
                      '--replay', tape, '--fps', 'pal', '--no-verify', '--director-camera', 'on', '--hud', 'off',
-                     '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed)
+                     '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed,
+                    SHIP3OUT_DRAW_AUDIT='1')
                 run([build / 'race-state-compare', observed, sim])
         return summary
 

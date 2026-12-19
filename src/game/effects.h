@@ -125,7 +125,6 @@ typedef struct {
 #ifndef SHIP_NO_DISPLAY
     LINE_G2 *lines;
     LINE_G4 *trail_lines;
-    unsigned buffer;
 #endif
     bool trails_enabled;
     uint32_t *random_state;
@@ -154,7 +153,7 @@ typedef struct {
     const SceneWallPlane *particle_walls;
     const Circuit *circuit;        /* scene only: particles' floor contacts */
     const uint16_t *particle_lifetimes;
-    EventRec48 *events;            /* first of the ring's records, not the retail prefix word */
+    const EventRec48 *events;            /* first of the ring's records, not the retail prefix word */
     const uint16_t *event_lifetimes;
     const uint32_t *event_mask;    /* records visited: the ring's mask, 255 retail */
     int32_t dither;
@@ -316,13 +315,13 @@ POLY_F4 *ship_effect_flat_quad(ShipRenderer *, const int16_t xy[4][2], CVECTOR, 
 POLY_F3 *ship_effect_flat_triangle(ShipRenderer *, const int16_t xy[3][2], CVECTOR, int16_t semi);
 void ship_effect_flat_line(ShipRenderer *, const int16_t xy[2][2], int32_t depth, CVECTOR,
                            uint8_t semi);
-Section *ship_effect_near_section(Section *, VECTOR);
+const Section *ship_effect_near_section(const Section *, VECTOR);
 /* Mode exactly 1 expands the local search. NULL denotes no branch in native
  * loaded circuits; next/prev/branch links must belong to live native owners. */
 Section *ship_effect_walk_section(Section *, VECTOR, int32_t mode);
 int32_t ship_effect_plane_distance(Gte *, VECTOR point, VECTOR origin, Normal normal);
 void ship_effect_normalize(Gte *, VECTOR *);
-const TrackFace *ship_effect_surface_anchor(Gte *, const Circuit *, Section *, VECTOR *);
+const TrackFace *ship_effect_surface_anchor(Gte *, const Circuit *, const Section *, VECTOR *);
 void ship_effect_surface_glow(ShipEffects *, const Circuit *, const TrackFace *, const VECTOR *, CVECTOR,
                               bool record, uint32_t motion_key);
 /* 800f639c, from 8014683c on debris tracks: glows the surface between a ship
@@ -331,7 +330,7 @@ void ship_effect_surface_glow(ShipEffects *, const Circuit *, const TrackFace *,
  * are sampled by the caller; draws come from `random` (80104aa0). */
 typedef struct {
     const Circuit *circuit; /* DAT_801985d4 */
-    uint32_t *random;       /* cosmetic_random (80173a94) */
+    uint32_t *random;       /* cosmetic_random at advance, local replay seed at draw */
     bool sparks;            /* primary ship lap_number */
     bool starting;          /* primary ship handler is 801196cc */
     bool countdown_camera;  /* primary racer camera is 800e98cc */
@@ -344,8 +343,8 @@ typedef struct {
     int8_t sign[3], jitter[3];
 } ShipRoadSparks;
 ShipRoadSparks ship_effect_road_sparks(const ShipTrackGlow *);
-void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, Section *, VECTOR *, CVECTOR);
-void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, Section *, const VECTOR *,
+void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, const Section *, VECTOR *, CVECTOR);
+void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, const Section *, const VECTOR *,
                             CVECTOR);
 void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Section *source,
                                   const Section *eye_section, const int32_t eye_offset[3],
@@ -353,7 +352,7 @@ void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Se
                                   uint32_t tick, unsigned substep, unsigned steps);
 ShipShadow *ship_effect_shadow_init(heap_blk *, const Ship ships[15], const QuadTextureResource *,
                                     bool alternate);
-void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, Ship *ships);
+void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, const Ship *ships);
 void ship_effect_frozen_shadow(const Circuit *, const ShipShadow *, const SceneShadow *, uint32_t dither);
 /* R's projection direction: the floor normal blended between section centers.
  * 4.12 units, not normalized. */
@@ -369,8 +368,8 @@ void ship_effect_events(ShipEffects *, const struct ShipEffectBirths *births);
  * Reached trail models supply the real vertex table and transform; rotation
  * updates that transform's matrix in place. An unbacked model aborts. */
 void ship_effect_debris_update(Gte *, ShipDebrisEffects *);
-void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *);
-void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *);
+void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *, unsigned buffer);
+void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *, unsigned buffer);
 /* Submit the Full-only pool to the current view without retail projection,
  * packet allocation or consuming one-shot flags. Scratch is private. */
 void ship_full_sprites(ShipEffects *);

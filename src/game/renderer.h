@@ -47,7 +47,7 @@ typedef union {
 
 typedef struct {
     int32_t mode, offset[3], depth_bias;
-    int16_t (*vertices)[6];
+    const int16_t (*vertices)[6];
     uint8_t indices[4];
     CVECTOR colors[4];
     ShipClipUV uv[4];
@@ -120,7 +120,7 @@ void ship_renderer_clip(ShipRenderer *ctx);
 typedef struct { int16_t sx, sy; uint16_t depth, outside; } ShipModelVertex;
 typedef struct { uint32_t rotation[5]; int32_t translation[3]; } ShipModelMatrix;
 typedef struct {
-    int16_t (*vertices)[6];
+    const int16_t (*vertices)[6];
     const uint8_t *primitives;
     const ShipModelMatrix *matrix; /* NULL: use the current camera transform. */
     unsigned vertex_count, primitive_count;

@@ -51,6 +51,9 @@ typedef struct {
     _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGameHeaps;
 
+struct ShipGame;
+typedef void (*ShipDrawAudit)(const struct ShipGame *, const char *stage, bool entering);
+
 /* Supplied by the interactive application. The simulator has no host. */
 typedef struct {
     ShipDisplay display;
@@ -72,6 +75,7 @@ typedef struct {
     uint8_t *texture_images[400];
     ShipHudQuads hud_quads;
     ShipRaceVisual race_visual;
+    ShipDrawAudit audit;
 } ShipGameHost;
 
 typedef struct ShipGame {
@@ -166,6 +170,20 @@ typedef struct ShipGame {
     } race_menu;
     ShipTextInput text;         /* typed keys an editor has not taken yet */
 } ShipGame;
+
+/* A projection may write its host, never advance an owner. Audit individual
+ * producers, not the update that supplies them. Bodies must not exit early. */
+#if defined(SHIP_NO_DISPLAY) || defined(SHIP_PSX)
+#define SHIP_EMIT(g, label, ...) do { __VA_ARGS__; } while (0)
+#else
+#define SHIP_EMIT(g, label, ...) do { \
+    const ShipGame *const source_ = (g); \
+    const ShipDrawAudit audit_ = source_->host ? source_->host->audit : NULL; \
+    if (audit_) audit_(source_, label, true); \
+    __VA_ARGS__; \
+    if (audit_) audit_(source_, label, false); \
+} while (0)
+#endif
 
 /* The standalone link has no packet producers. In the application the
  * visual owner also determines whether this update records a picture. */
@@ -343,8 +361,8 @@ void ship_game_race_frame_ships(ShipGame *);
 bool ship_game_race_integrate(ShipGame *, unsigned phase, const ShipRaceInput *);
 bool ship_game_race_substep(ShipGame *, unsigned phase);
 /* steps: the published substeps per PAL update (a replay's may exceed motion_step's). */
-void ship_game_watch_prepare(ShipGame *);
-void ship_game_race_motion(ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
+void ship_game_watch_prepare(const ShipGame *);
+void ship_game_race_motion(const ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
 void ship_game_race_frame_progress(ShipGame *, int32_t poll_clock);
 void ship_game_race_frame_finish(ShipGame *, int32_t (*clock)(ShipGame *));
 void ship_game_race_frame_post(ShipGame *);
@@ -352,25 +370,24 @@ void ship_game_race_frame_effects(ShipGame *);
 void ship_game_race_frame_world(ShipGame *);
 void ship_game_race_publish_world(ShipGame *);
 ShipRaceExit ship_game_race_frame_feedback(ShipGame *);
-void ship_game_race_view_begin(ShipGame *);
+void ship_game_race_view_begin(const ShipGame *);
 void ship_game_race_view_prepare(ShipGame *, int32_t index);
 bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, ShipHudFrame *, ShipHudPlan *);
 void ship_game_race_view_hud(ShipGame *, int32_t index);
 typedef struct { int32_t first, second; } ShipEnginePair;
 ShipEnginePair ship_game_race_view_ships(ShipGame *, int32_t index);
 void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
-void ship_game_race_view_shadows(ShipGame *);
-bool ship_game_race_trails_advance(ShipGame *, int32_t index, Gte *);
+void ship_game_race_view_shadows(const ShipGame *);
 void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
 void ship_game_race_view_controller(ShipGame *, int32_t index);
 void ship_game_race_view_birds(ShipGame *);
 void ship_game_race_pause(ShipGame *);
 void ship_game_race_results(ShipGame *);
 /* 8012c100 from 8012ba1c: the countdown's two text lines (0x109, 0xea). */
-void ship_game_race_countdown_text(ShipGame *);
+void ship_game_race_countdown_text(const ShipGame *);
 /* The playing track's "ARTIST - TITLE" along the bottom edge after the fly-by
  * starts; RUNNING false under the pause menu. */
-void ship_game_race_music_banner(ShipGame *, bool running);
+void ship_game_race_music_banner(const ShipGame *, bool running);
 void ship_game_race_view_droid(ShipGame *);
 void ship_game_race_view_notifies(ShipGame *);
 void ship_game_race_view_effects(ShipGame *);
@@ -379,7 +396,7 @@ void ship_game_race_view_effects(ShipGame *);
  * state. */
 void ship_game_race_step_effects(ShipGame *, const SceneRaceMotion *);
 /* PAL 2X-8X: each ship's world trail point at substep `phase`. */
-void ship_game_race_step_trails(ShipGame *, unsigned phase);
+void ship_game_race_step_trails(const ShipGame *, unsigned phase);
 /* The detached replay's rate for the coming update, including its autopilot coast. */
 unsigned ship_game_race_replay_steps(const ShipGame *);
 /* PAL 2X-8X: historical exhaust ribbons through the ships' substep points. */
@@ -390,7 +407,7 @@ void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const Shi
 int32_t ship_game_race_trail_fade(ShipGame *);
 uint32_t ship_game_race_road_sparks(const ShipGame *);
 void ship_game_race_view_trails(ShipGame *);
-void ship_game_race_view_trails_draw(ShipGame *, int32_t fade, uint32_t road_seed);
+void ship_game_race_view_trails_draw(const ShipGame *, int32_t fade, uint32_t road_seed);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);
