@@ -667,9 +667,7 @@ static void dispatcher_cases(void)
         ship_effect_debris_spawn(debris_ring,&random_state,2,&position,&velocity,NULL);
         ShipDebrisEffects debris={.debris=*debris_ring,.random_state=&random_state};
         ShipParticleStorage particle_owner={.records=particle_rows};
-        ShipRenderer renderer={.gte=gte_state()};
         bool needs_camera=!suppressed && (enabled || mode==4 || mode==6);
-        ShipEffects effects={.renderer=&renderer,.camera=needs_camera?test_camera:NULL};
         ShipEffectUpdate state={.debris=&debris,.particles=&particle_owner,.events=event_owner,
             .weather=!suppressed && mode==4?lanes:NULL,.backdrop=!suppressed && mode==6?backdrop:NULL,
             .primary=!suppressed && enabled?test_ship:NULL,
@@ -683,7 +681,7 @@ static void dispatcher_cases(void)
             for(unsigned i=0;i<128;++i) before_codes[i]=debris_records[i].tail_color_high;
             before_gte[0]=gte_read_data(gte_state(),6)>>24;
             for(unsigned i=0;i<3;++i) before_gte[i+1]=gte_read_data(gte_state(),20+i)>>24;
-            ship_effect_update(&effects,&state); *debris_ring=debris.debris;
+            ship_effect_update(gte_state(),needs_camera?test_camera:NULL,&state); *debris_ring=debris.debris;
             progress=state.progress; lightning=state.lightning; remaining=state.lightning_remaining;
             memcpy(previous,state.previous,12);
             unsigned faded=0;

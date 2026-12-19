@@ -976,7 +976,8 @@ static void bird_scene_cases(void)
   ShipBirds birds={.entries=flock,.count=5,.gte=&g};
   ViewObject view={0};
   ship_bird_proximity(&birds,&view);
-  gte_reset(&g);g.rt[0][0]=g.rt[1][1]=g.rt[2][2]=4096;
+  gte_reset(&g);
+  gte_reset(&gte);gte.rt[0][0]=gte.rt[1][1]=gte.rt[2][2]=4096;
   ShipHudPackets points={.display=&display};
   ship_hud_points_init(&points);
   ClearOTagR(display.ot[0],1074);
@@ -988,7 +989,8 @@ static void bird_scene_cases(void)
    ship_scene_classic_mark(display.ot[0]);
   }
   ship_bird_project(&birds,0,&view,&points,&game,&queue);
-  assert(points.point_count==1&&!queue.count&&gte_read_data(&g,19)==0x6000);
+  assert(points.point_count==1&&!queue.count&&gte_read_data(&gte,19)==0x6000);
+  assert(gte_read_data(&g,19)==0);
   assert(flock[0].shown&&flock[0].depth_class==1&&!flock[1].shown&&!flock[1].depth_class);
   for(unsigned i=2;i<5;++i)assert(!flock[i].shown&&flock[i].active==(i!=4)&&flock[i].depth_class==2);
   assert(!memcmp(body,record.model->list.table,sizeof body));

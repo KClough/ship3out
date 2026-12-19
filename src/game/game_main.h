@@ -111,7 +111,8 @@ typedef struct {
 
     ShipRenderer renderer;
     ShipGameRenderer game_renderer;
-    Gte gte;                    /* One geometry context for SDK and game. */
+    Gte sim_gte;                /* Race arithmetic; never projection or particle scratch. */
+    Gte gte;                    /* SDK, resource construction and presentation. */
     Gte *previous_gte;
     ShipHudPackets hud_packets;
     ShipRacerRuntime racers;

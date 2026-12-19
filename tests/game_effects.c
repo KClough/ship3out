@@ -585,7 +585,7 @@ static void debris_cases(FILE *out)
                                            .trails_enabled = trails,
                                            .random_state = &seed};
                 if (update)
-                    ship_effect_debris_update(&effects, &state);
+                    ship_effect_debris_update(gte, &state);
                 else
                     ship_effect_debris(&effects, &state);
                 word(out, seed);

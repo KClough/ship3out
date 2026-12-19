@@ -19,9 +19,8 @@ static void transform_direction(Gte *g, const VariableRecordList *model, const M
         out[i] = (int16_t)gte_read_data(g, 9 + i);
 }
 
-void ship_effect_debris_update(ShipEffects *ctx, ShipDebrisEffects *state)
+void ship_effect_debris_update(Gte *g, ShipDebrisEffects *state)
 {
-    Gte *g = ctx->renderer->gte;
     for (int32_t i = 0; i < state->debris.mask; ++i) {
         DebrisRecord *record = &state->debris.records[i];
         if (!record->lifecycle[0])

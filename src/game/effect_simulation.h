@@ -64,12 +64,12 @@ typedef struct {
  * primary ship flags, viewed ship section, live native pools and the changed
  * sound-source halfword are explicit inputs. No PAL scheduler or stack-residue
  * emulation; the kind-1 retain/ kind-2 zero CODE contracts apply unchanged. */
-void ship_effect_update(ShipEffects *, ShipEffectUpdate *);
+void ship_effect_update(Gte *, const ViewCamera *, ShipEffectUpdate *);
 
 /* PAL 2X-8X: one step of the update above, every pool advanced by its share
  * on the same curves (effect_substep.c). Phase 0 also runs the per-update
  * rules: section debris and lightning. */
-void ship_effect_update_step(ShipEffects *, ShipEffectUpdate *);
+void ship_effect_update_step(Gte *, const ViewCamera *, ShipEffectUpdate *);
 /* PAL 2X-8X: give every record not yet stepped this phase as its birth,
  * DEFERRED to its next update if spawned after the step's PAL counterpart
  * ran the effects (weapons, kill zones, views). */

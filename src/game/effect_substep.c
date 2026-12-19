@@ -513,17 +513,16 @@ void ship_effect_update_births(ShipEffectUpdate *state, unsigned phase, bool def
     }
 }
 
-void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
+void ship_effect_update_step(Gte *gte, const ViewCamera *camera, ShipEffectUpdate *state)
 {
     const ShipMotionStep step = state->step;
     ShipEffectBirths *births = &state->births;
     uint32_t *random_state = state->debris->random_state;
     if (!state->suppressed) {
-        Gte *gte = effects->renderer->gte;
         gte_write_ctrl(gte, 21, 0);
         gte_write_ctrl(gte, 22, 0);
         gte_write_ctrl(gte, 23, 0);
-        const ViewObject *view = effects->camera->object;
+        const ViewObject *view = camera->object;
         if (state->mode == 4)
             weather_step(state->weather, random_state, view, step);
         else if (state->mode == 6)
@@ -532,7 +531,7 @@ void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
             debris_camera_step(state, view);
             if (!step.phase) {
                 ship_effect_section_debris(&state->debris->debris, random_state,
-                                           effects->camera->section, state->primary->flags,
+                                           camera->section, state->primary->flags,
                                            view->y, &state->progress);
                 if (state->mode == 7) {
                     bool forced = (uint32_t)(uint16_t)state->viewed->section->route - 216u < 2 &&
@@ -552,9 +551,9 @@ void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
             }
         }
     }
-    debris_step(effects->renderer->gte, state->debris, births, step);
+    debris_step(gte, state->debris, births, step);
     if (state->debris->trails_enabled)
-        trail_step(effects->renderer->gte, state->debris, births, step, false);
+        trail_step(gte, state->debris, births, step, false);
     event_step(state->events, random_state, births, step);
     particle_step(state->particles, births, step);
     spawn_step(state->spawns, random_state, births, step);

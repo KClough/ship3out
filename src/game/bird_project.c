@@ -18,7 +18,7 @@ void ship_bird_project(ShipBirds *birds, int32_t link_mode, const ViewObject *vi
 {
     if (link_mode != 0 || birds->count <= 0)
         return;
-    Gte *gte = birds->gte;
+    Gte *gte = game->renderer->gte;
     for (int32_t i = 0; i < birds->count; ++i) {
         BirdEntry *bird = &birds->entries[i];
         if (!bird->active)

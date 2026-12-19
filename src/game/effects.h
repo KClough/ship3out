@@ -341,7 +341,7 @@ void ship_effect_events(ShipEffects *, const struct ShipEffectBirths *births);
  * contract. Motion, lifetime, RGB, trail traversal and RNG remain unchanged.
  * Reached trail models supply the real vertex table and transform; rotation
  * updates that transform's matrix in place. An unbacked model aborts. */
-void ship_effect_debris_update(ShipEffects *, ShipDebrisEffects *);
+void ship_effect_debris_update(Gte *, ShipDebrisEffects *);
 void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *);
 void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *);
 /* Submit the Full-only pool to the current view without retail projection,
