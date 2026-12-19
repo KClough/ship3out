@@ -387,7 +387,8 @@ bool ship_game_race_trails_advance(ShipGame *game, int32_t view, Gte *gte)
 
 void ship_game_race_view_trails_update(ShipGame *game, int32_t view, bool first)
 {
-    if (ship_game_race_trails_advance(game, view, &game->gte) && first && ship_scene_on)
+    const bool updated = ship_game_race_trails_advance(game, view, &game->gte);
+    if (updated && ship_game_capturing(game) && first && ship_scene_on)
         scene_trails_update(game, view);
 }
 
@@ -521,13 +522,11 @@ static int32_t race_trail_volume(ShipGame *game, unsigned index, bool mesh)
     return volume;
 }
 
-/* Only the native near-ship pass consumes cosmetic randomness and emits
- * packets. Additional live receivers use private GTE and random state. */
-static ShipTrackGlow road_glow_inputs(const ShipGameRace *race)
+static ShipTrackGlow road_glow_inputs(const ShipGameRace *race, uint32_t *random)
 {
     const Ship *primary = &race_ships[race_primary_racer_index];
     return (ShipTrackGlow){
-        .circuit = &race->circuit.circuit, .random = &cosmetic_random,
+        .circuit = &race->circuit.circuit, .random = random,
         .sparks = primary->lap_number != 0,
         .starting = primary->handler == (void (*)())(void (*)(void))ship_start_control,
         .countdown_camera = race_racers[race_primary_racer_index].f39c ==
@@ -547,12 +546,16 @@ static bool trail_visible(const ShipGameRace *race, const Racer *active, unsigne
            !(ship->flags_ec & 0x8000) && ship_racer_effect_bit(race_racers, active->ship_index, ship->view_mask);
 }
 
-void ship_game_race_road_sparks(const ShipGame *game)
+/* Only the native near-ship pass advances the cosmetic stream. Replay
+ * those draws from its starting seed when emitting the road glows. */
+uint32_t ship_game_race_road_sparks(const ShipGame *game)
 {
     const ShipGameRace *race = &game->race;
-    if (race_countdown_state.countdown > 0 || race->frame_clock < 101 || !race->effects_update.debris_enabled) return;
-    const ShipTrackGlow in = road_glow_inputs(race);
-    if (!in.sparks) return;
+    const uint32_t seed = cosmetic_random;
+    if (race_countdown_state.countdown > 0 || race->frame_clock < 101 || !race->effects_update.debris_enabled)
+        return seed;
+    const ShipTrackGlow in = road_glow_inputs(race, &cosmetic_random);
+    if (!in.sparks) return seed;
     const unsigned viewed = race_active_racer->ship_index;
     const RacerResetBlock *blocks = race_racers[race_primary_racer_index].engine_trail_bank;
     for (unsigned i = 0; i < 15; ++i) {
@@ -561,10 +564,11 @@ void ship_game_race_road_sparks(const ShipGame *game)
             ship_racer_button_held(race_ships[i].view_mask, &race_racers[viewed]))
             ship_effect_road_sparks(&in);
     }
+    return seed;
 }
 
 static void race_track_glow(ShipGame *game, ShipEffects *effects, unsigned index, unsigned viewed,
-                            const VECTOR *pos, CVECTOR color)
+                            const VECTOR *pos, CVECTOR color, uint32_t *road_seed)
 {
     ShipGameRace *race = &game->race;
     if (!road_glow_enabled(game, index, viewed)) return;
@@ -572,20 +576,21 @@ static void race_track_glow(ShipGame *game, ShipEffects *effects, unsigned index
     if (!near && !(ship_scene_classic_full && ship_scene_classic_live))
         return;
     const CVECTOR tint = {color.r >> 1, color.g >> 1, color.b >> 1, 0};
-    ShipTrackGlow in = road_glow_inputs(race);
+    ShipTrackGlow in = road_glow_inputs(race, road_seed);
     in.scene_ship = ship_scene_classic_live ? index + 1 : 0;
     const uint8_t *first = effects->renderer->packets;
     if (ship_scene_classic_live) {
         ShipRaceStepView *view = &race->visual->step_views[race->visual->step_view_count - 1];
         view->road[view->road_count++] = (ShipRoadSample){
-            .seed = cosmetic_random, .color = tint, .ship = index, .sparks = in.sparks,
+            .seed = *road_seed, .color = tint, .ship = index, .sparks = in.sparks,
             .starting = in.starting, .countdown_camera = in.countdown_camera,
         };
         ship_scene_effects_stepped(true);
     }
     if (!near) {
         const ViewObject *eye = effects->camera->object;
-        uint32_t seed = cosmetic_random;
+        /* Supplemental receivers must not shift the next near ship's jitter. */
+        uint32_t seed = *road_seed;
         Gte gte = *effects->renderer->gte;
         ShipRenderer renderer = {.gte = &gte};
         ShipEffects scratch = {.renderer = &renderer, .event_texture = effects->event_texture, .camera = effects->camera};
@@ -605,7 +610,7 @@ static void race_track_glow(ShipGame *game, ShipEffects *effects, unsigned index
 
 /* 8014683c: flare/fans, previous-image visibility and next glow box. */
 static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
-                            unsigned index, int32_t volume)
+                            unsigned index, int32_t volume, uint32_t *road_seed)
 {
     ShipGameRace *race = &game->race;
     const RacerResetEntry *entry = &block->entries[block->value];
@@ -681,7 +686,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
         if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
         if (record_flare) ship_scene_exhaust_end();
     }
-    race_track_glow(game, &race->effects, index, race_active_racer->ship_index, &pos, color);
+    race_track_glow(game, &race->effects, index, race_active_racer->ship_index, &pos, color, road_seed);
 }
 
 static void scene_reflections(const ShipGame *game, const ShipEffects *effects, unsigned viewed,
@@ -725,7 +730,7 @@ void ship_game_race_scene_reflections(const ShipGame *game, ShipEffects *effects
     }
 }
 
-static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
+static void scene_ship_exhaust(ShipGame *game, unsigned viewed, uint32_t road_seed)
 {
     ShipGameRace *race = &game->race;
     const bool replay = race->playback_mode == 2 || game->race_menu.director;
@@ -756,7 +761,7 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed)
                 !ship_racer_effect_bit(race_racers, viewed, ship->view_mask)) {
                 /* There is no native packet span to replace for this ship. */
                 ship_scene_classic_flare(index, game->renderer.packets, game->renderer.packets);
-                race_track_glow(game, &race->effects, index, viewed, &center, color);
+                race_track_glow(game, &race->effects, index, viewed, &center, color, &road_seed);
             }
         }
         /* Equal-depth fans draw in submission order: star, then halo. */
@@ -797,7 +802,7 @@ static void scene_trail_fade(ShipGameRace *race, int32_t fade)
 }
 
 /* 801461c4 / 80146480 / 801466c8. Two ordered passes, then tip strips. */
-void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
+void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade, uint32_t road_seed)
 {
     ShipGameRace *race = &game->race;
     race->gouraud_quad_bytes = 0;
@@ -808,7 +813,7 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
     for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(&game->gte, i, 0);
     Racer *active = race_active_racer;
     if (ship_scene_on) {
-        scene_ship_exhaust(game, active->ship_index);
+        scene_ship_exhaust(game, active->ship_index, road_seed);
         if (!ship_scene_classic_live) {
             const ViewCamera *camera = race->effects.camera;
             const ViewObject *object = camera->object;
@@ -847,9 +852,9 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
         const Ship *ship = &race_ships[i];
         if (!trail_visible(race, active, i)) continue;
         if (i != active->ship_index) {
-            if (race->frame_clock >= 101) race_trail_glow(game, &blocks[i], i, 128);
+            if (race->frame_clock >= 101) race_trail_glow(game, &blocks[i], i, 128, &road_seed);
         } else if (!(ship->flags & 0x10004)) {
-            race_trail_glow(game, &blocks[i], i, race_trail_volume(game, i, false));
+            race_trail_glow(game, &blocks[i], i, race_trail_volume(game, i, false), &road_seed);
         }
         if (race_link_mode == 2 && ship_racer_type_zero(race_racers, i)) {
             /* Both rings are the active racer's: key them to its ship. */

@@ -151,6 +151,18 @@ typedef struct ShipGame {
     _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGame;
 
+/* The standalone link has no packet producers. In the application the
+ * visual owner also determines whether this update records a picture. */
+static inline bool ship_game_capturing(const ShipGame *game)
+{
+#ifdef SHIP_NO_DISPLAY
+    (void)game;
+    return false;
+#else
+    return game->race.visual != NULL;
+#endif
+}
+
 /* One latched logical input per player. Source storage need only survive
  * the call: decoding and edge detection belong to the simulation. */
 typedef struct {
@@ -171,9 +183,8 @@ void ship_game_race_begin_tick(ShipGame *);
 bool ship_game_race_controls(ShipGame *, const ShipRaceInput *);
 ShipRaceTick ship_game_race_tick(ShipGame *, int32_t (*clock)(ShipGame *));
 bool ship_game_race_can_step(const ShipGame *);
-bool ship_game_race_end_tick(ShipGame *);
 bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
-bool ship_game_race_draw(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
+bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
 int32_t ship_game_race_clock(ShipGame *);
 
 static inline bool ship_game_race_substep_actions(const ShipGame *game)
@@ -326,7 +337,6 @@ bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, Ship
 void ship_game_race_view_hud(ShipGame *, int32_t index);
 typedef struct { int32_t first, second; } ShipEnginePair;
 ShipEnginePair ship_game_race_view_ships(ShipGame *, int32_t index);
-ShipEnginePair ship_game_race_view_ships_update(ShipGame *, int32_t index);
 void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
 void ship_game_race_view_shadows(ShipGame *);
 bool ship_game_race_trails_advance(ShipGame *, int32_t index, Gte *);
@@ -358,9 +368,9 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
 int32_t ship_game_race_trail_fade(ShipGame *);
-void ship_game_race_road_sparks(const ShipGame *);
-void ship_game_race_advance_views(ShipGame *);
-void ship_game_race_view_trails_draw(ShipGame *, int32_t fade);
+uint32_t ship_game_race_road_sparks(const ShipGame *);
+void ship_game_race_view_trails(ShipGame *);
+void ship_game_race_view_trails_draw(ShipGame *, int32_t fade, uint32_t road_seed);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);

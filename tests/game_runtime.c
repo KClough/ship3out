@@ -452,22 +452,41 @@ static void watch_visibility_case(void)
 {
     TrackPoint points[] = {{0, 0, 256}, {0, 0, 0}};
     TrackFace face = {.flags = 1, .point = {0, 1}};
-    u16 forward[] = {2 << 10, 1}, backward[] = {1 << 10 | 2}, driving[] = {0};
+    u16 forward[] = {(1 << 13) | (2 << 10), 1}, backward[] = {(1 << 13) | (1 << 10) | 2}, driving[] = {0};
+    s16 shared[] = {0};
+    ViewObject pose = {0};
+    TrackObject object = {.view = &pose, .x = 17, .y = -5, .z = 29};
+    TrackObject *objects[] = {&object};
+    ship_track_object_set_stamp(&object, 0xfeed);
     Section track[4] = {
-        {.visibility_lists = {forward, backward, driving}, .visibility_counts = {2, 1, 1}},
-        {.visibility_stamp = 0x1235}, {.visibility_stamp = 0x7892}, {.visibility_stamp = 0x567b},
+        {.visibility_lists = {forward, backward, driving}, .visibility_counts = {2, 1, 1},
+         .objects = shared, .object_count = 1},
+        {.visibility_stamp = 0x1235},
+        {.visibility_stamp = 0x7892, .objects = shared, .object_count = 1},
+        {.visibility_stamp = 0x567b},
     };
     Circuit circuit = {.faces = &face, .face_count = 1, .points = points, .sections = track, .section_count = 4};
     ViewCamera player = {.section = track}, first = {.section = track}, second = {.section = track, .rot = {2048}};
     ShipGameVisibility players = {.frame = 0xfffffffcu, .directions = {0, 1}};
     ship_game_visibility(&players, &circuit, 1, &player, 0, NULL);
     assert(players.frame == 0 && track[0].visibility_stamp == 1);
+    ShipCircuitResources resources = {.circuit = circuit, .objects = objects, .object_count = 1};
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == 0xfeed && pose.x == 0); /* selector zero */
     ShipWatchVisibility watch;
     ship_game_watch_visibility(&watch, &circuit, &players, &first, &second);
     assert(track[0].visibility_stamp == (watch.view.frame | 1));
     assert(track[1].visibility_stamp == (watch.view.frame | 1));
     assert(track[2].visibility_stamp == (watch.view.frame | 3));
     assert(track[3].visibility_stamp == (watch.view.frame | 2));
+    ship_game_visit_world(&resources, &watch.view, &first, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == watch.view.frame);
+    assert(pose.x == 17 && pose.y == -5 && pose.z == 29);
+    object.x = 22;
+    ship_game_visit_world(&resources, &watch.view, &first, NULL, NULL);
+    assert(pose.x == 17); /* same tag, no second pose write */
+    ship_game_visit_world(&resources, &watch.view, &second, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == (watch.view.frame | 1) && pose.x == 22);
     ship_game_watch_restore(&watch, &circuit);
     assert(track[0].visibility_stamp == 1 && track[1].visibility_stamp == 0x1235);
     assert(track[2].visibility_stamp == 0x7892 && track[3].visibility_stamp == 0x567b);
@@ -529,9 +548,10 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  gte_write_ctrl(live_gte,27,-4194);gte_write_ctrl(live_gte,28,0x1400000);gte_write_ctrl(live_gte,29,1365);gte_write_ctrl(live_gte,30,1024);
  unsigned alias=selector==5;
  ship_game_visibility(&views_visible,c,0,&cameras[0],1,&cameras[alias?0:1]);
- ship_game_render_visibility(&game,&views_visible);
- word(out,game.frame);word(out,game.directions[0]);word(out,game.directions[1]);
- ship_game_render_world(&game,&cameras[0]);ship_game_render_world(&game,&cameras[alias?0:1]);
+ game.frame=views_visible.frame;
+ word(out,game.frame);word(out,views_visible.directions[0]);word(out,views_visible.directions[1]);
+ ship_game_visit_world(&resources,&views_visible,&cameras[0],&ship_game_render_world,&game);
+ ship_game_visit_world(&resources,&views_visible,&cameras[alias?0:1],&ship_game_render_world,&game);
  word(out,game.frame);
  word(out,ship_track_object_stamp(object));word(out,sections[0].visibility_stamp);word(out,sections[1].visibility_stamp);assert(fwrite(&views[2].x,4,3,out)==3);
  for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}
@@ -2184,7 +2204,12 @@ static void overlay_cases(FILE *out)
   unsigned buffer=(v+s)%2;
   ShipScreenOverlay state={.value=values[v],.step=steps[s],.peaked=7};
   ClearOTagR(display.ot[buffer],1074);renderer.ot=display.ot[buffer];renderer.packets=display.packets[buffer];
-  if(kind)ship_screen_fade(&renderer,&state,s%2);else ship_screen_dim(&renderer,&state,s%2);
+  if(kind){
+   ShipScreenOverlay before=state;
+   ship_screen_fade_advance(&state);ship_screen_fade(&renderer,&before,state.value,s%2);
+  }else{
+   ship_screen_dim(&renderer,state.value,s%2);ship_screen_dim_advance(&state);
+  }
   word(out,state.value);word(out,state.step);word(out,state.peaked);
   capture=out;
   DrawOTag(&display.ot[buffer][1073]);DrawSync(0);

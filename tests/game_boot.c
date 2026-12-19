@@ -1193,7 +1193,9 @@ int main(int argc, char **argv)
                             if (race_racers[i].local_view_slot == 0) continue;
                             ship_game_race_view_begin(&game);
                             if (menu_until >= 61) ship_game_race_view_prepare(&game, i);
-                            if (menu_until >= 62) ship_game_render_world(&game.game_renderer, race_racers[i].camera);
+                            if (menu_until >= 62)
+                                ship_game_visit_world(&game.race.circuit, &game.race.visibility, race_racers[i].camera,
+                                                      &ship_game_render_world, &game.game_renderer);
                             if (menu_until >= 63) ship_game_race_view_hud(&game, i);
                             if (menu_until >= 64) {
                                 const ShipEnginePair engines = ship_game_race_view_ships(&game, i);
@@ -1225,8 +1227,7 @@ int main(int argc, char **argv)
                             }
                             if (menu_until >= 69) {
                                 view_effects_rgb_untouched &= game.race.visual->model_queue.count <= 49;
-                                const int32_t fade = ship_game_race_trail_fade(&game);
-                                ship_game_race_view_trails_draw(&game, fade);
+                                ship_game_race_view_trails(&game);
                             }
                             if (menu_until >= 70) {
                                 const int32_t scripts = game.race.events.states && game.race.animations.count > 0

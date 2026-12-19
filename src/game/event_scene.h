@@ -24,8 +24,6 @@ typedef struct {
     const ShipEventContext *dispatch;
     ShipSoundGeometry *sound_geometry;
     uint32_t frame; /* Visibility epoch, independent of model submission. */
-    ShipGameRenderer *game; /* Model consumer only. */
-    ShipModelQueue *models; /* NULL skips submission in ship_event_scene_step. */
     ShipParticleStorage *particles;
     ShipEventStorage *events;
     uint32_t *random_state;
@@ -35,30 +33,33 @@ typedef struct {
     bool last_view;
 } ShipEventFrame;
 
-/* The pose is live until the next script. Visibility comes from the PAL
- * stamps, never from whether a consumer actually submits a model. */
-typedef void (*ShipEventModelVisitor)(const ShipEventFrame *, const EventScript *,
-                                      unsigned index, bool visible);
+/* Zero-initialize once per view. A true return exposes one live pose until
+ * the next call. Visibility comes from PAL stamps, never model submission. */
+typedef struct {
+    const EventScript *script;
+    ShipEventResult result;
+    int16_t index;
+    bool visible;
+} ShipEventPose;
 
-/* 800ef038. One real caller visit, not a PAL scheduler. Dispatch precedes
- * position/source writes and section walking; an optional visitor sees the
- * pose before emitters run in registered order. A NULL visitor needs no
- * model queue, renderer or interpolation state. Moving sound slots are -1
- * or 0..19. Positive counts own matching script/state arrays; emitters
- * name those scripts and count <=16. Only reached paths
- * require the corresponding frame owners. Null states/nonpositive count
+/* 800ef038. Run to false, then check pose.result. Each call finishes the
+ * preceding pose's emitters in registered order (including the last pose),
+ * then dispatches the next script, writes positions and walks sections.
+ * Moving sound slots are -1 or 0..19. Positive counts own matching
+ * script/state arrays; up to 16 emitters name those scripts. Only reached
+ * paths require the corresponding frame owners. Null states/nonpositive count
  * return OK before reading frame dependencies.
  * DIVISOR_ZERO returns at the original dispatcher fault: preceding objects
  * and channels survive, but the failing object's later work is not run.
  * Only the two unwritten colour-code bytes intentionally differ from retail:
  * by explicit approval, G emits code zero. RGB/RNG order and retained record
  * fields are otherwise unchanged. */
-ShipEventResult ship_event_scene_advance(ShipEventScene *, const ShipAnimationAssets *,
-                                         const ShipEventFrame *, ShipEventModelVisitor);
-/* Track interpolation and push visible objects through the mode-2 queue
- * at their original point in the visit, including any 64-model flush. */
-ShipEventResult ship_event_scene_step(ShipEventScene *, const ShipAnimationAssets *,
-                                      const ShipEventFrame *);
+bool ship_event_scene_next(ShipEventScene *, const ShipAnimationAssets *,
+                           const ShipEventFrame *, ShipEventPose *);
+/* Consume each pose before advancing, including hidden interpolation
+ * owners and any immediate 64-model flush. */
+void ship_event_model(ShipGameRenderer *, ShipModelQueue *,
+                      const ShipEventFrame *, const ShipEventPose *);
 
 /* 800e596c. count is nonnegative, with <=20 eligible sound sources. Emitter
  * storage saturates at 16 rows. Stationary events require a nearest section

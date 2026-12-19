@@ -10,20 +10,10 @@ typedef struct {
     ShipRenderer *renderer;
     ShipCircuitResources *circuit;
     const ShipTextureBank (*banks)[2];
-    ViewCamera *cameras[2]; s16 directions[2]; u32 frame;
+    u32 frame;
     s32 aspect, screen, distance;
     ShipModelVertex models[256]; /* 8018f0cc: models of more than 128 vertices */
 } ShipGameRenderer;
-
-/* The world pass uses the low frame bits as a temporary object tag. */
-static inline void ship_game_render_visibility(ShipGameRenderer *game, const ShipGameVisibility *visibility)
-{
-    game->frame = visibility->frame;
-    for (unsigned i = 0; i < 2; ++i) {
-        game->cameras[i] = visibility->cameras[i];
-        game->directions[i] = visibility->directions[i];
-    }
-}
 
 /* Retail's model queue: nodes 801e2624, modes 801e248c, colours 801e24cc and
  * count 801762d0. count stays within 0..64. */
@@ -45,7 +35,7 @@ void ship_game_projection(ShipGameRenderer *game,s16 left,s16 right,s32 width,
                           s16 height,s16 horizontal_scale,s16 vertical_scale);
 void ship_game_camera_matrix(ShipGameRenderer *game, TransformObject *object);
 void ship_game_world_load(const ShipCircuitResources *resources);
-void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera);
+extern const ShipWorldSink ship_game_render_world;
 void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,
                             const ViewCamera *camera, bool override, const int32_t eye[3]);
 void ship_game_frozen_world(const ShipGameRenderer *game, const ShipWorldSample *sample);

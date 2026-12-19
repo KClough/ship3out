@@ -40,15 +40,11 @@ typedef struct {
  * and pitch. */
 void ship_droid_update(ShipDroid *droid, const Ship *ship, const ShipDroidFrame *frame);
 
-/* 800f0264: dispatch `script` with the caller's droid texture base, then
- * pose each riding/returning racer's model in slot order. A dispatch error
- * precedes all poses. The optional visitor sees each pose immediately. */
-typedef void (*ShipDroidModelVisitor)(void *user, const Racer *, unsigned index);
-ShipEventResult ship_droid_advance(const ShipEventContext *context, EventScript *script,
-                                   Racer racers[15], ShipDroidModelVisitor visit, void *user);
-/* Queue unknown_340 (mode 0) as each pose is produced. */
-ShipEventResult ship_droid_draw(const ShipEventContext *context, EventScript *script,
-                                Racer racers[15], ShipGameRenderer *game, ShipModelQueue *queue);
+/* 800f0264: after a successful ship_event_dispatch with the droid texture
+ * base, pose each racer in slot order. Only riding/returning racers yield
+ * a model; queue it in mode 0 before posing the next racer. */
+ObjectHeader *ship_droid_pose(const Racer *);
+void ship_droid_model(ShipGameRenderer *, ShipModelQueue *, ObjectHeader *, unsigned index);
 
 /* 800f0428: texture_base receives the store count, then `bank` (retail
  * 8003804c) is unpacked and published. The size-prefixed `model` (retail

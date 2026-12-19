@@ -19,7 +19,7 @@ typedef struct {
     size_t capacity;
     s16 inserted_texture_base, loaded_texture_base;
     s32 stamp;
-    bool hold_effects, block_insertion;
+    bool block_insertion;
     s32 aspect, screen, distance;
     MATRIX matrix;
     ShipBillboardProjection projected[49];

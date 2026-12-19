@@ -2229,8 +2229,10 @@ static void spawn_cases(FILE *out)
         const int32_t aspect = aspects[lock_random() % 8];
         SpawnRecord before[4];
         memcpy(before, records, sizeof before);
-        const ShipSpawnFrame frame = {frames, fades, &textures[5], ships, &state, aspect, buffer};
-        ship_effect_spawns(&effects, spawn, &frame);
+        const ShipSpawnFrame frame = {frames, fades, &textures[5], aspect, buffer};
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, ships, &state, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
         for (unsigned slot = 0; slot < 4; ++slot)
             spawn_drawn += before[slot].life > 0 &&
                            records[slot].x != (int32_t)((uint32_t)before[slot].x + (uint32_t)before[slot].a.vx);
@@ -2279,8 +2281,10 @@ static void spawn_cases(FILE *out)
         const int32_t aspect = 213;
         SpawnRecord before[4];
         memcpy(before, records, sizeof before);
-        const ShipSpawnFrame frame = {frames, fades, &textures[5], ships, &state, aspect, buffer};
-        ship_effect_spawns(&effects, spawn, &frame);
+        const ShipSpawnFrame frame = {frames, fades, &textures[5], aspect, buffer};
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, ships, &state, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
         for (unsigned slot = 0; slot < 4; ++slot)
             spawn_drawn += before[slot].life > 0 &&
                            records[slot].x != (int32_t)((uint32_t)before[slot].x + (uint32_t)before[slot].a.vx);
@@ -2292,6 +2296,23 @@ static void spawn_cases(FILE *out)
     assert(spawn_drawn);
     printf("spawn pool: %u emits (%u filled), %u steps, %u renders (%u records drawn)\n", spawn_emits,
            spawn_fills, spawn_steps, spawn_renders, spawn_drawn);
+    /* A moving substep eye must reproject the last frame without expiring
+     * it or applying either of the PAL position advances again. */
+    memset(records, 0, sizeof spawn->records);
+    records[0] = (SpawnRecord){.owner = -1, .life = 1, .state = 1, .initial_duration = 1,
+                               .size = 4096, .x = -17, .y = 15, .z = 2048, .a.vx = 128};
+    const ShipSpawnFrame frame = {frames, fades, &textures[5], 160, 0};
+    for (int step = 0; step < 2; ++step) {
+        reset(0);
+        view->x += step * 1024;
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, NULL, NULL, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
+        const POLY_FT4 *quad = nextPrim(ot + 32);
+        assert(quad == &spawn->packets[0][0][0]);
+        assert(quad->x0 == 128 + step * 80 && quad->u0 == 1);
+        assert(records[0].x == -17 && records[0].life == 1);
+    }
     free(spawn);
 }
 /* Corner builders 80148780/80148974, appended after the spawn cases: random

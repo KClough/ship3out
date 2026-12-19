@@ -121,7 +121,7 @@ int main(int argc, char **argv)
                     }
                     object->x = 0; object->y = 0; object->z = 0; camera->rot[2] = geometry == 3 ? -32768 : 123;
                     transforms[0].parent = &transforms[1];
-                    scene.loaded = loaded; scene.count = count; scene.hold_effects = held;
+                    scene.loaded = loaded; scene.count = count;
                     scene.loaded_texture_base = 0; scene.inserted_texture_base = 2;
                     scene.stamp = 1234; scene.aspect = 192 + geometry * 32;
                     scene.screen = 160; scene.distance = 2000;
@@ -142,6 +142,7 @@ int main(int argc, char **argv)
                     unsigned emitted; s16 remaining;
                     ShipRenderer renderer = {.gte=gte, .ot=ot, .packets=(u8 *)packets, .width=320, .height=240};
                     ship_billboards_submit(&renderer, &scene, camera);
+                    if (!held) ship_billboards_advance(gte, &scene);
                     emitted = (renderer.packets - (u8 *)packets) / sizeof *packets; remaining = scene.count;
                     assert(emitted <= 48 && remaining == (count && !held ? loaded : count));
                     snapshot(out, emitted, remaining); ++cases;

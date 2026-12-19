@@ -115,8 +115,7 @@ static bool run(void)
             ship_game_race_leave(&game, tick.exit == SHIP_RACE_RESET);
             break;
         }
-        ship_game_race_advance_views(&game);
-        const bool restart = ship_game_race_end_tick(&game);
+        const bool restart = ship_game_race_complete(&game, false, NULL, 0);
         if (input.steps && !ship_sim_input_resume(&input)) goto tape_end;
         if (restart) {
             if (!ship_sim_input_restart(&input)) goto tape_end;

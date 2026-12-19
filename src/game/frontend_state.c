@@ -136,14 +136,12 @@ bool ship_menu_countdown_step(CountdownState *state, int32_t *level)
     return true;
 }
 
-void ship_menu_countdown(CountdownState *state, int32_t *level, ShipExtendedTextRenderer *text,
+void ship_menu_countdown(ShipExtendedTextRenderer *text,
                          const uint8_t *first, const uint8_t *second,
                          int32_t x, int32_t first_y, int32_t second_y, int32_t shade)
 {
-    if (ship_menu_countdown_step(state, level)) {
-        ship_text_extended_string(text, first, x, first_y, 16, 0, shade);
-        ship_text_extended_string(text, second, x, second_y, 16, 0, shade);
-    }
+    ship_text_extended_string(text, first, x, first_y, 16, 0, shade);
+    ship_text_extended_string(text, second, x, second_y, 16, 0, shade);
 }
 
 void ship_menu_color(Gte *gte, CVECTOR *color, uint16_t depth)

@@ -22,7 +22,7 @@ static void race(void)
     ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
     ShipRaceTick tick;
     while (ship_game_race_frame(&game, &tick)) {
-        if (ship_game_race_draw(&game, false, NULL, 0))
+        if (ship_game_race_complete(&game, false, NULL, 0))
             ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
     }
     ship_game_race_unload(&game);

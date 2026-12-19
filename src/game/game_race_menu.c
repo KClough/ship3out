@@ -201,7 +201,7 @@ void ship_game_race_countdown_text(ShipGame *game)
     ShipExtendedTextRenderer *extended = &game->fonts.renderer;
     extended->base.next = game->text_packets + race->text_index;
     extended->base.head = game->renderer.ot;
-    ship_menu_countdown(&race_countdown_state, &race->dim_step, extended,
+    ship_menu_countdown(extended,
                         game->language.strings[0x109], game->language.strings[0xea],
                         race->menu_columns[0], race->menu_rows[3], race->menu_rows[4], game->text_shade);
     race->text_index = (uint32_t)(extended->base.next - game->text_packets);

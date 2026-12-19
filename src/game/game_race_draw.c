@@ -306,7 +306,6 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
 }
 
 typedef enum { RACE_SHIP_OMITTED, RACE_SHIP_DISTANT, RACE_SHIP_FULL, RACE_SHIP_COCKPIT } RaceShipPose;
-typedef void RaceShipSink(ShipGame *, int32_t view, unsigned index, RaceShipPose, unsigned selected);
 
 static void race_ship_draw(ShipGame *game, int32_t view, unsigned index, RaceShipPose pose, unsigned selected)
 {
@@ -363,7 +362,7 @@ static void race_ship_draw(ShipGame *game, int32_t view, unsigned index, RaceShi
 /* 801303d0 visits the grid once per view. The sink observes each pose
  * before the common placement, including ships omitted by the PAL masks
  * that the scene recorder may still need. */
-static ShipEnginePair race_view_ships(ShipGame *game, int32_t view, RaceShipSink *draw)
+ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
 {
     ShipGameRace *race = &game->race;
     const Racer *racer = &race_racers[view];
@@ -402,7 +401,7 @@ static ShipEnginePair race_view_ships(ShipGame *game, int32_t view, RaceShipSink
                 race_ship_exterior_pose(game, index, selected, pose == RACE_SHIP_FULL);
             else if (pose == RACE_SHIP_COCKPIT)
                 race_ship_cockpit_pose(game, index);
-            if (draw) draw(game, view, index, pose, selected);
+            if (ship_game_capturing(game)) race_ship_draw(game, view, index, pose, selected);
             /* The cockpit producer places the resident ship once itself,
              * then falls through to the placement shared by every entrant. */
             if (pose == RACE_SHIP_COCKPIT)
@@ -411,16 +410,6 @@ static ShipEnginePair race_view_ships(ShipGame *game, int32_t view, RaceShipSink
         ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
     }
     return (ShipEnginePair){first, second};
-}
-
-ShipEnginePair ship_game_race_view_ships_update(ShipGame *game, int32_t view)
-{
-    return race_view_ships(game, view, NULL);
-}
-
-ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
-{
-    return race_view_ships(game, view, race_ship_draw);
 }
 
 void ship_game_race_engine_sound(ShipGame *game, int32_t view, ShipEnginePair engines)

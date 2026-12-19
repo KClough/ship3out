@@ -12,11 +12,30 @@ typedef struct {
     u32 frame;
 } ShipGameVisibility;
 
-/* A visible track object can drive a script even when there is no model
- * consumer. Consume the pose before stamping, in authored section order. */
+/* Raw authored order, including repeats. Frozen presentation samples can
+ * read the same lists without advancing the live view's object tags. */
 typedef void ShipVisibleObject(void *, TrackObject *, unsigned);
 void ship_game_visible_objects(const ShipCircuitResources *, const Section *view, unsigned direction,
-                               u32 stamp, ShipVisibleObject *visit, void *context);
+                               ShipVisibleObject *visit, void *context);
+
+typedef struct {
+    const ViewCamera *camera;
+    unsigned direction;
+    u32 stamp;
+} ShipWorldView;
+
+/* begin receives NULL for an unregistered camera (no further callbacks).
+ * Return true to also see entries already tagged, e.g. a repeated camera.
+ * Fresh entries have their pose installed but are not tagged until object
+ * returns. All tags are final by end, before dependent triangle batches. */
+typedef struct {
+    bool (*begin)(void *, const ShipWorldView *);
+    void (*object)(void *, const ShipWorldView *, const TrackObject *, unsigned index, bool fresh);
+    void (*end)(void *, const ShipWorldView *);
+} ShipWorldSink;
+
+void ship_game_visit_world(const ShipCircuitResources *, const ShipGameVisibility *, ViewCamera *,
+                           const ShipWorldSink *sink, void *context);
 
 s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera);
 void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit,

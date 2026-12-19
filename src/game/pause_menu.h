@@ -53,7 +53,7 @@ typedef struct {
 /* Retail 801280c8 / 8012850c / 80128cb0 / 8012995c / 8012a7d8. */
 bool ship_menu_pad_missing(Racer *, const int32_t *wrecks, CountdownState *, int32_t mode,
                            int32_t index, int32_t speed);
-void ship_menu_controller(ShipPauseMenu *, int32_t index);
+void ship_menu_controller(ShipPauseMenu *, int32_t index, bool missing);
 void ship_menu_options(ShipPauseMenu *);
 int32_t ship_menu_choices(ShipPauseMenu *, int32_t menu);
 void ship_menu_course_confirm(ShipPauseMenu *);

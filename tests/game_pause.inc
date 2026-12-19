@@ -137,7 +137,10 @@ static void pause_cases(FILE *out)
   for(unsigned i=0;i<RESULT_EXT;++i){text_link((ShipOrderingTag *)&epolys[i],0xffffff,9);epolys[i].code=0x2c;}
   text_link(&text_heads[0],(uintptr_t)text_tail,1);text_link(&text_heads[1],(uintptr_t)text_tail,1);
   text_link(text_tail,0xffffff,0);loading_spu_write_count=0;loading_spu_capture=true;s32 result=0;
-  if(kind==0)ship_menu_controller(&state,(s32)selected);else if(kind==1)ship_menu_options(&state);
+  if(kind==0){
+   bool missing=ship_menu_pad_missing(racers,state.wrecks,state.race->countdown,*state.race->recording_mode,(s32)selected,state.speed);
+   ship_menu_controller(&state,(s32)selected,missing);
+  }else if(kind==1)ship_menu_options(&state);
   else if(kind==2)result=ship_menu_choices(&state,(s32)(n%3));else if(kind==3)ship_menu_course_confirm(&state);else ship_menu_pause(&state);
   course=state.course;unsigned nt=(unsigned)(text.next-tpolys),ne=(unsigned)(extended.base.next-epolys);
   loading_spu_capture=false;word(out,n);word(out,kind);if(kind==2)word(out,(u32)result);

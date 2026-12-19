@@ -33,7 +33,7 @@ bool ship_menu_pad_missing(Racer *racers, const int32_t *wrecks, CountdownState 
     return false;
 }
 
-void ship_menu_controller(ShipPauseMenu *s, int32_t index)
+void ship_menu_controller(ShipPauseMenu *s, int32_t index, bool missing)
 {
     ShipRaceMenu *r = s->race;
     if ((uint32_t)index >= 15 || r->count > 15) abort();
@@ -53,7 +53,7 @@ void ship_menu_controller(ShipPauseMenu *s, int32_t index)
             ship_menu_message(m, 0xf4, x, m->rows[4], 15);
         } else ship_menu_message(m, 0xf2, x, m->rows[2], 15);
     }
-    if (ship_menu_pad_missing(r->racers, s->wrecks, r->countdown, *r->recording_mode, index, s->speed)) {
+    if (missing) {
         ship_menu_message(m, 0xd1, x, m->rows[0], 15);
         ship_text_extended_string(s->extended, s->help, 28, 236, 8, 7, s->shade);
     } else if (racer->held_pad_kind && *r->recording_mode != 2 && (uint32_t)s->ships[index].timer - 151u < 129u) {

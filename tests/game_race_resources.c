@@ -290,12 +290,12 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         ship_scene_submit(&renderer, &scene_grid_primitives[buffer], &root, sky_angles, 256, 0);
         renderer.ot = display.ot[buffer];
         ship_game_visibility(&visibility, &circuit.circuit, 1, &camera, 1, NULL);
-        ship_game_render_visibility(&game, &visibility);
+        game.frame = visibility.frame;
         if (frame < 2) {
             ship_scene_enable(SCENE_DRAW_ALL);
             ship_scene_discard();
         }
-        ship_game_render_world(&game, &camera);
+        ship_game_visit_world(&circuit, &visibility, &camera, &ship_game_render_world, &game);
         ShipModelQueue models = {.count = 0};
         for (unsigned i = 0; i < ship_count; ++i)
             ship_model_queue_push(&game, &models, ship_nodes[i], (u8)(frame % 3), 0x3f7fbf, 0);
@@ -307,6 +307,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         billboards.stamp = game.frame;
         ship_billboards_insert(&billboards, position, 128, 128, 0, 0, 0, rgb, 0);
         ship_billboards_submit(&renderer, &billboards, &camera);
+        ship_billboards_advance(renderer.gte, &billboards);
         if (frame < 2) {
             ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, false, false);
             if (!frame) {

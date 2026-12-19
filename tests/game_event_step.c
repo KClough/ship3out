@@ -112,12 +112,20 @@ static void capture(void)
     for(unsigned i=0;i<64;++i){word(identity(1,models.nodes[i]));word(models.modes[i]);word(models.colors[i]);}
     Gte *g=gte_state();for(unsigned i=0;i<32;++i){word(gte_read_data(g,i));word(gte_read_ctrl(g,i));}
 }
+static ShipEventResult step(const ShipEventFrame *frame,bool draw)
+{
+    ShipEventPose pose={0};
+    while(ship_event_scene_next(&scene,&assets,frame,&pose)){
+        if(draw)ship_event_model(&game,&models,frame,&pose);
+    }
+    return pose.result;
+}
 static void visit(int32_t mode,unsigned walk,bool error)
 {
     uint8_t before[COUNT][64];memcpy(before,streams,sizeof before);
-    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
+    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,
         .frame=game.frame,.mode=mode,.walk_mode=(int32_t)walk};
-    assert(ship_event_scene_step(&scene,&assets,&frame)==(error?SHIP_EVENT_DIVISOR_ZERO:SHIP_EVENT_OK));
+    assert(step(&frame,true)==(error?SHIP_EVENT_DIVISOR_ZERO:SHIP_EVENT_OK));
     assert(memcmp(before,streams,sizeof before)==0);word(error);capture();++cases;
 }
 /* Rescue droid draw 800f0264: the fixed script 8017f84c dispatched under
@@ -142,7 +150,11 @@ static void droid_draw_case(unsigned n,unsigned preset)
     static Racer before[15];memcpy(before,racers,sizeof before);
     unsigned riding=0;for(unsigned i=0;i<15;++i)riding+=racers[i].droid.state==2||racers[i].droid.state==3;
     ShipEventContext context=dispatch;context.texture_base=base;
-    assert(ship_droid_draw(&context,&scripts[k],racers,&game,&models)==SHIP_EVENT_OK);
+    assert(ship_event_dispatch(&context,&scripts[k])==SHIP_EVENT_OK);
+    for(unsigned i=0;i<15;++i){
+        ObjectHeader *model=ship_droid_pose(&racers[i]);
+        if(model)ship_droid_model(&game,&models,model,i);
+    }
     assert(!memcmp(racers,before,sizeof before));
     word(n);word(base);capture();++cases;++droid_draws;droid_queued+=riding;
 }
@@ -187,12 +199,12 @@ static void emission_cases(void)
             r->active=1;r->rotation=1436;r->spin=(uint32_t)-7;
         }else if(c==3)expected_random=0xe198b1a9;
         else if(c==4)expected_random=0x98b898fc;
-        ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.game=&game,.models=&models,
+        ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,
             .frame=game.frame,.particles=&particles,.events=&events,.random_state=&random};
         const ShipParticleStorage initial_particles=particles;
         const ShipEventStorage initial_events=events;
         const uint32_t seed=random;
-        assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+        assert(step(&frame,true)==SHIP_EVENT_OK);
         assert(random==expected_random);assert(memcmp(&events,&expected_events,sizeof events)==0);
         assert(memcmp(records,expected_records,sizeof records)==0);
         assert(particles.index==0 && particles.free_count==((c==1||c==2||c==3||c==9)?0u:1u));
@@ -210,10 +222,10 @@ static void emission_cases(void)
         full.seen_emitters=0;
         frame.full=&full;
         for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0;
-        assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+        assert(step(&frame,true)==SHIP_EVENT_OK);
         assert(full.random==seed);
         frame.last_view=true;
-        assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+        assert(step(&frame,true)==SHIP_EVENT_OK);
         assert(full.random==expected_random && full.particles.free_count==particles.free_count);
         assert(!memcmp(private_records,expected_records,sizeof private_records));
         assert(!memcmp(&full.events,&expected_events,sizeof expected_events));
@@ -225,14 +237,37 @@ static void emission_cases(void)
             random=seed;
             frame.last_view=false;
             for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0x102;
-            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            assert(step(&frame,true)==SHIP_EVENT_OK);
             frame.last_view=true;
             for(unsigned i=0;i<SECTION_COUNT;++i)sections[i].visibility_stamp=0;
-            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            assert(step(&frame,true)==SHIP_EVENT_OK);
             assert(random==expected_random && full.random==0x12345670 && full.particles.free_count==1);
         }
     }
     puts("native emission: exact original-derived RGB/motion/life/spin/RNG, approved CODE=0, ring wrap, free-pool exhaustion, visibility/track/identity gates and untouched record bytes");
+}
+static void emission_before_fault(void)
+{
+    /* A flush can intervene between the pose and its emitters. A later
+     * dispatch fault must neither suppress nor repeat the first emission. */
+    setup(3,0,0,64,3,19,0);
+    ship_asset_put32(streams[2]+1,0);
+    scene.emitters.count=2;
+    scene.emitters.entries[0]=(ShipEventEmitter){.script=&scripts[0],.kind=2};
+    scene.emitters.entries[1]=(ShipEventEmitter){.script=&scripts[2],.kind=2};
+    ShipEventStorage events={.mask=255};
+    uint32_t random=0x12345670;
+    ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.frame=game.frame,
+        .events=&events,.random_state=&random};
+    ShipEventPose pose={0};
+    assert(ship_event_scene_next(&scene,&assets,&frame,&pose));
+    ship_event_model(&game,&models,&frame,&pose);
+    assert(events.index==0 && random==0x12345670);
+    assert(ship_event_scene_next(&scene,&assets,&frame,&pose));
+    assert(events.index==3 && random==0xde581c20);
+    ship_event_model(&game,&models,&frame,&pose);
+    assert(!ship_event_scene_next(&scene,&assets,&frame,&pose));
+    assert(pose.result==SHIP_EVENT_DIVISOR_ZERO && events.index==3 && random==0xde581c20);
 }
 static void split_fountains(bool draw)
 {
@@ -247,7 +282,6 @@ static void split_fountains(bool draw)
     full.events=events;
     full.random=random;
     ShipEventFrame frame={.dispatch=&dispatch,.sound_geometry=&geometry,.frame=game.frame,
-        .game=draw?&game:NULL,.models=draw?&models:NULL,
         .events=&events,.random_state=&random,.full=&full};
     const unsigned masks[]={1,0,2,3};
     unsigned native=0;
@@ -258,7 +292,7 @@ static void split_fountains(bool draw)
             frame.last_view=view==1;
             bool visible=(masks[i]&(1u<<view))!=0;
             ship_track_object_set_stamp(&tracks[1],visible?0x100|view:0);
-            assert(ship_event_scene_step(&scene,&assets,&frame)==SHIP_EVENT_OK);
+            assert(step(&frame,draw)==SHIP_EVENT_OK);
             if(visible)native+=6;
             assert((unsigned)events.index==native);
             assert(full.events.index==((i>1||(i==1&&view))?6:0));
@@ -290,7 +324,8 @@ int main(int argc,char **argv)
     setup(-1,0,0,0,2,19,0);visit(0,0,false);
     setup(5,-1,UINT32_MAX,63,3,19,1);visit(-1,UINT32_MAX,false);
     setup(20,0,0,0,2,19,0);
-    scene.states=NULL;assert(ship_event_scene_step(&scene,NULL,NULL)==SHIP_EVENT_OK);
+    scene.states=NULL;ShipEventPose pose={0};
+    assert(!ship_event_scene_next(&scene,NULL,NULL,&pose) && pose.result==SHIP_EVENT_OK);
     visit(0,0,false);
     for(unsigned mirrored=0;mirrored<2;++mirrored){
         setup(5,0,1,63,3,19,mirrored);ship_asset_put32(streams[2]+1,0);
@@ -302,6 +337,7 @@ int main(int argc,char **argv)
     printf("event scene step: %u real original/native coupled visits, source positions, section walks, full queue/transform/script/GTE state and partial BREAK-7 effects\n",cases);
     assert(fclose(output)==0);
     emission_cases();
+    emission_before_fault();
     split_fountains(true);
     split_fountains(false);
     free(streams);free(tracks);free(sections);free(states);free(transforms);free(objects);free(scripts);

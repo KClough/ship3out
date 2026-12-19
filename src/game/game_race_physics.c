@@ -331,8 +331,9 @@ int32_t ship_game_race_notifications(ShipGame *game, const ShipWeaponPresentatio
 
 void ship_game_race_view_notifies(ShipGame *game)
 {
-    const int32_t flash = ship_game_race_notifications(game, &ship_weapon_presentation);
-    ship_hud_flash_emit(&game->hud_packets, flash);
+    const bool capture = ship_game_capturing(game);
+    const int32_t flash = ship_game_race_notifications(game, capture ? &ship_weapon_presentation : NULL);
+    if (capture) ship_hud_flash_emit(&game->hud_packets, flash);
 }
 
 

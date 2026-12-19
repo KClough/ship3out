@@ -87,8 +87,15 @@ static bool gameplay(SemObs obs)
          * device packet (also retained on unpolled pads) or vibration output. */
         return obs != SEM_RACER_UNKNOWN_20 && obs != SEM_RACER_FEEDBACK;
     case SEM_SUB_HUD:
-        /* Physics uses these two energy arrays, not the eased display. */
-        return obs == SEM_HUD_ENERGY_TARGET || obs == SEM_HUD_ENERGY_FRACTION;
+        /* Include warning timers, blink state and energy easing. DRAWENV
+         * and the display dither flag describe the raster, not the HUD. */
+        return obs != SEM_HUD_SHADE && d->guest.owner != SEM_OWNER_DRAWENV_A &&
+               d->guest.owner != SEM_OWNER_DRAWENV_B;
+    case SEM_SUB_CAMERA:
+        /* Driving view and its filters, not the projection caches. */
+        return obs == SEM_CAMERA_SECTION || obs == SEM_CAMERA_ROTATION || obs == SEM_CAMERA_LAG ||
+               obs == SEM_CAMERA_POSITION || obs == SEM_CAMERA_MATRIX || obs == SEM_CAMERA_TRANSLATION ||
+               obs == SEM_RACER_CAMERA_HANDLER || obs == SEM_RACER_CAMERA_SAVED_HANDLER;
     default:
         return false;
     }

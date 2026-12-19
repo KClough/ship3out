@@ -182,16 +182,13 @@ void ship_effect_spawn(ShipSpawnEffects *, uint32_t *random_state, int32_t x, in
  * (retail builds an unused particle from them). Enabled 0: size += random,
  * clamped below at 0. Sums wrap. */
 void ship_effect_spawn_step(SpawnRecord *, uint32_t *random_state);
-/* Retail inputs of 8011cdcc besides the record pool. */
+/* Drawing inputs of 8011cdcc besides the record pool and projections. */
 typedef struct {
     const QuadTextureResource *const *frames; /* DAT_801d5370: 16 */
     const QuadTextureResource *const *fades;  /* DAT_801d53f0: 8 */
     const QuadTextureResource *spark;         /* DAT_801d536c */
-    const Ship *ships;                        /* DAT_801d7038: 15 */
-    uint32_t *random_state;                   /* cosmetic_random (80173a94) */
     int32_t aspect;                           /* DAT_80173af0 */
     unsigned buffer;                          /* display_buffer_index */
-    bool stepped;                             /* PAL 2X-8X: the update moved the records */
 } ShipSpawnFrame;
 /* 8011cdcc: each record with life > 0 steps (8011c598), counts kind down to
  * 0 and draws only at 0. Then state counts down; at <= 0 the initial
@@ -218,11 +215,17 @@ typedef struct {
     int32_t anchor[3], depth;
     uint32_t sxy;
 } ShipSpawnProjection;
+typedef struct {
+    ShipSpawnProjection slots[4];
+    unsigned visible;
+} ShipSpawnView;
 /* The last position advance is conditional on retail RTPS acceptance.
- * Retain the pre-advance anchor so no consumer needs to repeat the test. */
-bool ship_effect_spawn_sample(Gte *, const ViewObject *, SpawnRecord *, const ShipSpawnFrame *,
-                              ShipSpawnProjection *);
-void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *);
+ * Keep the accepted pre-advance anchors, including life's final frame.
+ * At PAL 2X-8X simulation already moved the records: pass NULL for
+ * random_state to project only, including when resampling a moving eye. */
+void ship_effect_spawns_update(Gte *, const ViewObject *, SpawnRecord records[4], const Ship *ships,
+                                uint32_t *random_state, ShipSpawnView *);
+void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *, const ShipSpawnView *);
 /* 80157be0: projects the target's position plus the camera object's
  * translation (wrapping, then truncated to halfwords) with RTPS on the bound
  * GTE. A FLAG with any of bits 0x80460000 sets blocked[slot]. Otherwise

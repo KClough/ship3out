@@ -628,7 +628,7 @@ static bool race_main(bool park, bool late)
         ship_cpu_enter(before_physics);
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
         if (audit) semantic_native_fingerprint(&game, before);
-        const bool restart = ship_game_race_draw(&game, skip_scene_draw, race_before_submit, update);
+        const bool restart = ship_game_race_complete(&game, skip_scene_draw, race_before_submit, update);
         if (audit) {
             semantic_native_fingerprint(&game, after);
             for (unsigned i = 0; i < SEM_OBS_COUNT; ++i)

@@ -146,5 +146,4 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
         }
     }
     if (ship_scene_classic_live || ship_scene_classic_full) ship_scene_classic_replace(first, renderer->packets);
-    if (!scene->hold_effects) ship_billboards_advance(renderer->gte, scene);
 }

@@ -151,7 +151,8 @@ static void startup_font_cases(FILE *out)
    for(unsigned step=0;step<3;++step){
     ClearOTagR(ot,1);termPrim(ot);fonts.renderer.base.head=ot;fonts.renderer.base.next=packets;
     fonts.renderer.base.texture_base=1;
-    ship_menu_countdown(&state,&level,&fonts.renderer,first,second,28,100,120,128);
+    if(ship_menu_countdown_step(&state,&level))
+     ship_menu_countdown(&fonts.renderer,first,second,28,100,120,128);
     unsigned emitted=(unsigned)(fonts.renderer.base.next-packets);
     word(out,emitted);word(out,(u32)level);assert(fwrite(&state,sizeof state,1,out)==1);
     for(unsigned i=0;i<emitted;++i){
