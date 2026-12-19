@@ -46,18 +46,7 @@ bool ship_psyz_pad_snapshot(unsigned port, uint8_t data[8])
 {
     assert(port < 2);
     const bool present = pads.running && pads.ports[port].connected;
-    /* An unplugged PSX pad reports status 0xff and ID 0. */
-    data[0] = present ? 0 : 0xff;
-    const uint32_t axes = pads.ports[port].axes;
-    data[1] = !present ? 0 : axes ? 0x73 : 0x41;
-    if (present) {
-        const uint16_t released = pads.ports[port].held ^ UINT16_MAX;
-        data[2] = (uint8_t)released;
-        data[3] = (uint8_t)(released >> 8);
-        /* A digital pad's transfer ends after its buttons; the rest stays as it was. */
-        if (axes)
-            for (unsigned i = 0; i < 4; i++) data[4 + i] = (uint8_t)(axes >> (i * 8));
-    }
+    ship_psyz_pad_encode(data, present, pads.ports[port].held, pads.ports[port].axes);
     return present;
 }
 

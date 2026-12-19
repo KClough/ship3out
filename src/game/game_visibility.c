@@ -58,3 +58,29 @@ void ship_game_watch_restore(ShipWatchVisibility *watch, const Circuit *circuit)
         }
     }
 }
+
+void ship_game_visible_objects(const ShipCircuitResources *resources, const Section *view,
+                               unsigned direction, u32 stamp, ShipVisibleObject *visit, void *context)
+{
+    const Circuit *circuit = &resources->circuit;
+    for (s16 i = 0; i < view->visibility_counts[direction]; ++i) {
+        const u16 word = view->visibility_lists[direction][i];
+        const unsigned start = word & 0x3ff, end = start + ((word >> 10) & 7) + 1;
+        if (end > (u32)circuit->section_count) abort();
+        if (!(word >> 13)) continue;
+        for (unsigned j = start; j < end; ++j) {
+            const Section *section = &circuit->sections[j];
+            for (s32 k = section->object_count - 1; k >= 0; --k) {
+                const s16 index = section->objects[k];
+                if ((size_t)index >= resources->object_count) abort();
+                TrackObject *object = resources->objects[index];
+                if (ship_track_object_stamp(object) == stamp) continue;
+                object->view->x = object->x;
+                object->view->y = object->y;
+                object->view->z = object->z;
+                if (visit) visit(context, object, (unsigned)index);
+                ship_track_object_set_stamp(object, stamp);
+            }
+        }
+    }
+}

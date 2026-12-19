@@ -310,7 +310,8 @@ Section *ship_effect_near_section(Section *, VECTOR);
 Section *ship_effect_walk_section(Section *, VECTOR, int32_t mode);
 int32_t ship_effect_plane_distance(Gte *, VECTOR point, VECTOR origin, Normal normal);
 void ship_effect_normalize(Gte *, VECTOR *);
-void ship_effect_surface_glow(ShipEffects *, const Circuit *, Section *, VECTOR *, CVECTOR,
+const TrackFace *ship_effect_surface_anchor(Gte *, const Circuit *, Section *, VECTOR *);
+void ship_effect_surface_glow(ShipEffects *, const Circuit *, const TrackFace *, const VECTOR *, CVECTOR,
                               bool record, uint32_t motion_key);
 /* 800f639c, from 8014683c on debris tracks: glows the surface between a ship
  * and the camera's track projection (800f7024) and, with `sparks`, draws three
@@ -326,6 +327,11 @@ typedef struct {
     const int32_t *step_eye;  /* non-null for a scene-only substep on the scratch GTE */
     const Section *step_section;
 } ShipTrackGlow;
+typedef struct {
+    int32_t along[3];
+    int8_t sign[3], jitter[3];
+} ShipRoadSparks;
+ShipRoadSparks ship_effect_road_sparks(const ShipTrackGlow *);
 void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, Section *, VECTOR *, CVECTOR);
 void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, Section *, const VECTOR *,
                             CVECTOR);

@@ -55,7 +55,9 @@ typedef struct {
 void ship_game_race_simulation_init(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
+#ifndef SHIP_PSX
     gte_reset(&game->sim_gte);
+#endif
     race->birds.gte = &game->sim_gte;
     race->precise_pitch_players = 0;
     memset(race->watch, 0, sizeof race->watch);
@@ -256,7 +258,6 @@ static void race_weapons_bind(RacePhysics *x, ShipGame *game)
         .entries = entries, .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
         .viewed = race_primary_racer_index, .countdown = ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase),
         .sound = &game->sound, .spatial = &game->spatial, .control = r->timing.ticks,
-        .game = &game->game_renderer, .queue = &r->model_queue,
         .stamp_base = r->assets.alternate_texture_base, .animate_base = r->assets.model_texture_base,
         .textures = (const QuadTextureResource *const *)game->texture_table, .texture_count = game->textures.count,
         .viewed_ship = race_active_racer->ship_index, .mine = &x->mine, .wave = &x->wave,
@@ -313,11 +314,20 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
         x->collision.step = game->motion_step;
     }
 }
-void ship_game_race_view_notifies(ShipGame *game)
+
+int32_t ship_game_race_notifications(ShipGame *game, const ShipWeaponPresentation *present)
 {
     RacePhysics contexts;
     race_weapons_bind(&contexts, game);
-    int32_t flash = ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
+    contexts.weapons.present = present;
+    contexts.weapons.game = &game->game_renderer;
+    contexts.weapons.queue = &game->race.model_queue;
+    return ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
+}
+
+void ship_game_race_view_notifies(ShipGame *game)
+{
+    const int32_t flash = ship_game_race_notifications(game, &ship_weapon_presentation);
     ship_hud_flash_emit(&game->hud_packets, flash);
 }
 
@@ -697,12 +707,17 @@ static void race_sample_control(ShipGame *game, unsigned port, int32_t index, Co
 {
     ShipGameRace *race = &game->race;
     const uint8_t *pad = input->pad[port];
+    uint8_t remapped[8];
     uint16_t start = 0;
     control->flags = 0;
     race->airbrakes[index] = 0;
     if (pad) {
         if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG) {
-            race->airbrakes[index] = ship_control_airbrakes(&game->controls, port, pad, input->brakes[port]);
+            /* Unmapped analog triggers can synthesize digital presses.
+             * Never write them back into the host's held sample. */
+            memcpy(remapped, pad, sizeof remapped);
+            pad = remapped;
+            race->airbrakes[index] = ship_control_airbrakes(&game->controls, port, remapped, input->brakes[port]);
             if (race->airbrakes[index]) race->replay.detached = true;
         }
         if (actions) {
@@ -1465,9 +1480,9 @@ void ship_game_race_frame_finish(ShipGame *game, int32_t (*clock)(ShipGame *))
         .replay = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select};
     bool racing_trial = race_phase == 1 && race->playback_mode == 1 && !race_racers[race_primary_racer_index].destroyed;
     ship_race_finish(&finish, &game->sim_gte);
-    if (!game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
+    if (game->save_trial && !game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
         race_ships[race_primary_racer_index].lap_number > records.laps)
-        ship_game_trial_save(game);
+        game->save_trial(game);
     event_script_timer = race->animations.timer = ship_event_clock(&race->event_clock, &race->animations.pending,
         clock(game), race_countdown_state.halt == 1, race->speed_scale);
 }

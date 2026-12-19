@@ -33,15 +33,7 @@ void ship_controller_install(ShipControllerDriver *driver, bool native_pad)
     memset(driver->configured, 0, sizeof driver->configured);
     ship_frame_init(driver->frame);
     driver->poll->clock = 0;
-    if (native_pad) {
-        /* These samples already passed through SDL's dead zone. Field-indexed
-         * input instead keeps the retail calibration loaded from the executable. */
-        for (unsigned pad = 0; pad < 8; pad++) {
-            driver->poll->calibration[pad].stick_center = 128;
-            driver->poll->calibration[pad].stick_dead = 0;
-            driver->poll->calibration[pad].stick_scale = 256;
-        }
-    }
+    if (native_pad) ship_controller_native_sticks(driver->poll);
     PadInitDirect(driver->ports[0], driver->ports[1]);
     PadStartCom();
     VSync(20);

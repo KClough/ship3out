@@ -1070,7 +1070,8 @@ static void glow_cases(FILE *out)
             VECTOR *position = (void *)(aux + 11000);
             *position = (VECTOR){137, -51, z_value(geometry), 0};
             word(out, ship_effect_near_section(&sections[3], *position) - sections);
-            ship_effect_surface_glow(&effects, circuit, &sections[3], position,
+            const TrackFace *face = ship_effect_surface_anchor(effects.renderer->gte, circuit, &sections[3], position);
+            ship_effect_surface_glow(&effects, circuit, face, position,
                                      (CVECTOR){231, 141, 79, 0}, true, 0);
             word(out, position->vx);
             word(out, position->vy);
@@ -2606,7 +2607,8 @@ static void burst_cases(FILE *out)
                                  .block_insertion = block == 1};
         const ShipExpandingBurst inputs = {&effects, circuit, &scene, racers, entries,
                                            &alternation, &random_state, start, length};
-        ship_effect_expanding_burst(record, &(const ShipWeapons){.burst = &inputs});
+        const ShipWeaponPresentation view = {.burst = ship_effect_burst_billboards};
+        ship_effect_expanding_burst(record, &(const ShipWeapons){.burst = &inputs, .present = &view});
         word(out, (uint32_t)record->x);
         word(out, (uint32_t)record->y);
         word(out, (uint32_t)record->z);
@@ -2661,7 +2663,8 @@ static void drain_marker_cases(FILE *out)
                 const ShipMarkerEffects marker = {table, phases, energy_values, 0, 0, 0};
                 const ShipDrain drain = {.effects = &effects, .markers = &marker};
                 CallbackRecord record = {.kind_data = {(uint8_t)target, 0x5a}};
-                ship_drain_draw(&record, &(const ShipWeapons){.ships = ships, .drain = &drain});
+                ship_drain_draw(&record, &(const ShipWeapons){.ships = ships, .drain = &drain,
+                    .present = &(const ShipWeaponPresentation){.marker = ship_effect_marker}});
                 snapshot(out);
             }
 }

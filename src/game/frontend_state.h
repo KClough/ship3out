@@ -56,6 +56,7 @@ typedef struct {
 int32_t ship_menu_input(const ShipMenuInput *, int16_t direction);
 void ship_menu_take_tap(ShipMenuInput *, uint32_t *pending);
 /* Retail 8012c100 and 80117edc. */
+bool ship_menu_countdown_step(CountdownState *, int32_t *level);
 void ship_menu_countdown(CountdownState *, int32_t *level, ShipExtendedTextRenderer *,
                          const uint8_t *first, const uint8_t *second,
                          int32_t x, int32_t first_y, int32_t second_y, int32_t shade);

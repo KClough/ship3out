@@ -1,7 +1,10 @@
 /* Retail 8012268c's resource phase. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "sim_boot.h"
+#include "sim_load.h"
 #include "game_state.h"
 #include "asset.h"
+#include "circuit_ops.h"
 #include "frontend_race.h"
 #include "render_resources.h"
 #include "startup_services.h"
@@ -68,16 +71,19 @@ ShipRaceSetup ship_game_race_owners(ShipGame *game)
     };
 }
 
-void ship_game_race_resources(ShipGame *game)
+static void race_require_entry(void)
 {
-    ShipGameRace *race = &game->race;
-    RosterEntry *entry = &game->entry;
     if (race_link_mode != 2 ||
         (race_phase != 0 && race_phase != 1 && race_phase != 6 && race_phase != 7 && race_phase != 8)) {
         fprintf(stderr, "[G] race: unsupported resource entry (link %d, phase %d)\n", race_link_mode, race_phase);
         abort();
     }
-    ship_game_music_fade(game);
+}
+
+static void race_archive(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    RosterEntry *entry = &game->entry;
 
     /* Main restores the persistent texture prefix after NFE exits. */
     texture_slot_count = (uint16_t)game->frontend.texture_base;
@@ -146,11 +152,14 @@ void ship_game_race_resources(ShipGame *game)
     ship_texture_unpack(&game->texture_batch, ship_archive_entry(0));
     ship_texture_publish(&game->textures, &game->texture_batch);
     ship_archive_next();
-    race->chunk_count = 0;
-    race->chunk_indices = ship_texture_indices(&race->chunk_count);
     game->textures.count = saved;
-    ship_scene_load_resources(entry->track_id);
-    ship_race_samples_load(&game->sound, game->spatial.samples);
+}
+
+static void race_circuit(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    const RosterEntry *entry = &game->entry;
+    TransformObject *parent = game->assets.root;
     ship_circuit_config_load(race->config, race->config_entries, &event_script_flags);
     race->scene_texture_base = game->textures.count;
     ship_billboards_load(&race->billboards, &game->textures);
@@ -170,21 +179,45 @@ void ship_game_race_resources(ShipGame *game)
     ship_circuit_load_points(&race->circuit, event_script_flags);
     ship_circuit_load_faces(&race->circuit, event_script_flags);
     ship_circuit_load_sections(&race->circuit, event_script_flags);
-    ship_circuit_load_triangles(&race->circuit);
+}
+
+static void race_face_slots(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
     ship_circuit_face_slots(&race->circuit, race->bonuses, race->result_mode);
     texture_slot_count = (uint16_t)game->textures.count;
 }
 
-void ship_game_race_build(ShipGame *game)
+void ship_game_race_resources(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    race_require_entry();
+    ship_game_music_fade(game);
+    race_archive(game);
+    race->chunk_count = 0;
+    race->chunk_indices = ship_texture_indices(&race->chunk_count);
+    ship_scene_load_resources(game->entry.track_id);
+    ship_race_samples_load(&game->sound, game->spatial.samples);
+    race_circuit(game);
+    ship_circuit_load_triangles(&race->circuit);
+    race_face_slots(game);
+}
+
+static void race_models(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    ShipCircuitResources *resources = &race->circuit;
+    TransformObject *parent = game->assets.root;
+    ship_circuit_objects(resources, (TrackObject *)(void *)race->scene_objects[0]);
+    ship_race_models_build(&race->models, parent);
+}
+
+static void race_grid(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     ShipCircuitResources *resources = &race->circuit;
     Circuit *circuit = &resources->circuit;
     TransformObject *parent = game->assets.root;
-    ship_circuit_fix_triangles(resources, &race->scene, race->scene_texture_base);
-    ship_circuit_objects(resources, (TrackObject *)(void *)race->scene_objects[0]);
-    ship_race_models_build(&race->models, parent);
-    race->shadows = ship_effect_shadow_init(ship_active_heap, race_ships, game->assets.shadow, race_force_class_one != 0);
 
     /* Startup's rear allocation has no marker values yet. Build the native
      * marker records in that same 128-row backing, not a second table. */
@@ -287,14 +320,19 @@ void ship_game_race_build(ShipGame *game)
     ship_racer_input_edges(race_racers, race_racer_count, &game->frontend.input_pending, &game->frontend.input_latched);
 }
 
-/* 80145744: reset-ring owners and the mutable meshes consumed by
- * 80146c04/80147728. Only the fields written by the constructor are reset. */
-void ship_game_race_trails(ShipGame *game)
+void ship_game_race_build(ShipGame *game)
 {
-    typedef struct {
-        uint8_t kind, flags, reserved[2], index[4], color[4][4];
-    } TrailQuad;
-    _Static_assert(sizeof(TrailQuad) == sizeof(VariableRecord), "trail primitive storage");
+    ShipGameRace *race = &game->race;
+    ship_circuit_fix_triangles(&race->circuit, &race->scene, race->scene_texture_base);
+    race_models(game);
+    race->shadows = ship_effect_shadow_init(ship_active_heap, race_ships, game->assets.shadow, race_force_class_one != 0);
+    race_grid(game);
+}
+
+/* 80145744: reset-ring owners. Only the fields written by the constructor
+ * are reset; the mutable meshes are needed only for presentation. */
+static void race_trail_rings(ShipGame *game)
+{
     ShipGameRace *race = &game->race;
     if (race_racer_count > 15 || (uint32_t)race_primary_racer_index >= race_racer_count) abort();
     race->trail_count = race_split_screen ? 4 : 7;
@@ -321,6 +359,17 @@ void ship_game_race_trails(ShipGame *game)
         resets[i].value = 0;
         for (int j = 0; j < race->trail_count; ++j) resets[i].entries[j].flag = 0;
     }
+}
+
+void ship_game_race_trails(ShipGame *game)
+{
+    typedef struct {
+        uint8_t kind, flags, reserved[2], index[4], color[4][4];
+    } TrailQuad;
+    _Static_assert(sizeof(TrailQuad) == sizeof(VariableRecord), "trail primitive storage");
+    race_trail_rings(game);
+    ShipGameRace *race = &game->race;
+    heap_blk *heap = ship_temp_heap;
     race->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->trail_models);
     if (!race->trail_models) abort();
     for (unsigned i = 0; i < 15; ++i) {
@@ -353,7 +402,7 @@ void ship_game_race_trails(ShipGame *game)
     }
 }
 
-void ship_game_race_begin(ShipGame *game)
+static void race_pickups(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     const uint8_t (*profiles)[2][8] = (const uint8_t (*)[2][8])
@@ -364,8 +413,10 @@ void ship_game_race_begin(ShipGame *game)
         game->assets.effects.frames[0], game->assets.effects.sparks[0], game->assets.effects.fades[0],
     };
     ship_effect_spawn_init(&race->spawn, textures);
-    ship_controller_publish(&game->poll, &game->frame);
-    while (ship_controller_take(&game->poll, &game->frame)) {}
+}
+
+static void race_controls(ShipGame *game)
+{
     Racer *primary = &race_racers[race_primary_racer_index];
     ship_controller_record(primary->pad_sample, ship_controller_pad(&game->poll, 0));
     if (race_split_screen)
@@ -377,7 +428,11 @@ void ship_game_race_begin(ShipGame *game)
         ship_control_hold(secondary, &race_countdown_state);
         ship_control_decode(&game->controls, 1, secondary);
     }
-    VSync(0);
+}
+
+static void race_recordings(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
     race->recording = (ShipRecordingInit){
         .racers = race_racers, .count = race_racer_count, .setup = &game->entry,
         .classes = race->classes, .ships = racer_ship_by_slot, .views = game->controls.action[5],
@@ -391,8 +446,18 @@ void ship_game_race_begin(ShipGame *game)
     }
     ship_recording_begin_remote(&race->recording);
     if (race_phase == 1 && game->frontend.trial.loaded)
-        ship_trial_restore(&game->frontend.trial, &primary->remote);
+        ship_trial_restore(&game->frontend.trial, &race_racers[race_primary_racer_index].remote);
     ship_droid_reset(race_racers, &game->droid, race_phase, race_replay_target_index, (void (*)(void))ship_droid_update);
+}
+
+void ship_game_race_begin(ShipGame *game)
+{
+    race_pickups(game);
+    ship_controller_publish(&game->poll, &game->frame);
+    while (ship_controller_take(&game->poll, &game->frame)) {}
+    race_controls(game);
+    VSync(0);
+    race_recordings(game);
 }
 
 /* 8013b5a4 builds tables from the choice model's vertex directions,
@@ -484,7 +549,7 @@ void ship_game_race_scene(ShipGame *game)
     race_trail_order(race, race->models.slots[3 * race_primary_racer_index].model);
 }
 
-void ship_game_race_setup(ShipGame *game)
+static void race_actors(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     const uint8_t track = game->entry.track_id;
@@ -498,6 +563,34 @@ void ship_game_race_setup(ShipGame *game)
                     race_split_screen, track);
     ship_racer_model_clones(game->assets.entries, root, racer_ship_by_slot, game->entry.entrant_count,
                             race_ships);
+}
+
+static void race_routes(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    ship_output_init(&race->outputs, ship_temp_heap, &race->circuit.circuit, game->entry.track_id);
+    if (race_speed_class.camera_routes_enabled) {
+        race->routes = (ShipCircuitRoutes){
+            .wire = race->config, .bytes = sizeof race->config,
+            .entries = race->config_entries, .entry_count = sizeof race->config_entries / 0xe8};
+        /* 80175eb0, the view-blend mode, is retail-initialized 0 and never written. */
+        ship_circuit_routes(&race->routes, &race->circuit.circuit, 0);
+    } else {
+        memset(race->config, 0, 4); /* 800f4c34: config word +0 */
+    }
+}
+
+static void race_cadence(ShipGameRace *race)
+{
+    race->frames = race_split_screen ? 2 : 1;
+    race->frames_left = race->frames;
+}
+
+void ship_game_race_setup(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    const uint8_t track = game->entry.track_id;
+    race_actors(game);
 
     /* 80145230 replaces the first two frame buffers' FT4/FT3 pools (retail
      * 801e5678/801e566c, which 800ee338 also owns) and the claimed pair. */
@@ -516,21 +609,11 @@ void ship_game_race_setup(ShipGame *game)
     frame->renderer->quads = race->render.quads;
     frame->renderer->split = race->render.split;
 
-    ship_output_init(&race->outputs, ship_temp_heap, &race->circuit.circuit, track);
-    if (race_speed_class.camera_routes_enabled) {
-        race->routes = (ShipCircuitRoutes){
-            .wire = race->config, .bytes = sizeof race->config,
-            .entries = race->config_entries, .entry_count = sizeof race->config_entries / 0xe8};
-        /* 80175eb0, the view-blend mode, is retail-initialized 0 and never written. */
-        ship_circuit_routes(&race->routes, &race->circuit.circuit, 0);
-    } else {
-        memset(race->config, 0, 4); /* 800f4c34: config word +0 */
-    }
+    race_routes(game);
     ship_loading_finish_pair(&game->loading);
     ship_resources_finish(ship_game_resources(game));
     ship_frame_mask(frame, 1);
-    race->frames = race_split_screen ? 2 : 1;
-    race->frames_left = race->frames;
+    race_cadence(race);
     ship_frame_resize(frame, ship_temp_heap, race->frames + 1);
     for (int32_t i = 0; i < frame->count; ++i) {
         game->display.ot[i] = frame->buffers[i].ot;
@@ -566,13 +649,48 @@ void ship_game_race_setup(ShipGame *game)
     ship_game_race_simulation_init(game);
 }
 
-void ship_game_race_unload(ShipGame *game)
+void ship_sim_load(ShipGame *game)
+{
+    race_require_entry();
+    race_archive(game);
+    ship_archive_next(); /* texture bank indices */
+    /* The indexed sky image can advance the shared placement cursors.
+     * Its RGB backdrop and strip packets are display-only. */
+    ship_texture_upload_indexed(ship_archive_entry(0), 0);
+    ship_archive_next();
+    ship_archive_next(); /* backdrop colours */
+    ship_sim_race_samples_load(&game->sound, game->spatial.samples);
+    race_circuit(game);
+    ship_archive_next(); /* display triangle batches */
+    race_face_slots(game);
+    race_models(game);
+    race_grid(game);
+    race_trail_rings(game);
+    ship_circuit_fix_visibility(&game->race.circuit);
+    ship_circuit_clear_marks(&game->race.circuit.circuit);
+    race_pickups(game);
+    race_controls(game);
+    race_recordings(game);
+    ship_game_race_scene(game);
+    race_actors(game);
+    race_routes(game);
+    race_cadence(&game->race);
+    game->random_query = (int32_t)game->random_master;
+    ship_game_race_simulation_init(game);
+}
+
+void ship_game_race_data_release(ShipGame *game)
 {
     free(game->race.replay.frames);
     free(game->race.replay.samples);
     game->race.replay = (ShipRaceReplay){0};
     free(game->race.track_workspace);
     game->race.track_workspace = NULL;
+}
+
+void ship_game_race_unload(ShipGame *game)
+{
+    ship_game_race_data_release(game);
     ShipRaceUnload unload = {
         .temp = ship_temp_heap, .main = ship_main_heap, .active = &ship_active_heap,
         .ships = race_ships, .racers = race_racers, .setup = &game->entry,

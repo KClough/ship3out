@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_renderer_internal.h"
+#include "game_visibility.h"
 #include "scene_record.h"
 #include <string.h>
 #include <stdlib.h>
@@ -329,6 +330,25 @@ void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsig
     ship_scene_world_replace(view, &sample, record_sample, game);
 }
 
+typedef struct {
+    ShipGameRenderer *game;
+    const ViewCamera *camera;
+    bool observe;
+} WorldObjects;
+
+static void world_object(void *opaque, TrackObject *object, unsigned index)
+{
+    const WorldObjects *view = opaque;
+    const ViewCamera *camera = view->camera;
+    ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {
+        (u32)camera->object->x + (u32)object->x, (u32)camera->object->y + (u32)object->y,
+        (u32)camera->object->z + (u32)object->z}};
+    const int32_t origin[3] = {object->x, object->y, object->z};
+    const bool record = view->observe && ship_scene_in_range(object->x, object->y, object->z);
+    ship_game_model(view->game, &object->list, NULL, &settings,
+                    record ? SCENE_OWNER_TRACK + index : SHIP_MODEL_QUEUE_ONLY, origin, NULL);
+}
+
 void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
 {
     s32 slot=-1;
@@ -393,27 +413,8 @@ void ship_game_render_world(ShipGameRenderer *game, ViewCamera *camera)
             }
         }
     }
-    for(s16 i=0;i<count;++i){
-        u16 word=words[i];
-        unsigned start=word&0x3ff,n=((word>>10)&7)+1;
-        if(start+n>(u32)c->section_count)abort();
-        if(!(word>>13))continue;
-        for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
-            for(s32 k=section->object_count-1;k>=0;--k){
-                s16 index=section->objects[k];if(index<0 || (size_t)index>=game->circuit->object_count)abort();
-                TrackObject *object=game->circuit->objects[index];if(ship_track_object_stamp(object)==game->frame)continue;
-                object->view->x=object->x;object->view->y=object->y;object->view->z=object->z;
-                ShipModelSettings settings={.depth_bias=20,.track_space=true,.translation={
-                    (u32)camera->object->x+(u32)object->x,(u32)camera->object->y+(u32)object->y,
-                    (u32)camera->object->z+(u32)object->z}};
-                const int32_t origin[3] = {object->x, object->y, object->z};
-                const bool record = observe && ship_scene_in_range(object->x, object->y, object->z);
-                ship_game_model(game, &object->list, NULL, &settings,
-                                record ? SCENE_OWNER_TRACK + (unsigned)index : SHIP_MODEL_QUEUE_ONLY, origin, NULL);
-                ship_track_object_set_stamp(object, game->frame);
-            }
-        }
-    }
+    WorldObjects objects = {game, camera, observe};
+    ship_game_visible_objects(game->circuit, view, direction, game->frame, world_object, &objects);
     memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
     memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
     renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;

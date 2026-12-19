@@ -31,15 +31,22 @@ void ship_font_configure(ShipFontLayouts *fonts, s32 font, s32 mode)
         destination[i] = (Glyph){(s16)(x + dx), (s16)(row + dy), (s16)(value % 100 - dx)};
     }
 }
-void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textures,
-                               ShipTextureBatch *batch, const void *bank,
-                               POLY_FT4 packets[900], ShipOrderingTag *head)
+void ship_font_bank_decode(ShipFontResources *fonts, ShipTextureStore *textures,
+                           ShipTextureBatch *batch, const void *bank)
 {
     s16 base = textures->count;
     ship_texture_unpack(batch, bank); ship_texture_publish(textures, batch);
     fonts->texture_end = textures->count;
     fonts->texture_801ce990 = (s16)(base + 5);
     fonts->texture_801cda38 = (s16)(base + 20); fonts->texture_801cda34 = (s16)(base + 21);
+}
+
+void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textures,
+                               ShipTextureBatch *batch, const void *bank,
+                               POLY_FT4 packets[900], ShipOrderingTag *head)
+{
+    s16 base = textures->count;
+    ship_font_bank_decode(fonts, textures, batch, bank);
     fonts->renderer = (ShipExtendedTextRenderer){
         .base = {.fonts = {fonts->layouts.font18,fonts->layouts.font8,fonts->layouts.side9,fonts->layouts.font16},
             .textures = (const QuadTextureResource *const *)textures->textures, .texture_base = base,

@@ -52,7 +52,7 @@ void ship_game_race_pause(ShipGame *game)
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
     char song[sizeof(ShipMusicTags) + 4] = "";
-    if ((game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
+    if (SHIP_MENU_GRAPHICS && (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
         ship_game_music_song(game, game->music_track, song, sizeof song, true);
     ShipTextRenderer text = game->fonts.renderer.base;
     text.next = (POLY_FT4 *)game->renderer.packets;
@@ -115,8 +115,8 @@ void ship_game_race_pause(ShipGame *game)
         .cursor = state->cursor, .clock = race->timing.clock, .shade = game->text_shade,
         .labels = labels, .counts = counts, .initial = &race->pause_initial,
         .option = &state->option,
-        .track_count = game->playlist.count + 1, .music_label = race_music_label, .music_data = game,
-        .music_choose = race_music_choose,
+        .track_count = game->playlist.count + 1, .music_label = SHIP_MENU_GRAPHICS ? race_music_label : NULL, .music_data = game,
+        .music_choose = SHIP_MENU_GRAPHICS ? race_music_choose : NULL,
         .playing = song, .playing_fields = race->pause_fields++,
         .music_folder = &game->music_folder, .saved_music_folder = game->saved_music_folder,
         .music_extended = &game->music_extended, .saved_music_extended = game->saved_music_extended,
@@ -158,15 +158,19 @@ void ship_game_race_pause(ShipGame *game)
             ShipMenuInput no_input = {.selected = input.selected, .analog = input.analog, .repeat = 1};
             session.input = &no_input;
             state->action = ship_menu_choices(&pause, 1);
-            ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
+            if (SHIP_MENU_GRAPHICS) {
+                ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
+            }
         }
     }
     if ((was_open || fast) && settings->open) {
         race->dim_step = 8;
-        ship_port_settings_draw(game, settings->page, extended, &menu);
-        ship_port_settings_hint(game, extended, true, 28, 218, 7);
-        if (was_open)
-            ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
+        if (SHIP_MENU_GRAPHICS) {
+            ship_port_settings_draw(game, settings->page, extended, &menu);
+            ship_port_settings_hint(game, extended, true, 28, 218, 7);
+            if (was_open)
+                ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
+        }
         if (!fast && ship_port_settings_input(game, section, &input, true) == SHIP_SETTINGS_BACK) {
             const ShipSettingsPage parent = ship_settings_parent(section);
             if (parent != SHIP_SETTINGS_OPTIONS)
@@ -336,14 +340,16 @@ void ship_game_race_results(ShipGame *game)
         if (ship_menu_input(&input, 0)) state->selection = (state->selection + rows - 1) % rows;
         if (ship_menu_input(&input, 1)) state->selection = (state->selection + 1) % rows;
         if (state->selection >= rows) state->selection = rows - 1;
-        for (int i = 0; i < rows; ++i) {
-            const char *label = replay && !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
-            ship_text_string(menu.text, (const uint8_t *)label, menu.columns[0], menu.rows[2 + i],
-                             state->selection == i ? 18 : 15, menu.link_mode, menu.font_override);
+        if (SHIP_MENU_GRAPHICS) {
+            for (int i = 0; i < rows; ++i) {
+                const char *label = replay && !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
+                ship_text_string(menu.text, (const uint8_t *)label, menu.columns[0], menu.rows[2 + i],
+                                 state->selection == i ? 18 : 15, menu.link_mode, menu.font_override);
+            }
+            if (saved || game->race_menu.save_status == LINK_RACE_SAVE_ERROR)
+                ship_text_string(menu.text, (const uint8_t *)(saved ? "REPLAY SAVED" : "SAVE FAILED"), menu.columns[0],
+                                 menu.rows[0], 15, menu.link_mode, menu.font_override);
         }
-        if (saved || game->race_menu.save_status == LINK_RACE_SAVE_ERROR)
-            ship_text_string(menu.text, (const uint8_t *)(saved ? "REPLAY SAVED" : "SAVE FAILED"), menu.columns[0],
-                             menu.rows[0], 15, menu.link_mode, menu.font_override);
         if (ship_menu_input(&input, 4)) *screen = 13;
         else if (ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {
             if (replay && !state->selection) {
@@ -359,14 +365,16 @@ void ship_game_race_results(ShipGame *game)
     case 1:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (race_active_racer->held_pad_kind) {
-            ShipRaceResult result = {
-                .menu = menu, .extended = extended,
-                .best_mark = state->best_mark,
-                .cursor = cursor, .shade = game->text_shade, .clock = race->timing.clock,
-            };
-            ship_race_result(&result, &game->entry, race_ships,
-                race_racers, race_active_racer, race_primary_racer_index, (uint8_t)race->limits[(int8_t)game->entry.speed_class]);
+        if (SHIP_MENU_GRAPHICS) {
+            if (race_active_racer->held_pad_kind) {
+                ShipRaceResult result = {
+                    .menu = menu, .extended = extended,
+                    .best_mark = state->best_mark,
+                    .cursor = cursor, .shade = game->text_shade, .clock = race->timing.clock,
+                };
+                ship_race_result(&result, &game->entry, race_ships,
+                    race_racers, race_active_racer, race_primary_racer_index, (uint8_t)race->limits[(int8_t)game->entry.speed_class]);
+            }
         }
         if (ship_menu_input(&input, 5)) {
             ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
@@ -386,9 +394,11 @@ void ship_game_race_results(ShipGame *game)
     case 9:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (race_active_racer->held_pad_kind)
-            ship_records_screen(&menu, extended, game->text_shade, &game->entry,
-                mode, frontend_code_state.medal_index, speed_names, &player_profile, &game->frontend.notes);
+        if (SHIP_MENU_GRAPHICS) {
+            if (race_active_racer->held_pad_kind)
+                ship_records_screen(&menu, extended, game->text_shade, &game->entry,
+                    mode, frontend_code_state.medal_index, speed_names, &player_profile, &game->frontend.notes);
+        }
         if (ship_menu_input(&input, 5)) {
             ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
             *screen = game->frontend.special_reward && frontend_code_state.medal_index ? 11 : 2;
@@ -396,10 +406,12 @@ void ship_game_race_results(ShipGame *game)
         break;
     case 11:
         if (!state->reward_seen[(uint8_t)game->entry.track_group]) {
-            ship_sound_reverb_depth(&game->sound.reverb, 0);
-            ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
-            ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
-            ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
+            if (SHIP_MENU_GRAPHICS) {
+                ship_sound_reverb_depth(&game->sound.reverb, 0);
+                ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
+                ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
+                ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
+            }
             game->frontend.special_reward = 0;
             state->reward_seen[(uint8_t)game->entry.track_group] = 1;
         }
@@ -465,11 +477,13 @@ void ship_game_race_results(ShipGame *game)
             if (ready) {
                 ship_standings_sort(state->standings, state->saved_scores,
                     game->league + (championship ? 0 : 15), race_ships, game->frontend.player_names);
-                if (championship)
-                    ship_standings_championship(&menu, state->standings, race_racers,
-                        race_ships, &game->entry, game->league, race->round,
-                        tracks, &player_profile, state->page, state->page + 4);
-                else ship_standings_round(&menu, state->standings, race_racers, state->page, state->page + 4);
+                if (SHIP_MENU_GRAPHICS) {
+                    if (championship)
+                        ship_standings_championship(&menu, state->standings, race_racers,
+                            race_ships, &game->entry, game->league, race->round,
+                            tracks, &player_profile, state->page, state->page + 4);
+                    else ship_standings_round(&menu, state->standings, race_racers, state->page, state->page + 4);
+                }
             }
             if (!championship && ship_menu_input(&input, 4) && state->page > 0) {
                 ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
@@ -508,7 +522,9 @@ void ship_game_race_results(ShipGame *game)
         if (race_active_racer->held_pad_kind) {
             ship_standings_sort(state->standings, state->saved_scores, game->challenge_tallies,
                 race_ships, game->frontend.player_names);
-            ship_standings_list(&menu, state->standings, race_racers, state->page, state->page + 4, 2, 3, 1);
+            if (SHIP_MENU_GRAPHICS) {
+                ship_standings_list(&menu, state->standings, race_racers, state->page, state->page + 4, 2, 3, 1);
+            }
         }
         if (ship_menu_input(&input, 4)) state->page = 0;
         else if (ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {
@@ -521,9 +537,11 @@ void ship_game_race_results(ShipGame *game)
     case 8:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (race_active_racer->held_pad_kind)
-            ship_challenge_report(&menu, extended, game->text_shade, &game->challenge,
-                race_active_racer, game->challenge_scores, &game->frontend.notes);
+        if (SHIP_MENU_GRAPHICS) {
+            if (race_active_racer->held_pad_kind)
+                ship_challenge_report(&menu, extended, game->text_shade, &game->challenge,
+                    race_active_racer, game->challenge_scores, &game->frontend.notes);
+        }
         if (ship_menu_input(&input, 5)) {
             ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
             *screen = 2;

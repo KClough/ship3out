@@ -3,6 +3,14 @@
 
 #include "text.h"
 
+/* Keep the same menu input, record editing and state transitions when
+ * there is no presentation consumer to allocate text or play movies. */
+#ifdef SHIP_NO_DISPLAY
+enum { SHIP_MENU_GRAPHICS = 0 };
+#else
+enum { SHIP_MENU_GRAPHICS = 1 };
+#endif
+
 /* Text inputs shared by the in-race menu screens. */
 typedef struct {
     ShipTextRenderer *text;           /* 80105b78 / 80110560 */

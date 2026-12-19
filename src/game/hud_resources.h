@@ -31,6 +31,8 @@ typedef struct {
  * 80042650, 800427d8, 80042a34, 800423bc, 80042bd8, 80042354,
  * 80042434, 80042494, 800424d8, 800425c8, 80042c34, 80043768,
  * 800463c8, 800421d0. These are asset identities, not mapped addresses. */
+void ship_hud_decode(ShipTextureStore *store, ShipTextureBatch *batch,
+                     const void *const banks[14], ShipHudResources *hud);
 void ship_hud_load(ShipTextureStore *store, ShipTextureBatch *batch,
                    const void *const banks[14], ShipHudResources *hud);
 #endif

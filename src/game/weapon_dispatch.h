@@ -24,6 +24,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Notifications update poses and animated materials in every consumer.
+ * Only an attached view submits those models or draws a target marker. */
+typedef void ShipWeaponEmit(const ShipWeapons *, const CallbackRecord *, ObjectHeader *);
+typedef struct ShipWeaponPresentation {
+    ShipWeaponEmit *missile, *pulse, *gate, *reflector, *shield;
+    void (*marker)(ShipEffects *, const ShipMarkerEffects *, const Ship *, unsigned, int32_t);
+    void (*burst)(const ShipWeapons *, const CallbackRecord *, const ShipBurstSample *);
+} ShipWeaponPresentation;
+extern const ShipWeaponPresentation ship_weapon_presentation;
+
 /* The context every weapon record hook receives. Retail's dispatchers
  * (8015b2b8 for callbacks, 8015b338 for notifies) pass the ships, the scene
  * entries, the record and the 30 records; the hooks read the rest from
@@ -42,6 +52,7 @@ struct ShipWeapons {
     ShipCountdown countdown;
     ShipSoundState *sound;
     ShipSoundSpatial *spatial;
+    const ShipWeaponPresentation *present;
     ShipGameRenderer *game;
     ShipModelQueue *queue;
     uint32_t control;               /* DAT_80173ae8 */

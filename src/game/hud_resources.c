@@ -22,8 +22,8 @@ static void hud_icon(POLY_FT4 *poly, const QuadTextureResource *texture)
     poly->tpage = GetTPage(0, 1, texture->pixel_x, texture->pixel_y);
     SetSemiTrans(poly, 1);
 }
-void ship_hud_load(ShipTextureStore *store, ShipTextureBatch *batch,
-                   const void *const banks[14], ShipHudResources *hud)
+void ship_hud_decode(ShipTextureStore *store, ShipTextureBatch *batch,
+                     const void *const banks[14], ShipHudResources *hud)
 {
     hud_group(store, batch, banks[0], hud->pickup_and_rival_textures, 6);
     hud_group(store, batch, banks[1], hud->frame_textures, 6);
@@ -43,15 +43,21 @@ void ship_hud_load(ShipTextureStore *store, ShipTextureBatch *batch,
     if (store->count <= 0) abort();
     hud->split_border_texture = store->textures[store->count - 1];
     hud_group(store, batch, banks[13], hud->direction_icon_textures, 5);
+    for (unsigned i = 0; i < 15; ++i) {
+        hud->route_icon_blinks[i] = (HudBlink){-1, 0};
+        hud->energy_icon_blinks[i] = (HudBlink){-1, 0};
+        hud->standing_flash_timers[i] = 0;
+    }
+}
+
+void ship_hud_load(ShipTextureStore *store, ShipTextureBatch *batch,
+                   const void *const banks[14], ShipHudResources *hud)
+{
+    ship_hud_decode(store, batch, banks, hud);
     for (unsigned i = 0; i < 3; ++i) {
         POLY_FT4 *poly = &hud->pickup_narrow_quads[i];
         SetPolyFT4(poly); poly->r0 = poly->g0 = poly->b0 = 128;
         hud_icon(&hud->rival_arrow_quads[i], hud->direction_icon_textures[0]);
         hud_icon(&hud->route_icon_quads[i], hud->direction_icon_textures[0]);
-    }
-    for (unsigned i = 0; i < 15; ++i) {
-        hud->route_icon_blinks[i] = (HudBlink){-1, 0};
-        hud->energy_icon_blinks[i] = (HudBlink){-1, 0};
-        hud->standing_flash_timers[i] = 0;
     }
 }

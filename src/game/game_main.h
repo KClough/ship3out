@@ -36,7 +36,8 @@ enum {
     SHIP_GAME_MAIN_BYTES = 0x400000,
 };
 
-typedef struct {
+typedef struct ShipGame {
+    void (*save_trial)(struct ShipGame *);
     /* Disc-backed files replace CdInit and the CD callbacks. */
     char root[1024];
     ShipFiles files;
@@ -275,6 +276,7 @@ void ship_game_race_scene(ShipGame *game);
 void ship_game_race_setup(ShipGame *game);
 /* 80124954: release race resources and restore persistent menu ownership. */
 void ship_game_race_unload(ShipGame *game);
+void ship_game_race_leave(ShipGame *game, bool reset_session);
 /* Drain the race's render queue and transition back to loading. */
 void ship_game_race_exit(ShipGame *game, bool reset_session);
 /* 80116128 after MainFeLoop: 80102770's progress reset; round 0. */
@@ -286,6 +288,7 @@ bool ship_game_race_next(ShipGame *game);
 /* 8012268c's outer-loop prefix: 8012bb58 restart, animation/droid restore,
  * recording begin/restart, marker clear, challenge start and collision mode,
  * up to its first frame (80134c80). The challenge-class branch aborts. */
+void ship_game_race_reset(ShipGame *game, int32_t mode, int32_t poll_clock);
 void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock);
 /* One race frame's input phase: feedback lanes, frame clock, music, output
  * and particle free lists, effect banks, controller history (speed_scale),
@@ -327,6 +330,8 @@ void ship_game_race_countdown_text(ShipGame *);
  * starts; RUNNING false under the pause menu. */
 void ship_game_race_music_banner(ShipGame *, bool running);
 void ship_game_race_view_droid(ShipGame *);
+struct ShipWeaponPresentation;
+int32_t ship_game_race_notifications(ShipGame *, const struct ShipWeaponPresentation *);
 void ship_game_race_view_notifies(ShipGame *);
 void ship_game_race_view_effects(ShipGame *);
 /* PAL 2X-8X: R's effects at substep `phase`, drawn again from copies through
@@ -343,6 +348,8 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
 int32_t ship_game_race_trail_fade(ShipGame *);
+void ship_game_race_road_sparks(const ShipGame *);
+void ship_game_race_advance_views(ShipGame *);
 void ship_game_race_view_trails_draw(ShipGame *, int32_t fade);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);

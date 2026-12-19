@@ -57,6 +57,10 @@ ShipFrame *ship_frame_bind(ShipFrame *frame);
 /* Only the bound frame's queue is retired by those callbacks; VRAM uploads
  * queue on it, as retail 800eec80 on the one global queue. */
 extern ShipFrame *ship_frame_current;
+/* TIM readers always construct descriptors. Only a bound frame also
+ * consumes their pixel transfers, synchronously before the bank is freed. */
+typedef void (*ShipTextureTransfer)(RECT *rectangle, void *pixels);
+extern ShipTextureTransfer ship_texture_transfer;
 void ship_frame_enter(ShipFrame *frame);
 void ship_frame_leave(ShipFrame *frame);
 void ship_frame_init(ShipFrame *frame);

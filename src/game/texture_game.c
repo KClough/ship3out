@@ -70,7 +70,7 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
     texture->header.component_2_or_clut = (u16)(((u32)palette[1] << 6) | ((s16)palette[0] >> 4));
     ship_texture_geometry(texture, palette, pixels, type ? 2 : 4);
     RECT rect = {(s16)palette[0], (s16)palette[1], (s16)palette[2], (s16)palette[3]};
-    ship_frame_upload(ship_frame_current, &rect, bytes + 20);
+    if (ship_texture_transfer) ship_texture_transfer(&rect, bytes + 20);
     if (!type && alternate == 1) {
         if (store->alternate_count < 0 || (size_t)store->alternate_count >= store->alternate_capacity) abort();
         for (unsigned i = 0; i < 16; ++i)
@@ -80,8 +80,10 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
         rect.x = texture_palette_cursor_x; rect.y = texture_palette_cursor_y;
         texture_palette_cursor_x = (u16)(texture_palette_cursor_x + 16);
         if ((s16)texture_palette_cursor_x >= 1024) { texture_palette_cursor_x = 960; texture_palette_cursor_y = position->palette_y + 1; }
-        ship_frame_upload(ship_frame_current, &rect, bytes + 20); ++store->alternate_count;
+        if (ship_texture_transfer) ship_texture_transfer(&rect, bytes + 20);
+        ++store->alternate_count;
     }
+    if (!ship_texture_transfer) return texture;
     u8 *image = bytes + pixel_offset + 8;
     if ((flags >> 31) && store->mirror) {
         for (s32 y = 0; y < (s16)pixels[3]; ++y) {
@@ -95,6 +97,6 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
         }
     }
     rect = (RECT){(s16)pixels[0], (s16)pixels[1], (s16)pixels[2], (s16)pixels[3]};
-    ship_frame_upload(ship_frame_current, &rect, image);
+    ship_texture_transfer(&rect, image);
     return texture;
 }

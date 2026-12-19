@@ -1,0 +1,39 @@
+/* Race-only playback. Game-code notice: src/game/UPSTREAM_NOTICE. */
+#ifndef SHIP_GAME_SIM_INPUT_H
+#define SHIP_GAME_SIM_INPUT_H
+#include "game_main.h"
+#include "race_schedule.h"
+#include "wipe/demo.h"
+
+typedef struct {
+    Demo *demo;
+    DemoCursor cursor;
+    LinkRaceSetup setup;
+    LinkSettings settings;
+    uint32_t field; /* PAL fields since release from the line */
+    int32_t clock;  /* controller clock, milliseconds; caller can seed at the line */
+    uint32_t bios_seed;
+    bool native, immediate;
+    unsigned steps; /* 0 stock PAL, otherwise latched for this update */
+    unsigned restarts;
+
+    ShipControllerPoll *poll;
+    ShipRaceSchedule schedule;
+    uint64_t next_field;
+    uint32_t phase, update, last_poll;
+    bool begun, late, early, second, published, pending_poll;
+    uint8_t samples[2][8];
+} ShipSimInput;
+
+/* A legacy menu tape needs the matching initial ShipSimStart export. A
+ * native race already contains the setup and optional demo_race_ghost(). */
+bool ship_sim_input_open(ShipSimInput *, const char *demo, const char *optional_setup);
+void ship_sim_input_bind(ShipSimInput *, ShipControllerPoll *);
+/* One call per PAL update. Returned pad storage lasts until the next read. */
+bool ship_sim_input_next(ShipSimInput *, ShipRaceInput *);
+/* Call for phases 1..steps-1, including Original input. Pass NULL for a
+ * phase suppressed by the countdown or halt (no published step). */
+bool ship_sim_input_restart(ShipSimInput *);
+bool ship_sim_input_substep(ShipSimInput *, ShipRaceInput *);
+void ship_sim_input_close(ShipSimInput *);
+#endif

@@ -562,7 +562,7 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  s32 preset=presets[selector];
  static ShipModelQueue queue;queue.count=0;static Position gate;
  const ShipGateHazard hazard={.gate=&gate};
- const ShipWeapons notify={.entries=entries,.game=&game,.queue=&queue,.gate_hazard=&hazard};
+ const ShipWeapons notify={.entries=entries,.game=&game,.queue=&queue,.gate_hazard=&hazard,.present=&ship_weapon_presentation};
  for(s32 j=0;j<preset;++j)ship_model_queue_push(&game,&queue,&nodes[j%NODES],(u8)(j%3),0x7733aa+j,0);
  for(unsigned k=0;k<9;++k)gate.grid[k]=(VECTOR){(s32)(k*1000+selector),-(s32)(k*300),(s32)(k*77-400),0};
  for(unsigned step=0;step<7;++step){
@@ -705,6 +705,7 @@ static unsigned clone_draw_cases(FILE *out,unsigned *retextured)
   timers5[ship]=timer5;timers11[ship]=timer11;queue.count=0;
   for(s32 j=0;j<preset;++j)ship_model_queue_push(NULL,&queue,&nodes[0],2,0,0);
   ShipWeapons clone={.ships=ships,.entries=entries,.timers5=timers5,.timers11=timers11,.queue=&queue,.control=control,
+   .present=&ship_weapon_presentation,
    .stamp_base=stamp_base,.animate_base=animate_base,.textures=table,.texture_count=32,.viewed_ship=(u8)viewed};
   if(animate)ship_racer_clone_animate_draw(record,&clone);
   else ship_racer_clone_stamp_draw(record,&clone);

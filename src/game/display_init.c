@@ -4,17 +4,23 @@
 #include <libgte.h>
 #include <psyz/gte.h>
 #include "ship_abort.h"
+
+void ship_geometry_init(void)
+{
+    InitGeom();Psyz_GteCtrlWrite(29,1365);Psyz_GteCtrlWrite(30,1024);
+    SetGeomOffset(256,128);SetGeomScreen(256);
+}
+
 void ship_display_init(ShipDisplay *display)
 {
     if(display->packet_capacity<81920 || !display->packets[0] || !display->packets[1] ||
         !display->ot[0] || !display->ot[1])abort();
-    InitGeom();Psyz_GteCtrlWrite(29,1365);Psyz_GteCtrlWrite(30,1024);
+    ship_geometry_init();
     SetVideoMode(1);
     for(unsigned i=0;i<2;++i){
         SetDefDispEnv(&display->display[i],0,i*256,512,256);
         display->display[i].screen=(RECT){16,18,256,256};
     }
-    SetGeomOffset(256,128);SetGeomScreen(256);
     for(unsigned i=0;i<2;++i){
         SetDefDrawEnv(&display->background[i],0,(1-i)*256,512,256);
         SetDefDrawEnv(&display->overlay[i],0,(1-i)*256,512,256);

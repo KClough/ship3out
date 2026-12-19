@@ -8,6 +8,6 @@ void ship_drain_draw(CallbackRecord *record, const ShipWeapons *weapons)
 {
     const unsigned target = record->kind_data[0];
     if (target > 14) abort(); /* retail reads past the 15 ships, phases and energies */
-    const ShipDrain *in = weapons->drain;
-    ship_effect_marker(in->effects, in->markers, weapons->ships, target, 1);
+    if (weapons->present)
+        weapons->present->marker(weapons->drain->effects, weapons->drain->markers, weapons->ships, target, 1);
 }

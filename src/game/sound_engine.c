@@ -26,7 +26,9 @@ void ship_sound_engine_start(ShipSoundState *sound, ShipSoundSpatial *spatial,
 {
     if (engine->active != 0) return;
     engine->active = 1;
+#ifndef SHIP_NO_SPU
     ship_sound_voices_reset(sound);
+#endif
     for (unsigned column = 0; column < 2; ++column) {
         for (unsigned row = 0; row < 4; ++row) {
             spatial->slot[row][column] = ship_sound_play_protected(sound,
@@ -66,13 +68,14 @@ void ship_sound_engine_update(ShipSoundState *sound, ShipSoundSpatial *spatial,
             engine->reverb_level = (int32_t)((uint32_t)engine->reverb_level-10u);
             if (engine->reverb_level < 0) engine->reverb_level = 0;
         }
-        ship_sound_reverb_depth(&sound->reverb,(uint8_t)engine->reverb_level);
     } else {
         engine->reverb_level = (int32_t)((uint32_t)engine->reverb_level-10u);
         if (engine->reverb_level < 0) engine->reverb_level = 0;
-        ship_sound_reverb_depth(&sound->reverb,(uint8_t)engine->reverb_level);
         engine->reverb_gate = 1;
     }
+#ifndef SHIP_NO_SPU
+    ship_sound_reverb_depth(&sound->reverb,(uint8_t)engine->reverb_level);
+#endif
     int32_t speed = (int32_t)((uint32_t)ship->speed + ((uint32_t)(int32_t)ship->thrust_scalar << 6));
     int16_t level = (int16_t)((int32_t)((uint32_t)speed << 12) >> 23);
     if (level > 128) level = 128;

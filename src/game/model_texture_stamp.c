@@ -25,7 +25,7 @@ int32_t ship_model_texture_stamp(VariableRecordList *list, int16_t flag, uint32_
             ship_asset_put16(record + 2, (uint16_t)index);
             record[1] = 4;
             ship_asset_put16(record + 4, (uint16_t)texture->header.component_2_or_clut);
-            ship_asset_put16(record + 6, GetTPage(texture->header.component_0_or_depth, 1, texture->pixel_x,
+            ship_asset_put16(record + 6, getTPage(texture->header.component_0_or_depth, 1, texture->pixel_x,
                                                   texture->pixel_y));
         }
         record += kind < 9 ? sizes[kind] : 0;

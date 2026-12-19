@@ -146,6 +146,8 @@ LinkOriginal demo_original(const Demo *d);
 /* The initial playlist state, or zero for recordings without one. */
 uint32_t demo_music_seed(const Demo *d);
 bool demo_restore_card(const Demo *d, const char *file);
+/* The same selection, timing and ghost size constraints as a race header. */
+bool demo_race_valid(const LinkRaceSetup *race);
 /* Writes the race header and any time-trial ghost before its input words. */
 bool demo_record_race(Demo *d, const LinkSettings *settings, const LinkRaceSetup *race, const uint8_t *ghost);
 /* Attach the pause exit to the next recorded request. */
@@ -204,6 +206,9 @@ bool demo_record_copy(Demo *d, const char *path);
 
 /* Moves the cursor to the recording's next part of this kind. */
 void     demo_enter(const Demo *d, DemoCursor *c, DemoPart part);
+/* Whether the current part has no more recorded input, even if a menu follows. */
+bool demo_part_over(const Demo *d, const DemoCursor *c);
+bool demo_has_next_part(const Demo *d, const DemoCursor *c);
 /* The pad for a machine's next frame, given where its last one left it. */
 uint32_t demo_pad(const Demo *d, DemoCursor *c, LinkPhase phase, uint32_t screen);
 /* Drops the next race word unplayed; false if it differs from the pad just

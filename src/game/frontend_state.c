@@ -127,16 +127,22 @@ void ship_menu_take_tap(ShipMenuInput *input, uint32_t *pending)
     }
 }
 
+bool ship_menu_countdown_step(CountdownState *state, int32_t *level)
+{
+    if (state->countdown <= 0) return false;
+    --state->countdown;
+    *level = 8;
+    if (state->countdown == 1) state->exit_timer = 1;
+    return true;
+}
+
 void ship_menu_countdown(CountdownState *state, int32_t *level, ShipExtendedTextRenderer *text,
                          const uint8_t *first, const uint8_t *second,
                          int32_t x, int32_t first_y, int32_t second_y, int32_t shade)
 {
-    if (state->countdown > 0) {
-        --state->countdown;
-        *level = 8;
+    if (ship_menu_countdown_step(state, level)) {
         ship_text_extended_string(text, first, x, first_y, 16, 0, shade);
         ship_text_extended_string(text, second, x, second_y, 16, 0, shade);
-        if (state->countdown == 1) state->exit_timer = 1;
     }
 }
 

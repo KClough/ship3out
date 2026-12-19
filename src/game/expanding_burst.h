@@ -20,6 +20,12 @@ typedef struct {
     int32_t length;               /* DAT_801783b8 (DAT_8017839c[7]), retail 15 */
 } ShipExpandingBurst;
 
+typedef struct {
+    const TrackFace *face;
+    int32_t multiplier, depth, size;
+} ShipBurstSample;
+void ship_effect_burst_billboards(const ShipWeapons *, const CallbackRecord *, const ShipBurstSample *);
+
 /* 80155e40: the notify hook 801549f8 installs. Nothing happens unless the
  * record's ship is a type-zero racer (8013491c). With n = active - start * 5
  * and d = (length - start) * 5 (active sign-extended, products wrapped):

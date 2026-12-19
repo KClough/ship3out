@@ -4264,9 +4264,10 @@ int main(int argc, char **argv)
         /* Acknowledge a hotkey on the existing picture before changing banks. */
         const bool capture_classic = switchable && !announce_switch ? !requested_r : use_classic;
         if (switchable && capture_classic != use_classic) changing_bank = true;
-        const bool classic_checkpoints = solo_game && capture_classic && scene_publish && (record_path || demo_checks) &&
+        const bool need_hash = record_path || demo_checks || audit;
+        const bool classic_checkpoints = solo_game && capture_classic && scene_publish && need_hash &&
                                          classic_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL;
-        const bool legacy_checkpoints = (record_path || demo_checks) && !classic_checkpoints;
+        const bool legacy_checkpoints = need_hash && !classic_checkpoints;
         const uint32_t scene_picture = !scene_publish && scene_capture ? LINK_PICTURE_NONE :
             !solo_game || !independent ? LINK_PICTURE_RGB :
             LINK_PICTURE_NONE;

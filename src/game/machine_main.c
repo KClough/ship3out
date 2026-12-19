@@ -1,6 +1,7 @@
 /* Game machine transport. No interpreter, guest RAM, or guest linker script. */
 #define _GNU_SOURCE
 #include "game_main.h"
+#include "sim_start.h"
 #include "race_schedule.h"
 #ifndef __EMSCRIPTEN__
 #include "../disc_import.h"
@@ -555,9 +556,7 @@ static void race_before_submit(unsigned update)
      * G's GPU work otherwise completes at the next field, after its
      * VSync. Sound commits after it. */
     if (!game.frame.fast_menu && !game.frame.fixed_race) {
-        const uint32_t flags = game.port_settings.values.flags;
-        const bool live_original = (flags & LINK_SETTINGS_GAME_MENU) &&
-            (!(flags & LINK_SETTINGS_PRESENTATION) || (flags & LINK_SETTINGS_PRESENTATION_ORIGINAL));
+        const bool live_original = ship_race_early_flip(game.port_settings.values.flags);
         const uint32_t early = update == 1 ? race_early : LINK_EARLY_NONE;
         if (early != LINK_EARLY_NONE) ship_psyz_gpu_finish_in_field();
         if (early != LINK_EARLY_SAME) {
@@ -1093,6 +1092,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     const uint8_t *rgb = NULL;
     size_t rgb_bytes = 0;
     bool skipped_display = false;
+    uint32_t input_words = 0;
     while (transfer(&ask, sizeof ask, false)) {
         if (ask.scene_picture == LINK_PICTURE_FROZEN) {
             SceneReply preview = {0};
@@ -1118,6 +1118,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             if (!transfer(&hash, sizeof hash, true)) break;
             continue;
         }
+        ++input_words;
         ShipRecordingBrowser *browser = &game.frontend.recordings;
         if (ask.race_demo & LINK_RACE_REJECT) browser->notice = "INVALID RECORDING";
         if (ask.race_demo & LINK_RACE_ENTER) {
@@ -1344,6 +1345,20 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         }
         if (race_line_ready) {
             race_line_ready = false;
+            /* A session tape has no race header. Export the initial selection,
+             * seeds and tape offset at the line, without enabling recording. */
+            const char *setup_path = getenv("SHIP3OUT_RACE_SETUP");
+            if (setup_path && *setup_path && race_starts == 1 && !race_restarts) {
+                ShipSimStart setup = {.setup = race_to_record, .clock = game.poll.clock,
+                                      .bios_seed = game.bios_random.state, .input_words = input_words};
+                ship_race_demo_line(&game, &setup.setup);
+                setup.setup.pal_phase = ship_psyz_field_phase();
+                FILE *out = fopen(setup_path, "wb");
+                if (!out || fwrite(&setup, sizeof setup, 1, out) != 1 || fclose(out)) {
+                    perror(setup_path);
+                    abort();
+                }
+            }
             if (capture_race) {
                 ship_race_demo_line(&game, &race_to_record);
                 race_to_record.pal_phase = ship_psyz_field_phase();

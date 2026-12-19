@@ -71,7 +71,7 @@ static void model_primitive(const ShipModelLoader *loader, u8 *out, const u8 *wi
     u16 page = texture->header.component_1_or_tpage;
     if (!event && (wire[1] & 0x1c)) {
         out[1] = (wire[1] & 3) | 4;
-        page = GetTPage(texture->header.component_0_or_depth, 1, texture->pixel_x, texture->pixel_y);
+        page = getTPage(texture->header.component_0_or_depth, 1, texture->pixel_x, texture->pixel_y);
     }
     if (event && kind == 6) {
         if (index == event->current_a) out[15] = 0x43;

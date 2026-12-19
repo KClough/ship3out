@@ -1,0 +1,245 @@
+/* Race-only playback. Game-code notice: src/game/UPSTREAM_NOTICE. */
+#include "sim_input.h"
+#include "sim_start.h"
+#include "pad_native.h"
+#include "wipe/dev.h"
+#include <stdio.h>
+#include <string.h>
+
+static bool load_start(ShipSimInput *input, const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        perror(path);
+        return false;
+    }
+    ShipSimStart start;
+    const bool complete = fread(&start, sizeof start, 1, file) == 1 && fgetc(file) == EOF && !ferror(file);
+    if (fclose(file) || !complete || !demo_race_valid(&start.setup) || start.setup.ghost_bytes ||
+        (start.setup.team[1] != LINK_RACE_NO_TEAM && demo_pads(input->demo) != 2)) {
+        fprintf(stderr, "%s: invalid race start\n", path);
+        return false;
+    }
+    input->setup = start.setup;
+    input->clock = start.clock;
+    input->bios_seed = start.bios_seed;
+    if (demo_session(input->demo) >= 0) {
+        input->native = true;
+        input->phase = start.setup.pal_phase;
+        while (input->cursor.words < start.input_words) {
+            if (demo_part_over(input->demo, &input->cursor)) {
+                fprintf(stderr, "%s: race start beyond end of session\n", path);
+                return false;
+            }
+            demo_pad(input->demo, &input->cursor, PHASE_ELSEWHERE, UINT32_MAX);
+        }
+        input->settings = input->cursor.settings;
+    }
+    return true;
+}
+
+bool ship_sim_input_open(ShipSimInput *input, const char *path, const char *optional_setup)
+{
+    char error[512];
+    *input = (ShipSimInput){0};
+    Demo *demo = demo_load(path, error, sizeof error);
+    if (!demo) {
+        fprintf(stderr, "%s\n", error);
+        return false;
+    }
+    input->demo = demo;
+    const LinkRaceSetup *race = demo_race_setup(demo);
+    if (race) {
+        if (optional_setup) {
+            fprintf(stderr, "%s: race already contains a setup\n", path);
+            goto fail;
+        }
+        input->native = true;
+        input->setup = *race;
+        input->settings = demo_settings(demo);
+        input->phase = race->pal_phase;
+        input->clock = 20;
+    } else {
+        if (!optional_setup) {
+            fprintf(stderr, "%s: menu replay requires a race start\n", path);
+            goto fail;
+        }
+        if (!load_start(input, optional_setup)) goto fail;
+        if (input->native) return true;
+        demo_enter(demo, &input->cursor, DEMO_RACE);
+        if (demo_part_over(demo, &input->cursor)) {
+            fprintf(stderr, "%s: no separate race input\n", path);
+            goto fail;
+        }
+        input->begun = demo_race_begun(demo, 0);
+        input->late = demo_race_late(demo, 0);
+        input->second = demo_race_second(demo, 0) != LINK_SECOND_NONE;
+        input->early = demo_race_early(demo, 0) != LINK_EARLY_NONE;
+        /* Loading holds the recorded idle pad without spending a race word. */
+        demo_pad(demo, &input->cursor, PHASE_ELSEWHERE, UINT32_MAX);
+    }
+    return true;
+fail:
+    ship_sim_input_close(input);
+    return false;
+}
+
+static bool request(ShipSimInput *input)
+{
+    DemoCursor *cursor = &input->cursor;
+    /* The tape may hand off to a menu while the final PAL update is
+     * running. demo_pad releases the buttons without taking menu words. */
+    if (demo_part_over(input->demo, cursor) && !demo_has_next_part(input->demo, cursor)) return false;
+    demo_pad(input->demo, cursor, PHASE_RACE, UINT32_MAX);
+    if (input->native) input->settings = cursor->settings;
+    return true;
+}
+
+static bool report(const ShipSimInput *input, unsigned port, uint8_t *data, uint16_t *brakes)
+{
+    const DemoCursor *c = &input->cursor;
+    const bool present = port < demo_pads(input->demo) && !(c->dev & DEV_UNPLUG(port));
+    ship_psyz_pad_encode(data, present, (uint16_t)(c->held >> (16 * port)), c->controllers.axes[port]);
+    *brakes = present ? (uint16_t)(c->controllers.airbrakes >> (16 * port)) : 0;
+    return present;
+}
+
+static void store_poll(const ShipSimInput *input)
+{
+    ShipControllerPoll *poll = input->poll;
+    poll->clock = input->clock;
+    for (unsigned port = 0; port < 2; ++port)
+        report(input, port, poll->current[port], &poll->current_airbrakes[port]);
+}
+
+void ship_sim_input_bind(ShipSimInput *input, ShipControllerPoll *poll)
+{
+    input->poll = poll;
+    if (input->native) ship_controller_native_sticks(poll);
+    /* Race setup decodes the loading pad before the first race poll.
+     * Native races load with released buttons, legacy with the idle hold. */
+    store_poll(input);
+}
+
+/* The driver stores one report per VBlank. Race input drains the whole ring,
+ * retaining just the poll count and the most recent report per port. */
+static bool poll_field(ShipSimInput *input)
+{
+    if (input->native) {
+        if (!request(input)) return false;
+        const uint64_t ticks = PSX_FRAME_PAL_NUM + input->phase;
+        input->next_field += ticks / PSX_FRAME_PAL_DEN;
+        input->phase = ticks % PSX_FRAME_PAL_DEN;
+    } else if (input->field >= 3u + input->begun) {
+        /* Release, line, then the first shared word. G sees that word one
+         * field later. A changed race clock on frame 1 skips a tape word. */
+        if (!request(input)) return false;
+        if (input->cursor.race_frames == 1 && (input->late || input->early || input->second))
+            demo_skip(input->demo, &input->cursor);
+    }
+    ++input->field;
+    input->clock = (int32_t)((uint32_t)input->clock + 20u);
+    store_poll(input);
+    return true;
+}
+
+/* Native races record requests, not just fields. Resuming a published step
+ * takes a word, then each PAL boundary up to and including the deadline
+ * takes another. Only the latter enter the Original pad history. */
+static bool wait_deadline(ShipSimInput *input)
+{
+    if (input->pending_poll) {
+        if (!poll_field(input)) return false;
+        input->pending_poll = false;
+    }
+    if (input->published && !request(input)) return false;
+    while (input->next_field <= input->schedule.deadline)
+        if (!poll_field(input)) return false;
+    return true;
+}
+
+static void latch(ShipSimInput *input, ShipRaceInput *controls, bool substep)
+{
+    *controls = (ShipRaceInput){0};
+    if (!substep) {
+        controls->polls = (int32_t)(input->field - input->last_poll);
+        input->last_poll = input->field;
+    }
+    for (unsigned port = 0; port < 2; ++port) {
+        if (input->immediate) {
+            uint8_t *sample = input->samples[port];
+            memcpy(sample, (uint8_t[]){0, 0, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80}, 8);
+            if (report(input, port, sample, &controls->brakes[port]) || !substep)
+                controls->pad[port] = sample;
+            if (!(link_settings_brakes(&input->settings, port) & LINK_BRAKE_ANALOG)) controls->brakes[port] = 0;
+        } else if (!substep) {
+            controls->pad[port] = ship_controller_pad(input->poll, (int32_t)port * 4);
+            controls->brakes[port] = input->poll->current_airbrakes[port];
+        }
+    }
+}
+
+bool ship_sim_input_restart(ShipSimInput *input)
+{
+    /* A stock restart finishes the current PAL frame before reset. Loading
+     * then holds the pad for the two fields retiring the queued picture. */
+    if (!input->native && (!poll_field(input) || !poll_field(input))) return false;
+    input->update = 0;
+    input->begun = input->late = false;
+    ++input->restarts;
+    input->second = demo_restart_second(input->demo, input->restarts) != LINK_SECOND_NONE;
+    input->early = demo_restart_early(input->demo, input->restarts) != LINK_EARLY_NONE;
+    return true;
+}
+
+bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls)
+{
+    if (!input->native && demo_part_over(input->demo, &input->cursor)) return false;
+    if (input->steps) {
+        if (!wait_deadline(input)) return false;
+    } else {
+        /* The first update normally runs on release; the next starts one
+         * field later. A late second still leaves the third on its field. */
+        if (!input->update && input->restarts && !input->native) {
+            input->field += 2;
+            input->clock = (int32_t)((uint32_t)input->clock + 40u);
+        }
+        unsigned fields = 2;
+        if (!input->update) fields = 1 + input->begun + input->late;
+        else if (input->update == 1) fields = 1 + input->second;
+        else if (input->update == 2 && (input->early || input->second)) fields = 1;
+        for (unsigned i = 0; i < fields; ++i)
+            if (!poll_field(input)) return false;
+    }
+    const uint32_t flags = input->settings.flags;
+    if (input->native && !input->update) input->early = ship_race_early_flip(flags);
+    input->steps = (flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+    input->immediate = input->steps && (flags & LINK_SETTINGS_INPUT_LAG) && !(flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL);
+    if (input->steps) {
+        /* The step clock starts at phase zero; the PAL bus keeps the
+         * recorded phase. The two can differ by one CPU tick. When the
+         * latch wins, that poll falls inside the PAL update, *before*
+         * its checkpoint, rather than in the following step's wait. */
+        input->pending_poll = input->next_field == input->schedule.deadline + 1;
+        ship_race_schedule_begin(&input->schedule, input->schedule.deadline, input->steps);
+        input->published = true;
+    }
+    ++input->update;
+    latch(input, controls, false);
+    return true;
+}
+
+bool ship_sim_input_substep(ShipSimInput *input, ShipRaceInput *controls)
+{
+    if (!wait_deadline(input)) return false;
+    ship_race_schedule_advance(&input->schedule);
+    input->published = controls != NULL;
+    if (controls) latch(input, controls, true);
+    return true;
+}
+
+void ship_sim_input_close(ShipSimInput *input)
+{
+    demo_close(input->demo);
+    input->demo = NULL;
+}

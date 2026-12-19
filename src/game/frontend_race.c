@@ -38,19 +38,21 @@ void ship_menu_restart_confirm(ShipRaceMenu *s, int32_t clock, const uint8_t *cu
     const int target = ship_menu_tapped_row(s->input->tap, s->confirm_touch_view);
     const bool tapped = s->confirm_touch_view && target >= 0 && target <= 1;
     if (tapped) *s->selection = target;
-    const ShipMenuText *menu = s->text;
-    int32_t x = menu->columns[0];
-    ship_menu_message(menu, 0xce, x, menu->rows[2], 15);
-    ship_menu_message(menu, 0xd0, x + 22, menu->rows[3], *s->selection ? 15 : 18);
-    ship_menu_message(menu, 0xcf, x + 22, menu->rows[4], *s->selection ? 18 : 15);
-    if (s->confirm_touch_view) {
-        const int h = menu->rows[4] - menu->rows[3];
-        ship_menu_target(s->confirm_touch_view, 0, x, menu->rows[3], 140, h);
-        ship_menu_target(s->confirm_touch_view, 1, x, menu->rows[4], 140, h);
+    if (SHIP_MENU_GRAPHICS) {
+        const ShipMenuText *menu = s->text;
+        int32_t x = menu->columns[0];
+        ship_menu_message(menu, 0xce, x, menu->rows[2], 15);
+        ship_menu_message(menu, 0xd0, x + 22, menu->rows[3], *s->selection ? 15 : 18);
+        ship_menu_message(menu, 0xcf, x + 22, menu->rows[4], *s->selection ? 18 : 15);
+        if (s->confirm_touch_view) {
+            const int h = menu->rows[4] - menu->rows[3];
+            ship_menu_target(s->confirm_touch_view, 0, x, menu->rows[3], 140, h);
+            ship_menu_target(s->confirm_touch_view, 1, x, menu->rows[4], 140, h);
+        }
+        if ((clock & 63) >= 33)
+            ship_text_string(menu->text, cursor, x, menu->rows[*s->selection ? 4 : 3], 18,
+                             menu->link_mode, menu->font_override);
     }
-    if ((clock & 63) >= 33)
-        ship_text_string(menu->text, cursor, x, menu->rows[*s->selection ? 4 : 3], 18,
-                         menu->link_mode, menu->font_override);
     if (ship_menu_input(s->input, 4)) {
         ship_sound_effect_play(s->sound, s->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
         *s->confirmation = 0;

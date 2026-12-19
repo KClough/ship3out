@@ -29,6 +29,9 @@ typedef struct {
     void *allocation_records;
     uint8_t *const *samples;
 } ShipSoundStartup;
+/* Decode the same resident and circuit VAG tables without uploading samples. */
+void ship_sim_resident_samples(ShipSoundState *, int32_t sample_map[64], uint8_t *const *samples);
+void ship_sim_race_samples_load(ShipSoundState *, int32_t sample_map[64]);
 /* 801361ac. Live resource stack and real SDK sample release/upload. */
 void ship_race_samples_load(ShipSoundState *,int32_t sample_map[64]);
 /* 801362a8. Real SDK initialization and resident sample uploads. */

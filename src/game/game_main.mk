@@ -66,9 +66,25 @@ $(BUILD)/game/game-main/str.o: src/game/str.c src/game/str.h src/game/cd.h Makef
 machine-g: $(BUILD)/ship3out-machine-g
 
 $(BUILD)/ship3out-machine-g: $(GAME_MAIN_RASTER) src/game/raster_worker.h
+$(BUILD)/ship3out-machine-g: src/game/sim_start.h
 $(BUILD)/ship3out-machine-g: src/game/machine_main.c src/game/machine_process.c src/game/game_stack.c src/game/semantic_native.c src/semantic_registry.c $(GAME_MAIN_LIBS) $(GAME_MAIN_HEADERS) $(GAME_MAIN_HOST) include/wipe/semantic.h include/wipe/semantic_fields.h include/wipe/semantic_pools.h include/wipe/dev.h include/wipe/link.h include/wipe/machine_g.h include/wipe/platform.h src/game/game_stack.h src/game/semantic_native.h src/game/game_main.mk Makefile
 $(BUILD)/ship3out-machine-g: $(BUILD)/demo.o $(DISC_IMAGE_OBJS) $(BUILD)/config.o
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -pthread -o $@ src/game/machine_main.c $(GAME_MAIN_RASTER) src/game/machine_process.c src/game/game_stack.c src/game/semantic_native.c src/semantic_registry.c $(call GROUP_LIBS,$(GAME_MAIN_LIBS)) $(GAME_MAIN_HOST) $(BUILD)/demo.o $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) $(MUSIC_DECODER_LIBS) -lm
+
+# Compile a separate sectioned core. No window, raster worker, GPU submitter
+# or machine driver is needed by a race replay.
+.PHONY: sim
+sim:
+	+$(MAKE) BUILD=$(BUILD)/sim CFLAGS="$(CFLAGS) -DSHIP_NO_SPU -DSHIP_NO_DISPLAY -ffunction-sections -fdata-sections" $(BUILD)/sim/ship3out-sim
+	cp $(BUILD)/sim/ship3out-sim $(BUILD)/ship3out-sim
+
+SIM_SRCS := src/game/sim_main.c src/game/sim_input.c src/game/semantic_native.c src/semantic_registry.c
+# VectorNormal's out-of-table coefficients overlap the SDK's display cache.
+# sys.o contributes that zero-initialized data, not any GPU functions.
+SIM_MATH := $(filter %/libgte.o %/libgte_sw_sqrt.o %/sqrtbl.o %/msc02.o %/ratan.o %/rsin_quarter_wave_table.o %/backend.o %/sys.o %/pad.o,$(PSYZ_OBJS))
+SIM_LIBS := $(filter-out %/renderer.a %/psyz.a,$(GAME_MAIN_LIBS))
+$(BUILD)/ship3out-sim: $(SIM_SRCS) src/game/sim_input.h src/game/sim_start.h src/game/sim_boot.h src/game/sim_load.h $(GAME_MAIN_HEADERS) $(SIM_LIBS) $(SIM_MATH) $(BUILD)/demo.o $(DISC_IMAGE_OBJS) $(BUILD)/config.o
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(SDL_CFLAGS) -Ithird_party $(CFLAGS) $(LDFLAGS) -Wl,--gc-sections -o $@ $(SIM_SRCS) $(SIM_MATH) $(call GROUP_LIBS,$(SIM_LIBS)) src/log.c $(BUILD)/demo.o $(DISC_IMAGE_OBJS) $(TEST_ASSETS_LINK) $(DISC_FLAC_LIBS) -lm
 
 # G as a thread of the window: the same sources, compiled as G, without the
 # process main. The window's own log, registry and SPU objects serve both.

@@ -2,7 +2,16 @@
 #ifndef SHIP_GAME_RACE_SCHEDULE_H
 #define SHIP_GAME_RACE_SCHEDULE_H
 #include <stdint.h>
+#include "wipe/link.h"
 #include "wipe/pal.h"
+
+/* Original presentation retires the first picture before the next VBlank
+ * checks its barrier, letting update three begin one field sooner. */
+static inline bool ship_race_early_flip(uint32_t flags)
+{
+    return (flags & LINK_SETTINGS_GAME_MENU) &&
+           (!(flags & LINK_SETTINGS_PRESENTATION) || (flags & LINK_SETTINGS_PRESENTATION_ORIGINAL));
+}
 
 /* Deadline of the next simulation step in PAL CPU clocks. No device,
  * wait, or assumption that a frame is presented between steps. */

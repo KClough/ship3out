@@ -76,6 +76,8 @@ struct ShipStartupAssets {
     QuadTextureResource *route, *shadow;
     void (*publish)(const ShipStartupAssets *);
 };
+/* Resident objects and texture descriptors, before the shadow palettes. */
+void ship_startup_assets_decode(ShipStartupAssets *state);
 /* 8012482c: persistent startup allocations and resource construction. */
 void ship_startup_assets_load(ShipStartupAssets *state);
 /* 80117790: selective roster defaults, calibration, names and one BIOS draw. */

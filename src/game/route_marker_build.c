@@ -125,7 +125,7 @@ void ship_route_marker_model(const RouteMarker *marker, ObjectHeader *node, heap
         uint8_t *quad = records+pair*60, *color = quad+36;
         quad[0] = 8; quad[1] = 5;
         memcpy(quad+2,&material->texture_base,2); memcpy(quad+4,&t->header.component_2_or_clut,2);
-        const uint16_t page = GetTPage(t->header.component_0_or_depth,1,t->pixel_x,t->pixel_y);
+        const uint16_t page = getTPage(t->header.component_0_or_depth,1,t->pixel_x,t->pixel_y);
         memcpy(quad+6,&page,2);
         quad[8] = t->u_top_left[0]; quad[9] = t->v_top_left[0];
         quad[10] = (uint16_t)(t->u_top_right[0]|t->u_top_right[1]<<8)>>1;

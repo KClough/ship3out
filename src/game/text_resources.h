@@ -41,6 +41,8 @@ typedef struct {
     s16 texture_end;
     s16 texture_801ce990, texture_801cda38, texture_801cda34;
 } ShipFontResources;
+void ship_font_bank_decode(ShipFontResources *fonts, ShipTextureStore *textures,
+                           ShipTextureBatch *batch, const void *bank);
 void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textures,
                                ShipTextureBatch *batch, const void *bank,
                                POLY_FT4 packets[900], ShipOrderingTag *head);

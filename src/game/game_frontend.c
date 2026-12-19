@@ -1,5 +1,6 @@
 /* Retail MainFeLoop 800dc0b0. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "sim_boot.h"
 #include "game_state.h"
 #include "asset.h"
 #include "effects.h"
@@ -155,15 +156,21 @@ static void frontend_route_secondary(ShipGame *game, bool decoded)
     }
 }
 
+void ship_game_roster_begin(ShipGame *game)
+{
+    game->entry.saved_music_selection = game->entry.music_selection;
+    game->frontend.texture_base = game->textures.count;
+    for (unsigned i = 0; i < 15; ++i) race_racers[i].local_view_slot = 0;
+}
+
 void ship_game_frontend_assets(ShipGame *game)
 {
     ShipFrontendRuntime *front = &game->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     uint8_t player = (uint8_t)race_primary_racer_index;
     ship_frontend_card_import(&game->entry, front->card, &player, &event_script_flags, "Game");
-    game->entry.saved_music_selection = game->entry.music_selection;
+    ship_game_roster_begin(game);
 
-    front->texture_base = game->textures.count;
     ship_active_heap = ship_temp_heap;
     for (unsigned i = 0; i < 2; ++i) {
         ship_texture_unpack(&game->texture_batch, ship_archive_entry(0));
@@ -176,7 +183,6 @@ void ship_game_frontend_assets(ShipGame *game)
     ship_frame_color(&game->frame, 107, 99, 90);
     front->replay_names[0][0] = front->replay_names[1][0] = 0;
     front->replay_state = 0;
-    for (unsigned i = 0; i < 15; ++i) race_racers[i].local_view_slot = 0;
     if (front->attract_shown == 1 || front->attract_phase) front->screen = 0;
     if (front->race_mode == 2) {
         bool refresh = false;

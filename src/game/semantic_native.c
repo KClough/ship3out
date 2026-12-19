@@ -554,7 +554,11 @@ static void fields(const ShipGame *game, SemBoundary boundary)
 
 void semantic_native_sample(const ShipGame *game, SemBoundary boundary)
 {
-    uint32_t field = (uint32_t)ship_psyz_clock()->fields;
+    semantic_native_sample_at(game, boundary, (uint32_t)ship_psyz_clock()->fields);
+}
+
+void semantic_native_sample_at(const ShipGame *game, SemBoundary boundary, uint32_t field)
+{
     if (boundary == SEM_AT_SESSION_ENTER) {
         sn.session = sn.sessions++;
         sn.start = sn.update = 0;

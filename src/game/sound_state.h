@@ -53,6 +53,9 @@ typedef struct {
  * Carry those two values explicitly, never through a native CPU register file. */
 typedef struct { int32_t left, right; } ShipSoundPhase;
 
+/* VAG metadata and table ownership, independent of SPU allocation and DMA. */
+int32_t ship_sound_sample_register(ShipSoundState *sound, uint8_t *vag);
+int32_t ship_sound_sample_forget(ShipSoundState *sound, unsigned index);
 /* Retail 80120ec0. Caller supplies resident VAG headers (48 bytes) followed
  * by readable transfer payload/padding: DMA rounds the SDK-clamped payload
  * to 64 bytes; PIO reads complete halfwords. Inputs may be unaligned. Like

@@ -2,6 +2,7 @@
 #ifndef SHIP_GAME_VISIBILITY_H
 #define SHIP_GAME_VISIBILITY_H
 #include "view.h"
+#include "circuit_resources.h"
 
 /* 801762cc advances once per PAL update. Its low bits belong to the two
  * viewers in Section.visibility_stamp, not to the camera update itself. */
@@ -10,6 +11,12 @@ typedef struct {
     s16 directions[2];
     u32 frame;
 } ShipGameVisibility;
+
+/* A visible track object can drive a script even when there is no model
+ * consumer. Consume the pose before stamping, in authored section order. */
+typedef void ShipVisibleObject(void *, TrackObject *, unsigned);
+void ship_game_visible_objects(const ShipCircuitResources *, const Section *view, unsigned direction,
+                               u32 stamp, ShipVisibleObject *visit, void *context);
 
 s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera);
 void ship_game_visibility(ShipGameVisibility *visibility, const Circuit *circuit,

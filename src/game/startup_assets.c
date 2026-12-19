@@ -115,7 +115,7 @@ void ship_startup_weapons_load(ShipStartupModels *state)
     }
 }
 
-void ship_startup_assets_load(ShipStartupAssets *state)
+void ship_startup_assets_decode(ShipStartupAssets *state)
 {
     state->root = ship_view_allocate();
     if (!state->root) abort();
@@ -146,6 +146,11 @@ void ship_startup_assets_load(ShipStartupAssets *state)
     ship_effect_textures_load(state->models->textures, state->models->batch, state->effect_banks, &state->effects);
     ship_droid_load(state->models->textures, state->models->batch, state->animations,
         state->droid, state->droid_bank, state->droid_model, state->root, &state->droid_base);
+}
+
+void ship_startup_assets_load(ShipStartupAssets *state)
+{
+    ship_startup_assets_decode(state);
     ship_startup_palettes(state->frame);
     state->shadow = ship_shadow_texture(ship_active_heap, state->frame, state->shadow_pixels, 1);
     if (state->publish) state->publish(state);

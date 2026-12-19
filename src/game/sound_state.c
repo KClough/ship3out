@@ -6,6 +6,24 @@
 #include "sound_state.h"
 #include "pal.h"
 
+static int32_t sample_register(ShipSoundState *sound, uint32_t size, uint32_t rate)
+{
+    unsigned i = 0;
+    while (sound->samples[i].size != 0) {
+        if (++i == 128) return -3;
+    }
+    ShipSoundSample *sample = &sound->samples[i];
+    sample->size = size;
+    /* MIPS shifts keep the low 32 bits before signed division. */
+    sample->base_pitch = (int32_t)(rate << 12) / 44100;
+    return (int32_t)i;
+}
+
+int32_t ship_sound_sample_register(ShipSoundState *sound, uint8_t *vag)
+{
+    return sample_register(sound, ship_asset_be32(vag + 12), ship_asset_be32(vag + 16));
+}
+
 int32_t ship_sound_sample_upload(ShipSoundState *sound, uint8_t *left, uint8_t *right)
 {
     if (!sound->reverb.enabled) {
@@ -17,19 +35,11 @@ int32_t ship_sound_sample_upload(ShipSoundState *sound, uint8_t *left, uint8_t *
     if (address == -1) {
         return -2;
     }
-    unsigned i = 0;
-    while (sound->samples[i].size != 0) {
-        if (++i == 128) {
-            return -3;
-        }
-    }
     uint32_t rate = ship_asset_be32(left + 16);
-    /* MIPS shifts keep the low 32 bits before signed division. */
-    int32_t pitch = (int32_t)(rate << 12) / 44100;
+    int32_t i = sample_register(sound, size, rate);
+    if (i < 0) return i;
     ShipSoundSample *sample = &sound->samples[i];
     sample->spu_addr = (uint32_t)address;
-    sample->size = size;
-    sample->base_pitch = pitch;
     SpuSetTransferStartAddr((uint32_t)address);
     SpuWrite(left + 48, size);
     SpuIsTransferCompleted(1);
@@ -48,7 +58,15 @@ int32_t ship_sound_sample_upload(ShipSoundState *sound, uint8_t *left, uint8_t *
         SpuWrite(right + 48, size);
         SpuIsTransferCompleted(1);
     }
-    return (int32_t)i;
+    return i;
+}
+
+int32_t ship_sound_sample_forget(ShipSoundState *sound, unsigned index)
+{
+    ShipSoundSample *sample = &sound->samples[index];
+    sample->size = 0;
+    sample->base_pitch = 0;
+    return 1;
 }
 
 int32_t ship_sound_sample_release(ShipSoundState *sound, unsigned index)
@@ -65,9 +83,7 @@ int32_t ship_sound_sample_release(ShipSoundState *sound, unsigned index)
         sample->base_pitch = 0;
     }
     SpuFree(sample->spu_addr);
-    sample->size = 0;
-    sample->base_pitch = 0;
-    return 1;
+    return ship_sound_sample_forget(sound, index);
 }
 
 void ship_sound_voices_reset(ShipSoundState *sound)

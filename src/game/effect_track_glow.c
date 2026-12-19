@@ -41,19 +41,34 @@ static SceneEffect road_glint(const QuadTextureResource *texture)
     return draw;
 }
 
+/* Sample in the original order. The road angle scales the displacement,
+ * but neither the angle nor projection determines which randoms are drawn. */
+ShipRoadSparks ship_effect_road_sparks(const ShipTrackGlow *in)
+{
+    ShipRoadSparks sparks = {0};
+    if (!in->starting)
+        for (unsigned i = 0; i < 3; ++i) sparks.along[i] = ship_effect_random(in->random);
+    for (unsigned i = 0; i < 3; ++i) {
+        sparks.sign[i] = ship_effect_random(in->random) & 1 ? 1 : -1;
+        ship_effect_random(in->random);
+        if (!in->starting || in->countdown_camera)
+            sparks.jitter[i] = (ship_effect_random(in->random) & 0x3f) - 0x20;
+    }
+    return sparks;
+}
+
 /* 800f6e04: RTPS of the low halfwords under the caller's GTE state. */
 static void spark(ShipEffects *ctx, const ShipTrackGlow *in, VECTOR at, const int32_t offset[3],
-                  unsigned index, int32_t red, int32_t green, int32_t blue)
+                  unsigned index, const ShipRoadSparks *sparks, int32_t red, int32_t green, int32_t blue)
 {
     Gte *g = ctx->renderer->gte;
-    const int32_t sign = ship_effect_random(in->random) & 1 ? 1 : -1;
-    ship_effect_random(in->random);
+    const int32_t sign = sparks->sign[index];
     if (!in->step_eye) {
         ship_gte_vector(g, 0, WRAP_ADD(at.vx, offset[0]), WRAP_ADD(at.vy, offset[1]), WRAP_ADD(at.vz, offset[2]));
         gte_execute(g, SHIP_GTE_RTPS);
     }
     if (!in->starting || in->countdown_camera) {
-        const int32_t jitter = (ship_effect_random(in->random) & 0x3f) - 0x20;
+        const int32_t jitter = sparks->jitter[index];
         int32_t *channels[3] = {&red, &green, &blue};
         for (unsigned i = 0; i < 3; ++i) {
             const int32_t value = *channels[i] + jitter;
@@ -140,11 +155,12 @@ void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *
     midpoint = (VECTOR){WRAP_SUB(midpoint.vx, drop.vx), WRAP_SUB(midpoint.vy, drop.vy),
                         WRAP_SUB(midpoint.vz, drop.vz), 0};
     int32_t along[3];
+    const ShipRoadSparks sparks = ship_effect_road_sparks(in);
     if (!in->starting) {
         if (!weight)
             weight = 1;
         for (unsigned i = 0; i < 3; ++i)
-            along[i] = ship_effect_random(in->random) % weight - (weight >> 1);
+            along[i] = sparks.along[i] % weight - (weight >> 1);
     } else {
         for (unsigned i = 0; i < 3; ++i)
             along[i] = weight + (int32_t)i * 256 - (weight >> 1);
@@ -156,7 +172,7 @@ void ship_effect_track_glow(ShipEffects *ctx, const ShipTrackGlow *in, Section *
         spark(ctx, in,
               (VECTOR){WRAP_ADD(midpoint.vx, WRAP_MUL(endpoint.vx, along[i]) >> 10),
                        WRAP_ADD(midpoint.vy, WRAP_MUL(endpoint.vy, along[i]) >> 10),
-                       WRAP_ADD(midpoint.vz, WRAP_MUL(endpoint.vz, along[i]) >> 10), 0}, offset, i,
+                       WRAP_ADD(midpoint.vz, WRAP_MUL(endpoint.vz, along[i]) >> 10), 0}, offset, i, &sparks,
               color.r >> 1, color.g >> 1, color.b >> 1);
 }
 

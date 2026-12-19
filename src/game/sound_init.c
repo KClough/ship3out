@@ -51,6 +51,10 @@ void ship_sound_common_volume(ShipSoundState *sound, int32_t left, int32_t right
 {
     sound->cd_volume=(uint8_t)level;
     sound->master_volume[0]=(uint8_t)left;sound->master_volume[1]=(uint8_t)right;
+#ifdef SHIP_NO_SPU
+    (void)scale;
+    (void)external;
+#else
     uint32_t volume=(((uint32_t)level&255u)*((uint32_t)scale&255u))>>8;
     common_attributes((short)(volume<<6),external);
     uint32_t diagonal=sound->output_mode==1 ? volume>>1 : volume;
@@ -58,6 +62,7 @@ void ship_sound_common_volume(ShipSoundState *sound, int32_t left, int32_t right
     CdlATV mix={(uint8_t)((diagonal*25u)>>6),(uint8_t)((cross*25u)>>6),
                (uint8_t)((diagonal*25u)>>6),(uint8_t)((cross*25u)>>6)};
     CdMix(&mix);
+#endif
 }
 
 void ship_sound_output_mode(ShipSoundState *sound, uint8_t mode, ShipSoundExternal external)

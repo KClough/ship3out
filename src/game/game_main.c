@@ -1,5 +1,6 @@
 /* Retail main 80116128. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "sim_boot.h"
 #include "cpu_profile.h"
 #include "asset.h"
 #include "cd_audio.h"
@@ -58,12 +59,18 @@ enum { ROSTER_NAMES = 0x8016e0a4 };
 
 static size_t heap_bytes(size_t bytes) { return bytes / sizeof(heap_blk) * sizeof(heap_blk); }
 
+static void game_heaps(ShipGame *game)
+{
+    ship_heap_init(game->temp_heap, (u32)heap_bytes(sizeof game->temp_heap),
+                   game->main_heap, (u32)heap_bytes(sizeof game->main_heap));
+}
+
 bool ship_game_open(ShipGame *game, const char *assets)
 {
     return ship_game_open_source(game, assets, NULL);
 }
 
-bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
+static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
 {
     memset(game, 0, sizeof *game);
     if (image) {
@@ -95,8 +102,21 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         return false;
     }
     const ShipExecutableData *exe = &game->executable;
-    memcpy(game->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);
-    memcpy(game->frontend.medals, ship_executable_at(exe, 0x801739b0, 4 * 32), 4 * 32);
+    /* These retail owners live outside ShipGame. A second open must not
+     * inherit the previous grid, model dialect or pointers into its heaps. */
+    memset(race_racers, 0, sizeof race_racers);
+    race_primary_racer = race_secondary_racer = race_active_racer = NULL;
+    race_ships = NULL;
+    race_racer_count = race_split_screen = racer_class_index = 0;
+    race_countdown_state = (CountdownState){0};
+    frontend_code_state = (CodeState){0};
+    memset(&player_profile, 0, sizeof player_profile);
+    memcpy(racer_ship_by_slot, ship_executable_at(exe, 0x801734bc, sizeof racer_ship_by_slot), sizeof racer_ship_by_slot);
+    cosmetic_random = ship_executable_word(exe, 0x80173a94);
+    model_uses_embedded_transform = 1;
+    event_script_flags = race_force_class_one = race_roster_ready = 0;
+    texture_palette_cursor_x = texture_palette_cursor_y = texture_pixels_cursor_x = texture_pixels_cursor_y = 0;
+
     game->record_color = ship_executable_word(exe, 0x8017be9c);
     game->random_master = ship_executable_word(exe, 0x80173a90);
     game->random_pickup = (int32_t)ship_executable_word(exe, 0x80173a98);
@@ -140,40 +160,11 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         race->menu_columns[i] = (int32_t)ship_executable_word(exe, 0x80175ef8 + i * 4);
     for (unsigned i = 0; i < 16; ++i)
         race->menu_rows[i] = (int32_t)ship_executable_word(exe, 0x80175f08 + i * 4);
-    game->frontend.screen = (int32_t)ship_executable_word(exe, 0x801757b0);
-    game->frontend.race_mode = (int32_t)ship_executable_word(exe, 0x80175814);
-    game->frontend.menu_counter = (int32_t)ship_executable_word(exe, 0x80175810);
-    game->frontend.link_mode = (int32_t)ship_executable_word(exe, 0x80175818);
-    game->frontend.attract_shown = *ship_executable_at(exe, 0x80173ab4, 1);
-    game->frontend.attract_phase = *ship_executable_at(exe, 0x80175820, 1);
-    game->frontend.attract_movie = *ship_executable_at(exe, 0x8017580f, 1);
-    game->frontend.attract_course = *ship_executable_at(exe, 0x8017580e, 1);
-    game->frontend.attract_return = (int32_t)ship_executable_word(exe, 0x8017581c);
-    game->frontend.loaded = *ship_executable_at(exe, 0x80175b80, 1);
     game->frontend.result_pending = *ship_executable_at(exe, 0x80175785, 1);
     memcpy(game->frontend.player_names, ship_executable_at(exe, 0x80173424, 12 * 9), 12 * 9);
-    game->frontend.movie_state = *ship_executable_at(exe, 0x80175780, 1);
     game->frontend.special_reward = *ship_executable_at(exe, 0x80175ebc, 1);
     game->frontend.input_pending = *ship_executable_at(exe, 0x80175ce4, 1);
     game->frontend.input_latched = (int8_t)*ship_executable_at(exe, 0x80175ce5, 1);
-    game->frontend.fade = ship_asset_u16(ship_executable_at(exe, 0x8017577a, 2));
-    memcpy(game->frontend.splash_blink, ship_executable_at(exe, 0x8017be54, 2), 2);
-    memcpy(game->frontend.link_blink, ship_executable_at(exe, 0x8017be90, 2), 2);
-    game->text_shade = (int32_t)ship_executable_word(exe, 0x80173f9c);
-    game->presentation = (ShipFramePresentation){
-        .frame = &game->frame, .display = &game->display, .racers = race_racers,
-        .racer_count = 15, .sound = &game->sound, .countdown = &race_countdown_state,
-    };
-    game->music.cursor = 1;
-    for (unsigned port = 0; port < 2; ++port) {
-        ShipFrontendCards *cards = &game->frontend.cards;
-        cards->previous[port] = (int32_t)ship_executable_word(exe, 0x801757dc + 4 * port);
-        cards->polls[port] = (int32_t)ship_executable_word(exe, 0x801757e4 + 4 * port);
-        cards->scanned[port] = *ship_executable_at(exe, 0x80175b84 + port, 1);
-        cards->overflow[port] = *ship_executable_at(exe, 0x80175b86 + port, 1);
-        cards->flags[port] = (int16_t)ship_asset_u16(ship_executable_at(exe, 0x80175b88 + 2 * port, 2));
-        cards->ready[port] = (int32_t)ship_executable_word(exe, 0x80175b8c + 4 * port);
-    }
 
     /* Retail initialized scalars: frame 8017332c/80173328, sound volumes
      * 80175e70..72, mute ticks 80175ea0, SpuInit mode 8017623c, display
@@ -205,8 +196,6 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         game->textures.palette_bounds[i] = (s16)ship_asset_u16(ship_executable_at(exe, PALETTE_BOUNDS + i * 2, 2));
     }
     game->texture_batch = (ShipTextureBatch){.images = game->texture_images, .capacity = 400};
-    for (unsigned i = 0; i < 6; ++i)
-        game->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
 
     for (unsigned i = 0; i < 64; ++i) {
         uint32_t address = ship_executable_word(exe, SAMPLE_TABLE + i * 4);
@@ -220,6 +209,51 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
         game->language.table_bytes[i] = STARTUP_END - language_tables[i];
     }
 
+    game->text_shade = (int32_t)ship_executable_word(exe, 0x80173f9c);
+    game->renderer.gte = &game->gte;
+    /* InitGeom sets COP2 control registers, not the core's reciprocal table. */
+    gte_reset(&game->gte);
+    game->previous_gte = ship_psyz_gte_bind(&game->gte);
+    return true;
+}
+
+bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
+{
+    if (!game_data_open(game, assets, image)) return false;
+    game->save_trial = ship_game_trial_save;
+    const ShipExecutableData *exe = &game->executable;
+    memcpy(game->frontend.classes, ship_executable_at(exe, 0x80173950, 3 * 32), 3 * 32);
+    memcpy(game->frontend.medals, ship_executable_at(exe, 0x801739b0, 4 * 32), 4 * 32);
+    game->frontend.screen = (int32_t)ship_executable_word(exe, 0x801757b0);
+    game->frontend.race_mode = (int32_t)ship_executable_word(exe, 0x80175814);
+    game->frontend.menu_counter = (int32_t)ship_executable_word(exe, 0x80175810);
+    game->frontend.link_mode = (int32_t)ship_executable_word(exe, 0x80175818);
+    game->frontend.attract_shown = *ship_executable_at(exe, 0x80173ab4, 1);
+    game->frontend.attract_phase = *ship_executable_at(exe, 0x80175820, 1);
+    game->frontend.attract_movie = *ship_executable_at(exe, 0x8017580f, 1);
+    game->frontend.attract_course = *ship_executable_at(exe, 0x8017580e, 1);
+    game->frontend.attract_return = (int32_t)ship_executable_word(exe, 0x8017581c);
+    game->frontend.loaded = *ship_executable_at(exe, 0x80175b80, 1);
+    game->frontend.movie_state = *ship_executable_at(exe, 0x80175780, 1);
+    game->frontend.fade = ship_asset_u16(ship_executable_at(exe, 0x8017577a, 2));
+    memcpy(game->frontend.splash_blink, ship_executable_at(exe, 0x8017be54, 2), 2);
+    memcpy(game->frontend.link_blink, ship_executable_at(exe, 0x8017be90, 2), 2);
+    game->presentation = (ShipFramePresentation){
+        .frame = &game->frame, .display = &game->display, .racers = race_racers,
+        .racer_count = 15, .sound = &game->sound, .countdown = &race_countdown_state,
+    };
+    game->music.cursor = 1;
+    for (unsigned port = 0; port < 2; ++port) {
+        ShipFrontendCards *cards = &game->frontend.cards;
+        cards->previous[port] = (int32_t)ship_executable_word(exe, 0x801757dc + 4 * port);
+        cards->polls[port] = (int32_t)ship_executable_word(exe, 0x801757e4 + 4 * port);
+        cards->scanned[port] = *ship_executable_at(exe, 0x80175b84 + port, 1);
+        cards->overflow[port] = *ship_executable_at(exe, 0x80175b86 + port, 1);
+        cards->flags[port] = (int16_t)ship_asset_u16(ship_executable_at(exe, 0x80175b88 + 2 * port, 2));
+        cards->ready[port] = (int32_t)ship_executable_word(exe, 0x80175b8c + 4 * port);
+    }
+    for (unsigned i = 0; i < 6; ++i)
+        game->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
     for (unsigned i = 0; i < 2; ++i) {
         game->display.ot[i] = game->ot[i];
         game->display.packets[i] = game->packets[i];
@@ -231,10 +265,6 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
     game->controller.frame = &game->frame;
     game->frame.renderer = &game->renderer;
     game->frame.loading = &game->resources.loading;
-    game->renderer.gte = &game->gte;
-    /* InitGeom sets COP2 control registers, not the core's reciprocal table. */
-    gte_reset(&game->gte);
-    game->previous_gte = ship_psyz_gte_bind(&game->gte);
     if (ship_frame_bind(&game->frame) || ship_controller_bind(&game->controller)) abort();
     game->loading = (ShipLoadingScreen){
         .resources = &game->resources, .presentation = &game->presentation,
@@ -252,23 +282,29 @@ bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image)
     return true;
 }
 
-void ship_game_close(ShipGame *game)
+void ship_sim_close(ShipGame *game)
 {
-    if (ship_controller_bind(NULL) != &game->controller || ship_frame_bind(NULL) != &game->frame) abort();
-    if (ship_loading_bind(NULL) != &game->loading) abort();
+    ship_game_race_data_release(game);
     ship_trial_close(&game->frontend.trial);
-    ship_recording_browser_close(&game->frontend.recordings);
     free(game->race.animations.scripts);
     free(game->race.animations.copies);
     ship_archive_close();
     if (ship_psyz_gte_bind(game->previous_gte) != &game->gte) abort();
-    cdda_stop();
-    ship_music_playlist_close(&game->playlist);
-    free(game->shuffle_order);
     ship_executable_free(&game->executable);
     for (unsigned i = 0; i < SHIP_FILE_HANDLES; i++)
         ship_file_close(&game->files.handles[i]);
     ship_disc_close(&game->disc);
+}
+
+void ship_game_close(ShipGame *game)
+{
+    if (ship_controller_bind(NULL) != &game->controller || ship_frame_bind(NULL) != &game->frame) abort();
+    if (ship_loading_bind(NULL) != &game->loading) abort();
+    ship_recording_browser_close(&game->frontend.recordings);
+    cdda_stop();
+    ship_music_playlist_close(&game->playlist);
+    free(game->shuffle_order);
+    ship_sim_close(game);
 }
 
 static void audio_run(unsigned frames)
@@ -324,8 +360,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 
     for (unsigned i = 0; i < sizeof ship_movie_names / sizeof *ship_movie_names; ++i)
         ship_movie_sectors(&game->disc, ship_movie_names[i], &game->movie_start[i], &game->movie_end[i]);
-    ship_heap_init(game->temp_heap, (u32)heap_bytes(sizeof game->temp_heap),
-                   game->main_heap, (u32)heap_bytes(sizeof game->main_heap));
+    game_heaps(game);
     if (!skip_presents)
         for (unsigned i = 0; i < 120; ++i) VSync(0);
 
@@ -435,9 +470,8 @@ void ship_game_session_reset(void)
     serial_link_dtr_toggle = serial_link_rts_toggle = 0;
 }
 
-void ship_game_startup(ShipGame *game)
+static void startup_racers(ShipGame *game)
 {
-    const ShipExecutableData *exe = &game->executable;
     race_link_mode = 2;
     ship_game_session_reset();
     race_primary_racer_index = ship_racer_primary(race_link_mode, race_link_enabled);
@@ -478,6 +512,11 @@ void ship_game_startup(ShipGame *game)
     ship_light_matrix_identity();
     race_roster_entry = &game->entry;
     texture_slot_count = 0x113;
+}
+
+static ShipStartupFonts startup_fonts(ShipGame *game)
+{
+    const ShipExecutableData *exe = &game->executable;
 
     /* 80104ac4 without the loading screen: native loads do not wait on
      * the disc, so no loading callback is installed. */
@@ -485,24 +524,27 @@ void ship_game_startup(ShipGame *game)
     ShipStartupFonts fonts = {
         .fonts = &game->fonts, .textures = &game->textures, .batch = &game->texture_batch,
         .bank = ship_executable_at(exe, FONT_BANK, STARTUP_END - FONT_BANK),
-        .packets = game->text_packets, .runtime = ship_game_resources(game),
+        .packets = game->text_packets,
         .display = &game->display, .hud = &game->hud,
     };
     for (unsigned i = 0; i < 14; ++i)
         fonts.hud_banks[i] = ship_executable_at(exe, hud_banks[i], STARTUP_END - hud_banks[i]);
-    ship_startup_fonts_load(&fonts);
-    texture_slot_count = (uint16_t)game->textures.count;
+    return fonts;
+}
 
-    ship_movie_toc(&game->disc, game->music_toc, &game->music_toc_count);
+static void startup_listeners(ShipGame *game)
+{
     ShipSoundGeometry *geometry = &game->sound_geometry;
     geometry->racers = race_racers;
     geometry->ships = race_ships;
     geometry->selected[0] = race_primary_racer_index;
     geometry->selected[1] = race_secondary_racer_index;
     game->sound_engine.reverb_blocked = race_split_screen;
-    ship_sound_engine_start(&game->sound, &game->spatial, geometry, &game->sound_engine);
-    /* BIOS srand: the seed is root counter 1 (horizontal blanks). */
-    game->bios_random.state = (uint32_t)(uint16_t)GetRCnt(RCntCNT1);
+}
+
+static void startup_roster(ShipGame *game)
+{
+    const ShipExecutableData *exe = &game->executable;
     ship_roster_defaults(&game->entry, &frontend_code_state, &game->poll, &game->bios_random,
                          (const char *)ship_executable_at(exe, ROSTER_NAMES, 12),
                          (const char *)ship_executable_at(exe, ROSTER_NAMES + 12, 12));
@@ -512,9 +554,11 @@ void ship_game_startup(ShipGame *game)
     race_split_screen = 0;
     game->entry.startup_tag = (s32)0x88387887;
     ship_control_map_defaults(&game->controls);
-    ship_game_card_defaults(game);
-    ship_settings_original_apply(game, &game->port_settings.original);
-    ship_settings_original_read(game, &game->port_settings.kept);
+}
+
+static void startup_models(ShipGame *game)
+{
+    const ShipExecutableData *exe = &game->executable;
 
     game->textures.count = (s16)texture_slot_count;
     game->models = (ShipStartupModels){
@@ -542,13 +586,53 @@ void ship_game_startup(ShipGame *game)
     };
     for (unsigned i = 0; i < 4; ++i)
         game->assets.effect_banks[i] = ship_executable_at(exe, effect_banks[i], STARTUP_END - effect_banks[i]);
-    ship_startup_assets_load(&game->assets);
+}
+
+static void startup_publish(ShipGame *game)
+{
     memcpy(game->race.gate.texture_indices_or_position_base, &game->models.position_base, sizeof game->models.position_base);
     race_ships = game->assets.ships;
     game->sound_geometry.ships = game->assets.ships;
     rescue_droid_texture_base = game->assets.droid_base;
     texture_slot_count = (uint16_t)game->textures.count;
+}
+
+void ship_game_startup(ShipGame *game)
+{
+    startup_racers(game);
+    ShipStartupFonts fonts = startup_fonts(game);
+    fonts.runtime = ship_game_resources(game);
+    ship_startup_fonts_load(&fonts);
+    texture_slot_count = (uint16_t)game->textures.count;
+
+    ship_movie_toc(&game->disc, game->music_toc, &game->music_toc_count);
+    startup_listeners(game);
+    ship_sound_engine_start(&game->sound, &game->spatial, &game->sound_geometry, &game->sound_engine);
+    /* BIOS srand: the seed is root counter 1 (horizontal blanks). */
+    game->bios_random.state = (uint32_t)(uint16_t)GetRCnt(RCntCNT1);
+    startup_roster(game);
+    ship_game_card_defaults(game);
+    ship_settings_original_apply(game, &game->port_settings.original);
+    ship_settings_original_read(game, &game->port_settings.kept);
+
+    startup_models(game);
+    ship_startup_assets_load(&game->assets);
+    startup_publish(game);
     DrawSync(0);
+}
+
+static void startup_records(ShipGame *game)
+{
+    /* 800df694 with retail's five (slot, mode) pairs: names 80175ae4 and
+     * times 80175824 from the data section; only slot -1 writes. */
+    enum { PILOT_NAMES = 0x80175ae4, RECORD_TIMES = 0x80175824 };
+    const char (*names)[9] = (const char (*)[9])ship_executable_at(&game->executable, PILOT_NAMES, 17 * 9);
+    const uint8_t *packed = ship_executable_at(&game->executable, RECORD_TIMES, 22 * 4 * 4 * 2);
+    int16_t times[22][4][4];
+    for (unsigned i = 0; i < 22 * 4 * 4; ++i) (&times[0][0][0])[i] = (int16_t)ship_asset_u16(packed + i * 2);
+    static const int32_t calls[5][2] = {{-1, 1}, {-1, 0}, {0, 0}, {5, 0}, {7, 0}};
+    for (unsigned i = 0; i < 5; ++i)
+        ship_frontend_records_defaults(&player_profile, &game->record_color, names, times, calls[i][0], calls[i][1]);
 }
 
 void ship_game_frontend_open(ShipGame *game)
@@ -565,14 +649,35 @@ void ship_game_frontend_open(ShipGame *game)
 
     ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
     ship_frontend_card_events_open(game->frontend.cards.software, game->frontend.cards.hardware);
-    /* 800df694 with retail's five (slot, mode) pairs: names 80175ae4 and
-     * times 80175824 from the data section; only slot -1 writes. */
-    enum { PILOT_NAMES = 0x80175ae4, RECORD_TIMES = 0x80175824 };
-    const char (*names)[9] = (const char (*)[9])ship_executable_at(&game->executable, PILOT_NAMES, 17 * 9);
-    const uint8_t *packed = ship_executable_at(&game->executable, RECORD_TIMES, 22 * 4 * 4 * 2);
-    int16_t times[22][4][4];
-    for (unsigned i = 0; i < 22 * 4 * 4; ++i) (&times[0][0][0])[i] = (int16_t)ship_asset_u16(packed + i * 2);
-    static const int32_t calls[5][2] = {{-1, 1}, {-1, 0}, {0, 0}, {5, 0}, {7, 0}};
-    for (unsigned i = 0; i < 5; ++i)
-        ship_frontend_records_defaults(&player_profile, &game->record_color, names, times, calls[i][0], calls[i][1]);
+    startup_records(game);
+}
+
+bool ship_sim_open(ShipGame *game, const char *assets, ShipDisc *image)
+{
+    if (!game_data_open(game, assets, image)) return false;
+    game_heaps(game);
+    ship_geometry_init();
+    ship_sim_resident_samples(&game->sound, game->spatial.samples, game->samples);
+    ship_language_select(&game->language, (u32)game->display_mode);
+    startup_racers(game);
+
+    /* Later model indices follow the font and HUD banks. Decode their real
+     * descriptors without constructing glyph packets or a loading screen. */
+    ShipStartupFonts fonts = startup_fonts(game);
+    ship_font_bank_decode(fonts.fonts, fonts.textures, fonts.batch, fonts.bank);
+    ship_hud_decode(fonts.textures, fonts.batch, fonts.hud_banks, fonts.hud);
+    texture_slot_count = (uint16_t)game->textures.count;
+
+    startup_listeners(game);
+    ship_sound_spatial_reset(&game->spatial);
+    startup_roster(game);
+    startup_models(game);
+    ship_startup_assets_decode(&game->assets);
+    game->assets.shadow = ship_shadow_descriptor(ship_active_heap, 1);
+    startup_publish(game);
+
+    ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
+    startup_records(game);
+    ship_game_roster_begin(game);
+    return true;
 }

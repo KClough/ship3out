@@ -243,7 +243,7 @@ static bool valid_race_selection(const LinkRaceSetup *r)
            !(r->rules & ~LINK_RACE_RULES);
 }
 
-static bool valid_race(const LinkRaceSetup *r)
+bool demo_race_valid(const LinkRaceSetup *r)
 {
     return valid_race_selection(r) && r->page <= 1 && r->pal_phase < PSX_FRAME_PAL_DEN &&
            (r->ghost_bytes ? r->mode == LINK_RACE_TRIAL && r->ghost_bytes >= LINK_TRIAL_IMAGE_BYTES &&
@@ -272,7 +272,7 @@ static bool write_race(Demo *d, const LinkRaceSetup *r, const uint8_t *ghost)
 
 bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, const uint8_t *ghost)
 {
-    return valid_race(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
+    return demo_race_valid(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
 }
 
 Demo *demo_rerecord(const Demo *source)
@@ -1156,7 +1156,7 @@ Demo *demo_load(const char *path, char *err, size_t len)
         return NULL;
     }
     if (!d->pads) d->pads = 1;
-    if (d->race.mode && (!seeded || resume || !d->run_n || d->part_n != 1 || !valid_race(&d->race) ||
+    if (d->race.mode && (!seeded || resume || !d->run_n || d->part_n != 1 || !demo_race_valid(&d->race) ||
                          (d->race.team[1] != LINK_RACE_NO_TEAM && d->pads != 2))) {
         snprintf(err, len, "%s: invalid race setup", path);
         demo_close(d);
@@ -1234,6 +1234,16 @@ uint32_t demo_restart_second(const Demo *d, uint32_t restart)
 static size_t part_end(const Demo *d, size_t p)
 {
     return p + 1 < d->part_n ? d->parts[p + 1].first : d->run_n;
+}
+
+bool demo_part_over(const Demo *d, const DemoCursor *c)
+{
+    return c->part >= d->part_n || c->run >= part_end(d, c->part);
+}
+
+bool demo_has_next_part(const Demo *d, const DemoCursor *c)
+{
+    return c->part + 1 < d->part_n;
 }
 
 /* Whether this pad was given on that screen: a press still held when the
