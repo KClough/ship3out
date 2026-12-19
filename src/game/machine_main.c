@@ -645,11 +645,11 @@ static bool race_main(bool park, bool late)
             Ship *viewed = &race_ships[race_racers[i].ship_index];
             const uint32_t cockpit = viewed->flags & 0x10004u;
             if (game.race.retail_director) viewed->flags &= ~0x10004u;
-            /* Glow brightness in a semantic sample, like a Legacy checkpoint,
-             * consumes the previous raster page. C/R otherwise own their glow. */
+            /* Exhaust brightness reads the preceding raster page. Observation
+             * must not change which pages are produced. */
             const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
-            game.frame.skip_scene_draw = skip_scene_draw && !(glow_view && (game.frame.legacy_checkpoints || sample_game));
+            game.frame.skip_scene_draw = skip_scene_draw && !glow_view;
             game.renderer.scratch_only = ship_scene_on && game.frame.skip_scene_draw &&
                                          !game.frame.legacy_checkpoints;
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&

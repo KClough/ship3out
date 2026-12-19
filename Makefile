@@ -418,6 +418,9 @@ SEMANTIC_HEADERS := include/wipe/semantic.h include/wipe/semantic_fields.h inclu
 $(BUILD)/game/check-semantic: tests/semantic.c src/semantic.c src/semantic_registry.c src/log.c src/spu.c include/wipe/log.h $(SEMANTIC_HEADERS) Makefile | $(BUILD)/game
 	$(CC) $(WARN) -Iinclude -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 
+$(BUILD)/race-audit: tools/race_audit.c src/semantic.c src/semantic_registry.c src/log.c src/spu.c include/wipe/log.h $(SEMANTIC_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(WARN) -Iinclude -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
 $(BUILD)/semantic-registry.md: $(BUILD)/game/check-semantic
 	$< --catalogue > $@
 

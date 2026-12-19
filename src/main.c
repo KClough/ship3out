@@ -2972,7 +2972,22 @@ int main(int argc, char **argv)
     /* E/G keeps its own comparison policy. For a G-only C/R replay the
      * workers take the very same requests, so compare every native sample. */
     const bool check_mirror = game_only && dual_scene && play_path && !decoupled;
-    const char *comparison = pair && !decoupled ? "semantic" : check_mirror ? "mirror" : "none";
+    /* A single-machine trace observes its ordinary requests. In particular,
+     * no peer parks the machine, repeats its pad or supplies its clock. */
+    const char *audit_path = getenv("SHIP3OUT_RACE_AUDIT");
+    FILE *audit = NULL;
+    uint64_t physics_ns = 0, physics_steps = 0;
+    uint32_t sample_crc = 0;
+    if (audit_path) {
+        if (!play_path || count != 1 || dual_scene) {
+            fprintf(stderr, "SHIP3OUT_RACE_AUDIT needs a single-view replay\n");
+            return 1;
+        }
+        audit = fopen(audit_path, "wb");
+        if (!audit) { perror(audit_path); return 1; }
+    }
+    const char *comparison = (pair && !decoupled) || (audit && !game_only) ? "semantic" :
+                             check_mirror || audit ? "mirror" : "none";
     uint32_t mirror_samples[SEM_AT_COUNT] = {0};
     uint32_t mirror_crc = 0, mirror_presents = 0;
     Machine *const scene_source = mirror_r ? classic_output : sim_machine >= 0 ? &machines[sim_machine] : NULL;
@@ -3692,7 +3707,7 @@ int main(int argc, char **argv)
                 && write_r_shot(r_gpu, shot_dir, machines[r_machine].last.frame))
                 printf("wrote %s/r-%u.png\n", shot_dir, machines[r_machine].last.frame);
         }
-        const bool profiling = perf.file || osd_mode == OSD_FULL;
+        const bool profiling = audit || perf.file || osd_mode == OSD_FULL;
         const bool switchable = solo_game && r_gpu;
         const uint32_t classic_distance = classic->draw_distance == SCENE_DRAW_ALL
             ? SCENE_DRAW_CLASSIC_FULL : SCENE_DRAW_CLASSIC;
@@ -4813,6 +4828,25 @@ int main(int argc, char **argv)
         /* The race frame each picture shows; a machine held this turn still
          * shows its last. */
         uint32_t ref_k = ref->race_k - !ref->asked;
+        if (audit && ref->asked) {
+            const LinkFrame *f = &ref->last;
+            physics_ns += f->cpu_profile.physics_ns;
+            physics_steps += f->physics_steps;
+            if (f->semantic_bytes) {
+                sample_crc = SDL_crc32(sample_crc, ref->semantic, f->semantic_bytes);
+                if (fwrite(&f->semantic_bytes, 4, 1, audit) != 1 ||
+                    fwrite(ref->semantic, 1, f->semantic_bytes, audit) != f->semantic_bytes) {
+                    perror(audit_path);
+                    failed = true;
+                    break;
+                }
+            }
+            if (ref->part == DEMO_RACE && ref->sent_phase == PHASE_RACE && !f->race_tick) {
+                if (!verification_hash(ref)) { failed = true; break; }
+                printf("race-picture %u %u %u %u %u %u %016" PRIx64 "\n", (unsigned)ref->seam, ref_k,
+                       f->loading, f->halt, f->width, f->height, ref->hash);
+            }
+        }
 
         phase_split(PHASE_DBG_SYNC);
         for (int i = 0; i < count; i++) {
@@ -5701,6 +5735,11 @@ int main(int argc, char **argv)
             semantic_ok = semantic_ok && semantic_passed(semantic[c]);
             semantic_free(semantic[c]);
         }
+    if (audit) {
+        if (fclose(audit)) { perror(audit_path); failed = true; }
+        printf("race-audit: semantic CRC32 %08x, %" PRIu64 " physics steps, %" PRIu64 " ns physics\n",
+               sample_crc, physics_steps, physics_ns);
+    }
     bool replay_ok = true;
     if (play_path) {
         for (int i = 0; i < count; i++) {
