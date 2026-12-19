@@ -91,6 +91,7 @@ static unsigned record_name_cases(FILE *out)
   if(n%13==0)for(unsigned i=0;i<16;++i)rows[i]=0;
   for(unsigned i=0;i<2;++i)profile->records[mode==1][setup->track_id-1][i][setup->speed_class].time=(u32)(i?12345+n:54321+n);
   memset(&loading_sound,0,sizeof loading_sound);loading_sound.reverb.enabled=1;loading_sound.ready=1;
+  loading_sound.driver=&ship_sound_spu;
   loading_sound.master_volume[0]=101;loading_sound.master_volume[1]=97;
   for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){0x2000+i*64,64,0,0,4096};
   for(unsigned i=0;i<24;++i){loading_sound.channels[i].owner=-1;loading_sound.slots[i].channel0=-1;loading_sound.slots[i].channel1=-1;}

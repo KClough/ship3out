@@ -6,37 +6,19 @@
 #include <libapi.h>
 #include "ship_abort.h"
 
-typedef int32_t (*SampleLoad)(ShipSoundState *, uint8_t *);
-typedef int32_t (*SampleRelease)(ShipSoundState *, unsigned);
-
-static int32_t upload_mono(ShipSoundState *sound, uint8_t *vag)
-{
-    return ship_sound_sample_upload(sound, vag, NULL);
-}
-
-static void race_samples(ShipSoundState *sound, int32_t map[64], SampleLoad load, SampleRelease release)
+void ship_race_samples_load(ShipSoundState *sound, int32_t map[64])
 {
     for (int32_t i = 63; i >= 47; --i) {
         if (map[i] == map[0]) continue;
-        release(sound, (unsigned)map[i]);
+        ship_sound_sample_release(sound, (unsigned)map[i]);
         map[i] = map[0];
     }
     int32_t i = 47;
     for (; i < (int32_t)ship_archive_count() - 10; ++i) {
-        map[i] = load(sound, ship_archive_entry(0));
+        map[i] = ship_sound_sample_upload(sound, ship_archive_entry(0), NULL);
         ship_archive_next();
     }
     for (; i < 64; ++i) map[i] = map[0];
-}
-
-void ship_race_samples_load(ShipSoundState *sound, int32_t map[64])
-{
-    race_samples(sound, map, upload_mono, ship_sound_sample_release);
-}
-
-void ship_sim_race_samples_load(ShipSoundState *sound, int32_t map[64])
-{
-    race_samples(sound, map, ship_sound_sample_register, ship_sound_sample_forget);
 }
 
 int32_t ship_movie_input(ShipMovieInput *input,int32_t frame,int16_t *x,int16_t *y)
@@ -109,31 +91,33 @@ int32_t ship_movie_toc(ShipDisc *disc,CdlLOC *locations,int32_t *count)
     return *count;
 }
 
-static void resident_samples(ShipSoundState *sound, int32_t map[64], uint8_t *const *samples, SampleLoad load)
+static void resident_samples(ShipSoundState *sound, int32_t map[64], uint8_t *const *samples)
 {
     unsigned i = 0;
     for (; samples[i]; ++i) {
         if (i >= 64) abort();
-        map[i] = load(sound, samples[i]);
+        map[i] = ship_sound_sample_upload(sound, samples[i], NULL);
     }
     for (; i < 64; ++i) map[i] = map[0];
 }
 
 void ship_sim_resident_samples(ShipSoundState *sound, int32_t map[64], uint8_t *const *samples)
 {
-    resident_samples(sound, map, samples, ship_sound_sample_register);
+    ship_sound_initialize(sound, 2, NULL, NULL);
+    ship_sound_ready(sound);
+    resident_samples(sound, map, samples);
 }
 
 void ship_sound_startup(ShipSoundStartup *startup)
 {
     *startup->random=(uint32_t)GetRCnt(0xf2000001u)^0x12345678u;
     startup->sound->uploaded_bytes=0;
-    ship_sound_initialize(startup->sound,startup->mode,startup->allocation_records);
+    ship_sound_initialize(startup->sound,startup->mode,&ship_sound_spu,startup->allocation_records);
     ship_sound_ready(startup->sound);
     ship_sound_reverb_enable(&startup->sound->reverb);
     ship_sound_reverb_activate(&startup->sound->reverb);
-    ship_sound_reverb_depth(&startup->sound->reverb,0);
-    resident_samples(startup->sound, startup->sample_map, startup->samples, upload_mono);
+    ship_sound_reverb_depth(startup->sound,0);
+    resident_samples(startup->sound, startup->sample_map, startup->samples);
     for(unsigned column=0;column<2;++column)
         for(unsigned row=0;row<32;++row) {
             startup->current[row][column]=0;

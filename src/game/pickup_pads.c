@@ -26,11 +26,11 @@ static void collect(const ShipPickupPads *pads, Ship *ships, SectionMarker *pad,
     ship_pickup_sound(pads->sound, pads->spatial, ships[index].pickup);
 }
 
-void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
+unsigned ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
                       int32_t count)
 {
     if (pads->phase == 8 && pads->challenge_kind == 2) {
-        return;
+        return 0;
     }
     const bool later = pads->step.count > 1 && pads->step.phase != 0;
     Gte *gte = pads->gte;
@@ -72,13 +72,13 @@ void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker 
             *mark = (uint8_t)(pads->step.phase | SHIP_PICKUP_PAD_HELD);
         if (pad->respawn_timer < 0 && (!mark || pads->step.phase == (unsigned)(*mark & ~SHIP_PICKUP_PAD_HELD)))
             pad->respawn_timer = (int32_t)((uint32_t)pad->respawn_timer + (uint32_t)pads->speed_scale);
-        if (later) {
+        if (pads->pulses) {
             /* The pulse keeps phase 0's angle; R advances it through the update. */
-            if (pads->track_pulse)
-                pads->track_pulse((unsigned)(face - pads->faces),
-                    lit ? 0x8000 | (kind << 12) | ((pad->angle - 0x80) & 4095) : 0);
-            continue;
+            const unsigned angle = (pad->angle - (later ? 0x80 : 0)) & 4095;
+            pads->pulses[i] = (ShipPickupPulse){(unsigned)(face - pads->faces),
+                                              lit ? 0x8000u | (kind << 12) | angle : 0};
         }
+        if (later) continue;
         if (lit) {
             const int16_t depth = (int16_t)ship_abs(rsin(pad->angle));
             gte_write_data(gte, 6, (uint32_t)face->tint_bytes[0] | (uint32_t)face->tint_bytes[1] << 8 |
@@ -93,9 +93,7 @@ void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker 
         }
         for (unsigned c = 0; c < 3; ++c)
             face->tint_bytes[4 + c] = face->tint_bytes[c];
-        if (pads->track_pulse)
-            pads->track_pulse((unsigned)(face - pads->faces),
-                lit ? 0x8000 | (kind << 12) | (pad->angle & 4095) : 0);
         pad->angle = (int16_t)(uint16_t)((uint16_t)pad->angle + 0x80u);
     }
+    return pads->pulses && count > 0 ? (unsigned)count : 0;
 }

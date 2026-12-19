@@ -154,6 +154,7 @@ static unsigned race_restart_cases(FILE *out)
         setup->track_id=13;setup->speed_class=(uint8_t)(n%4);setup->entrant_count=(uint8_t)count;
         setup->race_menu_state=0x6f7d;
         memset(&loading_sound,0,sizeof loading_sound);
+        loading_sound.driver=&ship_sound_spu;
         loading_sound.reverb.enabled=n%7!=0;loading_sound.ready=1;
         loading_sound.master_volume[0]=101;loading_sound.master_volume[1]=97;loading_sound.cd_volume=83;
         for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){0x2000+i*64,64,0,0,4096};
@@ -166,7 +167,7 @@ static unsigned race_restart_cases(FILE *out)
         poll=(ShipControllerPoll){.clock=clock};frame=(ShipFrame){0};
         timing=(ShipRaceTiming){.delta=77,.pulse_clock=123};
         runtime=(ShipRacerRuntime){.racers=racers,.ships=ships,.capacity=15,.count=(uint16_t)count,
-            .display=&display,.game=&game,.hud=&hud,.tracking=&tracking,.primary=(int32_t)primary,
+            .tracking=&tracking,.primary=(int32_t)primary,
             .secondary=(int32_t)((primary+1)%15),.excluded={2,3},.race_mode=(int32_t)mode,
             .participant_mode=(uint8_t)participants,.entrant_slots=entrants,.entrant_count=(uint8_t)count,
             .callbacks={camera_trap,player_trap,ai_trap}};
@@ -216,6 +217,7 @@ static unsigned race_restart_cases(FILE *out)
                 .replay_override=&replay_override,.exit_pending=&exit_pending,.attract_idle_ticks=&attract_idle_ticks,
                 .birds=&setup_birds,.link_mode=link,.particles=&particles};
             ship_race_restart(&restart,ship_controller_clock(&poll,&frame));
+            ship_racers_visual_reset(&runtime,&display,&game,&hud);
             assert(active_camera==&main_camera&&frame.nesting==0&&poll.clock==clock);
             assert(timing.clock==clock/10&&timing.previous_clock==clock/10&&timing.ticks==-1&&timing.auxiliary_clock==0);
             assert(timing.delta==77&&timing.pulse_clock==123);

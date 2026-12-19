@@ -18,6 +18,8 @@
 #include "race_timing.h"
 #include "effect_simulation.h"
 #include "full_effects.h"
+#include "sound_game.h"
+#include "hud_packets.h"
 #include "scene_record.h"
 #include "camera_update.h"
 #include "gate_hazard.h"
@@ -145,6 +147,19 @@ typedef struct {
     ShipWatchVisibility watch_visibility;
     Gte watch_gte;
     uint8_t watch_mask[15];
+    ShipHudPackets hud_packets;
+    ShipShadow *shadows;
+    uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
+    int32_t trail_quads;         /* 801e5684 */
+    ShipLockOnOverlay lock_overlays[15][2];
+    uint16_t weapon_scene_lifetimes[30];
+    SceneWallPlane weapon_scene_impacts[15];
+    SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
+    ShipEffects effects;
+    ShipFullEffects full_storage, *full_effects;
+    bool record_scene;
+    ShipPickupPulse pad_pulses[64];
+    unsigned pulse_count;
 } ShipRaceVisual;
 
 typedef struct {
@@ -165,7 +180,6 @@ typedef struct {
     ShipAnimationAssets animations;
     ShipEventScene events;
     ShipBillboards billboards;
-    ShipShadow *shadows;
     ShipSectionMarker *section_markers;
     int32_t section_marker_count, glow_count;
     uint16_t route_marker_count;
@@ -182,11 +196,8 @@ typedef struct {
     uint8_t trails_first;        /* 8012268c's persistent first local */
     int32_t menu_columns[4], menu_rows[16]; /* initialized 80175ef8/80175f08 */
     RacerTrailPair trail_pairs[15];
-    uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
-    int32_t trail_quads;         /* 801e5684 */
     ObjectHeader *trail_models;
     ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
-    ShipLockOnOverlay lock_overlays[15][2];
     uint8_t pickup_profile;
     int16_t pickup_thresholds[2][8];
     uint8_t pad_phases[64]; /* PAL 2X-8X: each pickup pad's collection phase */
@@ -234,10 +245,6 @@ typedef struct {
     int8_t exit_pending;         /* 8018f0a4: ends the race loop */
     int16_t attract_idle_ticks;
     uint8_t four_reserved, type8; /* 80178364, 80176328 */
-    uint16_t weapon_scene_lifetimes[30];
-    SceneWallPlane weapon_scene_impacts[15];
-    SceneWallPlane *impact_output;
-    void (*track_pulse)(unsigned face, uint16_t pulse);
     uint8_t targeted[16];         /* 801ea988 */
     int32_t collision_mode;       /* 80173300 */
     /* 8012268c's per-frame inputs. */
@@ -277,13 +284,10 @@ typedef struct {
     VECTOR ship_tips[2][16];     /* 801e12ac; XYZ only */
     int32_t cockpit_offsets[6];  /* 8017628c..801762a0 */
     uint8_t cockpit_color[3];    /* 801e1b0c */
-    SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
     int32_t wander[15], timers5[15], timers11[15], durations[13];
     uint8_t steering_divisor, energy_cheat, burst_alternation, wave_distance;
     Position gate;
-    ShipEffects effects;
     ShipEffectUpdate effects_update;
-    ShipFullEffects full_storage, *full_effects;
     ObjectHeader *debris_models[15];
     int32_t glow_level, glow_step;
     int32_t frames_left, dim_step;

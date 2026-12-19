@@ -65,7 +65,9 @@ game-checks: check-spu-transfer
 .PHONY: check-spu-transfer
 
 SPU_REVERB_GAME := src/game/sound_reverb.c
-SPU_REVERB_HEADERS := src/game/sound_reverb.h
+SPU_REVERB_HEADERS := src/game/sound_reverb.h src/game/sound_state.h src/game/types/countdown_state.h
+SOUND_DEVICE_LIBS := $(BUILD)/game/sound-init.a $(SPU_COMMON_LIBRARY) $(SPU_VOICE_LIBRARY)
+SOUND_DEVICE_SRCS := src/game/sound_spu.c $(SPU_COMMON_SOURCE) $(SPU_VOICE_SOURCE)
 
 $(BUILD)/game/psyz/sound_reverb.o: $(SPU_REVERB_GAME) $(SPU_REVERB_HEADERS) src/psyz/spu_voice.mk Makefile
 	mkdir -p $(dir $@)
@@ -76,11 +78,11 @@ $(BUILD)/game/sound-reverb.a: $(BUILD)/game/psyz/sound_reverb.o
 	$(AR) rcs $@ $^
 
 
-$(BUILD)/game/check-spu-reverb: tests/psyz_spu_reverb.c $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_REVERB_HEADERS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c
+$(BUILD)/game/check-spu-reverb: tests/psyz_spu_reverb.c $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_REVERB_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c
 
-$(BUILD)/game/check-spu-reverb-sanitize: tests/psyz_spu_reverb.c $(SPU_REVERB_GAME) $(SPU_REVERB_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
+$(BUILD)/game/check-spu-reverb-sanitize: tests/psyz_spu_reverb.c $(SPU_REVERB_GAME) $(SPU_REVERB_HEADERS) $(SOUND_DEVICE_SRCS) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(SPU_REVERB_GAME) $(SOUND_DEVICE_SRCS) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
 
 check-spu-reverb: $(BUILD)/game/check-spu-reverb $(BUILD)/game/check-spu-reverb-sanitize
 	$(BUILD)/game/check-spu-reverb $(BUILD)/game/spu-reverb-native.bin
@@ -117,7 +119,7 @@ game-checks: check-spu-voice
 SPU_STATE_GAME := src/game/sound_state.c src/game/sound_voices.c src/game/sound_spatial.c src/game/sound_geometry.c src/game/sound_engine.c src/game/sound_effects.c src/game/sound_music.c
 SPU_STATE_DATA := src/game/data/panning_gain_table.c
 SPU_STATE_OBJECT := $(SPU_STATE_GAME:src/game/%.c=$(BUILD)/game/psyz/%.o)
-SPU_STATE_HEADERS := src/game/sound_state.h src/game/sound_spatial.h src/game/sound_geometry.h src/game/sound_engine.h src/game/sound_effects.h src/game/sound_music.h src/game/sound_reverb.h src/game/asset.h src/game/types/racer.h src/game/types/ship.h src/game/types/view.h src/game/types/event_script.h src/game/types/object_header.h src/game/types/transform_object.h
+SPU_STATE_HEADERS := $(SPU_REVERB_HEADERS) src/game/sound_spatial.h src/game/sound_geometry.h src/game/sound_engine.h src/game/sound_effects.h src/game/sound_music.h src/game/asset.h src/game/types/racer.h src/game/types/ship.h src/game/types/view.h src/game/types/event_script.h src/game/types/object_header.h src/game/types/transform_object.h
 
 $(SPU_STATE_OBJECT): $(BUILD)/game/psyz/%.o: src/game/%.c $(SPU_STATE_HEADERS) src/psyz/spu_voice.mk Makefile
 	mkdir -p $(dir $@)
@@ -132,11 +134,11 @@ $(BUILD)/game/sound-state.a: $(SPU_STATE_OBJECT) $(BUILD)/game/psyz/data/panning
 	$(AR) rcs $@ $^
 
 
-$(BUILD)/game/check-sound-state: tests/psyz_sound_state.c $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c
+$(BUILD)/game/check-sound-state: tests/psyz_sound_state.c $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c
 
-$(BUILD)/game/check-sound-state-sanitize: tests/psyz_sound_state.c $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
+$(BUILD)/game/check-sound-state-sanitize: tests/psyz_sound_state.c $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SOUND_DEVICE_SRCS) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SOUND_DEVICE_SRCS) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
 
 check-sound-state: $(BUILD)/game/check-sound-state $(BUILD)/game/check-sound-state-sanitize
 	$(BUILD)/game/check-sound-state $(BUILD)/game/sound-state-native.bin
@@ -150,11 +152,11 @@ game-checks: check-sound-state
 -include $(SPU_STATE_OBJECT:.o=.d) $(BUILD)/game/psyz/panning_gain_table.d
 
 
-$(BUILD)/game/check-sound-reset-timing: tests/sound_reset_timing.c $(BUILD)/game/sound-state.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=spu_write_reg -o $@ $< $(BUILD)/game/sound-state.a $(SPU_VOICE_LIBRARY) $(BUILD)/game/psyz.a src/spu.c
+$(BUILD)/game/check-sound-reset-timing: tests/sound_reset_timing.c $(BUILD)/game/sound-state.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -Wl,--wrap=spu_write_reg -o $@ $< $(BUILD)/game/sound-state.a $(SOUND_DEVICE_LIBS) $(BUILD)/game/psyz.a src/spu.c
 
-$(BUILD)/game/check-sound-reset-timing-sanitize: tests/sound_reset_timing.c src/game/sound_state.c $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=spu_write_reg -o $@ $< src/game/sound_state.c $(SPU_VOICE_SOURCE) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
+$(BUILD)/game/check-sound-reset-timing-sanitize: tests/sound_reset_timing.c src/game/sound_state.c $(SPU_STATE_HEADERS) $(SOUND_DEVICE_SRCS) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=spu_write_reg -o $@ $< src/game/sound_state.c $(SOUND_DEVICE_SRCS) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c
 
 check-sound-reset-timing: $(BUILD)/game/check-sound-reset-timing $(BUILD)/game/check-sound-reset-timing-sanitize
 	$(BUILD)/game/check-sound-reset-timing $(BUILD)/game/sound-reset-timing-native.bin
@@ -180,11 +182,11 @@ EVENT_ACTION_HEADERS := src/game/events.h src/game/event_data.h src/game/event_c
 
 $(BUILD)/game/check-ship-collisions: tests/psyz_ship_collisions.c
 $(BUILD)/game/check-sound-voices: tests/psyz_sound_voices.c tests/weapon_records.h
-$(BUILD)/game/check-ship-collisions $(BUILD)/game/check-sound-voices: $(BUILD)/game/sound-game.a $(BUILD)/game/camera.a $(BUILD)/game/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(EVENT_ACTION_HEADERS) $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter tests/%.c,$^) -Wl,--start-group $(BUILD)/game/sound-game.a $(BUILD)/game/camera.a $(BUILD)/game/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SPU_VOICE_LIBRARY) -Wl,--end-group src/spu.c -lm
+$(BUILD)/game/check-ship-collisions $(BUILD)/game/check-sound-voices: $(BUILD)/game/sound-game.a $(BUILD)/game/camera.a $(BUILD)/game/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(EVENT_ACTION_HEADERS) $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) src/spu.c $(SPU_VOICE_DEPS) $(SPU_STATE_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $(filter tests/%.c,$^) -Wl,--start-group $(BUILD)/game/sound-game.a $(BUILD)/game/camera.a $(BUILD)/game/effect-construction.a $(GAME_TEST_LIBS) $(EVENT_ACTION_LIBS) $(BUILD)/game/sound-state.a $(BUILD)/game/sound-reverb.a $(SOUND_DEVICE_LIBS) -Wl,--end-group src/spu.c -lm
 
-$(BUILD)/game/check-sound-voices-sanitize: tests/psyz_sound_voices.c tests/weapon_records.h $(EVENT_ACTION_SOURCES) $(EVENT_ACTION_HEADERS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SPU_VOICE_SOURCE) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
-	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
+$(BUILD)/game/check-sound-voices-sanitize: tests/psyz_sound_voices.c tests/weapon_records.h $(EVENT_ACTION_SOURCES) $(EVENT_ACTION_HEADERS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_STATE_HEADERS) $(SOUND_DEVICE_SRCS) $(SPU_VOICE_VENDOR) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c $(SPU_VOICE_DEPS) Makefile | $(BUILD)/game
+	$(CC) $(SPU_VOICE_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(sort $(SOUND_GAME_SRCS) $(SOUND_GAME_HELPERS) $(GAME_SANITIZE_SRCS) $(EVENT_ACTION_SOURCES) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SOUND_DEVICE_SRCS) $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/spu.c src/gte.c) -lm
 
 $(BUILD)/game/check-ship-collisions $(BUILD)/game/check-sound-voices $(BUILD)/game/check-sound-voices-sanitize: tests/psyz_game_fixture.inc tests/psyz_ship_collisions.inc
 $(BUILD)/game/check-sound-voices $(BUILD)/game/check-sound-voices-sanitize: tests/psyz_ship_physics.inc

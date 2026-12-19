@@ -285,7 +285,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     play.limit = 0x00ffffffu;
     /* 8015bdc4 builds the table in the scratchpad, which race effects share:
      * kind-3 particles read words the race never rewrites in full. */
-    play.vlc = (ShipVlc){(uint16_t *)game->race.effects.scratch, play.coefficients, &play.limit, &play.saved};
+    play.vlc = (ShipVlc){(uint16_t *)game->race.visual->effects.scratch, play.coefficients, &play.limit, &play.saved};
     ship_vlc_build_table(&play.vlc);
     if (honor_skip && (game->port_settings.values.flags & LINK_SETTINGS_SKIP_MOVIES))
         return 1; /* the same front-end transition as dismissing the movie */

@@ -8,6 +8,7 @@
 #include "frame.h"
 #include "frame_present.h"
 #include "racer_runtime.h"
+#include "racer_projection.h"
 #include "loading_screen.h"
 #include "game_race.h"
 #include "hud_widgets.h"
@@ -123,7 +124,7 @@ typedef struct ShipGame {
     Gte view_gte;               /* Authored player visibility, independent of the output lens. */
     Gte gte;                    /* SDK, resource construction and presentation. */
     Gte *previous_gte;
-    ShipHudPackets hud_packets;
+    ShipHudFlash hud_flash;
     ShipRacerRuntime racers;
     ShipLanguageResources language;
     int32_t display_mode;
@@ -162,6 +163,11 @@ static inline bool ship_game_capturing(const ShipGame *game)
 #else
     return game->race.visual != NULL;
 #endif
+}
+
+static inline ShipFullEffects *ship_game_full_effects(const ShipGame *game)
+{
+    return ship_game_capturing(game) ? game->race.visual->full_effects : NULL;
 }
 
 /* One latched logical input per player. Source storage need only survive

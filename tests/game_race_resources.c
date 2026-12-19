@@ -242,8 +242,8 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
     view.z += 10000;
     ViewCamera camera = {.object = &view, .section = &circuit.circuit.sections[0]};
     Racer racer = {.ship_index = 0};
-    ShipHudPackets hud = {
-        .display = &display, .racers = &racer, .active = &racer, .flash_rgb = {5, 10, 15}};
+    ShipHudPackets hud = {.display = &display, .racers = &racer};
+    ShipHudFlash flash = {.flash_rgb = {5, 10, 15}};
     ship_hud_points_init(&hud);
     const QuadTextureResource *particle_textures[24];
     for (unsigned i = 0; i < 24; ++i)
@@ -347,8 +347,9 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         racer.drawenv_page_0 = &display.background[buffer];
         racer.drawenv_page_1 = &display.overlay[buffer];
         ship_hud_point(&hud, 256, 128, 64, 255, 127, 31, 1);
-        hud.amounts[0] = frame == 11 ? 32 : 0;
-        ship_hud_flash(&hud);
+        flash.amounts[0] = frame == 11 ? 32 : 0;
+        const int32_t flash_index = ship_hud_flash_advance(&flash, racer.ship_index);
+        ship_hud_flash_emit(&hud, &flash, flash_index);
         uint8_t *before_effects = renderer.packets;
         gte->rt[0][0] = gte->rt[1][1] = gte->rt[2][2] = 4096;
         gte->rt[0][1] = gte->rt[0][2] = gte->rt[1][0] = gte->rt[1][2] = gte->rt[2][0] =

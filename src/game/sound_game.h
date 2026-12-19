@@ -74,6 +74,11 @@ bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial 
                                   const Racer *racers, const LapSlot *lap_slots, int16_t lap_length,
                                   ShipLockOn locks[15], int32_t index);
 
+typedef struct {
+    unsigned face;
+    uint16_t value;
+} ShipPickupPulse;
+
 /* 80153c1c state: faces of the circuit (DAT_801985d4), racers DAT_801910e0,
  * roll the 80154660 state (its random also drives 801548dc), phase
  * DAT_80194b90, speed_scale (80173af8), speed_class DAT_801910cc and
@@ -94,7 +99,7 @@ typedef struct {
      * while the block keeps it dark. */
     ShipMotionStep step;
     uint8_t *collected;
-    void (*track_pulse)(unsigned face, uint16_t pulse);
+    ShipPickupPulse *pulses; /* Optional per-pad output in authored order. */
 } ShipPickupPads;
 enum { SHIP_PICKUP_PAD_HELD = 0x80 };
 /* 80153c1c: nothing in phase 8 with challenge kind 2. Otherwise the GTE far
@@ -117,8 +122,8 @@ enum { SHIP_PICKUP_PAD_HELD = 0x80 };
  * once per update, in the phase it was collected in, and the pad stays
  * dark until that phase after the count reaches 0, twelve updates after
  * the collection; phases after 0 leave the face colours and angle to the
- * next update. */
-void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
+ * next update. Returns the number of emitted pulse samples. */
+unsigned ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
                       int32_t count);
 /* The timed-status countdown shared by 8015bb58, 801531b4 and 80153780. Life
  * drops by the low halfword of speed_scale (halfword wrap). Dropping below

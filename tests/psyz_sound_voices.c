@@ -238,6 +238,40 @@ static void engine_action(unsigned action, unsigned ship, bool muted, ShipSoundP
     else ship_sound_engine_stop(sound,spatial,&input->engine,(uint32_t)phase.left);
     engine_snapshot();
 }
+/* No speaker: restart must still replace stale voices, count down effects
+ * and update the listeners without inventing protected-voice completions. */
+static void generation_only(void)
+{
+    engine_prepare();
+    sound->driver = NULL;
+    sound->reverb.reserved = sound->reverb.active = 0;
+    sound->voice_callbacks_enabled = 1;
+    sound->slots[23].flags = sound->channels[23].voice_flags = 1;
+    input->engine.active = 0;
+    uint64_t before = ship_psyz_clock()->ticks;
+    ship_sound_engine_start(sound, spatial, &input->geometry, &input->engine);
+    assert(!sound->slots[23].flags && !sound->channels[23].voice_flags);
+    assert(spatial->slot[0][0] == 0 && spatial->slot[0][1] == 4);
+    assert(input->geometry.tracking[0].changed && !input->geometry.tracking[0].previous_handler);
+    ship_sound_engine_update(sound, spatial, &input->geometry, &input->engine,
+        &input->ships[1], &input->sections[1], SHIP_COUNTDOWN_COUNTING, (ShipSoundPhase){0});
+    assert(input->engine.pulse[0] == 75 && input->engine.pulse[1] == 15);
+    assert(sound->reverb.depth == 87 && !sound->reverb.reserved);
+
+    ship_sound_play(sound, 0, 128, 15, 15, 256, 0, 21, (ShipSoundPhase){0});
+    ShipSoundSlot *effect = &sound->slots[sound->channels[21].owner];
+    effect->lifetime = 2;
+    ship_frame_audio(sound, &(CountdownState){.halt = 1});
+    assert(sound->mute_ticks == 4 && sound->channels[0].key_on_delay == 1);
+    assert(effect->lifetime == 2 && !sound->channels[21].key_on_delay);
+    ship_frame_audio(sound, &(CountdownState){0});
+    assert(effect->lifetime == 1 && !sound->channels[0].key_on_delay);
+    ship_frame_audio(sound, &(CountdownState){0});
+    assert(!effect->flags && !sound->channels[21].voice_flags);
+    assert(sound->channels[0].voice_flags && completion->calls == 0);
+    assert(ship_psyz_clock()->ticks == before);
+}
+
 static void engine_cases(ShipSoundPhase phase)
 {
     const int16_t counts[] = {INT16_MIN,-1,0,1,6,7,8,9,10,20};
@@ -5145,6 +5179,7 @@ static void voice_cases(void)
     event_cases();
     sound_game_cases();
     output_list_cases();
+    generation_only();
     printf("sound voices: %u independent cases, %u game/SDK/register captures; SPU RAM unchanged\n", cases, captures);
 }
 

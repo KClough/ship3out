@@ -24,7 +24,7 @@ static bool watching, audible;
 static uint64_t origin;
 static bool nested;
 static unsigned interrupt_work;
-static ShipSoundState sound;
+static ShipSoundState sound = {.driver = &ship_sound_spu};
 
 static uint64_t ticks(void)
 {

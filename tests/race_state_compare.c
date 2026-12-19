@@ -86,6 +86,23 @@ static bool gameplay(SemObs obs)
         /* Compare handlers, actions, edges and recording state, not the raw
          * device packet (also retained on unpolled pads) or vibration output. */
         return obs != SEM_RACER_UNKNOWN_20 && obs != SEM_RACER_FEEDBACK;
+    case SEM_SUB_SOUND:
+        /* Listener changes drive debris. SPU key status and voice allocation
+         * belong to the device, not to collision feedback or the engine. */
+        return d->guest.owner == SEM_OWNER_SOUND_TRACKING || obs == SEM_ENGINE_PULSE ||
+               obs == SEM_ENGINE_ACTIVE || obs == SEM_ENGINE_REVERB || obs == SEM_ENGINE_REVERB_GATE;
+    case SEM_SUB_ANIMATION:
+        /* Compare allocation, lifecycle, motion and RNG. Free entries and
+         * padding retain the previous occupant of each machine's heap. */
+        return d->guest.owner == SEM_OWNER_GLOBAL || obs == SEM_SHIP_MODEL_ORIGIN ||
+               obs == SEM_SHIP_MODEL_BOUNDS || obs == SEM_RACER_TRAIL_PAIR ||
+               obs == SEM_RESET_A_FLAG || obs == SEM_RESET_B_FLAG || obs == SEM_RESET_C_FLAG ||
+               obs == SEM_BIRD_FLAGS || obs == SEM_BIRD_POSITION || obs == SEM_BIRD_TARGET ||
+               obs == SEM_BIRD_STATE_VALUE || obs == SEM_BIRD_STATE_SEED || obs == SEM_BIRD_STATE_MODE ||
+               obs == SEM_DEBRIS_ACTIVE || obs == SEM_DEBRIS_LIFE || obs == SEM_DEBRIS_POSITION ||
+               obs == SEM_DEBRIS_VELOCITY || obs == SEM_PARTICLE_ACTIVE || obs == SEM_PARTICLE_POSITION ||
+               obs == SEM_PARTICLE_VELOCITY || obs == SEM_TRAIL_STATE || obs == SEM_TRAIL_POSITION ||
+               obs == SEM_TRAIL_VELOCITY;
     case SEM_SUB_HUD:
         /* Include warning timers, blink state and energy easing. DRAWENV
          * and the display dither flag describe the raster, not the HUD. */

@@ -140,7 +140,7 @@ int main(void)
             sound.slots[i].channel0=2;sound.slots[i].channel1=3;
         }
         sound.release_mask=0xffffff;sound.ready=1;sound.reverb.reserved=1;sound.voice_cursor=20;
-        ship_sound_initialize(&sound,modes[m],records);assert_common(0x3fc0);
+        ship_sound_initialize(&sound,modes[m],&ship_sound_spu,records);assert_common(0x3fc0);
         assert(sound.output_mode==modes[m] && sound.reverb.enabled==1);
         assert(sound.reverb.reserved==0 && sound.ready==0 && sound.release_mask==0 && sound.voice_cursor==0);
         assert(sound.uploaded_bytes==12345 && sound.samples[127].base_pitch==2345);

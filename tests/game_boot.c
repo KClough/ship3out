@@ -1206,7 +1206,7 @@ int main(int argc, char **argv)
                             if (menu_until >= 67) {
                                 ship_game_race_view_controller(&game, i);
                                 ship_game_race_view_birds(&game);
-                                ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
+                                ship_output_render(&game.race.outputs, &game.race.visual->effects, game.race.active_camera,
                                                     race_active_racer, game.game_renderer.frame, NULL);
                             }
                             if (menu_until >= 68) {
@@ -1238,7 +1238,7 @@ int main(int argc, char **argv)
                             if (menu_until >= 71) {
                                 /* Retail observes these shared words on entry to the
                                  * billboard pass, before queued models reuse them. */
-                                memcpy(effect_scratch, game.race.effects.scratch, sizeof effect_scratch);
+                                memcpy(effect_scratch, game.race.visual->effects.scratch, sizeof effect_scratch);
                                 /* Projection, CPU clipping colors and sky preserve RGB.
                                  * Any transient billboard fade remains strict. */
                                 view_effects_rgb_untouched &=
@@ -1528,7 +1528,7 @@ int main(int argc, char **argv)
                         bytes(race->outputs.reusable_indices, (size_t)race->outputs.reusable_count * 4);
                     word(race->particles.free_count);
                     if (race->particles.free_count) bytes(race->particles.free_indices, race->particles.free_count * 4);
-                    word((uint32_t)game.hud_packets.point_count);
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
                     word((uint32_t)race->effect_banks.tile); word((uint32_t)race->effect_banks.dot);
                     word((uint32_t)race->effect_banks.quad);
                     word((uint32_t)race->speed_scale); word((uint32_t)race->timing.ticks);
@@ -1617,7 +1617,7 @@ int main(int argc, char **argv)
                     bytes(game.controller.actuators, sizeof game.controller.actuators);
                     word((uint32_t)game.frame.index);
                     word((uint32_t)game.frame.primitive_count); word((uint32_t)game.frame.primitive_base);
-                    word((uint32_t)game.hud_packets.point_count);
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
                 }
                 if (menu_until >= 61) {
                     word((uint32_t)race->dim_step); bytes(&race->pause_initial, 1);
@@ -1755,10 +1755,10 @@ int main(int argc, char **argv)
                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse;
                     const unsigned vertices = hull ? nodes[72]->list.vertex_count + 1 : 0;
                     word(vertices);
-                    for (unsigned i = 0; i < vertices; ++i) bytes(&race->hull_workspace[i].vx, 6);
+                    for (unsigned i = 0; i < vertices; ++i) bytes(&race->visual->hull_workspace[i].vx, 6);
                     unsigned mesh_fades = 0;
                     if (menu_until >= 69) {
-                        mesh_fades = (unsigned)race->trail_quads;
+                        mesh_fades = (unsigned)race->visual->trail_quads;
                         const Racer *active = race_active_racer;
                         const unsigned index = active->ship_index;
                         const Ship *ship = &race_ships[index];
@@ -1776,7 +1776,7 @@ int main(int argc, char **argv)
                 }
                 if (menu_until >= 65)
                     for (unsigned i = 0; i < 15; ++i) {
-                        const ShipShadow *shadow = &race->shadows[i];
+                        const ShipShadow *shadow = &race->visual->shadows[i];
                         word((uint32_t)shadow->intensity);
                         for (unsigned bank = 0; bank < 3; ++bank)
                             for (unsigned j = 0; j < 16; ++j) {
@@ -1799,9 +1799,9 @@ int main(int argc, char **argv)
                 if (menu_until >= 67) {
                     bytes(race->menu_columns, sizeof race->menu_columns);
                     bytes(race->menu_rows, sizeof race->menu_rows);
-                    word((uint32_t)game.hud_packets.point_count);
-                    for (int32_t i = 0; i < game.hud_packets.point_count; ++i) {
-                        const TILE_1 *point = &game.hud_packets.points[i][game.hud_packets.buffer];
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
+                    for (int32_t i = 0; i < game.race.visual->hud_packets.point_count; ++i) {
+                        const TILE_1 *point = &game.race.visual->hud_packets.points[i][game.race.visual->hud_packets.buffer];
                         word((uint32_t)getlen(point)); bytes(&point->r0, 8);
                     }
                 }
@@ -1816,10 +1816,10 @@ int main(int argc, char **argv)
                     const ObjectHeader *droid = game.droid.obj;
                     bytes(droid->transform, 18); bytes(&droid->transform->local_tx, 12);
                     bytes(&droid->transform->transform_dirty, 2);
-                    bytes(menu_until >= 71 ? effect_scratch : race->effects.scratch, sizeof effect_scratch);
+                    bytes(menu_until >= 71 ? effect_scratch : race->visual->effects.scratch, sizeof effect_scratch);
                 }
                 if (menu_until >= 69) {
-                    word(race->gouraud_quad_bytes); word((uint32_t)race->trail_quads);
+                    word(race->visual->gouraud_quad_bytes); word((uint32_t)race->visual->trail_quads);
                     bytes(race->visual->glow_pixels, sizeof race->visual->glow_pixels);
                     const Racer *active = race_active_racer;
                     const unsigned mask = race_racers[active->ship_index].local_view_slot == 1 ? 1 : 16;

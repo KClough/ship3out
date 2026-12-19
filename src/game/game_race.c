@@ -304,6 +304,9 @@ static void race_grid(ShipGame *game)
     };
     ship_race_construct(&race->grid);
     ship_racers_init(racers);
+    ship_racers_bind_views(racers, &game->display);
+    if (ship_game_capturing(game))
+        ship_racers_visual_reset(&game->racers, &game->display, &game->game_renderer, &game->race.visual->hud_packets);
     /* The startup root's matrix/position/rotation-link prefix is the original
      * camera object too; both types retain native-width pointer alignment. */
     _Static_assert(offsetof(ViewObject, x) == offsetof(TransformObject, local_tx), "native view position");
@@ -325,7 +328,7 @@ void ship_game_race_build(ShipGame *game)
     ShipGameRace *race = &game->race;
     ship_circuit_fix_triangles(&race->circuit, &race->scene, race->scene_texture_base);
     race_models(game);
-    race->shadows = ship_effect_shadow_init(ship_active_heap, race_ships, game->assets.shadow, race_force_class_one != 0);
+    race->visual->shadows = ship_effect_shadow_init(ship_active_heap, race_ships, game->assets.shadow, race_force_class_one != 0);
     race_grid(game);
 }
 
@@ -637,8 +640,8 @@ void ship_game_race_setup(ShipGame *game)
      * words. Every retail section fits; a longer one gets its own workspace. */
     const size_t track_bytes = (13 + 2 * (size_t)max_faces) * sizeof(ShipTrackVertex);
     game->renderer.clip = &race->clip;
-    game->renderer.triangle_workspace = &race->effects.triangle_workspace;
-    if (16 + track_bytes <= sizeof race->effects.scratch) {
+    game->renderer.triangle_workspace = &race->visual->effects.triangle_workspace;
+    if (16 + track_bytes <= sizeof race->visual->effects.scratch) {
         game->renderer.track_workspace = (ShipTrackVertex *)(game->renderer.shared + 4);
     } else {
         race->track_workspace = malloc(track_bytes);
@@ -662,7 +665,7 @@ void ship_sim_load(ShipGame *game)
     ship_texture_upload_indexed(ship_archive_entry(0), 0);
     ship_archive_next();
     ship_archive_next(); /* backdrop colours */
-    ship_sim_race_samples_load(&game->sound, game->spatial.samples);
+    ship_race_samples_load(&game->sound, game->spatial.samples);
     race_circuit(game);
     ship_archive_next(); /* display triangle batches */
     race_face_slots(game);

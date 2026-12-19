@@ -300,7 +300,7 @@ static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *c
         ShipHull hull = {.vertices = (const int16_t *)node->list.table,
             .sections = (const uint8_t *)node->list.records, .transform = view,
             .light = (const MATRIX *)view, .vertex_last = node->list.vertex_count,
-            .section_count = (uint16_t)node->list.count, .workspace = race->hull_workspace};
+            .section_count = (uint16_t)node->list.count, .workspace = race->visual->hull_workspace};
         if (record) {
             SceneInstance instance = { .owner = SCENE_OWNER_SHIP + index * 4 + 3, .mode = SCENE_MODEL_HULL,
                 .translation = { view->x, view->y, view->z } };
@@ -443,11 +443,11 @@ void ship_game_race_view_shadows(ShipGame *game)
     ship_ai_setup();
     ShipGameRace *race = &game->race;
     if (race->effects_update.debris_enabled || race_cheat_flags.boosted_handling) return;
-    race->effects.camera = race->visual->eye;
-    race->effects.dither = game->display.dither_enabled;
+    race->visual->effects.camera = race->visual->eye;
+    race->visual->effects.dither = game->display.dither_enabled;
     const bool stepped = ship_scene_classic && !game->frame.classic_pal && game->presentation_steps > 1;
     const ShipShadowEffects shadows = {
-        .shadows = race->shadows, .circuit = &race->circuit.circuit,
+        .shadows = race->visual->shadows, .circuit = &race->circuit.circuit,
         .racers = race_racers, .active = race_active_racer,
         .order = race->grid_order, .phase = race->models.phases,
         .spectator_mask = race->visual->director ? race->visual->watch_mask : NULL,
@@ -459,6 +459,6 @@ void ship_game_race_view_shadows(ShipGame *game)
         ship_scene_classic_runs(game->renderer.ot, SCENE_CLASSIC_MIDDLE);
         ship_scene_classic_mark(game->renderer.ot);
     }
-    ship_effect_shadows(&race->effects, &shadows, race_ships);
+    ship_effect_shadows(&race->visual->effects, &shadows, race_ships);
     if (stepped) ship_scene_classic_mark(game->renderer.ot);
 }

@@ -1,12 +1,11 @@
 #ifndef SHIP_GAME_RACER_RUNTIME_H
 #define SHIP_GAME_RACER_RUNTIME_H
-#include "display.h"
-#include "game_renderer.h"
+#include <stddef.h>
+#include <stdint.h>
 #include "racer.h"
 #include "ship.h"
 #include "input_state.h"
 #include "camera_tracking.h"
-#include "hud_packets.h"
 typedef struct {
     s32 d,b38,b6c,ba0,bd4,c08;
 } ShipRacerClass;
@@ -17,7 +16,7 @@ typedef struct {
 } ShipRacerCallbacks;
 typedef struct {
     Racer *racers; size_t capacity; u16 count;
-    Ship *ships; ShipDisplay *display; ShipGameRenderer *game; ShipHudPackets *hud;
+    Ship *ships;
     ShipRacerClass parameters; ShipRacerCallbacks callbacks;
     CameraTracking *tracking;
     s32 primary,secondary,excluded[2],viewport_mode,race_mode;
@@ -37,7 +36,6 @@ void ship_racer_restart(ShipRacerRuntime *runtime, int32_t index,
                         const ShipRacerCallbacks *callbacks);
 void ship_racers_init(ShipRacerRuntime *runtime);
 void ship_racers_reset(ShipRacerRuntime *runtime);
-void ship_racer_projection(ShipGameRenderer *game,const ShipRacerClass *parameters);
 void ship_camera_tracking_reset(CameraTracking *tracking);
 ViewCamera *ship_camera_start(ViewCamera *camera,Section *section);
 #endif

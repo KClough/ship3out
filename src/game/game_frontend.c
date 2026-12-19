@@ -10,6 +10,7 @@
 #include "progression.h"
 #include "transform_ops.h"
 #include "progression_awards.h"
+#include "racer_projection.h"
 #include "racer_state.h"
 #include "card.h"
 #include "pad_native.h"
@@ -90,7 +91,7 @@ void ship_game_frontend_begin(ShipGame *game)
     front->clock = ship_controller_clock(&game->poll, &game->frame);
     front->idle_deadline = (int32_t)((uint32_t)front->clock + 20000u);
     front->attract_deadline = (int32_t)((uint32_t)front->idle_deadline + 20000u);
-    ship_sound_reverb_depth(&game->sound.reverb, 0);
+    ship_sound_reverb_depth(&game->sound, 0);
     ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
     ship_view_position((ViewObject *)game->assets.root, 0, 0, 0);
     ship_transform_camera_rotation(game->assets.root, 0, 0, 0);

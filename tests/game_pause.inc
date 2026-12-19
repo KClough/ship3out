@@ -91,6 +91,7 @@ static void pause_cases(FILE *out)
    snprintf(names[i],9,"P%u",i);memset(&standings[i],0x5a,sizeof standings[i]);saved_scores[i]=-7;
   }
   ShipSoundSpatial spatial={0};memset(&loading_sound,0,sizeof loading_sound);
+  loading_sound.driver=&ship_sound_spu;
   loading_sound.reverb.enabled=1;loading_sound.ready=1;loading_sound.master_volume[0]=127;loading_sound.master_volume[1]=113;
   for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){.spu_addr=0x2000+i*64,.size=64,.base_pitch=4096};
   for(unsigned i=0;i<24;++i){loading_sound.channels[i].owner=-1;loading_sound.slots[i].channel0=-1;loading_sound.slots[i].channel1=-1;}

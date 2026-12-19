@@ -1,6 +1,7 @@
 /* Consumer parity for retail display, racer viewport/reset and HUD ownership. */
 #define _POSIX_C_SOURCE 200809L
 #include "racer_runtime.h"
+#include "racer_projection.h"
 #include "bios_libc.h"
 #include "frame.h"
 #ifdef SHIP_LOADING_SCREEN
@@ -198,7 +199,7 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
  }
  const u8 slots[4]={3,1,0,2};
  memset(&tracking,0x5c,sizeof tracking);
- runtime=(ShipRacerRuntime){.racers=racers,.capacity=15,.count=4,.ships=ships,.display=&display,.game=&game,.hud=&hud,
+ runtime=(ShipRacerRuntime){.racers=racers,.capacity=15,.count=4,.ships=ships,
   .callbacks={camera_trap,player_trap,ai_trap},.tracking=&tracking,.primary=primary,.secondary=secondary,.excluded={2,3},
   .viewport_mode=viewport,.race_mode=mode?99:0,.participant_mode=participant?2:0,.entrant_slots=slots,.entrant_count=4};
  const u32 addresses[6]={0x80173b04,0x80173b38,0x80173b6c,0x80173ba0,0x80173bd4,0x80173c08};
@@ -207,6 +208,16 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
   (ShipRacerClass){asset_word(addresses[0]+klass*4),asset_word(addresses[1]+klass*4),asset_word(addresses[2]+klass*4),asset_word(addresses[3]+klass*4),asset_word(addresses[4]+klass*4),asset_word(addresses[5]+klass*4)}:
   (ShipRacerClass){.d=320,.b38=256,.b6c=100,.ba0=356,.bd4=240,.c08=256};
  ship_racers_init(&runtime);
+ for(unsigned i=0;i<4;++i){
+  const Racer *r=&racers[i];
+  assert(!r->drawenv_page_0&&!r->drawenv_page_1);
+  if(i==1||i==primary||(viewport&&i==secondary)){
+   assert(r->geom_offset_x==(i!=1&&viewport==2?128:256));
+   assert(r->geom_offset_y==(i!=1&&viewport==1?64:128));
+  }
+ }
+ ship_racers_bind_views(&runtime,&display);
+ ship_racers_visual_reset(&runtime,&display,&game,&hud);
  word(out,runtime.selected-racers);word(out,runtime.active-racers);word(out,runtime.extra-racers);
  word(out,game.aspect);word(out,game.screen);word(out,game.distance);word(out,renderer.screen);word(out,renderer.horizontal);word(out,renderer.vertical);word(out,renderer.near);
  assert(fwrite(&tracking,offsetof(CameraTracking,previous_velocity),1,out)==1);
@@ -241,9 +252,13 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
  DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
  capture=NULL;
  const s16 amounts[6]={-1,0,15,16,17,32767};unsigned which=(viewport*12+primary*4+mode*2+participant)%6;
- for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
- hud.amounts[primary]=amounts[which];hud.force_flash=participant;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
- ClearOTagR(display.ot[buffer],1074);ship_hud_flash(&hud);word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
+ ShipHudFlash flash={.force_flash=participant,.flash_rgb={-30,100,250}};
+ for(unsigned i=0;i<15;++i)flash.amounts[i]=i*13-10;
+ flash.amounts[primary]=amounts[which];
+ ClearOTagR(display.ot[buffer],1074);
+ const int32_t index=ship_hud_flash_advance(&flash,runtime.active->ship_index);
+ ship_hud_flash_emit(&hud,&flash,index);
+ word(out,hud.point_count);word(out,flash.force_flash);assert(fwrite(flash.amounts,2,15,out)==15);
  capture=out;
  DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
  capture=NULL;
@@ -2229,9 +2244,10 @@ static unsigned weapon_dispatch_cases(FILE *out,unsigned *notified){
   const unsigned callback_logged=dispatch_logged;
   const unsigned buffer=n&1;const s16 amounts[6]={-1,0,15,16,17,32767};
   Racer *viewer=&racers[n%4];const unsigned viewed=viewer->ship_index;assert(viewed<4);
-  hud.buffer=buffer;hud.active=viewer;
-  for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
-  hud.amounts[viewed]=amounts[n%6];hud.force_flash=n%3==0;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
+  hud.buffer=buffer;
+  ShipHudFlash flash={.force_flash=n%3==0,.flash_rgb={-30,100,250}};
+  for(unsigned i=0;i<15;++i)flash.amounts[i]=i*13-10;
+  flash.amounts[viewed]=amounts[n%6];
   ClearOTagR(display.ot[buffer],1074);
   static ShipWeaponOutput output;
   dispatch_weapons.output=&output;
@@ -2241,9 +2257,9 @@ static unsigned weapon_dispatch_cases(FILE *out,unsigned *notified){
    assert(record==&records[dispatch_log[dispatch_logged-1][1]]);
    assert(output.kind==SHIP_WEAPON_NONE);
   }
-  int32_t flash=ship_hud_flash_advance(&hud);
-  ship_hud_flash_emit(&hud,flash);
-  word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
+  const int32_t index=ship_hud_flash_advance(&flash,viewed);
+  ship_hud_flash_emit(&hud,&flash,index);
+  word(out,hud.point_count);word(out,flash.force_flash);assert(fwrite(flash.amounts,2,15,out)==15);
   capture=out;
   DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
   capture=NULL;
@@ -3074,6 +3090,7 @@ static void loading_gpu_seed(void)
 static void loading_sound_prepare(unsigned muted,unsigned reentry)
 {
  memset(&loading_sound,0,sizeof loading_sound);
+ loading_sound.driver=&ship_sound_spu;
  memset(loading_observations,0,sizeof loading_observations);
  loading_observations[5]=loading_mutation==1?24:-1;
  loading_observations[6]=loading_mutation==2?0:-1;

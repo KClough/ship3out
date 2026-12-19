@@ -369,7 +369,7 @@ static void race_trace_sample(unsigned sample)
                 h->lag_offset[0], h->lag_offset[1], h->lag_offset[2], lag[0], lag[1], lag[2],
                 h->velocity_accumulator[0], h->velocity_accumulator[1], h->velocity_accumulator[2], viewed->camera_sink, kind);
     }
-    const ShipEffects *effects = &game.race.effects;
+    const ShipEffects *effects = &game.race.visual->effects;
     for (unsigned i = 0; effects->particles && i < 31; ++i) {
         const ParticleRecord *p = &effects->particles[i].body;
         if (!p->active) continue;
@@ -1205,7 +1205,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             ship_scene_enable(scene_distance);
             /* A field boundary can fall between two race substeps. Never
              * carry supplemental births into an Original scene. */
-            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.full_effects = NULL;
+            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.visual->full_effects = NULL;
             if (ship_scene_on != was_on) {
                 gpu_texture_hook = ship_scene_on ? ship_scene_texture : NULL;
                 if (ship_scene_on) {

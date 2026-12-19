@@ -115,6 +115,7 @@ static unsigned race_finish_cases(FILE *out)
         for(unsigned i=0;i<30;++i){o->weapons[i].active=(s16)(i<15?50:0);o->weapons[i].ship_index=(u8)(i%15);
             o->weapons[i].kind=(u8[]){2,3,5,9,11}[i%5];o->weapons[i].kind_data[0]=(u8)((i+1)%15);}
         memset(&loading_sound,0,sizeof loading_sound);loading_sound.reverb.enabled=1;loading_sound.ready=1;
+        loading_sound.driver=&ship_sound_spu;
         loading_sound.master_volume[0]=101;loading_sound.master_volume[1]=97;
         for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){0x2000+i*64,64,0,0,4096};
         for(unsigned i=0;i<24;++i){loading_sound.channels[i].owner=-1;loading_sound.slots[i].channel0=-1;loading_sound.slots[i].channel1=-1;}

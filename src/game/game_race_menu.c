@@ -410,14 +410,12 @@ void ship_game_race_results(ShipGame *game)
         break;
     case 11:
         if (!state->reward_seen[(uint8_t)game->entry.track_group]) {
-            if (SHIP_MENU_GRAPHICS) {
-                ship_sound_reverb_depth(&game->sound.reverb, 0);
-                ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
-                ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
+            ship_sound_reverb_depth(&game->sound, 0);
+            ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
+            ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
 #ifndef SHIP_PSX
-                ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
+            if (SHIP_MENU_GRAPHICS) ship_game_reward_movie(game, game->entry.track_group == 0 ? 4 : 3);
 #endif
-            }
             game->frontend.special_reward = 0;
             state->reward_seen[(uint8_t)game->entry.track_group] = 1;
         }

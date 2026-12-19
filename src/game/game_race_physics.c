@@ -112,20 +112,24 @@ void ship_game_race_simulation_init(ShipGame *game)
     race->camera_route.racers = race_racers;
     race->camera_blend.route = &race->camera_route;
     race->camera_blend.ships = race_ships;
-    ShipEffects *effects = &race->effects;
-    effects->renderer = &game->renderer;
-    effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
-    effects->event_texture = game->assets.effects.event;
-    effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
-    effects->particles = race->particles.records;
-    effects->particle_walls = race->particles.walls;
-    effects->circuit = &race->circuit.circuit;
-    effects->particle_lifetimes = race->particles.lifetimes;
-    effects->events = &race->event_records->records[0];
-    effects->event_lifetimes = race->event_records->lifetimes;
-    effects->event_mask = &race->event_records->mask;
-    effects->particle_templates[0] = race->particles.templates;
-    effects->particle_templates[1] = race->particles.templates + 16;
+    if (ship_game_capturing(game)) {
+        ShipEffects *effects = &race->visual->effects;
+        effects->renderer = &game->renderer;
+        effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
+        effects->event_texture = game->assets.effects.event;
+        effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
+        effects->particles = race->particles.records;
+        effects->particle_walls = race->particles.walls;
+        effects->circuit = &race->circuit.circuit;
+        effects->particle_lifetimes = race->particles.lifetimes;
+        effects->events = &race->event_records->records[0];
+        effects->event_lifetimes = race->event_records->lifetimes;
+        effects->event_mask = &race->event_records->mask;
+        effects->particle_templates[0] = race->particles.templates;
+        effects->particle_templates[1] = race->particles.templates + 16;
+        game->game_renderer.circuit = &race->circuit;
+        game->game_renderer.banks = (const ShipTextureBank (*)[2])race->render.banks;
+    }
     race->debris.random_state = &cosmetic_random;
     race->debris.ships = race_ships;
     race->debris.models = race->debris_models;
@@ -141,8 +145,6 @@ void ship_game_race_simulation_init(ShipGame *game)
     update->mode = game->entry.track_id;
     update->debris_enabled = update->mode == 7 || update->mode == 2 || update->mode == 21;
     update->streak_camera = NULL;
-    game->game_renderer.circuit = &race->circuit;
-    game->game_renderer.banks = (const ShipTextureBank (*)[2])race->render.banks;
     ShipRaceTiming *timing = &race->timing;
     timing->gte = &game->sim_gte;
     timing->countdown = &race_countdown_state;
@@ -247,8 +249,8 @@ static void race_weapons_bind(RaceWeapons *x, ShipGame *game)
         .physics_shift = r->physics_shift, .type8_taken = &r->type8, .four_reserved = &r->four_reserved,
         .step = game->motion_step, .moving = game->motion_players | game->motion_ai};
     x->weapons = (ShipWeapons){.records = game->assets.weapons, .ships = ships, .racers = race_racers,
-        .scene_lifetimes = r->weapon_scene_lifetimes,
-        .scene_impacts = r->impact_output,
+        .scene_lifetimes = ship_game_capturing(game) ? r->visual->weapon_scene_lifetimes : NULL,
+        .scene_impacts = ship_game_capturing(game) && r->visual->record_scene ? r->visual->weapon_scene_impacts : NULL,
         .entries = entries, .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
         .viewed = race_primary_racer_index, .countdown = ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase),
         .sound = &game->sound, .spatial = &game->spatial, .control = r->timing.ticks,
@@ -275,7 +277,7 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
         .alternate = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate};
     race_weapons_bind(&x->gear, game);
     x->collision = (ShipCollision){.response = &x->gear.physics.wall.response,
-        .full = r->full_effects, .visibility_mode = r->playback_mode,
+        .full = ship_game_full_effects(game), .visibility_mode = r->playback_mode,
         .models = r->models.markers, /* 8017bee0 collision hulls, not visual chains. */
         .probes = &r->collision_probes, .gte = gte,
         .viewed = race_primary_racer_index, .other_viewed = race_secondary_racer_index, .pushed = r->contact_pushed};
@@ -324,23 +326,21 @@ void ship_game_race_view_notifies(ShipGame *game)
     contexts.weapons.output = &output;
     ShipWeaponView view;
     if (capture) {
-        r->effects.camera = r->visual->eye;
-        r->effects.dither = game->display.dither_enabled;
         contexts.markers = (ShipMarkerEffects){.textures = (const QuadTextureResource *const *)game->texture_table,
             .phase = r->models.phases, .energy = r->energy, .texture_base = game->models.pickup_base,
             .green = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             .phase_step = !race_countdown_state.halt};
         view = (ShipWeaponView){.game = &game->game_renderer, .queue = &r->visual->model_queue,
-            .effects = &r->effects, .markers = &contexts.markers, .billboards = &r->billboards,
+            .effects = &r->visual->effects, .markers = &contexts.markers, .billboards = &r->billboards,
             .entries = game->random_entries};
     }
     unsigned next = 0;
     const CallbackRecord *record;
     while ((record = ship_weapon_notify_next(&contexts.weapons, &next)))
         if (capture) ship_weapon_emit(&view, &contexts.weapons, record, &output);
-    const int32_t flash = ship_hud_flash_advance(&game->hud_packets);
-    if (capture) ship_hud_flash_emit(&game->hud_packets, flash);
+    const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
+    if (capture) ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash);
 }
 
 
@@ -849,7 +849,7 @@ static void race_pit_lane(ShipGame *game, const ShipDamage *damage)
     ShipGameRace *race = &game->race;
     const CountdownState *countdown = &race_countdown_state;
     const ShipDebrisBurst burst = {.ships = race_ships, .racers = race_racers,
-        .full = race->full_effects, .visibility_mode = race->playback_mode,
+        .full = ship_game_full_effects(game), .visibility_mode = race->playback_mode,
         .primary_index = race_primary_racer_index, .secondary_index = race_secondary_racer_index,
         .alternate_mode = race_split_screen, .mode = race_link_mode,
         .step = race->effects_update.step, .pit = race->effects_update.births.pit};
@@ -879,8 +879,10 @@ static void race_pickup_pads(ShipGame *game, ShipMotionStep step)
     const ShipPickupPads pads = {.sound = &game->sound, .spatial = &game->spatial, .gte = &game->sim_gte,
         .faces = race->circuit.circuit.faces, .racers = race_racers, .roll = &roll, .phase = race_phase,
         .speed_scale = race->speed_scale, .speed_class = race->speed_class, .challenge_kind = game->challenge.kind,
-        .step = step, .collected = race->pad_phases, .track_pulse = race->track_pulse};
-    ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
+        .step = step, .collected = race->pad_phases,
+        .pulses = ship_game_capturing(game) && race->visual->record_scene ? race->visual->pad_pulses : NULL};
+    const unsigned written = ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
+    if (written) race->visual->pulse_count = written;
 }
 
 static void race_targets(ShipGame *game, unsigned i)
@@ -1052,7 +1054,7 @@ bool ship_game_race_integrate(ShipGame *game, unsigned phase, const ShipRaceInpu
         effects->step.phase = phase;
         if (!effects->suppressed && effects->debris_enabled) race_streak_camera(game, effects);
         ship_effect_update(&game->sim_gte, race->active_camera, effects);
-        if (race->full_effects) ship_full_effects_update(race->full_effects, effects->step);
+        if (ship_game_full_effects(game)) ship_full_effects_update(ship_game_full_effects(game), effects->step);
         race_pit_lane(game, &ai.gear.damage);
     }
     /* The next fire edge sees the sections reached in this step. */
@@ -1385,7 +1387,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             const unsigned slot = (unsigned)__builtin_ctz(m);
             const CallbackRecord *record = &game->assets.weapons[slot];
             out->weapon[slot] = (SceneRaceWeapon){
-                ship_weapon_slot_owner(game->race.weapon_scene_lifetimes[slot], slot),
+                ship_weapon_slot_owner(game->race.visual->weapon_scene_lifetimes[slot], slot),
                 {record->x, record->y, record->z}};
         }
 }
@@ -1491,7 +1493,7 @@ static void race_wreck_update(ShipGame *game, const ShipWeapons *weapons, unsign
         const ShipTrailTables *own = &race->own_trails[index];
         const bool fits = model->list.vertex_count <= race->trail_choices;
         const ShipWreckSmoke smoke = {.ships = ships, .racers = race_racers, .viewed = race_active_racer,
-            .full = race->full_effects, .visibility_mode = race->playback_mode,
+            .full = ship_game_full_effects(game), .visibility_mode = race->playback_mode,
             .particles = &race->particles, .events = race->event_records, .trails = &race->debris.trails,
             .trail_choices = model, .trail_order = fits ? race->trail_order : own->order,
             .trail_spans = fits ? race->trail_spans : own->spans,
@@ -1585,7 +1587,7 @@ void ship_game_race_frame_effects(ShipGame *game)
         }
     }
     ship_effect_update(&game->sim_gte, race->active_camera, update);
-    if (race->full_effects) ship_full_effects_update(race->full_effects, update->step);
+    if (ship_game_full_effects(game)) ship_full_effects_update(ship_game_full_effects(game), update->step);
 }
 
 void ship_game_race_frame_world(ShipGame *game)
@@ -1604,7 +1606,7 @@ void ship_game_race_frame_world(ShipGame *game)
     ship_output_update(&race->outputs, &output);
     race_pit_lane(game, &physics.damage);
     ship_weapon_record_bursts(game->assets.weapons, &race->particles, &cosmetic_random,
-        race->weapon_scene_impacts);
+        ship_game_capturing(game) ? race->visual->weapon_scene_impacts : NULL);
     ship_bird_update(&race->birds, race_split_screen, race_ships, race_racers,
         race_active_racer->ship_index, race->active_camera->object, race_ships[race_primary_racer_index].section);
     ship_weapon_callbacks(&physics.weapons);

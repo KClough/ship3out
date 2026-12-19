@@ -449,7 +449,7 @@ static bool race_trail_mesh(ShipGame *game, unsigned index, const RacerResetBloc
             ship_effect_trail_points(race->visual->eye, entry, scale, scale, quad);
             points[0] = quad[0]; points[1] = quad[1]; points[2] = quad[3]; points[3] = quad[2];
         } else {
-            ship_effect_square_points(race->visual->eye, entry, scale, &race->trail_quads,
+            ship_effect_square_points(race->visual->eye, entry, scale, &race->visual->trail_quads,
                 &points[0], &points[1], &points[3], &points[2]);
         }
         for (unsigned p = 0; p < 4; ++p) {
@@ -645,7 +645,7 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
     if (glow_view) {
         if (!glow) {
             if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
-            ship_effect_flare(&race->effects, &pos, 128, color, (uint8_t)volume, output);
+            ship_effect_flare(&race->visual->effects, &pos, 128, color, (uint8_t)volume, output);
             if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
             if (record_flare) ship_scene_exhaust_end();
         } else {
@@ -671,12 +671,12 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
                                         race->frame_clock, race->visual->glow_pixels);
             if (volume) {
                 const int32_t half = volume >> 1;
-                ship_effect_flare(&race->effects, &pos, half, color, (uint8_t)volume, SHIP_FLARE_CLASSIC);
-                ship_effect_halo(&race->effects, index, &pos, color, volume, game->presentation.page, SHIP_FLARE_CLASSIC);
+                ship_effect_flare(&race->visual->effects, &pos, half, color, (uint8_t)volume, SHIP_FLARE_CLASSIC);
+                ship_effect_halo(&race->visual->effects, index, &pos, color, volume, game->presentation.page, SHIP_FLARE_CLASSIC);
             }
             if (ship_scene_on) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_CORE,
                 ship_scene_classic && (game->frame.classic_pal || game->presentation_steps == 1) ? NULL : offset);
-            ship_effect_glow_box(&race->effects, block, &race_ships[index],
+            ship_effect_glow_box(&race->visual->effects, block, &race_ships[index],
                 &race->visual->trail_state[index], race->frame_clock, (int16_t)game->presentation.page);
             if (ship_scene_on) ship_scene_exhaust_end();
             if (ship_scene_classic) ship_scene_classic_flare(index, first, game->renderer.packets);
@@ -684,11 +684,11 @@ static void race_trail_glow(ShipGame *game, const RacerResetBlock *block,
     } else {
         const int32_t size = local ? (volume >> 3) + 48 : 144;
         if (record_flare) ship_scene_exhaust_begin_at(index, SCENE_EXHAUST_FLARE, offset);
-        ship_effect_flare(&race->effects, &pos, size, color, (uint8_t)volume, output);
+        ship_effect_flare(&race->visual->effects, &pos, size, color, (uint8_t)volume, output);
         if (replace) ship_scene_classic_flare(index, first, game->renderer.packets);
         if (record_flare) ship_scene_exhaust_end();
     }
-    race_track_glow(game, &race->effects, index, race_active_racer->ship_index, &pos, color, road_seed);
+    race_track_glow(game, &race->visual->effects, index, race_active_racer->ship_index, &pos, color, road_seed);
 }
 
 static void scene_reflections(const ShipGame *game, const ShipEffects *effects, unsigned viewed,
@@ -757,18 +757,18 @@ static void scene_ship_exhaust(ShipGame *game, unsigned viewed, uint32_t road_se
          * Classic reconstructs both from its own sample. */
         if (halo ? !ship_scene_classic : flare) {
             ship_scene_exhaust_begin(index, SCENE_EXHAUST_FLARE);
-            ship_effect_flare(&race->effects, &center, size, color, 128, output);
+            ship_effect_flare(&race->visual->effects, &center, size, color, 128, output);
             ship_scene_exhaust_end();
             if (ship_scene_classic_full && !followed && race->frame_clock >= 101 &&
                 !ship_racer_effect_bit(race_racers, viewed, race->visual->director ? race->visual->watch_mask[index] : ship->view_mask)) {
                 /* There is no native packet span to replace for this ship. */
                 ship_scene_classic_flare(index, game->renderer.packets, game->renderer.packets);
-                race_track_glow(game, &race->effects, index, viewed, &center, color, &road_seed);
+                race_track_glow(game, &race->visual->effects, index, viewed, &center, color, &road_seed);
             }
         }
         /* Equal-depth fans draw in submission order: star, then halo. */
         if (halo && !ship_scene_classic)
-            ship_effect_halo(&race->effects, index, &center, color, 255, game->presentation.page, output);
+            ship_effect_halo(&race->visual->effects, index, &center, color, 255, game->presentation.page, output);
         const RacerResetBlock *block = &race->visual->scene_trails[index];
         if (block->entries[block->value].flag && !followed && !race_split_screen &&
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)) {
@@ -807,8 +807,8 @@ static void scene_trail_fade(ShipGameRace *race, int32_t fade)
 void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade, uint32_t road_seed)
 {
     ShipGameRace *race = &game->race;
-    race->gouraud_quad_bytes = 0;
-    race->trail_quads = 0;
+    race->visual->gouraud_quad_bytes = 0;
+    race->visual->trail_quads = 0;
     if (ship_scene_on && fade >= 0) scene_trail_fade(race, fade);
     if (ship_scene_classic_live) race->visual->step_views[race->visual->step_view_count - 1].road_count = 0;
     if (race_countdown_state.countdown > 0) return;
@@ -817,11 +817,11 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade, uint32_t road
     if (ship_scene_on) {
         scene_ship_exhaust(game, active->ship_index, road_seed);
         if (!ship_scene_classic_live) {
-            const ViewCamera *camera = race->effects.camera;
+            const ViewCamera *camera = race->visual->effects.camera;
             const ViewObject *object = camera->object;
             const int32_t eye[] = {object->x, object->y, object->z};
             ship_scene_effects_stepped(race->effects_update.step.count > 1);
-            scene_reflections(game, &race->effects, active->ship_index, eye, camera->section, 0);
+            scene_reflections(game, &race->visual->effects, active->ship_index, eye, camera->section, 0);
             ship_scene_effects_stepped(false);
         }
     }
@@ -862,15 +862,15 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade, uint32_t road
         }
         if (race_link_mode == 2 && ship_racer_type_zero(race_racers, i)) {
             /* Both rings are the active racer's: key them to its ship. */
-            const uint8_t *first = race->effects.renderer->packets;
+            const uint8_t *first = race->visual->effects.renderer->packets;
             if (ship_scene_on) ship_scene_exhaust_begin(active->ship_index, SCENE_EXHAUST_TIP0);
-            ship_effect_ship_trail(&race->effects, ship, active->wingtip_trail_0, race->trail_count,
-                128, &race->gouraud_quad_bytes);
+            ship_effect_ship_trail(&race->visual->effects, ship, active->wingtip_trail_0, race->trail_count,
+                128, &race->visual->gouraud_quad_bytes);
             if (ship_scene_on) ship_scene_exhaust_begin(active->ship_index, SCENE_EXHAUST_TIP1);
-            ship_effect_ship_trail(&race->effects, ship, active->wingtip_trail_1, race->trail_count,
-                128, &race->gouraud_quad_bytes);
+            ship_effect_ship_trail(&race->visual->effects, ship, active->wingtip_trail_1, race->trail_count,
+                128, &race->visual->gouraud_quad_bytes);
             if (ship_scene_on) ship_scene_exhaust_end();
-            if (ship_scene_classic_live) ship_scene_classic_replace(first, race->effects.renderer->packets);
+            if (ship_scene_classic_live) ship_scene_classic_replace(first, race->visual->effects.renderer->packets);
         }
     }
 }

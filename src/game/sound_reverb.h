@@ -13,5 +13,6 @@ typedef struct {
 
 void ship_sound_reverb_enable(ShipSoundReverb *state);
 void ship_sound_reverb_activate(ShipSoundReverb *state);
-void ship_sound_reverb_depth(ShipSoundReverb *state, uint8_t depth);
+struct ShipSoundState;
+void ship_sound_reverb_depth(struct ShipSoundState *sound, uint8_t depth);
 #endif

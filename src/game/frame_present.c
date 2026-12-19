@@ -3,15 +3,6 @@
 #include "pal.h"
 #include "ship_abort.h"
 
-void ship_frame_audio(ShipSoundState *sound, const CountdownState *countdown)
-{
-    /* Own the caller's work at its real boundaries, including the return
-     * after a field wait. */
-    ship_psyz_advance_by(2);
-    ship_psyz_advance_atomic(2);
-    ship_sound_update(sound, ship_countdown(countdown->halt, countdown->countdown_phase));
-}
-
 void ship_frame_flip(ShipFramePresentation *presentation, const int32_t *loading)
 {
     ship_psyz_advance_by(1);

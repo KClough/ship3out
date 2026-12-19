@@ -63,7 +63,7 @@ static void frozen_view(const ShipFrozenView *source)
             const SceneShadow *shadow = (const void *)h;
             frozen_emit(h, h->bytes);
             if (ship_scene_classic)
-                ship_effect_frozen_shadow(&game.race.circuit.circuit, &game.race.shadows[shadow->ship],
+                ship_effect_frozen_shadow(&game.race.circuit.circuit, &game.race.visual->shadows[shadow->ship],
                                           shadow, game.display.dither_bits);
             continue;
         }

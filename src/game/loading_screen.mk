@@ -20,7 +20,7 @@ $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: 
 $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: tests/game_race_restart.inc
 $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: tests/game_race_finish.inc
 $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: tests/game_record_name.inc
-LOADING_SANITIZE_SRCS := $(sort $(GAME_LOADING_SRCS) src/game/sound_init.c $(SPU_COMMON_SOURCE) src/game/model_instance_clone.c $(GAME_SANITIZE_SRCS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) $(SPU_VOICE_SOURCE) src/spu.c)
+LOADING_SANITIZE_SRCS := $(sort $(GAME_LOADING_SRCS) src/game/sound_init.c $(SOUND_DEVICE_SRCS) src/game/model_instance_clone.c $(GAME_SANITIZE_SRCS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) src/spu.c)
 LOADING_SANITIZE_SRCS += src/game/resident_game.c src/game/pickup_cancel.c src/psyz/cd_stream.c
 $(BUILD)/game/check-loading-screen-sanitize: $(CD_STREAM_VENDOR) src/psyz/cd_stream.h
 LOADING_MUSIC_SRCS := src/game/game_music.c src/game/music_playlist.c

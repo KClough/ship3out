@@ -3,18 +3,17 @@
 #include "scene_overlay.h"
 #include "ship_abort.h"
 
-int32_t ship_hud_flash_advance(ShipHudPackets *hud)
+int32_t ship_hud_flash_advance(ShipHudFlash *flash, unsigned index)
 {
-    const unsigned index = hud->active->ship_index;
-    const bool forced = hud->force_flash != 0;
-    hud->force_flash = 0;
-    if (index >= 15 || (hud->amounts[index] <= 0 && !forced))
+    const bool forced = flash->force_flash != 0;
+    flash->force_flash = 0;
+    if (index >= 15 || (flash->amounts[index] <= 0 && !forced))
         return -1;
-    hud->amounts[index] = hud->amounts[index] >= 16 ? hud->amounts[index] - 16 : 0;
+    flash->amounts[index] = flash->amounts[index] >= 16 ? flash->amounts[index] - 16 : 0;
     return (int32_t)index;
 }
 
-void ship_hud_flash_emit(ShipHudPackets *hud, int32_t index)
+void ship_hud_flash_emit(ShipHudPackets *hud, const ShipHudFlash *flash, int32_t index)
 {
     if (hud->buffer < 0 || hud->buffer >= 3)
         abort();
@@ -25,9 +24,9 @@ void ship_hud_flash_emit(ShipHudPackets *hud, int32_t index)
     SetTile(tile);
     SetSemiTrans(tile, 1);
     SetDrawMode(mode, 1, 1, GetTPage(0, 1, 0, 0), NULL);
-    const int32_t amount = hud->amounts[index];
-    const int32_t red = hud->flash_rgb[0] + amount, green = hud->flash_rgb[1] + amount,
-                  blue = hud->flash_rgb[2] + amount;
+    const int32_t amount = flash->amounts[index];
+    const int32_t red = flash->flash_rgb[0] + amount, green = flash->flash_rgb[1] + amount,
+                  blue = flash->flash_rgb[2] + amount;
     tile->r0 = red >= 256 ? 255 : red;
     tile->g0 = green >= 256 ? 255 : green;
     tile->b0 = blue >= 256 ? 255 : blue;
@@ -40,10 +39,4 @@ void ship_hud_flash_emit(ShipHudPackets *hud, int32_t index)
         const int16_t xy[4][2] = {{0, 0}, {tile->w, 0}, {0, tile->h}, {tile->w, tile->h}};
         ship_overlay_flat(xy, (CVECTOR){tile->r0, tile->g0, tile->b0, 0}, 1, true);
     }
-}
-
-void ship_hud_flash(ShipHudPackets *hud)
-{
-    const int32_t index = ship_hud_flash_advance(hud);
-    ship_hud_flash_emit(hud, index);
 }

@@ -509,12 +509,13 @@ static void startup_racers(ShipGame *game)
 
     /* 801339a4. Handlers are identities, as for native physics; the race
      * reinstalls them (80134014) before any is dispatched. */
-    game->game_renderer.renderer = &game->renderer;
-    game->renderer.shared = game->race.effects.scratch;
+    if (ship_game_capturing(game)) {
+        game->game_renderer.renderer = &game->renderer;
+        game->renderer.shared = game->race.visual->effects.scratch;
+    }
     int32_t cls = racer_class_index;
     game->racers = (ShipRacerRuntime){
         .racers = race_racers, .capacity = 15, .count = race_racer_count, .ships = race_ships,
-        .display = &game->display, .game = &game->game_renderer, .hud = &game->hud_packets,
         .parameters = {racer_class_projection_width[cls], racer_class_projection_scale_x[cls], racer_class_camera_left[cls],
                        racer_class_camera_right[cls], racer_class_projection_height[cls], racer_class_projection_scale_y[cls]},
         .callbacks = {.camera = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown,
@@ -527,6 +528,8 @@ static void startup_racers(ShipGame *game)
         .selected = race_primary_racer, .active = race_active_racer, .extra = race_secondary_racer,
     };
     ship_racers_allocate(&game->racers, 15);
+    if (ship_game_capturing(game))
+        ship_racers_visual_reset(&game->racers, &game->display, &game->game_renderer, &game->race.visual->hud_packets);
     race_racer_count = game->racers.count;
     race_primary_racer = game->racers.selected;
     race_secondary_racer = game->racers.extra;
@@ -709,7 +712,7 @@ bool ship_sim_open(ShipGame *game, const char *assets, ShipDisc *image)
     texture_slot_count = (uint16_t)game->textures.count;
 
     startup_listeners(game);
-    ship_sound_spatial_reset(&game->spatial);
+    ship_sound_engine_start(&game->sound, &game->spatial, &game->sound_geometry, &game->sound_engine);
     startup_roster(game);
     startup_models(game);
     ship_startup_assets_decode(&game->assets);
