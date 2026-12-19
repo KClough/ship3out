@@ -104,65 +104,50 @@ void ship_scene_record_sky(const GridPrimitiveSet *rec, const SceneSky *snapshot
 
 static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
 {
-    register s32 row;
-    register s32 next;
-    s32 col;
-    s32 k;
-    POLY_G4 *g4;
-    POLY_FT4 *node;
-    SVECTOR *row0;
-    SVECTOR *row1;
-    u32 *colour0;
-    u32 *colour1;
-    for (row = 0; row < 25; row = next) {
-        node = &rec->strip[(cell + row) & 63];
-        s32 *d0, *d1, *d2, *d3;
-        g4 = &rec->grid[row][0];
-        k = (row + cell) & 0x3f;
-        colour0 = scene_sky_colors[k];
-        colour1 = scene_sky_colors[(k + 1) & 0x3f];
-        row0 = scene_sky_vertices[row];
-        row1 = scene_sky_vertices[row + 1];
-        d0 = (s32 *)&node->x0;
-        d1 = (s32 *)&node->x1;
-        d2 = (s32 *)&node->x2;
-        d3 = (s32 *)&node->x3;
-        next = row + 1;
-        for (col = 6; col >= 0; col--) {
-            scene_vertex(gte, row0++);
-            gte_execute(gte, 0x4a180001);
-            *(u32 *)&g4->r0 = *colour0;
-            { u32 xy = gte_read_data(gte, 14); memcpy((s32 *)&g4->x0, &xy, 4); }
-            scene_vertex(gte, row1);
-            gte_execute(gte, 0x4a180001);
-            *(u32 *)&g4->r2 = *colour1;
-            { u32 xy = gte_read_data(gte, 14); memcpy((s32 *)&g4->x2, &xy, 4); }
-            scene_vertex(gte, row0);
-            gte_execute(gte, 0x4a180001);
-            *(u32 *)&g4->r1 = *++colour0;
-            { u32 xy = gte_read_data(gte, 14); memcpy((s32 *)&g4->x1, &xy, 4); }
-            scene_vertex(gte, ++row1);
-            gte_execute(gte, 0x4a180001);
-            *(u32 *)&g4->r3 = *++colour1;
-            { u32 xy = gte_read_data(gte, 14); memcpy((s32 *)&g4->x3, &xy, 4); }
-            g4++;
+    /* The seven coloured quads share eight vertices across each row. Keep
+     * the preceding row instead of projecting every corner of every face. */
+    uint32_t xy[2][SCENE_SKY_COLUMNS];
+    for (unsigned row = 0; row <= SCENE_SKY_ROWS; ++row) {
+        uint32_t *bottom = xy[row & 1];
+        for (unsigned col = 0; col < SCENE_SKY_COLUMNS; ++col) {
+            scene_vertex(gte, &scene_sky_vertices[row][col]);
+            gte_execute(gte, SHIP_GTE_RTPS);
+            bottom[col] = gte_read_data(gte, 14);
         }
-        row0++;
-        row1++;
-        scene_vertex(gte, row0);
-        gte_execute(gte, 0x4a180001);
-        row0++;
-        { u32 xy = gte_read_data(gte, 14); memcpy(d0, &xy, 4); }
-        scene_vertex(gte, row0);
-        gte_execute(gte, 0x4a180001);
-        { u32 xy = gte_read_data(gte, 14); memcpy(d1, &xy, 4); }
-        scene_vertex(gte, row1);
-        gte_execute(gte, 0x4a180001);
-        row1++;
-        { u32 xy = gte_read_data(gte, 14); memcpy(d2, &xy, 4); }
-        scene_vertex(gte, row1);
-        gte_execute(gte, 0x4a180001);
-        { u32 xy = gte_read_data(gte, 14); memcpy(d3, &xy, 4); }
+        if (!row) continue;
+        const uint32_t *top = xy[(row - 1) & 1];
+        const uint32_t *upper = scene_sky_colors[(cell + row - 1) & 63];
+        const uint32_t *lower = scene_sky_colors[(cell + row) & 63];
+        for (unsigned col = 0; col < SCENE_SKY_COLUMNS - 1; ++col) {
+            POLY_G4 *q = &rec->grid[row - 1][col];
+            memcpy(&q->r0, &upper[col], 4);
+            memcpy(&q->r1, &upper[col + 1], 4);
+            memcpy(&q->r2, &lower[col], 4);
+            memcpy(&q->r3, &lower[col + 1], 4);
+            memcpy(&q->x0, &top[col], 4);
+            memcpy(&q->x1, &top[col + 1], 4);
+            memcpy(&q->x2, &bottom[col], 4);
+            memcpy(&q->x3, &bottom[col + 1], 4);
+        }
+    }
+
+    /* Project the textured strip last. Its final two pairs replace all four
+     * depth FIFO entries in retail order, just like the deferred path. */
+    uint32_t left = 0, right = 0;
+    for (unsigned row = 0; row <= SCENE_SKY_ROWS; ++row) {
+        const uint32_t prev_left = left, prev_right = right;
+        scene_vertex(gte, &scene_sky_vertices[row][8]);
+        gte_execute(gte, SHIP_GTE_RTPS);
+        left = gte_read_data(gte, 14);
+        scene_vertex(gte, &scene_sky_vertices[row][9]);
+        gte_execute(gte, SHIP_GTE_RTPS);
+        right = gte_read_data(gte, 14);
+        if (!row) continue;
+        POLY_FT4 *q = &rec->strip[(cell + row - 1) & 63];
+        memcpy(&q->x0, &prev_left, 4);
+        memcpy(&q->x1, &prev_right, 4);
+        memcpy(&q->x2, &left, 4);
+        memcpy(&q->x3, &right, 4);
     }
 }
 
@@ -205,8 +190,7 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
                  rotation[0] & 0x3f);
     ship_scene_scale_transform(gte, &sky, aspect, depth);
     const MATRIX *view = (const MATRIX *)&sky;
-    for (unsigned word = 0; word < 5; ++word)
-        gte_write_ctrl(gte, word, ship_matrix_rotation_word(view, word));
+    ship_gte_matrix(gte, 0, view);
     for (unsigned axis = 0; axis < 3; ++axis)
         gte_write_ctrl(gte, 5 + axis, view->t[axis]);
     setaddr(rec->strip_last, rec->strip_first);

@@ -5,6 +5,9 @@
 #include <libetc.h>
 #include "pal.h"
 #include <assert.h>
+/* Called with interrupts masked. Only a display at the queue front can flip. */
+void ship_frame_try_flip(ShipFrame *frame);
+
 
 #ifdef SHIP_PSX
 #define SHIP_FRAME_WAIT_FIELD() VSync(0)

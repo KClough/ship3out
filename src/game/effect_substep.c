@@ -255,8 +255,7 @@ static void transform_direction(Gte *g, const VariableRecordList *model, const M
     const int32_t y = (uint16_t)(odd ? direction->component_2_or_clut : direction->component_1_or_tpage);
     const int32_t z = (uint16_t)(odd ? direction->component_0_or_depth : direction->component_2_or_clut);
     ship_gte_vector(g, 0, x, y, z);
-    for (unsigned i = 0; i < 5; ++i)
-        gte_write_ctrl(g, 8 + i, ship_matrix_rotation_word(matrix, i));
+    ship_gte_matrix(g, 8, matrix);
     gte_execute(g, 0x4a4a6012);
     for (unsigned i = 0; i < 3; ++i)
         out[i] = (int16_t)gte_read_data(g, 9 + i);

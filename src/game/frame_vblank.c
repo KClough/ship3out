@@ -57,6 +57,13 @@ void ship_frame_flush_race(ShipFrame *frame)
     }
 }
 
+void ship_frame_try_flip(ShipFrame *frame)
+{
+    int32_t taken=(frame->tail+1)&7;
+    if(frame->busy && taken!=frame->head && frame->commands[taken].kind==-1)
+        flip(frame,taken);
+}
+
 void ship_frame_vblank(void)
 {
     ShipFrame *frame=ship_frame_current;assert(frame);
@@ -64,11 +71,8 @@ void ship_frame_vblank(void)
     if(frame->menu_flipped) frame->menu_flipped=false;
     else {
         frame->fields=(int32_t)((uint32_t)frame->fields+1);
-        if(frame->busy && frame->fields>=(frame->fast_menu?1:frame->period)){
-            int32_t taken=(frame->tail+1)&7;
-            if(taken!=frame->head && frame->commands[taken].kind==-1)
-                flip(frame,taken);
-        }
+        if(frame->fields>=(frame->fast_menu?1:frame->period))
+            ship_frame_try_flip(frame);
     }
     ship_frame_leave(frame);
 }

@@ -117,7 +117,10 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
                             unsigned selector);
 void ship_renderer_clip(ShipRenderer *ctx);
 
-typedef struct { int16_t sx, sy; uint16_t depth, outside; } ShipModelVertex;
+typedef struct {
+    union { struct { int16_t sx, sy; }; uint32_t sxy; };
+    uint16_t depth, outside;
+} ShipModelVertex;
 typedef struct { uint32_t rotation[5]; int32_t translation[3]; } ShipModelMatrix;
 typedef struct {
     const int16_t (*vertices)[6];

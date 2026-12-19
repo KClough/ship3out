@@ -5,7 +5,7 @@ PSX_GCC ?= $(abspath $(PSX)/gcc/bin)
 PSX_CC := $(PSX_GCC)/mipsel-none-elf-gcc
 PSX_LIBC := $(abspath $(PSX)/libc)
 PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zero-division \
-    -O2 -ffunction-sections -fdata-sections -fwrapv -fno-strict-aliasing \
+    -O3 -flto=auto -ffunction-sections -fdata-sections -fwrapv -fno-strict-aliasing \
     -std=gnu11 -DSHIP_PSX -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT \
     -isystem $(PSX_LIBC)/include -Isrc/psx/include -Ithird_party/psyz/psyz/include \
     -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
@@ -15,9 +15,13 @@ PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wi
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
 PSX_LD := $(wildcard src/psx/*.ld)
+PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out
+PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
 
-.PHONY: psx
+.PHONY: psx psx-unlocked
 psx: $(PSX)/ship3out.iso
+# Benchmark only: race display flips on DMA completion, not every two fields.
+psx-unlocked: $(PSX)/unlocked/ship3out.iso
 
 # The toolchain zip includes MIPS-I soft-float libgcc. Override PSX_GCC with
 # an installed bin directory on hosts other than x86-64 Linux.
@@ -42,16 +46,21 @@ $(PSX_LIBC)/lib/libc.a: src/psx/mips.ini | $(PSX_CC)
 $(PSX)/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -MMD -MP -c $< -o $@
+$(PSX)/unlocked/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+	@mkdir -p $(@D)
+	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_UNLOCKED -MMD -MP -c $< -o $@
 $(PSX)/psx/entry.o: src/psx/entry.S src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	$(PSX_CC) $(PSX_FLAGS) -c $< -o $@
-$(PSX)/ship3out.elf: $(PSX_OBJS) $(PSX_LD) $(PSX_LIBC)/lib/libc.a
+$(PSX)/ship3out.elf: $(PSX_OBJS)
+$(PSX)/unlocked/ship3out.elf: $(PSX_UNLOCKED_OBJS)
+$(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	@$(PSX_CC) $(PSX_FLAGS) -nostdlib $(addprefix -T,$(PSX_LD)) -Wl,--gc-sections,-Map,$(@:.elf=.map) \
-	    -o $@ $(PSX_OBJS) -L$(PSX_LIBC)/lib -lc -lgcc
+	    -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
-$(PSX)/ship3out.bin: $(PSX)/ship3out.elf
+$(PSX_IMAGES:=.bin): %.bin: %.elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary $< $@
-$(PSX)/ship3out.iso: $(PSX)/ship3out.bin src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
+$(PSX_IMAGES:=.iso): %.iso: %.bin src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@
--include $(PSX_OBJS:.o=.d)
+-include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d

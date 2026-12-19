@@ -179,6 +179,6 @@ int main(int argc, char **argv)
                 }
             }
     assert(fclose(out) == 0);
-    printf("scene submit: pointers=%zu; %u repeated-cut scenes (800 RTPS each), 112 transform/cache/overflow cases, all GTE registers, 1628 GP0 words per scene, VRAM/RGB hashes\n", sizeof(void *), scenarios);
+    printf("scene submit: pointers=%zu; %u repeated-cut scenes, 112 transform/cache/overflow cases, all GTE registers, 1628 GP0 words per scene, VRAM/RGB hashes\n", sizeof(void *), scenarios);
     return 0;
 }

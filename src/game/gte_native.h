@@ -66,8 +66,12 @@ static inline uint32_t ship_matrix_rotation_word(const MATRIX *matrix, unsigned 
  * Serialized/unaligned asset matrices must first be decoded to native scalars. */
 static inline void ship_gte_matrix(Gte *g, unsigned base, const MATRIX *matrix)
 {
-    for (unsigned word = 0; word < 5; ++word)
-        gte_write_ctrl(g, base + word, ship_matrix_rotation_word(matrix, word));
+    /* Keep both the matrix offsets and the COP2 register numbers constant. */
+    gte_write_ctrl(g, base, ship_matrix_rotation_word(matrix, 0));
+    gte_write_ctrl(g, base + 1, ship_matrix_rotation_word(matrix, 1));
+    gte_write_ctrl(g, base + 2, ship_matrix_rotation_word(matrix, 2));
+    gte_write_ctrl(g, base + 3, ship_matrix_rotation_word(matrix, 3));
+    gte_write_ctrl(g, base + 4, ship_matrix_rotation_word(matrix, 4));
 }
 
 /* LDC(L)MV/STC(L)MV: only the selected column changes; no pad or adjacent

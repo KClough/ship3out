@@ -106,6 +106,35 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
     }
 }
 
+/* Model payloads start after the native ordering tag. For the last
+ * one or two UVs only the low half is written: preserve the padding. */
+typedef union {
+    uint32_t word;
+    struct { uint16_t uv, texture; };
+} ModelPacketWord;
+
+static inline bool model_project(ShipRenderer *ctx, ShipModelVertex *out, const ShipModelSettings *settings,
+                                 int32_t x, int32_t y, int32_t z, bool live, unsigned *common)
+{
+    if (settings->track_space) {
+        x = (int32_t)((uint32_t)x + settings->translation[0]) >> 1;
+        y = (int32_t)((uint32_t)y + settings->translation[1]) >> 1;
+        z = (int32_t)((uint32_t)z + settings->translation[2]) >> 1;
+    }
+    Gte *g = ctx->gte;
+    ship_gte_vector(g, 0, x, y, z);
+    gte_execute(g, SHIP_GTE_RTPS);
+    const uint32_t xy = gte_read_data(g, 14);
+    out->sx = (int16_t)xy;
+    out->sy = (int16_t)(xy >> 16);
+    const uint32_t depth = gte_read_data(g, 19) << settings->track_space;
+    if (depth > UINT16_MAX && settings->reject_depth_wrap && live) return false;
+    out->depth = (uint16_t)depth;
+    out->outside = model_outside(ctx, out->sx, out->sy);
+    *common &= out->outside;
+    return true;
+}
+
 int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                             ShipModelVertex *workspace, const ShipModelSettings *settings)
 {
@@ -116,8 +145,14 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
     Gte *g = ctx->gte;
     ShipClipInput *clip = ctx->clip;
     if (model->matrix) {
-        for (unsigned i = 0; i < 3; ++i) gte_write_ctrl(g, 5 + i, model->matrix->translation[i]);
-        for (unsigned i = 0; i < 5; ++i) gte_write_ctrl(g, i, model->matrix->rotation[i]);
+        gte_write_ctrl(g, 5, model->matrix->translation[0]);
+        gte_write_ctrl(g, 6, model->matrix->translation[1]);
+        gte_write_ctrl(g, 7, model->matrix->translation[2]);
+        gte_write_ctrl(g, 0, model->matrix->rotation[0]);
+        gte_write_ctrl(g, 1, model->matrix->rotation[1]);
+        gte_write_ctrl(g, 2, model->matrix->rotation[2]);
+        gte_write_ctrl(g, 3, model->matrix->rotation[3]);
+        gte_write_ctrl(g, 4, model->matrix->rotation[4]);
     }
     clip->depth_bias = settings->depth_bias;
     clip->mode = settings->track_space ? 0 : 1;
@@ -132,56 +167,58 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                                sizeof *workspace - 1) / sizeof *workspace;
         if (count > live) count = live;
     }
-    for (unsigned i = 0; i < count; ++i) {
-        const int16_t *pair = model->vertices[i / 2];
-        int32_t xyz[3] = {pair[(i & 1) ? 4 : 0], pair[(i & 1) ? 5 : 1], pair[(i & 1) ? 3 : 2]};
-        if (settings->track_space)
-            for (unsigned axis = 0; axis < 3; ++axis)
-                xyz[axis] = (int32_t)((uint32_t)xyz[axis] + (uint32_t)settings->translation[axis]) >> 1;
-        gte_write_data(g, 0, (uint16_t)xyz[0] | ((uint32_t)(uint16_t)xyz[1] << 16));
-        gte_write_data(g, 1, (uint16_t)xyz[2]);
-        gte_execute(g, 0x4a180001u);
-        uint32_t xy = gte_read_data(g, 14);
-        workspace[i].sx = (int16_t)xy; workspace[i].sy = (int16_t)(xy >> 16);
-        const uint32_t depth = gte_read_data(g, 19) << settings->track_space;
-        if (depth > UINT16_MAX && settings->reject_depth_wrap && i < model->vertex_count)
+    /* Packed pairs are x0,y0,z0,z1,x1,y1. Only the partial scratch pass
+     * can stop halfway through the last pair. */
+    const int16_t (*pair)[6] = model->vertices;
+    for (unsigned i = 0; i < count; i += 2, ++pair) {
+        const int16_t *p = *pair;
+        if (!model_project(ctx, &workspace[i], settings, p[0], p[1], p[2], true, &common))
             return model->primitives[0];
-        workspace[i].depth = (uint16_t)depth;
-        workspace[i].outside = model_outside(ctx, workspace[i].sx, workspace[i].sy);
-        common &= workspace[i].outside;
+        if (i + 1 < count && !model_project(ctx, &workspace[i + 1], settings, p[4], p[5], p[3],
+                                           i + 1 < model->vertex_count, &common))
+            return model->primitives[0];
     }
     /* Neither NCLIP/AVSZ nor the clipper writes the shared vertex scratch.
      * Their data FIFOs are reloaded by the next primitive. */
     if (ctx->scratch_only) return 0;
     const uint8_t *record = model->primitives;
     if (common) return record[0];
+    const unsigned near_limit = settings->track_space ? 1700 : 250;
     int32_t remaining = model->primitive_count;
     do {
         unsigned kind = record[0], flags = record[1];
         if (!kind || kind > 8) return kind ? (int32_t)kind : -1;
         bool textured = !(kind & 1), gouraud = kind >= 5;
-        unsigned corners = kind == 3 || kind == 4 || kind >= 7 ? 4 : 3;
+        const bool quad = (kind - 1) & 2;
+        const unsigned corners = quad ? 4 : 3;
         const uint8_t *indices = record + ship_model_indices[kind];
-        ShipModelVertex *v[4];
-        unsigned outside = 15;
-        bool near = false;
-        for (unsigned i = 0; i < corners; ++i) {
-            v[i] = &workspace[indices[i]];
-            outside &= v[i]->outside;
-            near |= v[i]->depth < (settings->track_space ? 1700u : 250u);
-        }
+        const ShipModelVertex *a = &workspace[indices[0]], *b = &workspace[indices[1]];
+        const ShipModelVertex *c = &workspace[indices[2]], *d = quad ? &workspace[indices[3]] : NULL;
+        unsigned outside = a->outside & b->outside & c->outside;
+        if (quad) outside &= d->outside;
         /* COP2 register numbers are instruction operands. Keep them
          * constant so a face doesn't need seven register dispatches. */
-        gte_write_data(g, 12, model_native_word((const uint8_t *)v[0]));
-        gte_write_data(g, 13, model_native_word((const uint8_t *)v[1]));
-        gte_write_data(g, 14, model_native_word((const uint8_t *)v[2]));
+        const uint32_t xy0 = a->sxy, xy1 = b->sxy, xy2 = c->sxy;
+        gte_write_data(g, 12, xy0);
+        gte_write_data(g, 13, xy1);
+        gte_write_data(g, 14, xy2);
         gte_execute(g, 0x4b400006u);
         if (!outside) {
             const uint8_t *before = settings->verify_projection ? ctx->packets : NULL;
-            if (corners == 4) gte_write_data(g, 16, v[0]->depth);
-            gte_write_data(g, 17, v[corners - 3]->depth);
-            gte_write_data(g, 18, v[corners - 2]->depth);
-            gte_write_data(g, 19, v[corners - 1]->depth);
+            const unsigned z0 = a->depth, z1 = b->depth, z2 = c->depth;
+            bool near = z0 < near_limit || z1 < near_limit || z2 < near_limit;
+            if (quad) {
+                const unsigned z3 = d->depth;
+                near |= z3 < near_limit;
+                gte_write_data(g, 16, z0);
+                gte_write_data(g, 17, z1);
+                gte_write_data(g, 18, z2);
+                gte_write_data(g, 19, z3);
+            } else {
+                gte_write_data(g, 17, z0);
+                gte_write_data(g, 18, z1);
+                gte_write_data(g, 19, z2);
+            }
             if (near) {
                 clip->vertices = model->vertices;
                 memcpy(clip->indices, indices, 4);
@@ -205,26 +242,31 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                     if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
                     else gte_execute(g, SHIP_GTE_AVSZ4);
                     if (!backface) {
-                        uint8_t *packet = ctx->packets;
-                        uint8_t *payload = packet + offsetof(POLY_F3, r0);
-                        unsigned word = 0;
-                        for (unsigned i = 0; i < corners; ++i) {
-                            if (!i || gouraud) {
-                                uint32_t color = settings->override_color && !gouraud ? settings->color :
-                                    ship_asset_u32(record + color_offsets[kind] + 4 * i);
-                                if (!i) color = (color & 0xffffffu) | ((uint32_t)(codes[kind] | ((flags & 4) >> 1)) << 24);
-                                memcpy(payload + 4 * word++, &color, 4);
-                            }
-                            memcpy(payload + 4 * word++, &v[i]->sx, 4);
-                            if (textured) {
-                                uint16_t uv = ship_asset_u16(record + (kind == 6 ? 4 : 8) + 2 * i);
-                                memcpy(payload + 4 * word, &uv, 2);
-                                if (i < 2) {
-                                    uint16_t texture = ship_asset_u16(record + (kind == 6 ? (i ? 2 : 10) : 4 + 2 * i));
-                                    memcpy(payload + 4 * word + 2, &texture, 2);
-                                }
-                                ++word;
-                            }
+                        ShipOrderingTag *packet = (ShipOrderingTag *)ctx->packets;
+                        /* XY always starts at word 1. Successive corners add one
+                         * colour for Gouraud and one UV word for textured faces. */
+                        ModelPacketWord *payload = (ModelPacketWord *)(ctx->packets + offsetof(POLY_F3, r0));
+                        const unsigned stride = 1 + gouraud + textured;
+                        const uint8_t *colors = record + color_offsets[kind];
+                        const uint32_t color = settings->override_color && !gouraud ? settings->color : ship_asset_u32(colors);
+                        payload[0].word = (color & 0xffffffu) | ((uint32_t)(codes[kind] | ((flags & 4) >> 1)) << 24);
+                        payload[1].word = xy0;
+                        payload[stride + 1].word = xy1;
+                        payload[2 * stride + 1].word = xy2;
+                        if (quad) payload[3 * stride + 1].word = d->sxy;
+                        if (gouraud) {
+                            payload[stride].word = ship_asset_u32(colors + 4);
+                            payload[2 * stride].word = ship_asset_u32(colors + 8);
+                            if (quad) payload[3 * stride].word = ship_asset_u32(colors + 12);
+                        }
+                        if (textured) {
+                            const uint8_t *uv = record + (kind == 6 ? 4 : 8);
+                            payload[2].uv = ship_asset_u16(uv);
+                            payload[2].texture = ship_asset_u16(record + (kind == 6 ? 10 : 4));
+                            payload[stride + 2].uv = ship_asset_u16(uv + 2);
+                            payload[stride + 2].texture = ship_asset_u16(record + (kind == 6 ? 2 : 6));
+                            payload[2 * stride + 2].uv = ship_asset_u16(uv + 4);
+                            if (quad) payload[3 * stride + 2].uv = ship_asset_u16(uv + 6);
                         }
                         setlen(packet, lengths[kind]);
                         ship_renderer_link(&ctx->ot[settings->depth_bias + (gte_read_data(g, 7) >> 6)], packet);
@@ -238,7 +280,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                 const uint8_t *at = before + offsetof(POLY_F3, r0);
                 for (unsigned i = 0; i < corners; i++) {
                     at += (!i || gouraud) ? 4 : 0;
-                    memcpy(&xy[i], near ? (const void *)&v[i]->sx : at, sizeof xy[i]);
+                    memcpy(&xy[i], near ? (const void *)&workspace[indices[i]] : at, sizeof xy[i]);
                     at += textured ? 8 : 4;
                 }
                 settings->observe(&face, xy);
@@ -260,7 +302,7 @@ void ship_renderer_billboard_view(ShipRenderer *ctx, const int16_t rotation[9],
     matrix->t[0] = matrix->t[1] = 0;
     matrix->t[2] = distance >> 1;
     gte_write_ctrl(ctx->gte, 26, screen);
-    for (unsigned i = 0; i < 5; ++i) gte_write_ctrl(ctx->gte, i, ship_matrix_rotation_word(matrix, i));
+    ship_gte_matrix(ctx->gte, 0, matrix);
     for (unsigned i = 0; i < 3; ++i) {
         gte_write_ctrl(ctx->gte, 5 + i, matrix->t[i]);
         gte_write_ctrl(ctx->gte, 13 + i, gte_read_ctrl(ctx->gte, 5 + i));
@@ -290,7 +332,9 @@ int32_t ship_renderer_billboards(ShipRenderer *ctx, const void *records,
         if (!fits) {
             continue;
         }
-        for (unsigned axis = 0; axis < 3; ++axis) gte_write_data(g, 9 + axis, xyz[axis] >> 1);
+        gte_write_data(g, 9, xyz[0] >> 1);
+        gte_write_data(g, 10, xyz[1] >> 1);
+        gte_write_data(g, 11, xyz[2] >> 1);
         gte_execute(g, 0x4a49a012u);
         int32_t x = (int32_t)gte_read_data(g, 9), y = (int32_t)gte_read_data(g, 10), z = (int32_t)gte_read_data(g, 11);
         if (z < 125) {

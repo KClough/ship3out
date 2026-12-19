@@ -91,7 +91,14 @@ void ship_renderer_clip(ShipRenderer *ctx)
         x2 = nx * input[1].x + ny * input[1].y + nz * input[1].z;
         if (x2 > 0) return;
     }
-    depth /= count;
+    /* Only triangles and quads enter the clipper. Keep signed truncation
+     * toward zero even when the face straddles the eye. */
+    if (count == 4) depth /= 4;
+    else {
+        /* High word of the signed product with ceil(2^32 / 3), then
+         * correct its downward rounding for negative sums (MIPS MULT/MFHI). */
+        depth = (s32)(((int64_t)depth * 0x55555556) >> 32) - (depth >> 31);
+    }
     if (ctx->clip->mode != 1) depth >>= 5;
     else depth >>= 6;
     depth += ctx->clip->depth_bias;

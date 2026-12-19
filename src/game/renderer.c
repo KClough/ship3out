@@ -272,10 +272,10 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
     ShipTriangleVertex *v = work->vertex;
     Gte *g = ctx->gte;
     unsigned material = triangle->flags >> 6;
-    for (unsigned i = 0; i < 3; ++i) {
-        gte_write_data(g, i * 2, (uint16_t)v[i].x | ((uint32_t)(uint16_t)v[i].y << 16));
-        gte_write_data(g, i * 2 + 1, (uint16_t)v[i].z);
-    }
+    /* COP2 register indices must be literal to avoid per-transfer dispatch. */
+    ship_gte_vector(g, 0, v[0].x, v[0].y, v[0].z);
+    ship_gte_vector(g, 1, v[1].x, v[1].y, v[1].z);
+    ship_gte_vector(g, 2, v[2].x, v[2].y, v[2].z);
     gte_execute(g, 0x4a280030u);
     int x = (v[0].x + v[1].x) >> 1;
     int y = (v[0].y + v[1].y) >> 1;
@@ -296,10 +296,8 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
     gte_write_data(g, 0, (uint16_t)v[3].x | ((uint32_t)(uint16_t)v[3].y << 16));
     gte_write_data(g, 1, (uint16_t)v[3].z);
     if (level) {
-        for (unsigned i = 1; i < 3; ++i) {
-            gte_write_data(g, i * 2, (uint16_t)v[i + 3].x | ((uint32_t)(uint16_t)v[i + 3].y << 16));
-            gte_write_data(g, i * 2 + 1, (uint16_t)v[i + 3].z);
-        }
+        ship_gte_vector(g, 1, v[4].x, v[4].y, v[4].z);
+        ship_gte_vector(g, 2, v[5].x, v[5].y, v[5].z);
         gte_execute(g, 0x4a280030u);
         /* The assembly interpolates stale colour/UV fields too, including
          * untextured/flat materials. Keep those workspace writes exact. */
@@ -312,7 +310,9 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
             ((uint8_t *)&v[4].color)[offset] = (uint8_t)((a[offset] + midpoint) >> 1);
             ((uint8_t *)&v[5].color)[offset] = (uint8_t)((b[offset] + midpoint) >> 1);
         }
-        for (unsigned i = 0; i < 3; ++i) v[i + 3].sxy = gte_read_data(g, 12 + i);
+        v[3].sxy = gte_read_data(g, 12);
+        v[4].sxy = gte_read_data(g, 13);
+        v[5].sxy = gte_read_data(g, 14);
     }
     if (ctx->scratch_only) return;
     const uint8_t *indices = work->indices + level * 12;

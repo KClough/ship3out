@@ -167,15 +167,21 @@ typedef struct {
     int32_t tile_offset;
 } ShipBackdropEffects;
 
+enum { SHIP_SCRATCH_WORDS = 256 };
+
 typedef struct {
     ShipRenderer *renderer;
     ViewCamera *camera;
     /* ShipRenderer.shared: kind-three particles read the words the
      * renderers and effects left after their screen pair. */
+#ifdef SHIP_PSX
+    uint32_t *scratch;
+#else
     union {
-        uint32_t scratch[256];
+        uint32_t scratch[SHIP_SCRATCH_WORDS];
         ShipTriangleWorkspace triangle_workspace;
     };
+#endif
     const QuadTextureResource *particle_texture, *event_texture, *event_texture_two;
     const POLY_FT4 *particle_templates[2];
     ParticlePoolRecord *particles; /* 31 slots */

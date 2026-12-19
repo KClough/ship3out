@@ -6,12 +6,20 @@ void ship_frame_wait(ShipFrame *frame)
     for(;;){
         ship_psyz_advance_atomic(2);
         ship_frame_enter(frame);
+#ifdef SHIP_PSX
+        /* The benchmark still waits for the same draw-complete interrupt.
+         * Poll between critical sections so DMA and pad IRQs can run. */
+        if(!frame->period && !frame->enabled)ship_frame_try_flip(frame);
+#endif
         int32_t ready=frame->enabled;
         ship_psyz_advance_by(1);
         ship_psyz_advance_atomic(2);
         ship_frame_leave(frame);
         ship_psyz_advance_atomic(2);
         if(ready)break;
+#ifdef SHIP_PSX
+        if(!frame->period)continue;
+#endif
         ship_psyz_advance_atomic(2);
         VSync(0);
         ship_psyz_advance_atomic(2);

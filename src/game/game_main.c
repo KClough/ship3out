@@ -521,6 +521,12 @@ static void startup_racers(ShipGame *game)
      * reinstalls them (80134014) before any is dispatched. */
     if (ship_game_capturing(game)) {
         game->host->game_renderer.renderer = &game->host->renderer;
+#ifdef SHIP_PSX
+        /* The model, track, triangle and particle passes share the R3000's
+         * 1 KiB scratchpad. Only clear it at startup, never between passes. */
+        game->race.visual->effects.scratch = (uint32_t *)0x1f800000;
+        memset(game->race.visual->effects.scratch, 0, SHIP_SCRATCH_WORDS * sizeof(uint32_t));
+#endif
         game->host->renderer.shared = game->race.visual->effects.scratch;
     }
     int32_t cls = racer_class_index;

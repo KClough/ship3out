@@ -647,8 +647,8 @@ void ship_game_race_setup(ShipGame *game)
      * words. Every retail section fits; a longer one gets its own workspace. */
     const size_t track_bytes = (13 + 2 * (size_t)max_faces) * sizeof(ShipTrackVertex);
     game->host->renderer.clip = &race->visual->clip;
-    game->host->renderer.triangle_workspace = &race->visual->effects.triangle_workspace;
-    if (16 + track_bytes <= sizeof race->visual->effects.scratch) {
+    game->host->renderer.triangle_workspace = (ShipTriangleWorkspace *)game->host->renderer.shared;
+    if (16 + track_bytes <= SHIP_SCRATCH_WORDS * sizeof(uint32_t)) {
         game->host->renderer.track_workspace = (ShipTrackVertex *)(game->host->renderer.shared + 4);
     } else {
         race->visual->track_workspace = malloc(track_bytes);

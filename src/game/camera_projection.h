@@ -16,7 +16,7 @@ static inline void ship_world_projection(Gte *gte, const int16_t rotation[3][3],
     gte_write_ctrl(gte, 5, 0);
     gte_write_ctrl(gte, 6, 0);
     gte_write_ctrl(gte, 7, distance >> 1);
-    for (unsigned i = 0; i < 5; ++i) gte_write_ctrl(gte, i, ship_matrix_rotation_word(&matrix, i));
+    ship_gte_matrix(gte, 0, &matrix);
 }
 
 #endif
