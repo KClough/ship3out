@@ -1,15 +1,15 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "race_rules.h"
 
-int32_t ship_event_clock(ShipEventClock *clock, uint8_t *started, ShipControllerPoll *poll,
-                         ShipFrame *frame, bool hold, int32_t speed_scale)
+int32_t ship_event_clock(ShipEventClock *clock, uint8_t *started, int32_t poll_clock,
+                         bool hold, int32_t speed_scale)
 {
     if (*started == 0) {
         clock->elapsed = 0;
         clock->previous = 0;
         *started = 1;
     }
-    clock->sample = ship_controller_clock(poll, frame);
+    clock->sample = poll_clock;
     const int advanced = clock->previous != 0 && !hold && clock->elapsed >= 0;
     if (advanced) {
         clock->step = (int32_t)((uint32_t)speed_scale << 1);

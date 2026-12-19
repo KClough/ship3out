@@ -94,6 +94,7 @@ typedef struct {
      * while the block keeps it dark. */
     ShipMotionStep step;
     uint8_t *collected;
+    void (*track_pulse)(unsigned face, uint16_t pulse);
 } ShipPickupPads;
 enum { SHIP_PICKUP_PAD_HELD = 0x80 };
 /* 80153c1c: nothing in phase 8 with challenge kind 2. Otherwise the GTE far

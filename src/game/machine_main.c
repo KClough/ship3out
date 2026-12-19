@@ -1,6 +1,7 @@
 /* Game machine transport. No interpreter, guest RAM, or guest linker script. */
 #define _GNU_SOURCE
 #include "game_main.h"
+#include "race_schedule.h"
 #ifndef __EMSCRIPTEN__
 #include "../disc_import.h"
 #endif
@@ -93,13 +94,11 @@ static bool skip_scene_draw;
 static unsigned race_steps_requested;
 /* The deadline's steps per PAL update. A replay or attract demo replays
  * stock PAL updates (motion_step 0) and only publishes by substep. */
-static unsigned race_steps;
+static ShipRaceSchedule schedule;
 static bool immediate_race_input;
 static uint32_t race_sample, race_motion_serial;
 static SceneRaceMotion race_anchor, race_motion;
-static uint64_t race_deadline;
 static bool race_tick_busy;
-static uint32_t race_remainder;
 
 /* GP0 executes a whole list synchronously; queued SDK draws can dispatch
  * here from outside the game-side draw scope. */
@@ -275,20 +274,10 @@ static bool fixed_race_enabled(void)
            game.frontend_result == 0 && race_countdown_state.halt == 0 && !game.resources.loading;
 }
 
-/* One step is exactly two PAL fields divided by the requested count.
- * Carry the residual in virtual CPU clocks; N steps always realign to 1×. */
-static void race_advance_deadline(void)
-{
-    const uint64_t numerator = 2 * PSX_FRAME_PAL_NUM + race_remainder;
-    const uint32_t denominator = race_steps * PSX_FRAME_PAL_DEN;
-    race_deadline += numerator / denominator;
-    race_remainder = numerator % denominator;
-}
-
 static void race_wait_deadline(void)
 {
     race_tick_busy = false;
-    if (ship_psyz_clock()->ticks < race_deadline) ship_psyz_advance_to(race_deadline);
+    if (ship_psyz_clock()->ticks < schedule.deadline) ship_psyz_advance_to(schedule.deadline);
     race_tick_busy = true;
 }
 
@@ -336,7 +325,7 @@ static void race_trace_sample(unsigned sample)
     for (uint32_t i = 0; i < race_racer_count; ++i) {
         const Ship *s = &race_ships[i];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%d\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, i,
                 (int)(i == (uint32_t)race_primary_racer_index), s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
                 s->angle[0], s->angle[1], s->angle[2], s->speed, s->flags, i < 15 ? game.race.contact_pushed[i] : 0u,
                 (int)(s->handler == ship_ai_control));
@@ -349,7 +338,7 @@ static void race_trace_sample(unsigned sample)
         if (!live && !(weapons_live >> i & 1)) continue;
         weapons_live = live ? weapons_live | 1u << i : weapons_live & ~(1u << i);
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 100 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 100 + i,
                 r->x, r->y, r->z, r->vel_x, r->vel_y, r->vel_z, r->angle_x, r->angle_y, r->angle_z,
                 r->active, r->kind, r->target_ship);
     }
@@ -362,7 +351,7 @@ static void race_trace_sample(unsigned sample)
         const bool timed = ship_racer_type_zero(race_racers, (int32_t)i) && done >= 0 && done < 5;
         const double credited = game.motion_step.count > 1 ? game.race.crossings[i] - 0.5 : game.race.frame_clock;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%ld,0,0,0,0,0,0,0,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 200 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 200 + i,
                 s->lap_number, timed ? s->lap_times[done] : -1, s->race_time, lround(credited * 1000));
     }
     const Racer *viewed = race_active_racer;
@@ -376,7 +365,7 @@ static void race_trace_sample(unsigned sample)
         const CameraTracking *h = &race_camera_tracking;
         const int16_t *lag = viewed->camera->lag;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,300,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 h->lag_offset[0], h->lag_offset[1], h->lag_offset[2], lag[0], lag[1], lag[2],
                 h->velocity_accumulator[0], h->velocity_accumulator[1], h->velocity_accumulator[2], viewed->camera_sink, kind);
     }
@@ -385,7 +374,7 @@ static void race_trace_sample(unsigned sample)
         const ParticleRecord *p = &effects->particles[i].body;
         if (!p->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 400 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 400 + i,
                 (int32_t)p->data0, (int32_t)p->data1, (int32_t)p->data2, (int16_t)p->velocity_x, (int16_t)p->velocity_y,
                 (int16_t)p->velocity_z, (int32_t)p->progress, (int32_t)p->stack_arg0, (int32_t)p->kind,
                 effects->particle_lifetimes ? effects->particle_lifetimes[i] : 0u, p->id);
@@ -394,7 +383,7 @@ static void race_trace_sample(unsigned sample)
         const EventRec48 *e = &effects->events[i];
         if (!e->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,0,%u,%u,%u,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 i < 255 ? 500 + i : 5000 + i,
                 (int32_t)e->data[0], (int32_t)e->data[1], (int32_t)e->data[2], (int16_t)e->h_a[0], (int16_t)e->h_a[1],
                 (int16_t)e->h_a[2], (int32_t)e->word_24, (int16_t)e->h_b[0],
@@ -405,7 +394,7 @@ static void race_trace_sample(unsigned sample)
         const DebrisRecord *d = &debris->records[i];
         if (!d->lifecycle[0]) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 800 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 800 + i,
                 d->position[0], d->position[1], d->position[2], d->velocity[0], d->velocity[1], d->velocity[2],
                 d->lifecycle[1], d->fade_span_or_direction, d->lifecycle[2], debris->lifetimes[i], d->tail_rgb[0]);
     }
@@ -413,7 +402,7 @@ static void race_trace_sample(unsigned sample)
         const SpawnRecord *s = &game.race.spawn.records[i];
         if (s->life <= 0) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 950 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 950 + i,
                 s->x, s->y, s->z, s->a.vx, s->a.vy, s->a.vz, s->life, s->scale, s->size,
                 (unsigned)s->kind, (unsigned)s->state);
     }
@@ -437,13 +426,13 @@ static void race_trace_sample(unsigned sample)
                 gradient += 4 * w * w * ((double)in->pos[k] - from->pos[k]) * ((double)in->pos[k] - from->pos[k]);
             }
             fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,%u,%d,%d,%d,%d,%d,%d,0,%ld,0,0,0,0,0\n", ticks,
-                    race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                    schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                     1100 + i, j, s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
                     gradient > 0 ? lround(value / sqrt(gradient)) : 0L);
         }
         if (pad->respawn_timer < 0 || (game.motion_step.count > 1 && (game.race.pad_phases[i] & SHIP_PICKUP_PAD_HELD)))
             fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,15,%d,%d,%d,0,0,0,%d,0,0,0,%u,0,0\n", ticks,
-                    race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                    schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                     1100 + i, in->pos[0], in->pos[1], in->pos[2], pad->respawn_timer, mask);
     }
     for (uint32_t i = 0; i < race_racer_count && i < 15; ++i) {
@@ -451,7 +440,7 @@ static void race_trace_sample(unsigned sample)
         if (s->handler != ship_track_return) continue;
         const Racer *racer = &race_racers[i];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,0,%d,0,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1200 + i, racer->target[0], racer->target[1], racer->target[2],
                 racer->droid.pos.vx, racer->droid.pos.vy, racer->droid.pos.vz, s->rate[0], s->thrust_scalar,
                 (unsigned)racer->droid.state);
@@ -460,7 +449,7 @@ static void race_trace_sample(unsigned sample)
         const Ship *s = &race_ships[i];
         if (s->handler != ship_start_control) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,0,0,0,%d,%d,0,0,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1300 + i, s->timer, s->thrust_scalar, s->pos.vy, s->angle[1], s->left_airbrake,
                 (unsigned)race_racers[i].flags_0c);
     }
@@ -468,7 +457,7 @@ static void race_trace_sample(unsigned sample)
         const Ship *s = &race_ships[i];
         if (s->handler != ship_ai_control) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%u,%u,%d,%d,%d,0,0,0,%u,0,0,1\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1400 + i, game.race.wander[i], (unsigned)(s->flags >> 13 & 1), (unsigned)s->pickup, s->boost,
                 s->rate[0], s->rate[1], (unsigned)s->speed);
     }
@@ -477,7 +466,7 @@ static void race_trace_sample(unsigned sample)
         if (!history->count) continue;
         const ShipTrailSample *at = &history->samples[history->head];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,0,0,0,%u,%u,0,0,0,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1500 + i, at->center[0], at->center[1], at->center[2], at->time, (unsigned)history->count);
     }
     memset(game.race.contact_pushed, 0, sizeof game.race.contact_pushed);
@@ -502,15 +491,14 @@ static unsigned race_steps_wanted(void)
 
 static void race_wait_tick(void)
 {
-    if (fixed_race_enabled() && race_steps == race_steps_wanted() && race_deadline)
+    if (fixed_race_enabled() && schedule.steps == race_steps_wanted() && schedule.deadline)
         race_wait_deadline();
     /* Waiting can cross an SDK field and take a new host request. Latch
      * the next tick's multiplier only after that yield. */
     if (!fixed_race_enabled()) {
-        race_deadline = 0;
+        schedule = (ShipRaceSchedule){0};
         race_tick_busy = false;
         race_motion_serial = 0;
-        race_steps = 0;
         game.motion_step = (ShipMotionStep){0};
         game.presentation_steps = 0;
         game.immediate_race_input = false;
@@ -519,18 +507,13 @@ static void race_wait_tick(void)
     }
     const unsigned replay_steps = ship_game_race_replay_steps(&game);
     const unsigned wanted = replay_steps ? replay_steps : race_steps_requested;
-    if (!race_deadline || race_steps != wanted) {
-        race_deadline = ship_psyz_clock()->ticks;
-        race_remainder = 0;
-    }
-    race_steps = wanted;
+    ship_race_schedule_begin(&schedule, ship_psyz_clock()->ticks, wanted);
     const bool live = game.race.playback_mode == 1;
-    game.motion_step = (ShipMotionStep){live || replay_steps ? race_steps : 0, 0};
-    game.presentation_steps = race_steps;
-    race_advance_deadline();
+    game.motion_step = (ShipMotionStep){live || replay_steps ? schedule.steps : 0, 0};
+    game.presentation_steps = schedule.steps;
     game.immediate_race_input = live && immediate_race_input;
     race_tick_busy = true;
-    game.frame.defer_race_flip = race_steps == 1 && !game.immediate_race_input;
+    game.frame.defer_race_flip = schedule.steps == 1 && !game.immediate_race_input;
     game.frame.fixed_race = true;
 }
 
@@ -554,6 +537,36 @@ static void live_race_projection(void)
         if (!race_racers[i].local_view_slot) continue;
         race_racers[i].camera_left += left;
         race_racers[i].camera_right += right;
+    }
+}
+
+static void race_before_submit(unsigned update)
+{
+    /* Retail's frame work before its first draw (800eea44) usually
+     * spans a PAL field: E's poll callback lands between 8010d808 and
+     * that draw on all but 22/208/115/141 updates of race1/race2/
+     * race3/minimar. G always takes it, except in the second update
+     * of a recorded `early` race or restart: there E drew the first
+     * update's picture and ran the second update within one field,
+     * so the next VSync flips that picture, with the fields loading
+     * left, and the third update starts a field early. With `early
+     * next` E's second update still took the field, but its picture
+     * was done before the field ended, so the third starts as early.
+     * G's GPU work otherwise completes at the next field, after its
+     * VSync. Sound commits after it. */
+    if (!game.frame.fast_menu && !game.frame.fixed_race) {
+        const uint32_t flags = game.port_settings.values.flags;
+        const bool live_original = (flags & LINK_SETTINGS_GAME_MENU) &&
+            (!(flags & LINK_SETTINGS_PRESENTATION) || (flags & LINK_SETTINGS_PRESENTATION_ORIGINAL));
+        const uint32_t early = update == 1 ? race_early : LINK_EARLY_NONE;
+        if (early != LINK_EARLY_NONE) ship_psyz_gpu_finish_in_field();
+        if (early != LINK_EARLY_SAME) {
+            ship_psyz_advance_to(ship_psyz_clock()->next_field);
+            /* In live Original presentation, retire this draw before the next
+             * VBlank checks the flip barrier. If DMA goes second,
+             * a two-field flip can slip to three on every frame. */
+            if (live_original) ship_psyz_gpu_finish_in_field();
+        }
     }
 }
 
@@ -598,130 +611,37 @@ static bool race_main(bool park, bool late)
         if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && game.frame.fixed_race) dev_autopilot(); /* dev: */
         if (dev_bits & DEV_RESCUE && game.frame.fixed_race) dev_rescue(); /* dev: */
         const ShipCpuPhase before_physics = ship_cpu_enter(SHIP_CPU_PHYSICS);
-        if (!ship_game_race_frame_input(&game)) {
+        ShipRaceTick tick;
+        if (!ship_game_race_frame(&game, &tick)) {
             ship_cpu_enter(before_physics);
             break;
         }
-        const bool substep_actions = ship_game_race_substep_actions(&game);
-        const bool running = !race_countdown_state.halt || race_countdown_state.run_on;
-        ship_game_race_frame_ships(&game);
-        ship_game_race_frame_progress(&game);
-        ship_game_race_frame_finish(&game);
-        if (!finished && !game.frontend_result && game.race.playback_mode == 1 &&
-            race_countdown_state.started == 2) {
-            bool any = false, active = false;
-            for (unsigned i = 0; i < game.racers.count; ++i) {
-                if (!ship_racer_type_zero(race_racers, i)) continue;
-                const uint8_t status = race_racers[i].destroyed;
-                active |= status == 0;
-                any |= status == 1 || status == 2 || status == 5;
-            }
-            if (!active) {
-                finished = true;
-                race_finishes += any;
-            }
+        if (!finished && tick.finished) {
+            finished = true;
+            race_finishes += tick.classified;
         }
-        ship_game_race_frame_post(&game);
-        ship_game_race_frame_effects(&game);
-        ship_game_race_frame_world(&game);
-        const bool stay = ship_game_race_frame_feedback(&game);
         ship_cpu_enter(before_physics);
-        if (!stay) break;
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
-        /* Mark the picture, not the current halt value observed a field
-         * later. A pause action can change halt while building its menu. */
-        game.frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
-                                race_countdown_state.countdown_phase == 0;
-        game.frame.fast_menu = game.frame.pause_menu &&
-                               (game.port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
-        bool drawn = false;
-        game.race.director = game.race_menu.director;
-        if (game.race.director) ship_game_watch_draw(&game, true);
-        for (int32_t i = 0; i < race_racer_count; ++i) {
-            if (race_racers[i].local_view_slot == 0) continue;
-            ship_game_race_view_begin(&game);
-            ship_game_race_view_prepare(&game, i);
-            /* Exhaust brightness reads the preceding raster page. Observation
-             * must not change which pages are produced. */
-            const bool glow_view = game.race.playback_mode == 2 || game.race_menu.director ||
-                                   (race_active_racer->destroyed && !race_split_screen);
-            game.frame.skip_scene_draw = skip_scene_draw && !glow_view;
-            game.renderer.scratch_only = ship_scene_on && game.frame.skip_scene_draw &&
-                                         !game.frame.legacy_checkpoints;
-            ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
-                                      game.race.effects_update.step.count > 1;
-            ship_game_render_world(&game.game_renderer, race_racers[i].camera);
-            ship_game_race_view_hud(&game, i);
-            const ShipEnginePair engines = ship_game_race_view_ships(&game, i);
-            ship_game_race_engine_sound(&game, i, engines);
-            ship_game_race_view_shadows(&game);
-            ship_game_race_view_trails_update(&game, i, !drawn);
-            ship_game_race_view_controller(&game, i);
-            ship_bird_project(&game.race.birds, race_split_screen, game.race.active_camera->object,
-                               &game.hud_packets, &game.game_renderer, &game.race.model_queue);
-            ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
-                               race_active_racer, game.game_renderer.frame);
-            ship_game_race_view_droid(&game);
-            ship_game_race_view_notifies(&game);
-            ship_game_race_view_effects(&game);
-            const int32_t fade = ship_game_race_trail_fade(&game);
-            ship_game_race_view_trails_draw(&game, fade);
-            ship_game_race_view_tail(&game, i);
-            ship_game_race_view_flush(&game);
-            ship_scene_classic_live = false;
-            /* Retail's frame work before its first draw (800eea44) usually
-             * spans a PAL field: E's poll callback lands between 8010d808 and
-             * that draw on all but 22/208/115/141 updates of race1/race2/
-             * race3/minimar. G always takes it, except in the second update
-             * of a recorded `early` race or restart: there E drew the first
-             * update's picture and ran the second update within one field,
-             * so the next VSync flips that picture, with the fields loading
-             * left, and the third update starts a field early. With `early
-             * next` E's second update still took the field, but its picture
-             * was done before the field ended, so the third starts as early.
-             * G's GPU work otherwise completes at the next field, after its
-             * VSync. Sound commits after it. */
-            if (!drawn && !game.frame.fast_menu && !game.frame.fixed_race) {
-                const uint32_t flags = game.port_settings.values.flags;
-                const bool live_original = (flags & LINK_SETTINGS_GAME_MENU) &&
-                    (!(flags & LINK_SETTINGS_PRESENTATION) || (flags & LINK_SETTINGS_PRESENTATION_ORIGINAL));
-                const uint32_t early = update == 1 ? race_early : LINK_EARLY_NONE;
-                if (early != LINK_EARLY_NONE) ship_psyz_gpu_finish_in_field();
-                if (early != LINK_EARLY_SAME) {
-                    ship_psyz_advance_to(ship_psyz_clock()->next_field);
-                    /* In live Original presentation, retire this draw before the next
-                     * VBlank checks the flip barrier. If DMA goes second,
-                     * a two-field flip can slip to three on every frame. */
-                    if (live_original) ship_psyz_gpu_finish_in_field();
-                }
-            }
-            drawn = true;
-            ship_game_race_view_submit(&game, i);
-            game.renderer.scratch_only = false;
-        }
-        if (game.race.director) ship_game_watch_draw(&game, false);
-        const bool restart = ship_game_race_frame_end(&game);
+        const bool restart = ship_game_race_draw(&game, skip_scene_draw, race_before_submit, update);
         ship_cpu_enter(before_draw);
-        game.frame.pause_menu = false;
-        game.frame.fast_menu = false;
         if (game.frame.fixed_race) {
-            if (restart || !fixed_race_enabled()) race_deadline = 0;
+            if (restart || !fixed_race_enabled()) schedule.deadline = 0;
             race_motion_serial = 0;
-            const unsigned steps = race_steps;
+            const unsigned steps = schedule.steps;
             /* Every substep publishes, moving or not: R carries what the PAL
              * update captured from the previous scene to this one by phase. */
-            if (race_deadline && (steps > 1 || (game.motion_players | game.motion_ai | game.motion_weapons))) {
+            if (schedule.deadline && (steps > 1 || (game.motion_players | game.motion_ai | game.motion_weapons))) {
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
                 ship_game_race_motion(&game, &race_motion, &race_anchor, 0, steps);
                 ship_cpu_enter(before_motion);
                 race_motion_serial = game.frame.shown_scene;
             }
             race_publish(LINK_RACE_CHECKPOINT);
-            for (unsigned substep = 1; substep < steps && race_deadline; ++substep) {
+            for (unsigned substep = 1; substep < steps && schedule.deadline; ++substep) {
                 race_wait_deadline();
-                race_advance_deadline();
+                ship_race_schedule_advance(&schedule);
                 if (race_countdown_state.countdown_phase) continue;
-                if (substep_actions && (!running || race_countdown_state.halt == 1)) continue;
+                if (tick.substep_actions && (!tick.running || race_countdown_state.halt == 1)) continue;
                 const bool effects = game.motion_step.count > 1 &&
                     (game.race.replay.capture || game.race.trackside_cameras ||
                      (game.motion_players | game.motion_ai | game.motion_weapons));
@@ -750,7 +670,7 @@ static bool race_main(bool park, bool late)
                 reload = true;
                 break;
             }
-            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0);
+            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
             finished = false;
             race_early = race_early_restart_next;
             race_second = race_second_restart_next;
@@ -769,7 +689,7 @@ static bool race_main(bool park, bool late)
             if (sample_game) semantic_native_sample(&game, SEM_AT_START);
         }
     }
-    race_deadline = 0;
+    schedule.deadline = 0;
     race_tick_busy = false;
     race_motion_serial = 0;
     game.frame.fixed_race = false;
@@ -913,7 +833,7 @@ static void game_main(void)
             ship_race_demo_seeds(&game, &race_to_record, enter ? &race_to_play : NULL);
             const bool independent = enter || (capture_race && race_to_record.mode);
             if (independent) ship_race_demo_reset_pulses(&game);
-            ship_game_race_restart(&game, game.frontend_result);
+            ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
             /* Retail enters with whatever page its loading-screen flips left; G's
              * loading presents a different number of frames. A recorded start
              * carries that parity; every later flip is G's own. */
@@ -1376,9 +1296,9 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             /* SDK work in this tick crossed VBlank. Finish the tick before
              * waiting for the next field or simulation deadline. */
             until = 1;
-        } else if (race_deadline || race_sample) {
+        } else if (schedule.deadline || race_sample) {
             uint64_t next = clock->next_field;
-            if (race_deadline && race_deadline < next) next = race_deadline;
+            if (schedule.deadline && schedule.deadline < next) next = schedule.deadline;
             /* Resume immediately if SDK work crossed the deadline. Zero
              * is reserved for legacy field-only pacing. */
             until = next > clock->ticks ? (uint32_t)(next - clock->ticks) : 1;

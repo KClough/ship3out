@@ -2272,13 +2272,13 @@ static unsigned timing_cases(FILE *out)
   for(unsigned i=0;i<32;++i){gte_write_data(live_gte,i,timing_random());gte_write_ctrl(live_gte,i,timing_random());}
   s8 laps_before[15];for(unsigned i=0;i<15;++i)laps_before[i]=ships[i].lap_number;
   controller.clock=poll;
-  ShipRaceTiming context={.poll=&controller,.frame=&controller_frame,.gte=live_gte,.countdown=state,.racers=racers,
+  ShipRaceTiming context={.gte=live_gte,.countdown=state,.racers=racers,
    .positions=positions,.position_count=RING,.markers=markers,.order=order,.wrecks=wreck,.energy_target=energy_target,
    .energy_display=energy_display,.timers=timer,.tallies=tally,.player_handler=timing_player,.rescue_handler=timing_rescue,
    .ai_handler=timing_ai,.clock=(s32)timing_random(),.previous_clock=previous,.ticks=ticks,.delta=delta,.auxiliary_clock=auxiliary,
    .pulse_clock=pulse,.speed_scale=scale,.viewed=viewed,.selected=selected,.phase=phase,.positions_per_lap=lap_length,
    .last_place=(s16)timing_random(),.disabled_count=disabled,.ranking_count=ranking,.laps=laps};
-  ship_race_timing(ships,&context,marker_count);
+  ship_race_timing(ships,&context,marker_count,ship_controller_clock(&controller,&controller_frame));
   word(out,(u32)context.clock);word(out,(u32)context.previous_clock);word(out,(u32)context.ticks);word(out,(u32)context.delta);
   word(out,(u32)context.auxiliary_clock);word(out,(u32)context.pulse_clock);word(out,(u32)(u16)context.last_place);
   word(out,controller_frame.nesting);word(out,ship_psyz_interrupts_enabled());
@@ -2323,7 +2323,7 @@ static void race_rules_cases(FILE *out)
   const u8 hold=(u8)TR(3);
   started=first;clock=(ShipEventClock){elapsed,previous,(s32)timing_random(),(s32)timing_random()};
   controller.clock=poll;
-  const s32 timer=ship_event_clock(&clock,&started,&controller,&controller_frame,hold==1,scale);
+  const s32 timer=ship_event_clock(&clock,&started,ship_controller_clock(&controller,&controller_frame),hold==1,scale);
   word(out,started);word(out,(u32)clock.elapsed);word(out,(u32)clock.previous);word(out,(u32)clock.sample);
   word(out,(u32)clock.step);word(out,(u32)timer);word(out,controller_frame.nesting);word(out,ship_psyz_interrupts_enabled());
 

@@ -40,7 +40,7 @@ static bool race_countdown_running(void)
     return race_countdown_state.halt == 0 || race_countdown_state.run_on != 0;
 }
 
-void ship_game_race_restart(ShipGame *game, int32_t mode)
+void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock)
 {
     ShipGameRace *race = &game->race;
     ShipRaceReplay *replay = &race->replay;
@@ -64,8 +64,6 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
     race->crossings_pending = 0;
     race->music_banner = 0;
     game->sound_engine.reverb_gate = 0; /* 80176270 */
-    race->timing.poll = &game->poll;
-    race->timing.frame = &game->frame;
     ShipRaceRestart restart = {
         .field = &race->grid, .runtime = &game->racers, .timing = &race->timing,
         .countdown = &race_countdown_state, .setting = &game->entry.race_menu_state,
@@ -85,7 +83,7 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
         .attract_idle_ticks = &race->attract_idle_ticks, .birds = &race->birds, .link_mode = race_split_screen,
         .particles = &race->particles,
     };
-    ship_race_restart(&restart);
+    ship_race_restart(&restart, poll_clock);
     race->full_effects = NULL;
     ship_animations_restore(&race->animations, &game->spatial, &game->sound_geometry, race->events.sources,
                             race->events.source_count, game->entry.track_id);
@@ -157,7 +155,7 @@ void ship_game_race_exit(ShipGame *game, bool reset_session)
     ship_game_music_fade(game);
 }
 
-bool ship_game_race_frame_input(ShipGame *game)
+void ship_game_race_begin_tick(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     RosterEntry *entry = &game->entry;
@@ -175,15 +173,13 @@ bool ship_game_race_frame_input(ShipGame *game)
     }
     race_active_racer = &race_racers[race_primary_racer_index];
     race->speed_class = (int8_t)entry->speed_class;
-    ship_game_music_update(game);
+}
+
+bool ship_game_race_controls(ShipGame *game, const ShipRaceInput *input)
+{
+    ShipGameRace *race = &game->race;
     ship_output_rebuild(&race->outputs, &race->particles);
-    ship_controller_clear_deferred(&game->hud_packets.point_count);
-    if (!race_split_screen)
-        ship_effect_banks(&race->effect_banks, 0, entry->track_id, (int16_t)game->frame.index,
-                          &race->weather.state, &race->backdrop.state);
-    ship_controller_publish(&game->poll, &game->frame);
-    race->speed_scale = 0;
-    while (ship_controller_take(&game->poll, &game->frame)) race->speed_scale++;
+    race->speed_scale = input->polls;
     if (race->speed_scale < 2) race->speed_scale = 2;
     if (game->frame.fixed_race) race->speed_scale = 2;
     if (race->speed_scale > 6) race->speed_scale = 6;
@@ -198,17 +194,10 @@ bool ship_game_race_frame_input(ShipGame *game)
     uint16_t trial_brakes = 0;
     for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
         Racer *racer = &race_racers[racers[port]];
-        if (game->immediate_race_input) {
-            uint8_t sample[8] = {0, 0, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80};
-            ship_psyz_pad_snapshot(port, sample);
-            ship_controller_record(racer->pad_sample, sample);
-        } else {
-            ship_controller_record(racer->pad_sample, ship_controller_pad(&game->poll, (int32_t)port * 4));
-        }
+        ship_controller_record(racer->pad_sample, input->pad[port]);
         const bool proportional = live_brakes && (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG);
-        const uint16_t triggers = proportional ? (game->immediate_race_input
-            ? ship_psyz_pad_airbrakes(port) : game->poll.current_airbrakes[port]) : 0;
-        race->airbrakes[racers[port]] = ship_control_airbrakes(&game->controls, port, racer->pad_sample, triggers);
+        race->airbrakes[racers[port]] = ship_control_airbrakes(&game->controls, port, racer->pad_sample,
+                                                              proportional ? input->brakes[port] : 0);
         if (retail_trial && !port) {
             trial_brakes = race->airbrakes[racers[port]];
             race->airbrakes[racers[port]] = 0;
@@ -252,13 +241,107 @@ bool ship_game_race_frame_input(ShipGame *game)
         race->fade_step = 8;
         if (race->fade_value == -1) race->fade_value = 0;
     }
-    if (ship_claim_once(&race->quit_claim)) {
+    return !ship_claim_once(&race->quit_claim);
+}
+
+int32_t ship_game_race_clock(ShipGame *game)
+{
+    return ship_controller_clock(&game->poll, &game->frame);
+}
+
+bool ship_game_race_substep(ShipGame *game, unsigned phase)
+{
+    if (!game->immediate_race_input) return ship_game_race_integrate(game, phase, NULL);
+    uint8_t samples[2][8];
+    ShipRaceInput input = {0};
+    for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
+        if (!ship_psyz_pad_snapshot(port, samples[port])) continue;
+        input.pad[port] = samples[port];
+        if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG)
+            input.brakes[port] = ship_psyz_pad_airbrakes(port);
+    }
+    return ship_game_race_integrate(game, phase, &input);
+}
+
+bool ship_game_race_frame_input(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    ship_game_race_begin_tick(game);
+    ship_game_music_update(game);
+    ship_controller_clear_deferred(&game->hud_packets.point_count);
+    if (!race_split_screen)
+        ship_effect_banks(&race->effect_banks, 0, game->entry.track_id, (int16_t)game->frame.index,
+                          &race->weather.state, &race->backdrop.state);
+    ship_controller_publish(&game->poll, &game->frame);
+    ShipRaceInput input = {0};
+    while (ship_controller_take(&game->poll, &game->frame)) ++input.polls;
+    uint8_t samples[2][8];
+    for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
+        if (game->immediate_race_input) {
+            memcpy(samples[port], (uint8_t[]){0, 0, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80}, 8);
+            ship_psyz_pad_snapshot(port, samples[port]);
+            input.pad[port] = samples[port];
+            if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG)
+                input.brakes[port] = ship_psyz_pad_airbrakes(port);
+        } else {
+            input.pad[port] = ship_controller_pad(&game->poll, (int32_t)port * 4);
+            input.brakes[port] = game->poll.current_airbrakes[port];
+        }
+    }
+    if (!ship_game_race_controls(game, &input)) {
         race->fade_step = -16;
         ship_game_race_exit(game, true);
         ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
         return false;
     }
+    race->impact_output = ship_scene_on ? race->weapon_scene_impacts : NULL;
+    race->track_pulse = ship_scene_on ? ship_scene_track_pulse : NULL;
+    if (ship_scene_classic_full || ship_scene_full_world()) {
+        if (!race->full_effects) {
+            race->full_effects = &race->full_storage;
+            ship_full_effects_init(race->full_effects, &race->debris, 0x6d2b79f5u ^ game->entry.track_id);
+        }
+        race->full_effects->seen_emitters = 0;
+        ship_effect_particle_rebuild(&race->full_effects->particles);
+    } else {
+        /* A late switch to Full starts cold, never resurrects old history. */
+        race->full_effects = NULL;
+    }
     return true;
+}
+
+void ship_game_race_publish_world(ShipGame *game)
+{
+    ShipGameRace *race = &game->race;
+    race->text_index = game->frame.index * 300;
+    if (!race->replay.checkpoint_running) return;
+    /* Pickup shading supplies far colour, RGBC and the colour FIFO to the
+     * first view. Preserve CODE provenance; never feed view registers back. */
+#ifndef SHIP_PSX
+    memcpy(game->gte.fc, game->sim_gte.fc, sizeof game->gte.fc);
+    memcpy(game->gte.rgbc, game->sim_gte.rgbc, sizeof game->gte.rgbc);
+    memcpy(game->gte.rgb, game->sim_gte.rgb, sizeof game->gte.rgb);
+    memcpy(game->gte.code_origin, game->sim_gte.code_origin, sizeof game->gte.code_origin);
+    /* RTPS does not replace the last magnitude calculation's LZCS/LZCR. */
+    game->gte.lzcs = game->sim_gte.lzcs;
+    game->gte.lzcr = game->sim_gte.lzcr;
+#endif
+    /* PAL 2X-8X: R ramps each pit face from this update's colour toward the
+     * level the next update writes (to be validated). */
+    if (ship_scene_on)
+        for (int32_t i = 0; i < race->glow_count; ++i)
+            ship_scene_track_pulse((unsigned)(race->glow_faces[i] - race->circuit.circuit.faces),
+                                   SCENE_PULSE_GLOW | (uint16_t)race->glow_level);
+}
+
+bool ship_game_race_frame(ShipGame *game, ShipRaceTick *tick)
+{
+    if (!ship_game_race_frame_input(game)) return false;
+    *tick = ship_game_race_tick(game, ship_game_race_clock);
+    ship_game_race_publish_world(game);
+    if (tick->exit == SHIP_RACE_STAY) return true;
+    ship_game_race_exit(game, tick->exit == SHIP_RACE_RESET);
+    return false;
 }
 
 /* 80123ecc..80123ee4, once per active view, after its rumble step. */
@@ -912,7 +995,67 @@ bool ship_game_race_frame_end(ShipGame *game)
     ship_game_race_listeners(game);
     ship_frame_audio(&game->sound, &race_countdown_state);
     ship_frame_flip(&game->presentation, &game->resources.loading);
+    return ship_game_race_end_tick(game);
+}
+
+bool ship_game_race_end_tick(ShipGame *game)
+{
     if (game->race.exit_pending && race_countdown_state.run_on == 0) return true;
     if (race_countdown_state.run_on) --race_countdown_state.run_on;
     return false;
+}
+
+bool ship_game_race_draw(ShipGame *game, bool skip_scene, void (*before_submit)(unsigned), unsigned update)
+{
+    /* Mark the picture, not the current halt value observed a field
+     * later. A pause action can change halt while building its menu. */
+    game->frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
+                            race_countdown_state.countdown_phase == 0;
+    game->frame.fast_menu = game->frame.pause_menu &&
+                           (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
+    bool drawn = false;
+    game->race.director = game->race_menu.director;
+    if (game->race.director) ship_game_watch_draw(game, true);
+    for (int32_t i = 0; i < race_racer_count; ++i) {
+        if (race_racers[i].local_view_slot == 0) continue;
+        ship_game_race_view_begin(game);
+        ship_game_race_view_prepare(game, i);
+        /* Exhaust brightness reads the preceding raster page. Observation
+         * must not change which pages are produced. */
+        const bool glow_view = game->race.playback_mode == 2 || game->race_menu.director ||
+                               (race_active_racer->destroyed && !race_split_screen);
+        game->frame.skip_scene_draw = skip_scene && !glow_view;
+        game->renderer.scratch_only = ship_scene_on && game->frame.skip_scene_draw &&
+                                     !game->frame.legacy_checkpoints;
+        ship_scene_classic_live = ship_scene_classic && !game->frame.classic_pal &&
+                                  game->race.effects_update.step.count > 1;
+        ship_game_render_world(&game->game_renderer, race_racers[i].camera);
+        ship_game_race_view_hud(game, i);
+        const ShipEnginePair engines = ship_game_race_view_ships(game, i);
+        ship_game_race_engine_sound(game, i, engines);
+        ship_game_race_view_shadows(game);
+        ship_game_race_view_trails_update(game, i, !drawn);
+        ship_game_race_view_controller(game, i);
+        ship_bird_project(&game->race.birds, race_split_screen, game->race.active_camera->object,
+                           &game->hud_packets, &game->game_renderer, &game->race.model_queue);
+        ship_output_render(&game->race.outputs, &game->race.effects, game->race.active_camera,
+                           race_active_racer, game->game_renderer.frame);
+        ship_game_race_view_droid(game);
+        ship_game_race_view_notifies(game);
+        ship_game_race_view_effects(game);
+        const int32_t fade = ship_game_race_trail_fade(game);
+        ship_game_race_view_trails_draw(game, fade);
+        ship_game_race_view_tail(game, i);
+        ship_game_race_view_flush(game);
+        ship_scene_classic_live = false;
+        if (!drawn && before_submit) before_submit(update);
+        drawn = true;
+        ship_game_race_view_submit(game, i);
+        game->renderer.scratch_only = false;
+    }
+    if (game->race.director) ship_game_watch_draw(game, false);
+    const bool restart = ship_game_race_frame_end(game);
+    game->frame.pause_menu = false;
+    game->frame.fast_menu = false;
+    return restart;
 }

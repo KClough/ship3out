@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "callback.h"
-#include "controller.h"
 #include "countdown_state.h"
 #include "effect_simulation.h"
 #include "face_slot.h"
@@ -19,10 +18,9 @@ typedef struct {
     int32_t elapsed, previous, sample, step;
 } ShipEventClock;
 /* 800e735c. started is DAT_801732b2 (ShipAnimationAssets.pending); hold is
- * countdown byte 801d1b3e == 1. Samples the poll clock and returns the new
- * event_script_timer. */
-int32_t ship_event_clock(ShipEventClock *, uint8_t *started, ShipControllerPoll *,
-                         ShipFrame *, bool hold, int32_t speed_scale);
+ * countdown byte 801d1b3e == 1. Returns the new event_script_timer. */
+int32_t ship_event_clock(ShipEventClock *, uint8_t *started, int32_t poll_clock,
+                         bool hold, int32_t speed_scale);
 
 /* 80124a58: sets both colour triplets (TrackFace.unknown_10[0..2], [4..6]) of
  * faces[0..count) to level * (16, 96, 192) >> 8, then advances level by step,

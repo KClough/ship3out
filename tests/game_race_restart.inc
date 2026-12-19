@@ -164,7 +164,7 @@ static unsigned race_restart_cases(FILE *out)
         for(unsigned i=0;i<32;++i){spatial.source[i].sample=-1;spatial.slot[i][0]=spatial.slot[i][1]=-1;}
         for(unsigned i=0;i<64;++i)spatial.samples[i]=(int32_t)i;
         poll=(ShipControllerPoll){.clock=clock};frame=(ShipFrame){0};
-        timing=(ShipRaceTiming){.poll=&poll,.frame=&frame,.delta=77,.pulse_clock=123};
+        timing=(ShipRaceTiming){.delta=77,.pulse_clock=123};
         runtime=(ShipRacerRuntime){.racers=racers,.ships=ships,.capacity=15,.count=(uint16_t)count,
             .display=&display,.game=&game,.hud=&hud,.tracking=&tracking,.primary=(int32_t)primary,
             .secondary=(int32_t)((primary+1)%15),.excluded={2,3},.race_mode=(int32_t)mode,
@@ -215,7 +215,7 @@ static unsigned race_restart_cases(FILE *out)
                 .dim_value=&scalar[4],.fade_step=&scalar[5],.fade_value=&scalar[6],.menu_state=&scalar[7],
                 .replay_override=&replay_override,.exit_pending=&exit_pending,.attract_idle_ticks=&attract_idle_ticks,
                 .birds=&setup_birds,.link_mode=link,.particles=&particles};
-            ship_race_restart(&restart);
+            ship_race_restart(&restart,ship_controller_clock(&poll,&frame));
             assert(active_camera==&main_camera&&frame.nesting==0&&poll.clock==clock);
             assert(timing.clock==clock/10&&timing.previous_clock==clock/10&&timing.ticks==-1&&timing.auxiliary_clock==0);
             assert(timing.delta==77&&timing.pulse_clock==123);

@@ -1,6 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "sound_game.h"
-#include "scene_record.h"
 #include "racer_effects.h"
 #include "ship_geometry.h"
 #include <libgte.h>
@@ -75,8 +74,8 @@ void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker 
             pad->respawn_timer = (int32_t)((uint32_t)pad->respawn_timer + (uint32_t)pads->speed_scale);
         if (later) {
             /* The pulse keeps phase 0's angle; R advances it through the update. */
-            if (ship_scene_on)
-                ship_scene_track_pulse((unsigned)(face - pads->faces),
+            if (pads->track_pulse)
+                pads->track_pulse((unsigned)(face - pads->faces),
                     lit ? 0x8000 | (kind << 12) | ((pad->angle - 0x80) & 4095) : 0);
             continue;
         }
@@ -94,8 +93,8 @@ void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker 
         }
         for (unsigned c = 0; c < 3; ++c)
             face->tint_bytes[4 + c] = face->tint_bytes[c];
-        if (ship_scene_on)
-            ship_scene_track_pulse((unsigned)(face - pads->faces),
+        if (pads->track_pulse)
+            pads->track_pulse((unsigned)(face - pads->faces),
                 lit ? 0x8000 | (kind << 12) | (pad->angle & 4095) : 0);
         pad->angle = (int16_t)(uint16_t)((uint16_t)pad->angle + 0x80u);
     }

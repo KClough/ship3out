@@ -1,7 +1,8 @@
 /* Game-code notice: src/game/UPSTREAM_NOTICE. */
 #ifndef SHIP_GAME_RACE_TIMING_H
 #define SHIP_GAME_RACE_TIMING_H
-#include "controller.h"
+#include <stddef.h>
+#include "wipe/gte.h"
 #include "countdown_state.h"
 #include "lap_slot.h"
 #include "racer.h"
@@ -14,8 +15,6 @@
  * Handler identities are the caller's actual native player/rescue/AI entries;
  * this function compares but never calls them. */
 typedef struct {
-    ShipControllerPoll *poll;
-    ShipFrame *frame;
     Gte *gte;
     const CountdownState *countdown;
     Racer *racers;
@@ -42,7 +41,7 @@ typedef struct {
     uint8_t ranking_count, laps;
 } ShipRaceTiming;
 
-/* Samples the real poll clock inside the existing native critical boundary.
+/* The caller supplies the PAL controller clock (before division by ten).
  * Visits all 15 racers in retail order, including per-index versus ship_index
  * differences. Arithmetic wraps at the original word/halfword/byte stores.
  * Lap-time slots 5..8 alias retail's following Ship words (unknown_10c,
@@ -51,5 +50,5 @@ typedef struct {
  * lap slots, or marker_count > INT16_MAX (retail's signed-loop wrap) abort.
  * Ranking-order entries are checked only when placement reads them. Zero/negative
  * marker counts do not access markers. No PAL advancement is invented. */
-void ship_race_timing(Ship *, ShipRaceTiming *, int32_t marker_count);
+void ship_race_timing(Ship *, ShipRaceTiming *, int32_t marker_count, int32_t poll_clock);
 #endif

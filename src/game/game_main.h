@@ -141,6 +141,30 @@ typedef struct {
     _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGame;
 
+/* One latched logical input per player. Source storage need only survive
+ * the call: decoding and edge detection belong to the simulation. */
+typedef struct {
+    const uint8_t *pad[2];
+    uint16_t brakes[2];
+    int32_t polls;
+} ShipRaceInput;
+
+typedef enum { SHIP_RACE_STAY, SHIP_RACE_LEAVE, SHIP_RACE_RESET } ShipRaceExit;
+typedef struct {
+    ShipRaceExit exit;
+    bool running, substep_actions, finished, classified;
+} ShipRaceTick;
+
+/* No waiting or submission in these calls. The host supplies the clock at
+ * the two retail sampling boundaries, which can straddle a controller poll. */
+void ship_game_race_begin_tick(ShipGame *);
+bool ship_game_race_controls(ShipGame *, const ShipRaceInput *);
+ShipRaceTick ship_game_race_tick(ShipGame *, int32_t (*clock)(ShipGame *));
+bool ship_game_race_end_tick(ShipGame *);
+bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
+bool ship_game_race_draw(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
+int32_t ship_game_race_clock(ShipGame *);
+
 static inline bool ship_game_race_substep_actions(const ShipGame *game)
 {
     return game->frame.fixed_race && game->motion_step.count > 1 &&
@@ -262,7 +286,7 @@ bool ship_game_race_next(ShipGame *game);
 /* 8012268c's outer-loop prefix: 8012bb58 restart, animation/droid restore,
  * recording begin/restart, marker clear, challenge start and collision mode,
  * up to its first frame (80134c80). The challenge-class branch aborts. */
-void ship_game_race_restart(ShipGame *game, int32_t mode);
+void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock);
 /* One race frame's input phase: feedback lanes, frame clock, music, output
  * and particle free lists, effect banks, controller history (speed_scale),
  * control decode/recording (801344f8) and the attract-mode idle exit.
@@ -271,17 +295,18 @@ bool ship_game_race_frame_input(ShipGame *game);
 void ship_game_race_simulation_init(ShipGame *);
 void ship_game_race_frame_ships(ShipGame *);
 /* Phase 1..count-1 of the players' and AI ships' motion. False when no ship moved. */
+bool ship_game_race_integrate(ShipGame *, unsigned phase, const ShipRaceInput *);
 bool ship_game_race_substep(ShipGame *, unsigned phase);
 /* steps: the published substeps per PAL update (a replay's may exceed motion_step's). */
 void ship_game_watch_draw(ShipGame *, bool begin);
 void ship_game_race_motion(ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
-void ship_game_race_frame_progress(ShipGame *);
-void ship_game_race_frame_finish(ShipGame *);
+void ship_game_race_frame_progress(ShipGame *, int32_t poll_clock);
+void ship_game_race_frame_finish(ShipGame *, int32_t (*clock)(ShipGame *));
 void ship_game_race_frame_post(ShipGame *);
 void ship_game_race_frame_effects(ShipGame *);
 void ship_game_race_frame_world(ShipGame *);
-/* False after the countdown's real race-exit teardown; no view may follow. */
-bool ship_game_race_frame_feedback(ShipGame *);
+void ship_game_race_publish_world(ShipGame *);
+ShipRaceExit ship_game_race_frame_feedback(ShipGame *);
 void ship_game_race_view_begin(ShipGame *);
 void ship_game_race_view_prepare(ShipGame *, int32_t index);
 bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, ShipHudFrame *, ShipHudPlan *);

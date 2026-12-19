@@ -49,5 +49,5 @@ typedef struct {
 
 /* 8012bb58: complete restart, using the actual native constructors, sound
  * controls and effect resets. Does not run the race session or advance PAL. */
-void ship_race_restart(ShipRaceRestart *restart);
+void ship_race_restart(ShipRaceRestart *restart, int32_t time);
 #endif

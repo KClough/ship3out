@@ -1171,7 +1171,7 @@ int main(int argc, char **argv)
                     if (menu_until >= 49) ship_game_race_begin(&game);
                     if (menu_until >= 50) ship_game_race_scene(&game);
                     if (menu_until >= 51) ship_game_race_setup(&game);
-                    if (menu_until >= 52) ship_game_race_restart(&game, game.frontend_result);
+                    if (menu_until >= 52) ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
                     if (!strcmp(argv[1], "detached-actions")) {
                         detached_actions_check();
                         ship_game_close(&game);
@@ -1179,13 +1179,16 @@ int main(int argc, char **argv)
                     }
                     if (menu_until >= 53) ship_game_race_frame_input(&game);
                     if (menu_until >= 54) ship_game_race_frame_ships(&game);
-                    if (menu_until >= 55) ship_game_race_frame_progress(&game);
-                    if (menu_until >= 56) ship_game_race_frame_finish(&game);
+                    if (menu_until >= 55) ship_game_race_frame_progress(&game, ship_game_race_clock(&game));
+                    if (menu_until >= 56) ship_game_race_frame_finish(&game, ship_game_race_clock);
                     if (menu_until >= 57) ship_game_race_frame_post(&game);
                     if (menu_until >= 58) ship_game_race_frame_effects(&game);
-                    if (menu_until >= 59) ship_game_race_frame_world(&game);
+                    if (menu_until >= 59) {
+                        ship_game_race_frame_world(&game);
+                        ship_game_race_publish_world(&game);
+                    }
                     if (menu_until >= 60) {
-                        if (!ship_game_race_frame_feedback(&game)) abort();
+                        if (ship_game_race_frame_feedback(&game) != SHIP_RACE_STAY) abort();
                         for (int32_t i = 0; i < race_racer_count; ++i) {
                             if (race_racers[i].local_view_slot == 0) continue;
                             ship_game_race_view_begin(&game);

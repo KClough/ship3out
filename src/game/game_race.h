@@ -222,6 +222,8 @@ typedef struct {
     uint8_t four_reserved, type8; /* 80178364, 80176328 */
     uint16_t weapon_scene_lifetimes[30];
     SceneWallPlane weapon_scene_impacts[15];
+    SceneWallPlane *impact_output;
+    void (*track_pulse)(unsigned face, uint16_t pulse);
     uint8_t targeted[16];         /* 801ea988 */
     int32_t collision_mode;       /* 80173300 */
     /* 8012268c's per-frame inputs. */
