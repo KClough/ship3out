@@ -38,7 +38,7 @@ static RacerResetEntry *race_trail_entry(ShipGame *game, RacerResetBlock *block,
     return entry;
 }
 
-static void race_trail_main(ShipGame *game, unsigned index)
+static void race_trail_main(ShipGame *game, unsigned index, Gte *gte)
 {
     ShipGameRace *race = &game->race;
     const Ship *ship = &race_ships[index];
@@ -50,7 +50,7 @@ static void race_trail_main(ShipGame *game, unsigned index)
                                              ship, &center);
     RacerTrailPair *pair = &race->trail_pairs[index];
     const int32_t far = pair->fade_to_black == 0 ? 255 * 16 : 0;
-    for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(&game->gte, i, far);
+    for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(gte, i, far);
     uint32_t rgb;
     if (race->energy[index] < 75 && (race_racers[index].flags_0c & 0x200) && !(ship->flags & 1)) {
         rgb = 0xc0c0c0;
@@ -64,10 +64,10 @@ static void race_trail_main(ShipGame *game, unsigned index)
     }
     /* Retail loads an unwritten stack CODE. Native uses zero under the
      * explicitly approved exception; RGB and every GPU command stay strict. */
-    gte_write_data(&game->gte, 6, rgb);
-    gte_write_data(&game->gte, 8, pair->fade_amount > 0 ? pair->fade_amount : color);
-    gte_execute(&game->gte, SHIP_GTE_DPCS);
-    const uint32_t faded = gte_read_data(&game->gte, 22);
+    gte_write_data(gte, 6, rgb);
+    gte_write_data(gte, 8, pair->fade_amount > 0 ? pair->fade_amount : color);
+    gte_execute(gte, SHIP_GTE_DPCS);
+    const uint32_t faded = gte_read_data(gte, 22);
     for (unsigned i = 0; i < 3; ++i) entry->color[i] = faded >> (i * 8);
     entry->color_code = faded >> 24;
     if (pair->fade_amount > 0) {
@@ -95,10 +95,10 @@ static void race_trail_tip(ShipGame *game, RacerResetBlock *block, unsigned inde
     for (unsigned i = 0; i < 3; ++i) entry->color[i] = shade;
 }
 
-static void race_trails_update(ShipGame *game, int32_t view)
+static void race_trails_update(ShipGame *game, int32_t view, Gte *gte)
 {
     if (race_countdown_state.countdown > 0) return;
-    for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(&game->gte, i, 0);
+    for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(gte, i, 0);
     for (unsigned i = 0; i < 15; ++i) {
         const Ship *ship = &race_ships[i];
         if (race_link_mode == 2 && ship_racer_type_zero(race_racers, i) && !race_split_screen) {
@@ -111,7 +111,7 @@ static void race_trails_update(ShipGame *game, int32_t view)
             race_trail_tip(game, racer->wingtip_trail_1, i, 1);
         }
         if (ship_racer_effect_bit(race_racers, view, ship->view_mask)) {
-            race_trail_main(game, i);
+            race_trail_main(game, i, gte);
         } else {
             RacerResetBlock *block = &race_racers[race_primary_racer_index].engine_trail_bank[i];
             if (block->entries[0].flag)
@@ -377,14 +377,18 @@ void ship_game_race_step_view_trails(const ShipGame *game, const ViewCamera *cam
     }
 }
 
-void ship_game_race_view_trails_update(ShipGame *game, int32_t view, bool first)
+bool ship_game_race_trails_advance(ShipGame *game, int32_t view, Gte *gte)
 {
     const bool update = !race_countdown_state.halt || game->race.trails_first;
-    if (update) {
-        race_trails_update(game, view);
-        if (ship_scene_on && first) scene_trails_update(game, view);
-    }
+    if (update) race_trails_update(game, view, gte);
     game->race.trails_first = !race_countdown_state.halt;
+    return update;
+}
+
+void ship_game_race_view_trails_update(ShipGame *game, int32_t view, bool first)
+{
+    if (ship_game_race_trails_advance(game, view, &game->gte) && first && ship_scene_on)
+        scene_trails_update(game, view);
 }
 
 /* 80146c04 / 80147728: retain the four-point permutation, ring-indexed
@@ -747,13 +751,17 @@ int32_t ship_game_race_trail_fade(ShipGame *game)
     const Ship *ship = &race_ships[i];
     if (race->wrecks[i] != -1 || (ship->flags & 0x10004) ||
         !ship_racer_effect_bit(race_racers, i, ship->view_mask)) return -1;
-    const int32_t fade = (int32_t)((uint32_t)(255 - race_trail_volume(game, i, true)) << 4);
-    if (ship_scene_on && scene_trail_active(race, i, ship)) {
+    return (int32_t)((uint32_t)(255 - race_trail_volume(game, i, true)) << 4);
+}
+
+static void scene_trail_fade(ShipGameRace *race, int32_t fade)
+{
+    const unsigned i = race_active_racer->ship_index;
+    if (scene_trail_active(race, i, &race_ships[i])) {
         ShipTrailHistory *history = &race->scene_trail_samples[i];
         history->oriented_fade[0] = history->count < 2 ? fade : history->oriented_fade[1];
         history->oriented_fade[1] = fade;
     }
-    return fade;
 }
 
 /* 801461c4 / 80146480 / 801466c8. Two ordered passes, then tip strips. */
@@ -762,6 +770,7 @@ void ship_game_race_view_trails_draw(ShipGame *game, int32_t fade)
     ShipGameRace *race = &game->race;
     race->gouraud_quad_bytes = 0;
     race->trail_quads = 0;
+    if (ship_scene_on && fade >= 0) scene_trail_fade(race, fade);
     if (ship_scene_classic_live) race->step_views[race->step_view_count - 1].road_count = 0;
     if (race_countdown_state.countdown > 0) return;
     for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(&game->gte, i, 0);

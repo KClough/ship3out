@@ -52,11 +52,39 @@ static int32_t distance_adjust(int32_t z)
     return adjust;
 }
 
-static void advance(SpawnRecord *record)
+bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord *record,
+                              const ShipSpawnFrame *frame, ShipSpawnProjection *sample)
 {
-    record->x = add(record->x, record->a.vx);
-    record->y = add(record->y, record->a.vy);
-    record->z = add(record->z, record->a.vz);
+    if (record->life <= 0) return false;
+    if (!frame->stepped) {
+        ship_effect_spawn_step(record, frame->random_state);
+        if (record->kind > 0) --record->kind;
+    }
+    if (record->kind != 0) return false;
+    if (!frame->stepped && --record->state <= 0 && --record->initial_duration == 0) {
+        record->initial_duration = record->duration;
+        --record->life;
+    }
+    int32_t x = add(record->x, eye->x), y = add(record->y, eye->y), z = add(record->z, eye->z);
+    if (record->owner >= 0) {
+        if (record->owner > 14) abort();
+        const VECTOR *pos = &frame->ships[record->owner].pos;
+        x = add(x, pos->vx);
+        y = add(y, pos->vy);
+        z = add(z, pos->vz);
+    }
+    if (ship_abs(x) > 32767 || ship_abs(z) > 32767) return false;
+    ship_gte_vector(g, 0, x, y, z);
+    gte_execute(g, SHIP_GTE_RTPS);
+    if (gte_read_ctrl(g, 31) & 0x80460000) return false;
+    if ((unsigned)record->enabled > 2) return false;
+    *sample = (ShipSpawnProjection){{x, y, z}, (int32_t)gte_read_data(g, 19), gte_read_data(g, 14)};
+    if (!frame->stepped) {
+        record->x = add(record->x, record->a.vx);
+        record->y = add(record->y, record->a.vy);
+        record->z = add(record->z, record->a.vz);
+    }
+    return true;
 }
 
 void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpawnFrame *frame)
@@ -64,48 +92,17 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
     static const int32_t fade_scales[8] = {1966, 2826, 3358, 3686, 3891, 4014, 4014, 4096};
     Gte *g = ctx->renderer->gte;
     const ViewObject *eye = ctx->camera->object;
-    const int32_t eye_x = eye->x, eye_y = eye->y, eye_z = eye->z;
     for (unsigned slot = 0; slot < 4; ++slot) {
         SpawnRecord *record = &state->records[slot];
-        if (record->life <= 0)
-            continue;
-        /* PAL 2X-8X: the effect update stepped the record already. */
-        if (!frame->stepped) {
-            ship_effect_spawn_step(record, frame->random_state);
-            if (record->kind > 0)
-                --record->kind;
-        }
-        if (record->kind != 0)
-            continue;
-        if (!frame->stepped && --record->state <= 0) {
-            --record->initial_duration;
-            if (record->initial_duration == 0) {
-                record->initial_duration = record->duration;
-                --record->life;
-            }
-        }
+        ShipSpawnProjection sample;
+        if (!ship_effect_spawn_sample(g, eye, record, frame, &sample)) continue;
         int32_t image = record->life;
-        int32_t x = add(record->x, eye_x), y = add(record->y, eye_y), z = add(record->z, eye_z);
-        if (record->owner >= 0) {
-            if (record->owner > 14)
-                abort(); /* retail reads past the fifteen ships */
-            const VECTOR *pos = &frame->ships[record->owner].pos;
-            x = add(x, pos->vx);
-            y = add(y, pos->vy);
-            z = add(z, pos->vz);
-        }
-        if (ship_abs(x) > 32767) continue;
-        if (ship_abs(z) > 32767) continue;
-        ship_gte_vector(g, 0, x, y, z);
-        gte_execute(g, 0x4a180001);
-        const uint32_t sxy = gte_read_data(g, 14);
-        const int32_t depth = (int32_t)gte_read_data(g, 19);
-        if (gte_read_ctrl(g, 31) & 0x80460000)
-            continue;
+        const uint32_t sxy = sample.sxy;
+        const int32_t depth = sample.depth;
         const bool observe = ship_scene_on && !ship_scene_classic;
         SceneEffect draw;
         const POLY_FT4 *material = NULL;
-        const int32_t anchor[3] = {x, y, z};
+        const int32_t *anchor = sample.anchor;
         int32_t sx = (int16_t)sxy, sy = (int16_t)(sxy >> 16);
         if (record->enabled == 0) {
             if (image > 15)
@@ -124,7 +121,6 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
                 draw = ship_scene_effect_rect(anchor, -(w >> 1), -(scale >> 13), w, h);
                 material = out;
             }
-            if (!frame->stepped) advance(record);
         }
         if (record->enabled == 2) {
             if (image >= 8)
@@ -141,7 +137,6 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
                 draw = ship_scene_effect_rect(anchor, -(w >> 1), -(scale >> 13), w, h);
                 material = out;
             }
-            if (!frame->stepped) advance(record);
         }
         if (record->enabled == 1) {
             const int32_t scale = mul(distance_adjust(depth) + 128, record->size), h = scale >> 12;
@@ -154,7 +149,7 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
                                       {&out->x3, &out->y3}};
             if (observe) {
                 draw = (SceneEffect){ .kind = SCENE_EFFECT_PIXELS, .corners = 4,
-                    .sprite.anchor = {x, y, z} };
+                    .sprite.anchor = {anchor[0], anchor[1], anchor[2]} };
                 material = out;
             }
             for (unsigned corner = 0; corner < 4; ++corner) {
@@ -173,7 +168,6 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
             out->r0 = out->g0 = out->b0 = (uint8_t)(record->scale >> 12);
             texture(out, frame->spark, record->count);
             ship_renderer_link(&ctx->renderer->ot[depth >> 6], out);
-            if (!frame->stepped) advance(record);
         }
         if (material) {
             ship_scene_effect_ft4(&draw, material);

@@ -1,13 +1,9 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
 #include "scene_overlay.h"
-void ship_hud_energy(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer, int32_t energy,
-                     int32_t fraction, HudBlink *blink)
+
+void ship_hud_energy_advance(const Ship *ship, const Racer *racer, int32_t energy, HudBlink *blink)
 {
-    const ShipHudLayout *layout = ctx->layout;
-    int32_t mode = ctx->mode;
-    int32_t length = layout->energy_right[mode] - layout->energy_x[mode],
-            fill = (100 - energy) * length / 100;
     if ((racer->flags_0c & 0x200) && energy < 75 && !ship->autopilot_time_left && !(ship->flags & 1)) {
         if (blink->timer == -1) {
             blink->timer = 4;
@@ -21,6 +17,14 @@ void ship_hud_energy(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer, 
         blink->timer = 4;
         blink->on = (blink->on + 1) & 1;
     }
+}
+
+void ship_hud_energy_emit(ShipHudWidgets *ctx, int32_t energy, int32_t fraction, const HudBlink *blink)
+{
+    const ShipHudLayout *layout = ctx->layout;
+    int32_t mode = ctx->mode;
+    int32_t length = layout->energy_right[mode] - layout->energy_x[mode],
+            fill = (100 - energy) * length / 100;
     CVECTOR color = blink->on ? (CVECTOR){255, 255, 255, 0} : (CVECTOR){181, 140, 132, 0};
     ship_effect_drawmode(ctx->renderer, ctx->dither, 1, 0);
     for (int row = 5; row >= 4; --row)
@@ -55,4 +59,11 @@ void ship_hud_energy(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer, 
         ship_overlay_gauge(ctx->renderer->ot, second, SCENE_GAUGE_ENERGY, length, fill, true);
     }
     ship_effect_drawmode(ctx->renderer, ctx->dither, 0, 0);
+}
+
+void ship_hud_energy(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer, int32_t energy,
+                     int32_t fraction, HudBlink *blink)
+{
+    ship_hud_energy_advance(ship, racer, energy, blink);
+    ship_hud_energy_emit(ctx, energy, fraction, blink);
 }

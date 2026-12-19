@@ -901,7 +901,9 @@ static void screen_cases(FILE *out)
         viewport->clip.h = 240;
         uint32_t state = 0x9234abcd + seed * 1337;
         CVECTOR color = {177, 91, 217, 0};
-        ship_effect_screen_shade(&renderer, viewport, &state, color);
+        CVECTOR corners[4];
+        ship_effect_lightning(&state, color, corners);
+        ship_effect_screen_shade(&renderer, viewport, corners);
         word(out, state);
         snapshot(out);
     }
@@ -956,7 +958,6 @@ static void stepped_weather(void)
     TILE_1 dots[3] = {0};
     for (unsigned i = 0; i < 6; ++i) tiles[i].w = tiles[i].h = 2;
     uint32_t random = 0;
-    const ShipWeatherEffects weather = {&table, tiles, dots, 0, &random};
     ship_scene_on = ship_scene_classic = true;
     for (unsigned phase = 1; phase <= 3; ++phase) {
         memset(ot, 0, OT_COUNT * sizeof *ot);
@@ -965,6 +966,7 @@ static void stepped_weather(void)
         view->x = phase == 1 ? 17 : -15;
         ship_scene_step_begin(phase);
         ship_scene_step_view(0, &(const ShipSceneCamera){0});
+        const ShipWeatherEffects weather = {&table, tiles, dots, 0, ship_effect_random(&random) & 3};
         ship_effect_weather(&effects, &weather);
         ship_scene_classic_runs(ot, SCENE_CLASSIC_POOL);
         ship_scene_step_end();
@@ -1021,7 +1023,7 @@ static void weather_cases(FILE *out)
                         }
                     }
                 }
-                ShipWeatherEffects weather = {&table, tiles, dots, buffer, &state};
+                ShipWeatherEffects weather = {&table, tiles, dots, buffer, ship_effect_random(&state) & 3};
                 ship_effect_weather(&effects, &weather);
                 word(out, state);
                 snapshot(out);

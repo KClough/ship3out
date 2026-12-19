@@ -135,8 +135,11 @@ static bool ramp_later(const EventScript *script, unsigned index, const ShipEven
 
 /* Consume the pose before the next script can change it or flush the
  * 64-model queue. An emitter's visibility is not a draw result. */
-static void event_model(const ShipEventFrame *frame, EventScript *script, unsigned i, bool visible)
+static void event_model(const ShipEventFrame *frame, const EventScript *script,
+                        unsigned i, bool visible)
 {
+    ramp_track(script, i, frame->timer_step);
+    if (!frame->models) return;
     ObjectHeader *object = script->obj;
     const TransformObject *transform = object->transform;
     const bool record = ship_scene_on &&
@@ -157,21 +160,20 @@ static void event_model(const ShipEventFrame *frame, EventScript *script, unsign
     }
 }
 
-ShipEventResult ship_event_scene_step(ShipEventScene *scene,
-                                      const ShipAnimationAssets *assets,
-                                      const ShipEventFrame *frame)
+ShipEventResult ship_event_scene_advance(ShipEventScene *scene,
+                                         const ShipAnimationAssets *assets,
+                                         const ShipEventFrame *frame,
+                                         ShipEventModelVisitor visit)
 {
     if (scene->states == NULL || assets->count <= 0) {
         return SHIP_EVENT_OK;
     }
-    ramp_used = 0;
     for (int32_t i = 0; i < assets->count; ++i) {
         EventScript *script = &assets->scripts[i];
         ShipEventResult result = ship_event_dispatch(frame->dispatch, script);
         if (result != SHIP_EVENT_OK)
             return result;
         ObjectHeader *object = script->obj;
-        ramp_track(script, (unsigned)i, frame->timer_step);
         ShipEventRenderState *state = &scene->states[i];
         if (state->flags & 2) {
             VECTOR position = {.vx = object->transform->local_tx,
@@ -195,7 +197,7 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
             actual = ship_track_object_stamp(state->target.object);
         }
         const bool visible = actual == expected;
-        if (frame->models) event_model(frame, script, (unsigned)i, visible);
+        if (visit) visit(frame, script, (unsigned)i, visible);
         ShipFullEffects *full = frame->full;
         if (!visible && (!full || !frame->last_view)) continue;
         for (int32_t j = 0; j < scene->emitters.count; ++j) {
@@ -259,4 +261,12 @@ ShipEventResult ship_event_scene_step(ShipEventScene *scene,
         }
     }
     return SHIP_EVENT_OK;
+}
+
+ShipEventResult ship_event_scene_step(ShipEventScene *scene,
+                                      const ShipAnimationAssets *assets,
+                                      const ShipEventFrame *frame)
+{
+    ramp_used = 0;
+    return ship_event_scene_advance(scene, assets, frame, event_model);
 }

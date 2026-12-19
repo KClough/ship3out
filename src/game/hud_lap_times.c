@@ -1,6 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
-#include "effects.h"
+#include "hud_widgets_internal.h"
 #include "scene_overlay.h"
 #include <stdio.h>
 #include "ship_abort.h"
@@ -19,7 +18,16 @@ static void lap_mark(ShipHudWidgets *ctx, QuadTextureResource *texture, int32_t 
                                  (int16_t)layout->lap_mark_x[row][ctx->mode],
                                  (int16_t)layout->lap_mark_y[row][ctx->mode], 16, 8, 1, blend, 0));
 }
-void ship_hud_lap_times(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship *ship, Racer *racer)
+
+int16_t ship_hud_lap_times_advance(int32_t mode, const ShipHudLaps *race, Racer *racer)
+{
+    if (!mode || racer->lap_banner_timer <= 0 || race->phase == 7)
+        return 0;
+    return racer->lap_banner_timer--;
+}
+
+void ship_hud_lap_times_emit(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship *ship,
+                             int16_t banner)
 {
     const ShipHudLayout *layout = ctx->layout;
     QuadTextureResource *const *marks = ctx->resources->lap_time_marker_textures;
@@ -56,7 +64,7 @@ void ship_hud_lap_times(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship
         }
         return;
     }
-    if (racer->lap_banner_timer <= 0 || race->phase == 7)
+    if (!banner)
         return;
     char text[32];
     snprintf(text, sizeof text, layout->lap_format, ship->lap_number, race->laps);
@@ -65,7 +73,7 @@ void ship_hud_lap_times(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship
     ship_text_string(ctx->text, (const uint8_t *)text, layout->lap_label_x[mode],
                      layout->lap_label_y[mode], 7, ctx->screen_mode, ctx->font_override);
     ctx->renderer->packets = (void *)ctx->text->next;
-    if (racer->lap_banner_timer < 128 || (racer->lap_banner_timer & 15) >= 9) {
+    if (banner < 128 || (banner & 15) >= 9) {
         /* The previous lap's time; retail reads outside the five times for
          * laps below 2 or above 6. */
         const int32_t previous = ship->lap_number - 2;
@@ -73,5 +81,10 @@ void ship_hud_lap_times(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship
             abort();
         lap_time(ctx, ship->lap_times[previous], layout->lap_last_x[mode], layout->lap_last_y[mode], 7);
     }
-    --racer->lap_banner_timer;
+}
+
+void ship_hud_lap_times(ShipHudWidgets *ctx, const ShipHudLaps *race, const Ship *ship, Racer *racer)
+{
+    const int16_t banner = ship_hud_lap_times_advance(ctx->mode, race, racer);
+    ship_hud_lap_times_emit(ctx, race, ship, banner);
 }

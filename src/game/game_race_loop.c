@@ -340,13 +340,54 @@ void ship_game_race_view_prepare(ShipGame *game, int32_t index)
                           racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
 }
 
-void ship_game_race_view_hud(ShipGame *game, int32_t index)
+/* A hidden HUD still advances warning, lap and icon state. No glyph, OT,
+ * or packet cursor is needed until the view consumes this plan. */
+bool ship_game_race_hud_update(ShipGame *game, int32_t index, ShipHudWidgets *widgets,
+                               ShipHudFrame *frame, ShipHudPlan *plan)
 {
     ShipGameRace *race = &game->race;
     Racer *racer = &race_racers[index];
     if (race_countdown_state.exit_timer || !(race_ships[racer->ship_index].flags & 0x40) ||
         race->wrecks[index] != -1)
-        return;
+        return false;
+    *widgets = (ShipHudWidgets){
+        .resources = &game->hud, .mode = race->hud_mode, .shade = game->text_shade,
+        .tick = race->frame_clock, .phase = race->timing.ticks,
+        .screen_mode = race_split_screen, .disabled = race_countdown_state.halt,
+        .speed_scale = race->speed_scale,
+    };
+    *frame = (ShipHudFrame){
+        .route = {.circuit = &race->circuit.circuit, .speed = &race_speed_class,
+                  .challenge = race_roster_ready, .mirror = event_script_flags},
+        .rival = {.circuit = &race->circuit.circuit, .order = race->active,
+                  .order_count = race->grid.active_count, .lap_length = race->circuit.lap_length,
+                  .slots = race->laps},
+        .laps = {.phase = race_phase, .laps = (uint8_t)race->limits[(int8_t)game->entry.speed_class],
+                 .replay = race_countdown_state.started},
+        .standing = {.phase = race_phase, .clock = race->frame_clock, .target = race_replay_target_index,
+                     .game_type = game->challenge.kind, .selection_mode = race_link_mode,
+                     .checkpoints = game->entry.checkpoints_enabled, .scores = game->challenge_scores,
+                     .tallies = game->challenge_tallies,
+                     .messages = (const uint8_t *const *)game->language.strings},
+        .reverse_camera = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse,
+        .wrecks = race->wrecks, .energies = race->energy, .fractions = race->energy_fraction,
+        .timers5 = race->timers5, .timers11 = race->timers11, .setup = &game->entry,
+        .link_target = race_primary_racer_index, .pause = race->fade_value, .view = race->playback_mode,
+    };
+    *plan = ship_hud_advance(widgets, frame, race_ships, race_racers, racer, game->frontend_result);
+    race->hud_mode = widgets->mode;
+    game->text_shade = widgets->shade;
+    return true;
+}
+
+void ship_game_race_view_hud(ShipGame *game, int32_t index)
+{
+    ShipHudWidgets widgets;
+    ShipHudFrame frame;
+    ShipHudPlan plan;
+    if (!ship_game_race_hud_update(game, index, &widgets, &frame, &plan) || game->race_menu.hide_hud) return;
+    ShipGameRace *race = &game->race;
+    Racer *racer = &race_racers[index];
     const uint32_t settings = game->port_settings.values.flags;
     const bool precise_clock = ship_scene_on && (settings & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT) &&
         race->playback_mode == 1 && !game->frontend_result;
@@ -370,39 +411,16 @@ void ship_game_race_view_hud(ShipGame *game, int32_t index)
     ShipExtendedTextRenderer *extended = &game->fonts.renderer;
     extended->base.next = game->text_packets + race->text_index;
     extended->base.head = game->renderer.ot;
-    ShipHudWidgets widgets = {
-        .renderer = &game->renderer, .text = &text, .resources = &game->hud,
-        .textures = (const QuadTextureResource *const *)game->texture_table,
-        .layout = &ship_hud_retail_layout, .mode = race->hud_mode,
-        .dither = game->display.dither_bits, .shade = game->text_shade,
-        .tick = race->frame_clock, .phase = race->timing.ticks,
-        .screen_mode = race_split_screen, .disabled = race_countdown_state.halt,
-        .speed_scale = race->speed_scale, .buffer = game->frame.index,
-        .font_override = game->frontend.quit,
-        .precise_clock = precise_clock,
-    };
-    const ShipHudFrame frame = {
-        .route = {.circuit = &race->circuit.circuit, .speed = &race_speed_class,
-                  .challenge = race_roster_ready, .mirror = event_script_flags},
-        .rival = {.circuit = &race->circuit.circuit, .order = race->active,
-                  .order_count = race->grid.active_count, .lap_length = race->circuit.lap_length,
-                  .slots = race->laps},
-        .laps = {.phase = race_phase, .laps = (uint8_t)race->limits[(int8_t)game->entry.speed_class],
-                 .replay = race_countdown_state.started},
-        .standing = {.phase = race_phase, .clock = race->frame_clock, .target = race_replay_target_index,
-                     .game_type = game->challenge.kind, .selection_mode = race_link_mode,
-                     .checkpoints = game->entry.checkpoints_enabled, .scores = game->challenge_scores,
-                     .tallies = game->challenge_tallies,
-                     .messages = (const uint8_t *const *)game->language.strings},
-        .extended = extended,
-        .reverse_camera = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse,
-        .wrecks = race->wrecks, .energies = race->energy, .fractions = race->energy_fraction,
-        .timers5 = race->timers5, .timers11 = race->timers11, .setup = &game->entry,
-        .link_target = race_primary_racer_index, .pause = race->fade_value, .view = race->playback_mode,
-    };
-    ship_hud_draw(&widgets, &frame, race_ships, race_racers, racer, game->frontend_result);
-    race->hud_mode = widgets.mode;
-    game->text_shade = widgets.shade;
+    widgets.renderer = &game->renderer;
+    widgets.text = &text;
+    widgets.textures = (const QuadTextureResource *const *)game->texture_table;
+    widgets.layout = &ship_hud_retail_layout;
+    widgets.dither = game->display.dither_bits;
+    widgets.buffer = game->frame.index;
+    widgets.font_override = game->frontend.quit;
+    widgets.precise_clock = precise_clock;
+    frame.extended = extended;
+    ship_hud_emit(&widgets, &frame, race_ships, race_racers, racer, &plan);
     race->text_index = (uint32_t)(extended->base.next - game->text_packets);
 }
 
@@ -480,12 +498,17 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
     if (ship_scene_classic && !pool)
         for (unsigned i = 0; i < 4; ++i) pool |= state->spawn->records[i].life > 0;
     const bool scratch = pool && state->saved && ship_scene_classic;
+    uint32_t seed;
+    uint32_t *random = &cosmetic_random;
+    if (state->saved) {
+        seed = state->saved->pool_random;
+        random = &seed;
+    }
     const bool batch = scratch || (pool && ship_scene_classic_live);
     ShipOrderingTag *ot = effects->renderer->ot;
     const unsigned buffer = scratch ? state->saved->buffer : (unsigned)game->frame.index;
     if (scratch) {
         memset(ot, 0, SCENE_CLASSIC_BUCKETS * sizeof *ot);
-        cosmetic_random = state->saved->pool_random;
         const SceneRacePlayer *eye = state->eye;
         if (eye) {
             ViewObject *object = effects->camera->object;
@@ -512,7 +535,7 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
         .frames = (const QuadTextureResource *const *)game->assets.effects.frames,
         .fades = (const QuadTextureResource *const *)game->assets.effects.fades,
         .spark = game->assets.effects.sparks[4], .ships = race_ships,
-        .random_state = &cosmetic_random,
+        .random_state = random,
         .aspect = race->effect_aspect, .buffer = buffer,
         .stepped = race->effects_update.step.count > 1,
     };
@@ -522,7 +545,7 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
             const ShipWeatherEffects weather = {
                 .lanes = &race->weather.state, .tiles = state->weather_tiles,
                 .dots = state->weather_dots, .buffer = buffer,
-                .random_state = &cosmetic_random,
+                .tile_offset = ship_effect_random(random) & 3,
             };
             ship_effect_weather(effects, &weather);
         } else if (game->entry.track_id == 6) {
@@ -634,7 +657,6 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     }
     Gte *gte = game->renderer.gte;
     const Gte saved = *gte;
-    const uint32_t random = cosmetic_random;
     ship_scene_step_begin(phase);
     for (unsigned v = 0; v < race->step_view_count; ++v) {
         const ShipRaceStepView *view = &race->step_views[v];
@@ -678,7 +700,6 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     }
     ship_scene_step_end();
     *gte = saved;
-    cosmetic_random = random;
 }
 
 /* 800f7eb8: orange indicators over eligible other ships. */
@@ -806,9 +827,11 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
     }
     if (!game->race_menu.hide_hud && (viewed->flags & 0x40) && race->wrecks[index] == -1)
         race_ship_indicators(game);
-    if (race->effects_update.lightning)
-        ship_effect_screen_shade(&game->renderer, race_active_racer->drawenv_page_0,
-            &cosmetic_random, (CVECTOR){128, 128, 128, 0});
+    if (race->effects_update.lightning) {
+        CVECTOR corners[4];
+        ship_effect_lightning(&cosmetic_random, (CVECTOR){128, 128, 128, 0}, corners);
+        ship_effect_screen_shade(&game->renderer, race_active_racer->drawenv_page_0, corners);
+    }
 }
 
 /* 801415f4..800eea44: finish the actual billboard/model batches, then
@@ -868,9 +891,8 @@ void ship_game_race_view_submit(ShipGame *game, int32_t index)
     game->race.first_view = 0;
 }
 
-/* 8012268c's post-view listener snapshots, sound commit, real page flip and
- * PAL wait. Return the original inner-loop break condition to its caller. */
-bool ship_game_race_frame_end(ShipGame *game)
+/* Snapshot the driving listeners after any spectator view has unwound. */
+void ship_game_race_listeners(ShipGame *game)
 {
     const unsigned count = race_split_screen ? 2 : 1;
     for (unsigned i = 0; i < count; ++i) {
@@ -883,7 +905,13 @@ bool ship_game_race_frame_end(ShipGame *game)
         tracking->previous_position[1] = camera->y;
         tracking->previous_position[2] = camera->z;
     }
-    ship_frame_present(&game->presentation, &game->resources.loading);
+}
+
+bool ship_game_race_frame_end(ShipGame *game)
+{
+    ship_game_race_listeners(game);
+    ship_frame_audio(&game->sound, &race_countdown_state);
+    ship_frame_flip(&game->presentation, &game->resources.loading);
     if (game->race.exit_pending && race_countdown_state.run_on == 0) return true;
     if (race_countdown_state.run_on) --race_countdown_state.run_on;
     return false;

@@ -1,7 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
+#include "hud_widgets_internal.h"
 #include "hud_corners.h"
-#include "effects.h"
 #include "scene_overlay.h"
 #include "ship_geometry.h"
 #include "ship_neighbor.h"
@@ -28,18 +27,15 @@ static int32_t wanted_arrow(const ShipHudRival *rival, Ship *ships, int32_t self
     direction = gap < 2 ? 0 : gap < 4 ? 1 : gap < 6 ? 2 : 3;
     return theirs > mine ? 14 - direction : direction;
 }
-void ship_hud_rival_arrow(ShipHudWidgets *ctx, const ShipHudRival *rival, Ship *ships,
-                          int32_t self, Racer *racer)
+
+ShipHudArrowPlan ship_hud_rival_arrow_advance(const ShipHudRival *rival, Ship *ships,
+                                              int32_t self, Racer *racer)
 {
-    if (ctx->buffer < 0 || ctx->buffer > 2)
-        abort();
     racer->rival_arrow_target_frame = wanted_arrow(rival, ships, self);
     int32_t shown = -1;
     if (racer->rival_arrow_frame != -1 || racer->rival_arrow_target_frame != -1)
         ++racer->rival_arrow_step_ticks;
     int step = racer->rival_arrow_step_ticks >= 2 || (racer->rival_arrow_frame == -1 && racer->rival_arrow_target_frame != -1);
-    if (racer->rival_arrow_step_ticks < 2 && racer->rival_arrow_frame == -1 && racer->rival_arrow_target_frame == -1)
-        goto sprite;
     if (step) {
         racer->rival_arrow_step_ticks = 0;
         if (racer->rival_arrow_frame != racer->rival_arrow_target_frame) {
@@ -50,11 +46,19 @@ void ship_hud_rival_arrow(ShipHudWidgets *ctx, const ShipHudRival *rival, Ship *
                 racer->rival_arrow_frame += racer->rival_arrow_frame < racer->rival_arrow_target_frame ? 1 : -1;
         }
     }
+    const bool active = racer->rival_arrow_target_frame != -1;
+    return (ShipHudArrowPlan){active ? racer->rival_arrow_frame : shown, active};
+}
+
+void ship_hud_rival_arrow_emit(ShipHudWidgets *ctx, ShipHudArrowPlan plan)
+{
+    if (ctx->buffer < 0 || ctx->buffer > 2)
+        abort();
+    const int32_t shown = plan.frame;
     POLY_FT4 *quad = &ctx->resources->rival_arrow_quads[ctx->buffer];
-    if (racer->rival_arrow_target_frame != -1) {
+    if (plan.active) {
         quad->r0 = quad->g0 = quad->b0 = (uint8_t)ctx->shade;
         setSemiTrans(quad, 0);
-        shown = racer->rival_arrow_frame;
     }
     if (shown != -1) {
         /* Retail copies the 15-entry table to the stack; other indices
@@ -89,18 +93,21 @@ void ship_hud_rival_arrow(ShipHudWidgets *ctx, const ShipHudRival *rival, Ship *
         quad->v3 = (uint8_t)uv[3][1];
         quad->tpage = getTPage(0, 0, texture->pixel_x, texture->pixel_y);
         quad->clut = texture->header.component_2_or_clut;
-        if (racer->rival_arrow_frame != -1) {
-            quad->r0 = quad->g0 = quad->b0 = (uint8_t)ctx->shade;
-            setSemiTrans(quad, 0);
+        if (plan.active)
             ship_overlay_link_ft4(ctx->renderer->ot, quad);
-        }
     }
-sprite:
     if ((uint32_t)(ctx->mode - 1) >= 4) {
         POLY_FT4 *plate = ship_effect_texture_rect(ctx->renderer, ctx->resources->pickup_and_rival_textures[3],
             (int16_t)ctx->layout->rival_x[ctx->mode], (int16_t)ctx->layout->rival_y[ctx->mode], 32, 16, 1, 1, 0);
         /* The standalone additive plate is only useful as the arrow's backing. */
-        if (shown != -1 && racer->rival_arrow_frame != -1) ship_overlay_ft4(plate);
+        if (shown != -1 && plan.active) ship_overlay_ft4(plate);
         ship_renderer_link(ctx->renderer->ot, plate);
     }
+}
+
+void ship_hud_rival_arrow(ShipHudWidgets *ctx, const ShipHudRival *rival, Ship *ships,
+                          int32_t self, Racer *racer)
+{
+    const ShipHudArrowPlan plan = ship_hud_rival_arrow_advance(rival, ships, self, racer);
+    ship_hud_rival_arrow_emit(ctx, plan);
 }

@@ -320,7 +320,8 @@ void ship_game_race_view_notifies(ShipGame *game)
 {
     RacePhysics contexts;
     race_weapons_bind(&contexts, game);
-    ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
+    int32_t flash = ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
+    ship_hud_flash_emit(&game->hud_packets, flash);
 }
 
 

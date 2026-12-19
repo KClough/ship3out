@@ -19,6 +19,9 @@ typedef struct {
 
 /* 800eea44: -1 submits the background; other indices select a backed racer. */
 void ship_frame_draw(ShipFramePresentation *presentation, int32_t index);
+/* PAL device work, independent of whether a picture follows. */
+void ship_frame_audio(ShipSoundState *, const CountdownState *);
+void ship_frame_flip(ShipFramePresentation *, const int32_t *loading);
 /* 800ee9cc: sound update, page flip, display barrier, then a nonloading wait. */
 void ship_frame_present(ShipFramePresentation *presentation, const int32_t *loading);
 #endif

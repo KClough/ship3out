@@ -651,7 +651,7 @@ static bool race_main(bool park, bool late)
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
-            if (!game.race_menu.hide_hud) ship_game_race_view_hud(&game, i);
+            ship_game_race_view_hud(&game, i);
             const ShipEnginePair engines = ship_game_race_view_ships(&game, i);
             ship_game_race_engine_sound(&game, i, engines);
             ship_game_race_view_shadows(&game);

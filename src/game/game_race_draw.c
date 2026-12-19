@@ -120,22 +120,25 @@ static unsigned race_ship_visual_index(const ShipGameRace *race, const Ship *shi
     return selected;
 }
 
-static void race_ship_full(ShipGame *game, unsigned index, bool record)
+/* Both exterior representations leave trail points and a resident pose.
+ * The full representation also articulates the entrant's own brake chain,
+ * even when the visible body belongs to a preview slot. */
+static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned selected, bool full)
 {
     ShipGameRace *race = &game->race;
     Ship *ship = &race_ships[index];
-    const unsigned selected = race_ship_visual_index(race, ship, index);
-    const uint32_t owner = record ? SCENE_OWNER_SHIP + index * 4 : 0;
-    ObjectHeader *node = race->models.slots[selected * 3].model;
+    ObjectHeader *node = full ? race->models.slots[selected * 3].model : race->models.pulses[index];
     ViewObject *view = (ViewObject *)node->transform;
     ship_view_position(view, ship->pos.vx, ship->pos.vy, ship->pos.vz);
     ship_effect_rotation((MATRIX *)view, view, ship->angle[0], ship->angle[1], ship->angle[2]);
-    int16_t angles[2];
-    ship_airbrake_angles(ship, angles);
-    ship_matrix_euler(&race->models.slots[index * 3 + 1].local, 0, angles[0], 0);
-    ship_matrix_euler(&race->models.slots[index * 3 + 2].local, 0, angles[1], 0);
-    race_model_update(&game->gte, &race->models.slots[index * 3]);
-    if (!race_split_screen && ship_racer_type_zero_mode_one(race_racers, index)) {
+    if (full) {
+        int16_t angles[2];
+        ship_airbrake_angles(ship, angles);
+        ship_matrix_euler(&race->models.slots[index * 3 + 1].local, 0, angles[0], 0);
+        ship_matrix_euler(&race->models.slots[index * 3 + 2].local, 0, angles[1], 0);
+        race_model_update(&game->gte, &race->models.slots[index * 3]);
+    }
+    if (!full || (!race_split_screen && ship_racer_type_zero_mode_one(race_racers, index))) {
         const int16_t tilt = (int32_t)((uint32_t)rsin(race->models.phases[index] * 8) << 9) >> 16;
         for (unsigned side = 0; side < 2; ++side) {
             int32_t point[3];
@@ -147,29 +150,45 @@ static void race_ship_full(ShipGame *game, unsigned index, bool record)
     int32_t origin[3];
     race_ship_point(game, node, ship, ship->origin.vx, ship->origin.vy, ship->origin.vz, origin);
     memcpy(ship->trail_center_bytes, origin, sizeof origin);
+}
+
+static void race_ship_queue(ShipGame *game, unsigned index, unsigned selected, bool full, bool record)
+{
+    ShipGameRace *race = &game->race;
+    const Ship *ship = &race_ships[index];
     const uint8_t *color = &race_ship_face(race, ship)->tint_bytes[4];
+    const bool plain = race_phase == 1 && (!full || index == (unsigned)race_replay_target_index);
     uint32_t tint;
-    if (race_phase == 1 && index == (unsigned)race_replay_target_index) {
+    if (plain) {
         tint = ship_asset_u32(color) & 0xffffffu;
     } else {
         uint8_t rgb[4] = {color[0], color[1], color[2], 0};
         ship_colour(ship, race->wrecks[index], race->models.phases[index], race->timing.ticks, rgb);
         memcpy(&tint, rgb, 4);
-        ship_model_queue_push(&game->game_renderer, &race->model_queue,
-                              race->models.slots[selected * 3 + 1].model, 1, tint, owner ? owner + 1 : 0);
-        ship_model_queue_push(&game->game_renderer, &race->model_queue,
-                              race->models.slots[selected * 3 + 2].model, 1, tint, owner ? owner + 2 : 0);
     }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint, owner);
+    if (!full) {
+        /* The queue retains the pulse, not a copy of its materials. Retail
+         * restores its ordinary palette before drawing it. */
+        ship_model_queue_push(&game->game_renderer, &race->model_queue, race->models.pulses[index], 1, tint,
+                              ship_scene_classic_full ? SHIP_MODEL_QUEUE_ONLY :
+                              ship_scene_classic ? SCENE_OWNER_SHIP + index * 4 : 0);
+        return;
+    }
+    const uint32_t owner = record ? SCENE_OWNER_SHIP + index * 4 : 0;
+    const ShipRaceSlot *slots = &race->models.slots[selected * 3];
+    if (!plain) {
+        ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[1].model, 1, tint, owner ? owner + 1 : 0);
+        ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[2].model, 1, tint, owner ? owner + 2 : 0);
+    }
+    ship_model_queue_push(&game->game_renderer, &race->model_queue, slots[0].model, 1, tint, owner);
 }
 
 /* Record the resident exterior and its articulated parts in world space.
  * Live motion deltas cannot move a pose with PAL view/projection baked in. */
-static void scene_ship_full(ShipGame *game, unsigned index)
+static void scene_ship_full(ShipGame *game, unsigned index, unsigned selected)
 {
     ShipGameRace *race = &game->race;
     const Ship *ship = &race_ships[index];
-    const unsigned selected = race_ship_visual_index(race, ship, index);
     const bool ghost = race_phase == 1 && index == (unsigned)race_replay_target_index;
     const uint8_t *color = &race_ship_face(race, ship)->tint_bytes[4];
     uint8_t rgb[4] = { color[0], color[1], color[2], 0 }, later[4] = { color[0], color[1], color[2], 0 };
@@ -192,7 +211,7 @@ static void scene_ship_full(ShipGame *game, unsigned index)
     ship_effect_rotation(&parent, &scratch, ship->angle[0], ship->angle[1], ship->angle[2]);
     int16_t angles[2];
     ship_airbrake_angles(ship, angles);
-    /* Only the resident ship's brakes are articulated by race_ship_full.
+    /* Only the resident ship's brakes are articulated by race_ship_exterior_pose.
      * The cloak preview has a remapped hull, not cloaked brake materials. */
     const unsigned parts = !ghost && selected == index ? 3u : 1u;
     for (unsigned part = 0; part < parts; part++) {
@@ -224,42 +243,7 @@ static void scene_ship_full(ShipGame *game, unsigned index)
     }
 }
 
-static void race_ship_distant(ShipGame *game, unsigned index)
-{
-    ShipGameRace *race = &game->race;
-    Ship *ship = &race_ships[index];
-    ObjectHeader *node = race->models.pulses[index];
-    ViewObject *view = (ViewObject *)node->transform;
-    ship_view_position(view, ship->pos.vx, ship->pos.vy, ship->pos.vz);
-    ship_effect_rotation((MATRIX *)view, view, ship->angle[0], ship->angle[1], ship->angle[2]);
-    const int16_t tilt = (int32_t)((uint32_t)rsin(race->models.phases[index] * 8) << 9) >> 16;
-    for (unsigned side = 0; side < 2; ++side) {
-        int32_t point[3];
-        race_ship_point(game, node, ship, ship->bounds[side].vx, ship->bounds[side].vy,
-                        (int16_t)(tilt + ship->bounds[side].vz), point);
-        memcpy(&race->ship_tips[side][index].vx, point, sizeof point);
-    }
-    int32_t origin[3];
-    race_ship_point(game, node, ship, ship->origin.vx, ship->origin.vy, ship->origin.vz, origin);
-    memcpy(ship->trail_center_bytes, origin, sizeof origin);
-    const uint8_t *color = &race_ship_face(race, ship)->tint_bytes[4];
-    uint32_t tint;
-    /* The classic queue retains the node, not a copy of its materials.
-     * Retail restores the pulse's ordinary palette before it is drawn.
-     * Its texture bank does not have the full hull's alternate CLUTs. */
-    if (race_phase == 1) {
-        tint = ship_asset_u32(color) & 0xffffffu;
-    } else {
-        uint8_t rgb[4] = {color[0], color[1], color[2], 0};
-        ship_colour(ship, race->wrecks[index], race->models.phases[index], race->timing.ticks, rgb);
-        memcpy(&tint, rgb, 4);
-    }
-    ship_model_queue_push(&game->game_renderer, &race->model_queue, node, 1, tint,
-                          ship_scene_classic_full ? SHIP_MODEL_QUEUE_ONLY :
-                          ship_scene_classic ? SCENE_OWNER_SHIP + index * 4 : 0);
-}
-
-static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera, bool record)
+static void race_ship_cockpit_pose(ShipGame *game, unsigned index)
 {
     ShipGameRace *race = &game->race;
     Ship *ship = &race_ships[index];
@@ -279,6 +263,15 @@ static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera
     uint8_t *color = &face->tint_bytes[4];
     if (!(face->flags & 0x2a)) memcpy(race->cockpit_color, color, 3);
     else memcpy(color, race->cockpit_color, 3);
+}
+
+static void race_ship_cockpit_draw(ShipGame *game, unsigned index, ViewCamera *camera, bool record)
+{
+    ShipGameRace *race = &game->race;
+    const Ship *ship = &race_ships[index];
+    ObjectHeader *node = race->models.cockpit;
+    const ViewObject *view = (const ViewObject *)node->transform;
+    const uint8_t *color = race->cockpit_color;
     if (ship->cls == 5) {
         const uint32_t tint = color[0] | (uint32_t)color[1] << 8 | (uint32_t)color[2] << 16;
         const bool live = record && !ship_scene_classic && (game->motion_players & (1u << index));
@@ -310,17 +303,72 @@ static void race_ship_cockpit(ShipGame *game, unsigned index, ViewCamera *camera
         ship_effect_hull(&game->renderer, &hull, camera, color);
         if (hull.observe) ship_scene_model_end();
     }
-    ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
 }
 
-ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
+typedef enum { RACE_SHIP_OMITTED, RACE_SHIP_DISTANT, RACE_SHIP_FULL, RACE_SHIP_COCKPIT } RaceShipPose;
+typedef void RaceShipSink(ShipGame *, int32_t view, unsigned index, RaceShipPose, unsigned selected);
+
+static void race_ship_draw(ShipGame *game, int32_t view, unsigned index, RaceShipPose pose, unsigned selected)
+{
+    ShipGameRace *race = &game->race;
+    const Racer *racer = &race_racers[view];
+    const Ship *ship = &race_ships[index];
+    if (pose == RACE_SHIP_COCKPIT) {
+        race_ship_cockpit_draw(game, index, racer->camera, ship_scene_on && index == (unsigned)racer->ship_index);
+        return;
+    }
+    const bool record = ship_scene_on &&
+        ((ship_scene_classic && !ship_scene_classic_full) ||
+        ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
+        ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
+    const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
+    /* Only the independent director camera can lift a hull away from its driving pose. */
+    const bool director = race->director && !ship_scene_classic;
+    const bool world_pose = game->motion_step.count > 1 || wreck_on_track || director;
+    const bool full = pose == RACE_SHIP_FULL;
+    if (full || pose == RACE_SHIP_DISTANT)
+        race_ship_queue(game, index, selected, full, record && (ship_scene_classic || !world_pose));
+    if (!record || (ship->flags & 0x10000)) return;
+
+    const bool hide_own = race->playback_mode != 2 && index == (unsigned)view && (ship->flags & 0x10004) == 4;
+    /* Full replaces only the distant pulse and omitted exteriors. Keep
+     * a queued close ship's exact PAL transform and submission order. */
+    const bool exterior = ship_scene_classic ? ship_scene_classic_full && !full && !hide_own :
+        full ? world_pose : !hide_own;
+    if (exterior) {
+        if (!full) selected = race_ship_visual_index(race, ship, index);
+        scene_ship_full(game, index, selected);
+        if (!ship_scene_classic && wreck_on_track)
+            ship_scene_ship_contact(SCENE_SHIP_FLOOR, index, race_ship_face(race, ship),
+                                    race->circuit.circuit.points);
+        else if (director && race->wrecks[index] <= 0) {
+            const TrackFace *faces[SCENE_DIRECTOR_FLOORS];
+            const unsigned count = director_floors(race, ship, faces);
+            ship_scene_director_road(index, faces, count, race->circuit.circuit.points);
+        }
+    }
+    if (!hide_own) {
+        /* The walls of its section and the neighbouring ones. */
+        const Section *around[3] = {ship->section->prev, ship->section, ship->section->next};
+        for (unsigned s = 0; s < 3; ++s) {
+            if (!around[s]) continue;
+            const TrackFace *faces = &race->circuit.circuit.faces[around[s]->face];
+            for (int32_t k = 0; k < around[s]->face_count; ++k)
+                if (!(faces[k].flags & 1))
+                    ship_scene_ship_contact(SCENE_SHIP_WALL, index, &faces[k], race->circuit.circuit.points);
+        }
+    }
+}
+
+/* 801303d0 visits the grid once per view. The sink observes each pose
+ * before the common placement, including ships omitted by the PAL masks
+ * that the scene recorder may still need. */
+static ShipEnginePair race_view_ships(ShipGame *game, int32_t view, RaceShipSink *draw)
 {
     ShipGameRace *race = &game->race;
     const Racer *racer = &race_racers[view];
     const unsigned near_mask = racer->local_view_slot == 1 ? 1 : 16;
     const unsigned far_mask = racer->local_view_slot == 1 ? 2 : 32;
-    /* Only the independent director camera can lift a hull away from its driving pose. */
-    const bool director = race->director && !ship_scene_classic;
     int32_t first = -1, second = -1, best = 0x895440, next = 0x895440;
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const int32_t index = race->grid_order[i];
@@ -336,59 +384,43 @@ ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
         }
         if (!race_countdown_state.halt)
             race->models.phases[index] = (int16_t)((uint16_t)race->models.phases[index] + 1u);
-        const bool presentation = !(ship->flags_ec & 0x10000) || index == view;
-        const bool record = ship_scene_on && presentation &&
-            ((ship_scene_classic && !ship_scene_classic_full) ||
-            ((!(ship->flags_ec & 0x8000) || ship_racer_type_zero(race_racers, index)) &&
-            ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz)));
-        const bool wreck_on_track = race->wrecks[index] > 0 && !(ship->flags & 0x10);
-        /* Keep the director hull in world space on both sides of takeoff. */
-        const bool world_pose = game->motion_step.count > 1 || wreck_on_track || director;
-        bool classic_full = false;
-        if (presentation && (ship->view_mask & near_mask)) {
-            if (ship->view_mask & far_mask) {
-                if (ship->flags & 0x10000) {
-                    if (race_racers[index].f39c !=
-                        (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse)
-                        race_ship_cockpit(game, (unsigned)index, racer->camera,
-                                          ship_scene_on && index == racer->ship_index);
-                } else {
-                    race_ship_full(game, (unsigned)index, record && (ship_scene_classic || !world_pose));
-                    classic_full = true;
+        if (!(ship->flags_ec & 0x10000) || index == view) {
+            RaceShipPose pose = RACE_SHIP_OMITTED;
+            unsigned selected = (unsigned)index;
+            if (ship->view_mask & near_mask) {
+                if (!(ship->view_mask & far_mask)) {
+                    pose = RACE_SHIP_DISTANT;
+                } else if (!(ship->flags & 0x10000)) {
+                    pose = RACE_SHIP_FULL;
+                    selected = race_ship_visual_index(race, ship, index);
+                } else if (race_racers[index].f39c !=
+                           (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse) {
+                    pose = RACE_SHIP_COCKPIT;
                 }
-            } else race_ship_distant(game, (unsigned)index);
-        }
-        const bool hide_own = race->playback_mode != 2 && index == view && (ship->flags & 0x10004) == 4;
-        /* Full replaces only the distant pulse and omitted exteriors. Keep
-         * a queued close ship's exact PAL transform and submission order. */
-        const bool exterior = ship_scene_classic ? ship_scene_classic_full && !classic_full && !hide_own :
-            classic_full ? world_pose : !hide_own;
-        if (record && exterior && !(ship->flags & 0x10000)) {
-            scene_ship_full(game, (unsigned)index);
-            if (!ship_scene_classic && wreck_on_track)
-                ship_scene_ship_contact(SCENE_SHIP_FLOOR, (unsigned)index, race_ship_face(race, ship),
-                                        race->circuit.circuit.points);
-            else if (director && race->wrecks[index] <= 0) {
-                const TrackFace *faces[SCENE_DIRECTOR_FLOORS];
-                const unsigned count = director_floors(race, ship, faces);
-                ship_scene_director_road(index, faces, count, race->circuit.circuit.points);
             }
-        }
-        if (record && !hide_own && !(ship->flags & 0x10000)) {
-            /* The walls of its section and the neighbouring ones. */
-            const Section *around[3] = {ship->section->prev, ship->section, ship->section->next};
-            for (unsigned s = 0; s < 3; ++s) {
-                if (!around[s]) continue;
-                const TrackFace *faces = &race->circuit.circuit.faces[around[s]->face];
-                for (int32_t k = 0; k < around[s]->face_count; ++k)
-                    if (!(faces[k].flags & 1))
-                        ship_scene_ship_contact(SCENE_SHIP_WALL, (unsigned)index, &faces[k],
-                                                race->circuit.circuit.points);
-            }
+            if (pose == RACE_SHIP_FULL || pose == RACE_SHIP_DISTANT)
+                race_ship_exterior_pose(game, index, selected, pose == RACE_SHIP_FULL);
+            else if (pose == RACE_SHIP_COCKPIT)
+                race_ship_cockpit_pose(game, index);
+            if (draw) draw(game, view, index, pose, selected);
+            /* The cockpit producer places the resident ship once itself,
+             * then falls through to the placement shared by every entrant. */
+            if (pose == RACE_SHIP_COCKPIT)
+                ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
         }
         ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
     }
     return (ShipEnginePair){first, second};
+}
+
+ShipEnginePair ship_game_race_view_ships_update(ShipGame *game, int32_t view)
+{
+    return race_view_ships(game, view, NULL);
+}
+
+ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
+{
+    return race_view_ships(game, view, race_ship_draw);
 }
 
 void ship_game_race_engine_sound(ShipGame *game, int32_t view, ShipEnginePair engines)

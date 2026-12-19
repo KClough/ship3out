@@ -2156,7 +2156,9 @@ static unsigned weapon_dispatch_cases(FILE *out,unsigned *notified){
   hud.buffer=buffer;hud.active=viewer;
   for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
   hud.amounts[viewed]=amounts[n%6];hud.force_flash=n%3==0;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
-  ClearOTagR(display.ot[buffer],1074);ship_weapon_notifies(&dispatch_weapons,&hud);
+  ClearOTagR(display.ot[buffer],1074);
+  int32_t flash=ship_weapon_notifies(&dispatch_weapons,&hud);
+  ship_hud_flash_emit(&hud,flash);
   word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
   capture=out;
   DrawOTag(&display.ot[buffer][1073]);DrawSync(0);

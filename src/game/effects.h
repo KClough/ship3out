@@ -63,7 +63,7 @@ typedef struct {
     TILE *tiles;
     TILE_1 *dots;
     unsigned buffer;
-    uint32_t *random_state;
+    unsigned tile_offset;
 } ShipWeatherEffects;
 
 typedef struct {
@@ -214,6 +214,14 @@ typedef struct {
  * the blend mode. An owner above 14, an enabled-0 life above 15 or a drawing
  * buffer above 2 aborts: retail reads past the ships, frame textures or packet
  * copies. */
+typedef struct {
+    int32_t anchor[3], depth;
+    uint32_t sxy;
+} ShipSpawnProjection;
+/* The last position advance is conditional on retail RTPS acceptance.
+ * Retain the pre-advance anchor so no consumer needs to repeat the test. */
+bool ship_effect_spawn_sample(Gte *, const ViewObject *, SpawnRecord *, const ShipSpawnFrame *,
+                              ShipSpawnProjection *);
 void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *);
 /* 80157be0: projects the target's position plus the camera object's
  * translation (wrapping, then truncated to halfwords) with RTPS on the bound
@@ -241,7 +249,8 @@ POLY_FT4 *ship_effect_texture_rect(ShipRenderer *, const QuadTextureResource *, 
                                    int16_t blend, int16_t flat);
 void ship_effect_screen_sprite(ShipEffects *, int32_t x, int32_t y, int32_t depth, int32_t size,
                                CVECTOR, int32_t fade, const int32_t relative[3]);
-void ship_effect_screen_shade(ShipRenderer *, const DRAWENV *, uint32_t *random_state, CVECTOR);
+void ship_effect_lightning(uint32_t *random_state, CVECTOR color, CVECTOR corners[4]);
+void ship_effect_screen_shade(ShipRenderer *, const DRAWENV *, const CVECTOR corners[4]);
 void ship_effect_particle_init(ShipParticleStorage *, heap_blk *,
                                const QuadTextureResource *const textures[24]);
 /* Initialization clears only the first 255 active bytes (and the native

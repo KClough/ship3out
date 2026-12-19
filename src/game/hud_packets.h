@@ -12,5 +12,9 @@ typedef struct {
 } ShipHudPackets;
 void ship_hud_points_init(ShipHudPackets *hud);
 void ship_hud_point(ShipHudPackets *hud,s16 x,s16 y,u8 r,u8 g,u8 b,s32 z,u8 semi);
+/* Decay the active ship's amount and consume force_flash. The last step
+ * still flashes at zero; -1 means there is no flash to emit. */
+int32_t ship_hud_flash_advance(ShipHudPackets *hud);
+void ship_hud_flash_emit(ShipHudPackets *hud, int32_t index);
 void ship_hud_flash(ShipHudPackets *hud);
 #endif

@@ -12,6 +12,11 @@ void ship_screen_dim(ShipRenderer *renderer, ShipScreenOverlay *state, int32_t d
         ship_effect_drawmode(renderer, 0, 0, 0);
         ship_overlay_flat(xy, (CVECTOR){8, 8, 8, 0}, 0, true);
     }
+    ship_screen_dim_advance(state);
+}
+
+void ship_screen_dim_advance(ShipScreenOverlay *state)
+{
     state->value = (int32_t)((uint32_t)state->value + (uint32_t)state->step);
     if (state->value >= 33) state->value = 32;
     if (state->value < 0) state->value = 0;

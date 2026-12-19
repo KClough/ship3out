@@ -1,5 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
+#include "hud_widgets_internal.h"
 #include "hud_corners.h"
 #include "scene_overlay.h"
 #include "ship_abort.h"
@@ -24,17 +24,18 @@ static void draw_icon(ShipHudWidgets *ctx, POLY_FT4 *quad, const QuadTextureReso
     quad->clut = texture->header.component_2_or_clut;
     ship_overlay_link_ft4(ctx->renderer->ot, quad);
 }
-void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const Ship *ship,
-                         Racer *racer, HudBlink *blink)
+
+ShipHudRoutePlan ship_hud_route_icon_advance(int32_t mode, const ShipHudRoute *route,
+                                             const Ship *ship, Racer *racer, HudBlink *blink)
 {
     if (route->challenge || route->speed->route == 999)
-        return;
+        return (ShipHudRoutePlan){0};
     /* Retail copies the 21-entry cycle to the stack; the phase only steps
      * between 0 and 20, and a larger one would read other stack words. */
-    if (racer->route_icon_phase > 20 || ctx->buffer < 0 || ctx->buffer > 2)
+    if (racer->route_icon_phase > 20)
         abort();
-    int32_t icon = ctx->layout->icon_cycle[racer->route_icon_phase];
-    int show = 0, enabled = 1, hazard = 0;
+    ShipHudRoutePlan plan = {.enabled = true, .phase = racer->route_icon_phase};
+    bool hazard = false;
     int ahead = (ship->flags & 8) != 0;
     if ((route->speed->route_icon_sense != route->mirror) ? ahead : !ahead) {
         if (racer->route_icon_closing == 0)
@@ -49,7 +50,7 @@ void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const S
         const Section *cursor = section;
         for (int i = 0; i < 26; ++i) {
             if (cursor->route == target) {
-                show = 1;
+                plan.lit = true;
                 if (blink->timer == -1 && racer->route_icon_running == 0)
                     *blink = (HudBlink){5, 0};
                 break;
@@ -60,18 +61,46 @@ void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const S
         const TrackFace *face = &route->circuit->faces[section->face];
         hazard = (face[0].flags & 0x40) || (face[1].flags & 0x40);
     }
-    POLY_FT4 *quad = &ctx->resources->route_icon_quads[ctx->buffer];
-    uint8_t shade = show ? (uint8_t)ctx->shade : 0;
-    quad->r0 = quad->g0 = quad->b0 = shade;
-    setSemiTrans(quad, !show);
-    if (!show) {
-        enabled = 0;
+    if (!plan.lit)
         blink->timer = -1;
+    if (blink->timer > 0 && ++blink->on >= 5) {
+        blink->on = 0;
+        --blink->timer;
     }
+    plan.draw = plan.lit && (!(blink->timer & 1) || racer->route_icon_running == 1 ||
+                             blink->timer == -1);
+    if ((uint32_t)(mode - 1) >= 2)
+        plan.pit_mode = plan.lit ? 7 : !hazard || (blink->on++ & 4) ? 9 : 7;
+    if (racer->route_icon_running && ++racer->route_icon_substep == 1) {
+        racer->route_icon_substep = 0;
+        racer->route_icon_phase += racer->route_icon_closing == 0 ? 1 : -1;
+        if (racer->route_icon_phase == 20) {
+            racer->route_icon_running = 0;
+            racer->route_icon_closing = 1;
+        }
+        if (racer->route_icon_phase == 0) {
+            racer->route_icon_running = 0;
+            racer->route_icon_closing = 0;
+        }
+    }
+    return plan;
+}
+
+void ship_hud_route_icon_emit(ShipHudWidgets *ctx, ShipHudRoutePlan plan)
+{
+    if (!plan.enabled)
+        return;
+    if (ctx->buffer < 0 || ctx->buffer > 2)
+        abort();
+    POLY_FT4 *quad = &ctx->resources->route_icon_quads[ctx->buffer];
+    uint8_t shade = plan.lit ? (uint8_t)ctx->shade : 0;
+    quad->r0 = quad->g0 = quad->b0 = shade;
+    setSemiTrans(quad, !plan.lit);
+    const uint32_t phase = plan.phase;
+    const int32_t icon = ctx->layout->icon_cycle[phase];
     const QuadTextureResource *texture = ctx->resources->direction_icon_textures[icon];
     ShipHudCorners uv;
     ship_hud_corners_load(texture, uv);
-    uint32_t phase = racer->route_icon_phase;
     if (phase < 3)
         ship_hud_corners_rotate(uv);
     else if (phase < 7) {
@@ -87,32 +116,21 @@ void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const S
             ship_hud_corners_rotate_back(uv);
         }
     }
-    if (blink->timer > 0 && ++blink->on >= 5) {
-        blink->on = 0;
-        --blink->timer;
-    }
-    if (!(blink->timer & 1) || (racer->route_icon_running == 1 && enabled) ||
-        (blink->timer == -1 && show))
+    if (plan.draw)
         draw_icon(ctx, quad, texture, uv);
-    if ((uint32_t)(ctx->mode - 1) >= 2) {
-        int32_t mode = show ? 7 : !hazard || (blink->on++ & 4) ? 9 : 7;
+    if (plan.pit_mode) {
         ctx->text->next = (void *)ctx->renderer->packets;
         ctx->text->head = ctx->renderer->ot;
         ship_text_string(ctx->text, (const uint8_t *)ctx->layout->pit_label,
-                         ctx->layout->pit_x[ctx->mode], ctx->layout->pit_y[ctx->mode], mode,
+                         ctx->layout->pit_x[ctx->mode], ctx->layout->pit_y[ctx->mode], plan.pit_mode,
                          ctx->screen_mode, ctx->font_override);
         ctx->renderer->packets = (void *)ctx->text->next;
     }
-    if (racer->route_icon_running && ++racer->route_icon_substep == 1) {
-        racer->route_icon_substep = 0;
-        racer->route_icon_phase += racer->route_icon_closing == 0 ? 1 : -1;
-        if (racer->route_icon_phase == 20) {
-            racer->route_icon_running = 0;
-            racer->route_icon_closing = 1;
-        }
-        if (racer->route_icon_phase == 0) {
-            racer->route_icon_running = 0;
-            racer->route_icon_closing = 0;
-        }
-    }
+}
+
+void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const Ship *ship,
+                         Racer *racer, HudBlink *blink)
+{
+    const ShipHudRoutePlan plan = ship_hud_route_icon_advance(ctx->mode, route, ship, racer, blink);
+    ship_hud_route_icon_emit(ctx, plan);
 }

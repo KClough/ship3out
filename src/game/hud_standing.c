@@ -1,10 +1,26 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
-#include "effects.h"
+#include "hud_widgets_internal.h"
 #include "scene_overlay.h"
 #include "racer_effects.h"
-void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const Ship *ships,
-                       const Racer *racers, Racer *racer)
+
+ShipHudMessages ship_hud_standing_advance(int32_t link, const ShipHudStanding *race, Racer *racer)
+{
+    ShipHudMessages messages = {0};
+    if (link == 0 && racer->ship_index != race->target && (race->clock & 0x1f) >= 17) {
+        if (racer->lap_mark_flash_timer != 0) {
+            messages.lap_mark = true;
+            racer->lap_mark_flash_timer -= 3;
+        }
+        if (racer->final_lap_flash_timer > 0) {
+            messages.final_lap = true;
+            racer->final_lap_flash_timer -= 3;
+        }
+    }
+    return messages;
+}
+
+void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudStanding *race, const Ship *ships,
+                            const Racer *racers, const Racer *racer, ShipHudMessages messages)
 {
     const ShipHudLayout *layout = ctx->layout;
     ShipTextRenderer *text = ctx->text;
@@ -95,16 +111,18 @@ void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const S
         ship_text_race_time(text, -1, layout->check_time_x[mode], layout->check_time_y[mode], 3, -1, link);
     if (link == 0) {
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_LEFT);
-        int32_t y = 200;
-        if (racer->lap_mark_flash_timer != 0 && viewer != race->target && (race->clock & 0x1f) >= 17) {
+        if (messages.lap_mark)
             ship_text_string(text, race->messages[205], 28, 200, 18, link, ctx->font_override);
-            y = 180;
-            racer->lap_mark_flash_timer -= 3;
-        }
-        if (racer->final_lap_flash_timer > 0 && viewer != race->target && (race->clock & 0x1f) >= 17) {
-            ship_text_string(text, race->messages[327], 28, y, 18, link, ctx->font_override);
-            racer->final_lap_flash_timer -= 3;
-        }
+        if (messages.final_lap)
+            ship_text_string(text, race->messages[327], 28, messages.lap_mark ? 180 : 200, 18,
+                             link, ctx->font_override);
     }
     ctx->renderer->packets = (void *)text->next;
+}
+
+void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const Ship *ships,
+                       const Racer *racers, Racer *racer)
+{
+    const ShipHudMessages messages = ship_hud_standing_advance(ctx->screen_mode, race, racer);
+    ship_hud_standing_emit(ctx, race, ships, racers, racer, messages);
 }

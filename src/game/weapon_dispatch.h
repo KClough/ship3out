@@ -134,8 +134,8 @@ static inline int32_t ship_weapon_flight(ShipMotionStep step, int32_t *velocity,
     return ship_motion_delta(step, ship_motion_drift(step, before, *velocity));
 }
 /* 8015b338: in index order, each positive record with a notify runs it; then
- * the HUD flash 80156d54 (`ship_hud_flash`). */
-void ship_weapon_notifies(const ShipWeapons *weapons, ShipHudPackets *hud);
+ * the HUD flash 80156d54. Returns its racer (-1 for no flash). */
+int32_t ship_weapon_notifies(const ShipWeapons *weapons, ShipHudPackets *hud);
 /* 8015bc90 (installed by 8015bc7c for pickup 12) and its identical twins
  * 8015bc98 (installed by 8014ea88 for pickup 9 with life 600) and 8015b444
  * (the track wave's notify, installed by 80150578): a hook that does

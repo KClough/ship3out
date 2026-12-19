@@ -10,6 +10,7 @@
 #include "racer_runtime.h"
 #include "loading_screen.h"
 #include "game_race.h"
+#include "hud_widgets.h"
 #include "frontend_race.h"
 #include "sound_engine.h"
 #include "sound_music.h"
@@ -283,11 +284,14 @@ void ship_game_race_frame_world(ShipGame *);
 bool ship_game_race_frame_feedback(ShipGame *);
 void ship_game_race_view_begin(ShipGame *);
 void ship_game_race_view_prepare(ShipGame *, int32_t index);
+bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, ShipHudFrame *, ShipHudPlan *);
 void ship_game_race_view_hud(ShipGame *, int32_t index);
 typedef struct { int32_t first, second; } ShipEnginePair;
 ShipEnginePair ship_game_race_view_ships(ShipGame *, int32_t index);
+ShipEnginePair ship_game_race_view_ships_update(ShipGame *, int32_t index);
 void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
 void ship_game_race_view_shadows(ShipGame *);
+bool ship_game_race_trails_advance(ShipGame *, int32_t index, Gte *);
 void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
 void ship_game_race_view_controller(ShipGame *, int32_t index);
 void ship_game_race_pause(ShipGame *);
@@ -318,5 +322,6 @@ void ship_game_race_view_trails_draw(ShipGame *, int32_t fade);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);
+void ship_game_race_listeners(ShipGame *);
 bool ship_game_race_frame_end(ShipGame *);
 #endif

@@ -7,6 +7,9 @@ typedef struct {
     int32_t value, step, peaked;
 } ShipScreenOverlay;
 
+void ship_screen_dim_advance(ShipScreenOverlay *);
+void ship_screen_fade_advance(ShipScreenOverlay *);
+
 /* 8012b71c: value > 0 submits a semi-transparent grey-8 fullscreen quad,
  * bracketed by blend-0 and blend-1 draw modes at OT[0]. Then value += step
  * with word wrapping, clamped to 0..32; step and peaked survive. */
