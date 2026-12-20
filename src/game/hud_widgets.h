@@ -221,9 +221,30 @@ typedef struct {
  * renderer, text, packet storage, layout or loaded textures are needed. */
 ShipHudPlan ship_hud_advance(ShipHudWidgets *, const ShipHudFrame *, Ship *ships, Racer *racers,
                              Racer *racer, int32_t demo);
-/* Consume against the same view before advancing again. */
-void ship_hud_emit(ShipHudWidgets *, const ShipHudFrame *, const Ship *ships, const Racer *racers,
-                   const Racer *racer, const ShipHudPlan *);
+/* Sample only visible views. Text, textures and packet pools are supplied
+ * by the publisher, not retained as aliases to the simulation. */
+typedef struct {
+    int32_t score;
+    int16_t checkpoint;
+    uint8_t place, field, place_mode, check_mode;
+    bool show_score, checkpoints;
+} ShipHudPosition;
+
+typedef struct {
+    ShipHudPosition position;
+    ShipHudLaps laps;
+    int32_t lap_times[5], race_time, energy, fraction, timer5, timer11;
+    uint32_t flags, flags_ec;
+    int32_t pickup_blink;
+    int16_t displacement, thrust, maximum, autopilot;
+    int8_t lap, control;
+    uint8_t pickup;
+} ShipHudReadout;
+
+void ship_hud_sample(ShipHudReadout *, const ShipHudWidgets *, const ShipHudFrame *,
+                     const Ship *ships, const Racer *racers, const Racer *racer);
+void ship_hud_emit(ShipHudWidgets *, ShipExtendedTextRenderer *, const uint8_t *const *messages,
+                   const ShipHudReadout *, const ShipHudPlan *);
 
 /* 8010d1b0: the race HUD for racer row RACER among RACERS and SHIPS. Links
  * a ctx->dither draw mode, sets ctx->mode from the link mode (2: 1 for the

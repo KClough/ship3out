@@ -1,6 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
-#include "effects.h"
+#include "hud_widgets_internal.h"
 #include "scene_overlay.h"
 static void icon_uv(POLY_FT4 *packet, const QuadTextureResource *texture, int right)
 {
@@ -64,6 +63,12 @@ static bool reflector_fade(const ShipHudWidgets *ctx, const POLY_FT4 *packet,
 
 int32_t ship_hud_icon(ShipHudWidgets *ctx, const Ship *ship, int32_t timer5, int32_t timer11)
 {
+    return ship_hud_icon_emit(ctx, ship->autopilot_time_left, ship->flags, ship->flags_ec, timer5, timer11);
+}
+
+int32_t ship_hud_icon_emit(ShipHudWidgets *ctx, int32_t autopilot, uint32_t flags, uint32_t flags_ec,
+                           int32_t timer5, int32_t timer11)
+{
     int32_t base = ctx->resources->full_hud_icon_texture_base, small = ctx->resources->compact_hud_icon_texture_base,
             x = (int16_t)ctx->layout->icon_position[ctx->mode];
     const QuadTextureResource *icon = NULL;
@@ -75,8 +80,8 @@ int32_t ship_hud_icon(ShipHudWidgets *ctx, const Ship *ship, int32_t timer5, int
     const uint8_t later_shade = (uint8_t)((rsin(next_phase << 6) >> 7) + 64);
     const CVECTOR later = {later_shade, later_shade, later_shade, 0};
     const CVECTOR *next = NULL;
-    if (ship->autopilot_time_left && ctx->disabled != 1) {
-        if (ship->autopilot_time_left > 64 || (ctx->tick & 15) < 8) {
+    if (autopilot && ctx->disabled != 1) {
+        if (autopilot > 64 || (ctx->tick & 15) < 8) {
             if (!ctx->screen_mode)
                 packet = icon_quad(ctx, ctx->textures[base + 2], ctx->shade, 18, 38, 112, 39);
             else {
@@ -84,31 +89,31 @@ int32_t ship_hud_icon(ShipHudWidgets *ctx, const Ship *ship, int32_t timer5, int
                 packet = ship_effect_texture_rect(ctx->renderer, icon, x, 38, 64, 16, 1, 1, 0);
             }
         }
-    } else if (ship->flags & 4) {
+    } else if (flags & 4) {
         if (!ctx->screen_mode) {
             int32_t shade = (rsin((uint32_t)ctx->phase << 6) >> 7) + 64;
-            if (ship->flags_ec & 0x10000) {
+            if (flags_ec & 0x10000) {
                 packet = icon_quad(ctx, ctx->textures[base + 1], shade, 18, 38, 112, 39);
                 next = &later;
-            } else if (ship->flags & 0x4000)
+            } else if (flags & 0x4000)
                 packet = icon_quad(
                     ctx,
                     ctx->textures[base + ship_hud_icon_frame(5, ctx->phase, timer5, timer11) + 4],
                     ctx->shade, 18, 38, 112, 39);
-            else if (ship->flags_ec & 0x20000) {
+            else if (flags_ec & 0x20000) {
                 reflector = ctx->textures + base + 21;
                 packet = icon_quad(ctx, reflector[ship_hud_icon_frame(11, ctx->phase, timer5, timer11)],
                                    ctx->shade, 50, 38, 112, 39);
             }
-        } else if (ship->flags_ec & 0x10000) {
+        } else if (flags_ec & 0x10000) {
             icon = ctx->textures[small + 14];
             packet =
                 icon_quad(ctx, icon, (rsin((uint32_t)ctx->phase << 6) >> 7) + 64, x, 38, 64, 16);
             next = &later;
-        } else if (ship->flags & 0x4000) {
+        } else if (flags & 0x4000) {
             icon = ctx->textures[small + ship_hud_icon_frame(5, ctx->phase, timer5, timer11) + 15];
             packet = ship_effect_texture_rect(ctx->renderer, icon, x, 38, 64, 16, 1, 1, 0);
-        } else if (ship->flags_ec & 0x20000) {
+        } else if (flags_ec & 0x20000) {
             reflector = ctx->textures + small + 31;
             icon = reflector[ship_hud_icon_frame(11, ctx->phase, timer5, timer11)];
             packet = ship_effect_texture_rect(ctx->renderer, icon, x, 38, 62, 15, 1, 1, 0);

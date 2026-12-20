@@ -49,12 +49,13 @@ void ship_game_race_pause(ShipGame *game)
     ShipGameRace *race = &game->race;
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
+    const bool capture = ship_game_capturing(game);
     char song[sizeof(ShipMusicTags) + 4] = "";
-    if (SHIP_MENU_GRAPHICS && (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
+    if (capture && (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
         ship_game_music_song(game, game->music_track, song, sizeof song, true);
     ShipTextRenderer text = {0};
     ShipExtendedTextRenderer *extended = NULL;
-    if (SHIP_MENU_GRAPHICS) {
+    if (capture) {
         text = game->host->fonts.renderer.base;
         text.next = (POLY_FT4 *)game->host->renderer.packets;
         text.head = game->host->renderer.ot;
@@ -63,7 +64,7 @@ void ship_game_race_pause(ShipGame *game)
         extended->base.head = game->host->renderer.ot;
     }
     ShipMenuText menu = {
-        .text = &text, .messages = (const uint8_t *const *)game->language.strings,
+        .text = capture ? &text : NULL, .messages = (const uint8_t *const *)game->language.strings,
         .columns = race->menu_columns, .rows = race->menu_rows,
         .link_mode = race_split_screen, .font_override = game->session.quit,
     };
@@ -86,8 +87,8 @@ void ship_game_race_pause(ShipGame *game)
         .course_yes = &state->course_yes, .page = &race->menu_page,
         .claimed = &race->quit_claim, .exit_pending = (uint8_t *)&race->exit_pending,
         .music = &state->music, .effects = &state->effects, .track = &state->track,
-        .confirm_touch_view = SHIP_MENU_GRAPHICS && game->host->frame.pause_menu && state->confirmation
-            ? SHIP_MENU_PAUSE_CONFIRM + state->action : 0,
+        .confirm_touch_view = state->confirmation ? SHIP_MENU_PAUSE_CONFIRM + state->action : 0,
+        .publish_targets = capture && game->host->frame.pause_menu,
     };
     const uint32_t update = ++game->race_menu.updates;
     const int32_t halt = race_countdown_state.halt;
@@ -117,8 +118,8 @@ void ship_game_race_pause(ShipGame *game)
         .cursor = state->cursor, .clock = race->timing.clock, .shade = game->text_shade,
         .labels = labels, .counts = counts, .initial = &race->pause_initial,
         .option = &state->option,
-        .track_count = game->playlist.count + 1, .music_label = SHIP_MENU_GRAPHICS ? race_music_label : NULL, .music_data = game,
-        .music_choose = SHIP_MENU_GRAPHICS ? race_music_choose : NULL,
+        .track_count = game->playlist.count + 1, .music_label = capture ? race_music_label : NULL, .music_data = game,
+        .music_choose = race_music_choose,
         .playing = song, .playing_fields = race->pause_fields++,
         .music_folder = &game->music_folder, .saved_music_folder = game->saved_music_folder,
         .music_extended = &game->music_extended, .saved_music_extended = game->saved_music_extended,
@@ -135,7 +136,6 @@ void ship_game_race_pause(ShipGame *game)
         .pilot_names = game->session.player_names,
         .autopilot = (void (*)())ship_ai_control,
         .port_settings = game->port_settings.values.flags & LINK_SETTINGS_ENABLED ? &game->port_settings : NULL,
-        .touch = SHIP_MENU_GRAPHICS && game->host->frame.pause_menu,
     };
     ShipPortSettings *settings = &game->port_settings;
     const bool was_open = settings->open;
@@ -160,14 +160,14 @@ void ship_game_race_pause(ShipGame *game)
             ShipMenuInput no_input = {.selected = input.selected, .analog = input.analog, .repeat = 1};
             session.input = &no_input;
             state->action = ship_menu_choices(&pause, 1);
-            if (SHIP_MENU_GRAPHICS) {
+            if (capture) {
                 ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
             }
         }
     }
     if ((was_open || fast) && settings->open) {
         race->dim_step = 8;
-        if (SHIP_MENU_GRAPHICS) {
+        if (capture) {
             ship_port_settings_draw(game, settings->page, extended, &menu);
             ship_port_settings_hint(game, extended, true, 28, 218, 7);
             if (was_open)
@@ -184,7 +184,7 @@ void ship_game_race_pause(ShipGame *game)
         }
     }
     state->next_course = pause.course;
-    if (SHIP_MENU_GRAPHICS) {
+    if (capture) {
         game->host->renderer.packets = (uint8_t *)text.next;
         race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
     }
@@ -233,15 +233,17 @@ void ship_game_race_music_banner(const ShipGame *game, bool running)
     if (!song[0]) return;
     const float t = (float)(shown < slide ? shown : shown > end - slide ? end - shown : slide) / (float)slide;
     const int32_t y = 256 - (int32_t)(t * t * (3 - 2 * t) * RISE + 0.5f);
-    ShipExtendedTextRenderer *extended = &game->host->fonts.renderer;
-    extended->base.next = game->host->text_packets + race->visual->text_index;
-    extended->base.head = game->host->renderer.ot;
-    const int32_t width = ship_text_side_width(extended, (const uint8_t *)song, 7);
-    const int32_t x = 256 - 2 - width / 2;
-    ship_text_side_marquee(extended, (const uint8_t *)song, x < LEFT ? LEFT : x, RIGHT, y, 7,
-                           game->text_shade,
-                           shown > slide ? (unsigned)((shown - slide) / (FIELD_MS * ms)) : 0);
-    race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+    const unsigned scroll = shown > slide ? (unsigned)((shown - slide) / (FIELD_MS * ms)) : 0;
+    SHIP_EMIT(game, "music banner",
+        ShipExtendedTextRenderer *extended = &game->host->fonts.renderer;
+        extended->base.next = game->host->text_packets + race->visual->text_index;
+        extended->base.head = game->host->renderer.ot;
+        const int32_t width = ship_text_side_width(extended, (const uint8_t *)song, 7);
+        const int32_t x = 256 - 2 - width / 2;
+        ship_text_side_marquee(extended, (const uint8_t *)song, x < LEFT ? LEFT : x, RIGHT, y, 7,
+                               game->text_shade, scroll);
+        race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
+    );
 }
 
 void ship_game_race_results(ShipGame *game)
@@ -255,9 +257,10 @@ void ship_game_race_results(ShipGame *game)
     ShipGameRace *race = &game->race;
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
+    const bool capture = ship_game_capturing(game);
     ShipTextRenderer text = {0};
     ShipExtendedTextRenderer *extended = NULL;
-    if (SHIP_MENU_GRAPHICS) {
+    if (capture) {
         text = game->host->fonts.renderer.base;
         text.next = (POLY_FT4 *)game->host->renderer.packets;
         text.head = game->host->renderer.ot;
@@ -266,7 +269,7 @@ void ship_game_race_results(ShipGame *game)
         extended->base.head = game->host->renderer.ot;
     }
     ShipMenuText menu = {
-        .text = &text, .messages = (const uint8_t *const *)game->language.strings,
+        .text = capture ? &text : NULL, .messages = (const uint8_t *const *)game->language.strings,
         .columns = race->menu_columns, .rows = race->menu_rows,
         .link_mode = race_split_screen, .font_override = game->session.quit,
     };
@@ -345,7 +348,7 @@ void ship_game_race_results(ShipGame *game)
         if (ship_menu_input(&input, 0)) state->selection = (state->selection + rows - 1) % rows;
         if (ship_menu_input(&input, 1)) state->selection = (state->selection + 1) % rows;
         if (state->selection >= rows) state->selection = rows - 1;
-        if (SHIP_MENU_GRAPHICS) {
+        if (capture) {
             for (int i = 0; i < rows; ++i) {
                 const char *label = replay && !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
                 ship_text_string(menu.text, (const uint8_t *)label, menu.columns[0], menu.rows[2 + i],
@@ -370,7 +373,7 @@ void ship_game_race_results(ShipGame *game)
     case 1:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (SHIP_MENU_GRAPHICS) {
+        if (capture) {
             if (race_active_racer->held_pad_kind) {
                 ShipRaceResult result = {
                     .menu = menu, .extended = extended,
@@ -399,7 +402,7 @@ void ship_game_race_results(ShipGame *game)
     case 9:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (SHIP_MENU_GRAPHICS) {
+        if (capture) {
             if (race_active_racer->held_pad_kind)
                 ship_records_screen(&menu, extended, game->text_shade, &game->entry,
                     mode, frontend_code_state.medal_index, speed_names, &player_profile, &game->session.notes);
@@ -417,7 +420,7 @@ void ship_game_race_results(ShipGame *game)
             ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
             ship_sound_update(&game->sound, ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase));
 #ifndef SHIP_PSX
-            if (SHIP_MENU_GRAPHICS) ship_game_reward_movie(game, group == 0 ? 4 : 3);
+            if (capture) ship_game_reward_movie(game, group == 0 ? 4 : 3);
 #endif
             game->session.special_reward = 0;
             rewards[group] = 1;
@@ -454,7 +457,7 @@ void ship_game_race_results(ShipGame *game)
         ShipRecordName name = {
             .menu = &menu, .input = &input, .racers = race_racers,
             .entry = &frontend_code_state, .profile = &player_profile, .cheats = &race_cheat_flags,
-            .repeat = &state->name_repeat, .renderer = SHIP_MENU_GRAPHICS ? &game->host->renderer : NULL,
+            .repeat = &state->name_repeat, .renderer = capture ? &game->host->renderer : NULL,
             .sound = &game->sound, .spatial = &game->spatial,
             .setup = &game->entry, .mode = mode, .last_character = 37,
             .alphabet = (const uint8_t *)challenge_alphabet_e,
@@ -485,7 +488,7 @@ void ship_game_race_results(ShipGame *game)
             if (ready) {
                 ship_standings_sort(state->standings, state->saved_scores,
                     game->league + (championship ? 0 : 15), race_ships, game->session.player_names);
-                if (SHIP_MENU_GRAPHICS) {
+                if (capture) {
                     if (championship)
                         ship_standings_championship(&menu, state->standings, race_racers,
                             race_ships, &game->entry, game->league, race->round,
@@ -530,7 +533,7 @@ void ship_game_race_results(ShipGame *game)
         if (race_active_racer->held_pad_kind) {
             ship_standings_sort(state->standings, state->saved_scores, game->challenge_tallies,
                 race_ships, game->session.player_names);
-            if (SHIP_MENU_GRAPHICS) {
+            if (capture) {
                 ship_standings_list(&menu, state->standings, race_racers, state->page, state->page + 4, 2, 3, 1);
             }
         }
@@ -545,7 +548,7 @@ void ship_game_race_results(ShipGame *game)
     case 8:
         if (race->fade_value != -1) break;
         if (!race_split_screen) race->dim_step = 8;
-        if (SHIP_MENU_GRAPHICS) {
+        if (capture) {
             if (race_active_racer->held_pad_kind)
                 ship_challenge_report(&menu, extended, game->text_shade, &game->challenge,
                     race_active_racer, game->challenge_scores, &game->session.notes);
@@ -557,7 +560,7 @@ void ship_game_race_results(ShipGame *game)
         break;
     }
     state->next_course = choices.course;
-    if (SHIP_MENU_GRAPHICS) {
+    if (capture) {
         game->host->renderer.packets = (uint8_t *)text.next;
         race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
     }

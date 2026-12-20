@@ -38,13 +38,13 @@ void ship_menu_restart_confirm(ShipRaceMenu *s, int32_t clock, const uint8_t *cu
     const int target = ship_menu_tapped_row(s->input->tap, s->confirm_touch_view);
     const bool tapped = s->confirm_touch_view && target >= 0 && target <= 1;
     if (tapped) *s->selection = target;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(s->text)) {
         const ShipMenuText *menu = s->text;
         int32_t x = menu->columns[0];
         ship_menu_message(menu, 0xce, x, menu->rows[2], 15);
         ship_menu_message(menu, 0xd0, x + 22, menu->rows[3], *s->selection ? 15 : 18);
         ship_menu_message(menu, 0xcf, x + 22, menu->rows[4], *s->selection ? 18 : 15);
-        if (s->confirm_touch_view) {
+        if (s->publish_targets && s->confirm_touch_view) {
             const int h = menu->rows[4] - menu->rows[3];
             ship_menu_target(s->confirm_touch_view, 0, x, menu->rows[3], 140, h);
             ship_menu_target(s->confirm_touch_view, 1, x, menu->rows[4], 140, h);

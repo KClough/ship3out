@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
 #include "scene_overlay.h"
+#include <string.h>
 
 static void hud_tag(ShipHudWidgets *ctx, const char *text, int32_t x, int32_t y)
 {
@@ -52,8 +53,33 @@ ShipHudPlan ship_hud_advance(ShipHudWidgets *ctx, const ShipHudFrame *frame, Shi
     return plan;
 }
 
-void ship_hud_emit(ShipHudWidgets *ctx, const ShipHudFrame *frame, const Ship *ships,
-                   const Racer *racers, const Racer *racer, const ShipHudPlan *plan)
+void ship_hud_sample(ShipHudReadout *out, const ShipHudWidgets *ctx, const ShipHudFrame *frame,
+                     const Ship *ships, const Racer *racers, const Racer *racer)
+{
+    const int32_t index = racer->ship_index;
+    const Ship *ship = &ships[index];
+    out->position = ship_hud_position(ctx, &frame->standing, ships, racers, racer);
+    out->laps = frame->laps;
+    memcpy(out->lap_times, ship->lap_times, sizeof out->lap_times);
+    out->lap = ship->lap_number;
+    out->race_time = ship->race_time;
+    out->energy = frame->energies[index];
+    out->fraction = frame->fractions[index];
+    out->timer5 = frame->timers5[index];
+    out->timer11 = frame->timers11[index];
+    out->flags = ship->flags;
+    out->flags_ec = ship->flags_ec;
+    out->pickup = ship->pickup;
+    out->pickup_blink = racer->pickup_blink_timer;
+    out->displacement = ship->update_displacement;
+    out->thrust = ship->thrust_scalar;
+    out->maximum = ship->base_max_thrust;
+    out->autopilot = ship->autopilot_time_left;
+    out->control = (int8_t)frame->setup->speed_class;
+}
+
+void ship_hud_emit(ShipHudWidgets *ctx, ShipExtendedTextRenderer *extended, const uint8_t *const *messages,
+                   const ShipHudReadout *view, const ShipHudPlan *plan)
 {
     const ShipHudLayout *layout = ctx->layout;
     ship_effect_drawmode(ctx->renderer, ctx->dither, 1, 0);
@@ -66,33 +92,30 @@ void ship_hud_emit(ShipHudWidgets *ctx, const ShipHudFrame *frame, const Ship *s
         ship_overlay_flat(top, (CVECTOR){0, 0, 0, 0}, 0, false);
         ship_renderer_link(ctx->renderer->ot, second);
         ship_overlay_flat(bottom, (CVECTOR){0, 0, 0, 0}, 0, false);
-        frame->extended->base.head = ctx->renderer->ot;
+        extended->base.head = ctx->renderer->ot;
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_LEFT);
-        ship_text_extended_string(frame->extended, (const uint8_t *)layout->demo_tag, 28, 190, 8, 7,
-                                  plan->demo_shade);
+        ship_text_extended_string(extended, (const uint8_t *)layout->demo_tag, 28, 190, 8, 7, plan->demo_shade);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_SCREEN);
     }
     if (plan->racing) {
-        const int32_t index = racer->ship_index;
-        const Ship *ship = &ships[index];
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_CENTER);
-        ship_hud_pickup(ctx, ship, racer);
-        ship_hud_standing_emit(ctx, &frame->standing, ships, racers, racer, plan->messages);
+        ship_hud_pickup_emit(ctx, view->pickup, view->pickup_blink, view->flags, view->flags_ec);
+        ship_hud_standing_emit(ctx, &view->position, messages, plan->messages);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_LEFT);
-        ship_hud_lap_times_emit(ctx, &frame->laps, ship, plan->lap_banner);
-        ship_hud_race_timer(ctx, ship, frame->laps.phase);
+        ship_hud_lap_times_emit(ctx, &view->laps, view->lap_times, view->lap, plan->lap_banner);
+        ship_hud_race_timer_emit(ctx, view->race_time, view->laps.phase);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_CENTER);
         ship_hud_rival_arrow_emit(ctx, plan->arrow);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_RIGHT);
         ship_hud_plate(ctx);
-        ship_hud_energy_emit(ctx, frame->energies[index], frame->fractions[index], &plan->energy);
-        ship_hud_pulse(ctx, ship, (int8_t)frame->setup->speed_class);
+        ship_hud_energy_emit(ctx, view->energy, view->fraction, &plan->energy);
+        ship_hud_pulse_emit(ctx, view->displacement, view->thrust, view->maximum, view->control);
         ship_hud_bar_frames(ctx);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_CENTER);
         ship_hud_route_icon_emit(ctx, plan->route);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_LEFT);
         if (!plan->border)
-            ship_hud_icon(ctx, ship, frame->timers5[index], frame->timers11[index]);
+            ship_hud_icon_emit(ctx, view->autopilot, view->flags, view->flags_ec, view->timer5, view->timer11);
         else if (!ctx->screen_mode)
             ship_hud_border(ctx->renderer, ctx->mode);
         else
@@ -115,5 +138,7 @@ void ship_hud_draw(ShipHudWidgets *ctx, const ShipHudFrame *frame, Ship *ships, 
                    Racer *racer, int32_t demo)
 {
     const ShipHudPlan plan = ship_hud_advance(ctx, frame, ships, racers, racer, demo);
-    ship_hud_emit(ctx, frame, ships, racers, racer, &plan);
+    ShipHudReadout view;
+    if (plan.racing) ship_hud_sample(&view, ctx, frame, ships, racers, racer);
+    ship_hud_emit(ctx, frame->extended, frame->standing.messages, &view, &plan);
 }

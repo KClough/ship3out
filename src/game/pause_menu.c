@@ -70,13 +70,13 @@ void ship_menu_options(ShipPauseMenu *s)
     ShipRaceMenu *r = s->race;
     const ShipMenuText *m = r->text;
     static const int32_t labels[4] = {0x94, 0x95, 0x41, 0xdb};
-    const int target = s->touch ? ship_menu_tapped_row(r->input->tap, SHIP_MENU_PAUSE_AUDIO) : -1;
+    const int target = ship_menu_tapped_row(r->input->tap, SHIP_MENU_PAUSE_AUDIO);
     if (target >= 0 && target < 4) *s->option = target;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(m)) {
         int32_t row = 1;
         for (int32_t i = 0; i < 4; ++i) {
             ship_menu_message(m, labels[i], m->columns[0], m->rows[++row], i == *s->option && i != 2 ? 18 : 15);
-            if (s->touch)
+            if (r->publish_targets)
                 ship_menu_target(SHIP_MENU_PAUSE_AUDIO, i, m->columns[0], m->rows[row], 432 - m->columns[0],
                                  m->rows[row + 1] - m->rows[row]);
             if (i == 2) row += 2;
@@ -86,7 +86,7 @@ void ship_menu_options(ShipPauseMenu *s)
     char text[16];
     int32_t level = r->setup->music_volume / 10;
     if (level > 10) level = 10;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(m)) {
         ship_bios_sprintf(text, "[%.2d]", level);
         ship_text_string(m->text, (const uint8_t *)text, 400, m->rows[2], *s->option == 0 ? 18 : 15,
                          m->link_mode, m->font_override);
@@ -94,14 +94,14 @@ void ship_menu_options(ShipPauseMenu *s)
     r->setup->music_volume = (int16_t)(level * 10);
     level = r->setup->sfx_volume / 10;
     if (level > 10) level = 10;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(m)) {
         ship_bios_sprintf(text, "[%.2d]", level);
         ship_text_string(m->text, (const uint8_t *)text, 400, m->rows[3], *s->option == 1 ? 18 : 15,
                          m->link_mode, m->font_override);
     }
     r->setup->sfx_volume = (int16_t)(level * 10);
     if (r->setup->music_selection > s->track_count) r->setup->music_selection = 1;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(m)) {
         const unsigned track = s->music_extended && *s->music_extended ? *s->music_extended : r->setup->music_selection;
         char label[48];
         int32_t mode = *s->option == 2 ? 18 : 15;
@@ -228,7 +228,7 @@ adjust:
     }
     const int32_t hidden_restart = categories ? 2 + category_rows - 1 : 2;
     const unsigned view = SHIP_MENU_PAUSE + menu;
-    const int target = s->touch ? ship_menu_tapped_row(r->input->tap, view) : -1;
+    const int target = ship_menu_tapped_row(r->input->tap, view);
     if (target >= 0 && target < counts[menu] && !(*r->phase == 6 && target == hidden_restart)) {
         *r->page = target;
         r->input->touch_confirm = 6;
@@ -247,14 +247,14 @@ adjust:
         *r->page >= 1 && *r->page <= category_rows &&
         (ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)))
         return CATEGORY_ACTION + order[*r->page - 1];
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(r->text)) {
         const ShipMenuText *m = r->text;
         int32_t row = 2;
         for (int32_t i = 0; i < counts[menu]; ++i) {
             if (*r->phase == 6 && i == hidden_restart) continue;
             const int32_t line = *r->phase == 6 ? row++ : row + i;
             const int32_t y = m->rows[line];
-            if (s->touch)
+            if (r->publish_targets)
                 ship_menu_target(view, i, m->columns[0], y, 432 - m->columns[0], m->rows[line + 1] - y);
             const int32_t mode = *r->page == i ? 18 : 15;
             if (categories && i >= 1 && i <= category_rows) {
@@ -295,7 +295,7 @@ adjust:
 enum { PLAYING_RISE = 18, PLAYING_Y = 222 };
 int32_t ship_menu_choices(ShipPauseMenu *s, int32_t menu)
 {
-    if (!SHIP_MENU_GRAPHICS || !s->playing || !*s->playing) return menu_choices(s, menu);
+    if (!ship_menu_publishing(s->race->text) || !s->playing || !*s->playing) return menu_choices(s, menu);
     ShipRaceMenu *r = s->race;
     ShipMenuText *text = r->text, raised = *text;
     int32_t rows[16];
@@ -330,33 +330,35 @@ void ship_menu_course_confirm(ShipPauseMenu *s)
         *r->course_yes = (int32_t)((uint32_t)*r->course_yes + 1) & 1;
     }
     int32_t y = 0;
-    if (SHIP_MENU_GRAPHICS) {
-        if (*r->phase == 0 || *r->phase == 7) {
-            char text[40];
-            ship_menu_message(m, s->course.mode + 0x63, m->columns[0], m->rows[2], 15);
-            if ((uint8_t)r->setup->track_group >= 4 || (uint16_t)s->course.slot >= 8) abort();
-            const char *name = s->tracks[(uint8_t)r->setup->track_group][s->course.slot];
-            if (!memchr(name, 0, 40)) abort();
-            ship_bios_sprintf(text, "%s", name);
-            ship_text_string(m->text, (const uint8_t *)text, m->columns[0], m->rows[3], 15,
-                             m->link_mode, m->font_override);
-            y = m->rows[4];
-        } else if (*r->phase == 8) {
-            if ((uint8_t)r->setup->track_group >= 2 || s->challenge->kind >= 4 ||
-                (uint16_t)*s->challenge_slot >= 8 || s->challenge->slot >= 8) abort();
-            uint8_t saved = s->challenge->slot;
-            const ChallengeSettings *settings = &s->settings[(uint8_t)r->setup->track_group][s->challenge->kind][*s->challenge_slot];
-            challenge_settings(s->challenge, settings);
-            y = ship_challenge_summary(m, s->extended, 0, s->challenge, r->setup,
+    if (*r->phase == 8) {
+        const uint8_t group = (uint8_t)r->setup->track_group;
+        if (group >= 2 || s->challenge->kind >= 4 ||
+            (uint16_t)*s->challenge_slot >= 8 || s->challenge->slot >= 8) abort();
+        const ChallengeSettings *settings = s->settings[group][s->challenge->kind];
+        if (ship_menu_publishing(m)) {
+            ChallengeResult preview = *s->challenge;
+            challenge_settings(&preview, &settings[*s->challenge_slot]);
+            y = ship_challenge_summary(m, s->extended, 0, &preview, r->setup,
                                        s->summary_texture, s->speed_names, s->tracks, s->teams);
-            settings = &s->settings[(uint8_t)r->setup->track_group][s->challenge->kind][saved];
-            challenge_settings(s->challenge, settings);
         }
+        /* Retail reloads the current slot after the preview, even when
+         * declining the next challenge. This is part of the menu update. */
+        challenge_settings(s->challenge, &settings[s->challenge->slot]);
+    } else if (ship_menu_publishing(m) && (*r->phase == 0 || *r->phase == 7)) {
+        char text[40];
+        ship_menu_message(m, s->course.mode + 0x63, m->columns[0], m->rows[2], 15);
+        if ((uint8_t)r->setup->track_group >= 4 || (uint16_t)s->course.slot >= 8) abort();
+        const char *name = s->tracks[(uint8_t)r->setup->track_group][s->course.slot];
+        if (!memchr(name, 0, 40)) abort();
+        ship_bios_sprintf(text, "%s", name);
+        ship_text_string(m->text, (const uint8_t *)text, m->columns[0], m->rows[3], 15,
+                         m->link_mode, m->font_override);
+        y = m->rows[4];
     }
-    const int target = s->touch ? ship_menu_tapped_row(r->input->tap, SHIP_MENU_PAUSE_COURSE) : -1;
+    const int target = ship_menu_tapped_row(r->input->tap, SHIP_MENU_PAUSE_COURSE);
     if (target >= 0 && target <= 1) *r->course_yes = target;
-    if (SHIP_MENU_GRAPHICS) {
-        if (s->touch) {
+    if (ship_menu_publishing(m)) {
+        if (r->publish_targets) {
             ship_menu_target(SHIP_MENU_PAUSE_COURSE, 0, m->columns[0], y, 140, 18);
             ship_menu_target(SHIP_MENU_PAUSE_COURSE, 1, m->columns[0], y + 18, 140, 18);
         }
@@ -390,14 +392,14 @@ void ship_menu_course_confirm(ShipPauseMenu *s)
 void ship_menu_pause(ShipPauseMenu *s)
 {
     ShipRaceMenu *r = s->race;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(r->text)) {
         if (*r->fade == -1) ship_text_extended_string(s->extended, s->help, 28, 236, 8, 7, s->shade);
     }
     int32_t paused = (int8_t)r->countdown->pause_owner;
     if (r->countdown->halt == 1 &&
         ship_racer_type_zero_mode_one(r->racers, paused) && !r->racers[paused].held_pad_kind) {
         ++*s->controller_frames;
-        if (SHIP_MENU_GRAPHICS) {
+        if (ship_menu_publishing(r->text)) {
             if (*s->controller_frames >= 3)
                 ship_menu_message(r->text, 209, r->text->columns[0], r->text->rows[0], 15);
         }
@@ -448,7 +450,7 @@ void ship_menu_pause(ShipPauseMenu *s)
                 }
             } else {
                 *r->level = 8;
-                if (SHIP_MENU_GRAPHICS) {
+                if (ship_menu_publishing(r->text)) {
                     ship_text_extended_string(s->extended, r->text->messages[267], r->text->columns[0] + 22,
                                               r->text->rows[0], 16, 0, s->shade);
                 }
@@ -458,7 +460,7 @@ void ship_menu_pause(ShipPauseMenu *s)
     }
     *r->level = 8;
     if (*r->phase == 8) {
-        if (SHIP_MENU_GRAPHICS) {
+        if (ship_menu_publishing(r->text)) {
             ship_challenge_summary(r->text, s->extended, 0, s->challenge, r->setup,
                                     s->summary_texture, s->speed_names, s->tracks, s->teams);
         }
@@ -468,7 +470,7 @@ void ship_menu_pause(ShipPauseMenu *s)
         }
     } else {
         ship_standings_sort(s->standings, s->saved_scores, s->scores, s->ships, s->pilot_names);
-        if (SHIP_MENU_GRAPHICS) {
+        if (ship_menu_publishing(r->text)) {
             ship_standings_list(r->text, s->standings, r->racers, *s->statistics_page, *s->statistics_page + 4, 2, 3, 1);
         }
         if (ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)) {

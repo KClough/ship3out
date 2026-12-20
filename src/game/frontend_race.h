@@ -72,6 +72,7 @@ typedef struct {
     uint32_t *claimed;
     uint8_t *exit_pending, *music, *effects, *track;
     unsigned confirm_touch_view;
+    bool publish_targets; /* The output frame owns hit boxes, not tap consumption. */
 } ShipRaceMenu;
 /* Retail 80129458 / 8012a494 / 8014bc6c. */
 void ship_menu_restart_confirm(ShipRaceMenu *, int32_t clock, const uint8_t *cursor);

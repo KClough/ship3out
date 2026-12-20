@@ -3,10 +3,16 @@
 #include "scene_overlay.h"
 void ship_hud_pulse(ShipHudWidgets *ctx, const Ship *ship, int32_t control)
 {
+    ship_hud_pulse_emit(ctx, ship->update_displacement, ship->thrust_scalar, ship->base_max_thrust, control);
+}
+
+void ship_hud_pulse_emit(ShipHudWidgets *ctx, int32_t displacement, int32_t thrust_scalar,
+                         int32_t maximum, int32_t control)
+{
     const ShipHudLayout *layout = ctx->layout;
     int32_t mode = ctx->mode, width = layout->thrust_right[mode] - layout->thrust_x[mode];
-    int32_t speed = (int32_t)((uint32_t)ship->update_displacement << 5) / ctx->speed_scale;
-    int32_t fill = ship->thrust_scalar * width / ship->base_max_thrust;
+    int32_t speed = (int32_t)((uint32_t)displacement << 5) / ctx->speed_scale;
+    int32_t fill = thrust_scalar * width / maximum;
     if (fill > width)
         fill = width;
     int32_t thrust = speed / layout->thrust_divisors[control];

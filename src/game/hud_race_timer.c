@@ -1,7 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
+#include "hud_widgets_internal.h"
 #include "hud_corners.h"
-#include "effects.h"
 #include "scene_overlay.h"
 
 static void precise_banner(const POLY_FT4 *p)
@@ -28,9 +27,14 @@ static void precise_banner(const POLY_FT4 *p)
 
 void ship_hud_race_timer(ShipHudWidgets *ctx, const Ship *ship, int32_t race_phase)
 {
+    ship_hud_race_timer_emit(ctx, ship->race_time, race_phase);
+}
+
+void ship_hud_race_timer_emit(ShipHudWidgets *ctx, int32_t time, int32_t race_phase)
+{
     const ShipHudLayout *layout = ctx->layout;
     const int32_t mode = ctx->mode;
-    int32_t time = ship->race_time < 0 ? 0 : ship->race_time;
+    if (time < 0) time = 0;
     ctx->text->next = (void *)ctx->renderer->packets;
     ctx->text->head = ctx->renderer->ot;
     if (race_phase == 7)

@@ -19,42 +19,53 @@ ShipHudMessages ship_hud_standing_advance(int32_t link, const ShipHudStanding *r
     return messages;
 }
 
-void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudStanding *race, const Ship *ships,
-                            const Racer *racers, const Racer *racer, ShipHudMessages messages)
+ShipHudPosition ship_hud_position(const ShipHudWidgets *ctx, const ShipHudStanding *race,
+                                  const Ship *ships, const Racer *racers, const Racer *racer)
+{
+    const int32_t viewer = racer->ship_index;
+    ShipHudPosition pos = {
+        .show_score = race->phase == 8 && (race->game_type == 3 || race->game_type == 1),
+        .checkpoints = (race->checkpoints || race->phase == 8) && race->phase != 7,
+        .checkpoint = racer->checkpoint_time_remaining,
+    };
+    if (pos.show_score) pos.score = (int32_t)(race->scores[viewer] & 0xffff7fffu);
+    if (race->phase == 7) {
+        pos.place = race->tallies[viewer];
+        pos.field = race->tallies[0x1e];
+        pos.place_mode = 1;
+        return pos;
+    }
+    pos.place = racer->place;
+    bool blink = (race->selection_mode != 2 || ctx->screen_mode != 0) && (race->clock & 0x1f) >= 23;
+    for (int32_t i = 0; i < 15; ++i) {
+        if (!(ships[i].flags_ec & 0x8000)) ++pos.field;
+        if (blink && i != viewer && ship_racer_type_zero(racers, i) && !racers[i].destroyed &&
+            racers[i].place < pos.place)
+            blink = false;
+    }
+    if (!blink)
+        pos.place_mode = pos.place < 4 && (race->phase == 0 || race->phase == 6 || race->phase == 8) ? 4 : 1;
+    if (pos.checkpoints && (pos.checkpoint >= 1000 || pos.checkpoint == 0) && (uint32_t)(ctx->mode - 1) >= 2) {
+        const int32_t flash = ctx->resources->standing_flash_timers[viewer];
+        pos.check_mode = flash == 0 || (flash & 0xf) >= 8 ? 9 : 7;
+    }
+    return pos;
+}
+
+void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudPosition *pos, const uint8_t *const *strings,
+                            ShipHudMessages messages)
 {
     const ShipHudLayout *layout = ctx->layout;
     ShipTextRenderer *text = ctx->text;
-    const int32_t mode = ctx->mode, link = ctx->screen_mode, viewer = racer->ship_index;
-    int16_t count = 0;
-    for (unsigned i = 0; i < 15; ++i)
-        if (!(ships[i].flags_ec & 0x8000))
-            ++count;
-    const int32_t place = racer->place;
+    const int32_t mode = ctx->mode, link = ctx->screen_mode;
     text->next = (void *)ctx->renderer->packets;
     text->head = ctx->renderer->ot;
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_LEFT);
-    if (race->phase == 8 && (race->game_type == 3 || race->game_type == 1))
-        ship_text_signed(text, (int32_t)(race->scores[viewer] & 0xffff7fffu), layout->score_x[mode],
-                         layout->score_y[mode], 15, 2, link);
-    if (race->phase == 7) {
-        ship_text_signed(text, race->tallies[viewer], layout->place_x[mode], layout->place_y[mode], 1, 2,
-                         link);
-        ship_text_signed(text, race->tallies[0x1e], layout->field_x[mode], layout->field_y[mode], 5, 2,
-                         link);
-    } else {
-        int32_t best = racer->place;
-        for (int32_t i = 0; i < 15; ++i)
-            if (i != viewer && ship_racer_type_zero(racers, i) && racers[i].destroyed == 0 &&
-                racers[i].place < best)
-                best = racers[i].place;
-        const int32_t place_mode =
-            place < 4 && (race->phase == 0 || race->phase == 6 || race->phase == 8) ? 4 : 1;
-        /* With no live type-zero rival ahead, the place blinks unless the
-         * selection mode is 2 in link mode 0. */
-        if (!((race->selection_mode != 2 || link != 0) && best == racer->place) || (race->clock & 0x1f) < 23)
-            ship_text_signed(text, place, layout->place_x[mode], layout->place_y[mode], place_mode, 2, link);
-        ship_text_signed(text, count, layout->field_x[mode], layout->field_y[mode], 5, 2, link);
-    }
+    if (pos->show_score)
+        ship_text_signed(text, pos->score, layout->score_x[mode], layout->score_y[mode], 15, 2, link);
+    if (pos->place_mode)
+        ship_text_signed(text, pos->place, layout->place_x[mode], layout->place_y[mode], pos->place_mode, 2, link);
+    ship_text_signed(text, pos->field, layout->field_x[mode], layout->field_y[mode], 5, 2, link);
     ctx->renderer->packets = (void *)text->next;
     POLY_FT4 *first, *second;
     if ((uint32_t)(mode - 1) >= 2) {
@@ -78,8 +89,8 @@ void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudStanding *race, co
     text->next = (void *)ctx->renderer->packets;
     const uint8_t *check = (const uint8_t *)layout->check_label;
     const int label = (uint32_t)(mode - 1) >= 2;
-    if ((race->checkpoints != 0 || race->phase == 8) && race->phase != 7) {
-        const int16_t time = racer->checkpoint_time_remaining;
+    if (pos->checkpoints) {
+        const int16_t time = pos->checkpoint;
         int show;
         if (time >= 1000 || time == 0) {
             show = 1;
@@ -102,19 +113,17 @@ void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudStanding *race, co
                              layout->check_hundredths_y[mode], 7, 2, link);
             if (ship_scene_on) ship_text_hud_end();
         }
-        if ((time >= 1000 || time == 0) && label) {
-            const int32_t flash = ctx->resources->standing_flash_timers[viewer];
+        if (pos->check_mode)
             ship_text_string(text, check, layout->check_x[mode], layout->check_y[mode],
-                             flash == 0 || (flash & 0xf) >= 8 ? 9 : 7, link, ctx->font_override);
-        }
+                             pos->check_mode, link, ctx->font_override);
     } else
         ship_text_race_time(text, -1, layout->check_time_x[mode], layout->check_time_y[mode], 3, -1, link);
     if (link == 0) {
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_LEFT);
         if (messages.lap_mark)
-            ship_text_string(text, race->messages[205], 28, 200, 18, link, ctx->font_override);
+            ship_text_string(text, strings[205], 28, 200, 18, link, ctx->font_override);
         if (messages.final_lap)
-            ship_text_string(text, race->messages[327], 28, messages.lap_mark ? 180 : 200, 18,
+            ship_text_string(text, strings[327], 28, messages.lap_mark ? 180 : 200, 18,
                              link, ctx->font_override);
     }
     ctx->renderer->packets = (void *)text->next;
@@ -124,5 +133,6 @@ void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const S
                        const Racer *racers, Racer *racer)
 {
     const ShipHudMessages messages = ship_hud_standing_advance(ctx->screen_mode, race, racer);
-    ship_hud_standing_emit(ctx, race, ships, racers, racer, messages);
+    const ShipHudPosition pos = ship_hud_position(ctx, race, ships, racers, racer);
+    ship_hud_standing_emit(ctx, &pos, race->messages, messages);
 }

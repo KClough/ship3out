@@ -1,17 +1,21 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
-#include "effects.h"
+#include "hud_widgets_internal.h"
 #include "scene_overlay.h"
 #include "ship_abort.h"
 void ship_hud_pickup(ShipHudWidgets *ctx, const Ship *ship, const Racer *racer)
 {
+    ship_hud_pickup_emit(ctx, ship->pickup, racer->pickup_blink_timer, ship->flags, ship->flags_ec);
+}
+
+void ship_hud_pickup_emit(ShipHudWidgets *ctx, int32_t pickup, int32_t blink, uint32_t flags, uint32_t flags_ec)
+{
     const ShipHudLayout *layout = ctx->layout;
     const ShipHudResources *resources = ctx->resources;
-    const int32_t mode = ctx->mode, pickup = ship->pickup;
+    const int32_t mode = ctx->mode;
     if ((uint32_t)(mode - 1) < 2 && pickup == 0)
         return;
-    const int opaque = !(ship->flags & 0x4000) && !(ship->flags_ec & 0x30000);
-    if (pickup > 0 && (racer->pickup_blink_timer == 0 || (racer->pickup_blink_timer & 15) >= 8)) {
+    const int opaque = !(flags & 0x4000) && !(flags_ec & 0x30000);
+    if (pickup > 0 && (blink == 0 || (blink & 15) >= 8)) {
         /* Fourteen icons and three buffered quads. */
         if (pickup > 14 || ctx->buffer < 0 || ctx->buffer > 2)
             abort();

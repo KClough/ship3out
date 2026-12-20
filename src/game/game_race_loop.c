@@ -267,26 +267,25 @@ static void race_view_menu(ShipGame *game)
     }
     if (capture && ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_SCREEN);
     ShipScreenOverlay dim = {race->dim_value, race->dim_step, 0};
-    if (capture)
-        SHIP_EMIT(game, "dim",
-            ship_screen_dim(&game->host->renderer, dim.value, game->host->display.dither_bits));
+    const int32_t dim_level = dim.value;
     ship_screen_dim_advance(&dim);
     race->dim_value = dim.value;
     race->dim_step = dim.step;
     ShipScreenOverlay fade = {race->fade_value, race->fade_step, (int32_t)race->quit_claim};
     const ShipScreenOverlay previous = fade;
     ship_screen_fade_advance(&fade);
-    if (capture)
-        SHIP_EMIT(game, "fade",
-            ship_screen_fade(&game->host->renderer, &previous, fade.value, game->host->display.dither_bits));
     race->fade_value = fade.value;
     race->fade_step = fade.step;
     race->quit_claim = (uint32_t)fade.peaked;
     if (!capture) return;
+    SHIP_EMIT(game, "dim",
+        ship_screen_dim(&game->host->renderer, dim_level, game->host->display.dither_bits));
+    SHIP_EMIT(game, "fade",
+        ship_screen_fade(&game->host->renderer, &previous, fade.value, game->host->display.dither_bits));
     /* Linked after the fade so it draws under it, rising out of black with
      * the fly-by. */
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_CENTER);
-    SHIP_EMIT(game, "music banner", ship_game_race_music_banner(game, race_countdown_running()));
+    ship_game_race_music_banner(game, race_countdown_running());
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_SCREEN);
 }
 
@@ -404,7 +403,9 @@ void ship_game_race_view_hud(ShipGame *game, int32_t index)
     if (!ship_game_race_hud_update(game, index, &widgets, &frame, &plan) ||
         !ship_game_capturing(game) || game->race_menu.hide_hud) return;
     ShipGameRace *race = &game->race;
-    Racer *racer = &race_racers[index];
+    const Racer *racer = &race_racers[index];
+    ShipHudReadout readout;
+    if (plan.racing) ship_hud_sample(&readout, &widgets, &frame, race_ships, race_racers, racer);
     const uint32_t settings = game->port_settings.values.flags;
     const bool precise_clock = ship_scene_on && (settings & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT) &&
         race->playback_mode == 1 && !game->frontend_result;
@@ -436,8 +437,7 @@ void ship_game_race_view_hud(ShipGame *game, int32_t index)
     widgets.buffer = game->host->frame.index;
     widgets.font_override = game->session.quit;
     widgets.precise_clock = precise_clock;
-    frame.extended = extended;
-    SHIP_EMIT(game, "hud", ship_hud_emit(&widgets, &frame, race_ships, race_racers, racer, &plan));
+    SHIP_EMIT(game, "hud", ship_hud_emit(&widgets, extended, frame.standing.messages, &readout, &plan));
     race->visual->text_index = (uint32_t)(extended->base.next - game->host->text_packets);
 }
 
@@ -816,6 +816,48 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
 }
 #endif
 
+/* Consume each camera-relative anchor immediately, in grid order. The
+ * recorded overlay retains only the anchor, projection and target ID. */
+static void race_ship_indicator_emit(ShipRenderer *renderer, int32_t index, const int16_t anchor[3])
+{
+    static const int8_t corners[7][2] = {
+        {-16, -16}, {16, -16}, {-16, -9}, {16, -9},
+        {-16, -9}, {16, -9}, {0, 8},
+    };
+    ship_gte_vector(renderer->gte, 0, anchor[0], anchor[1], anchor[2]);
+    gte_execute(renderer->gte, 0x4a180001);
+    const uint32_t depth = gte_read_data(renderer->gte, 19);
+    if (depth < 701) return;
+    const int32_t scale = 0x400000u / depth;
+    const uint32_t sxy = gte_read_data(renderer->gte, 14);
+    const CVECTOR color = {255, 165, 0, 0};
+    int16_t xy[7][2];
+    for (unsigned j = 0; j < 7; ++j) {
+        xy[j][0] = (uint16_t)sxy + ((corners[j][0] * scale) >> 11);
+        xy[j][1] = (uint16_t)(sxy >> 16) + ((corners[j][1] * scale) >> 11);
+    }
+    POLY_F4 *quad = ship_effect_flat_quad(renderer, xy, color, 0);
+    POLY_F3 *triangle = ship_effect_flat_triangle(renderer, xy + 4, color, 0);
+    ship_renderer_link(renderer->ot, quad);
+    ship_renderer_link(renderer->ot, triangle);
+    if (!ship_scene_on) return;
+    const SceneEffectCamera view = ship_scene_effect_camera(renderer->gte);
+    ship_scene_overlay_check(&view, anchor, sxy, "ship indicator");
+    for (unsigned part = 0; part < 2; part++) {
+        SceneOverlay draw = {.corners = 4 - part, .anchor = {anchor[0], anchor[1], anchor[2]}};
+        /* Classic applies the depth scale after live projection. */
+        const int32_t size = ship_scene_classic_live ? 2048 : scale;
+        if (ship_scene_classic_live) draw.target_ship = index + 1;
+        for (unsigned k = 0; k < draw.corners; k++)
+            for (unsigned a = 0; a < 2; a++) draw.xy[k][a] = (corners[part * 4 + k][a] * size) >> 11;
+        ship_overlay_color(&draw, color);
+        ship_scene_overlay(&draw, &view);
+        if (ship_scene_classic_live)
+            ship_scene_classic_patch(part ? (void *)triangle : (void *)quad,
+                                     SCENE_PATCH_INDICATOR, ship_scene_overlay_count() - 1);
+    }
+}
+
 /* 800f7eb8: orange indicators over eligible other ships. */
 static void race_ship_indicators(const ShipGame *game)
 {
@@ -823,10 +865,6 @@ static void race_ship_indicators(const ShipGame *game)
     if (race->playback_mode == 2) return;
     const ViewObject *camera = race->visual->eye->object;
     const unsigned player = race_active_racer->ship_index;
-    static const int8_t corners[7][2] = {
-        {-16, -16}, {16, -16}, {-16, -9}, {16, -9},
-        {-16, -9}, {16, -9}, {0, 8},
-    };
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const int32_t index = race->grid_order[i];
         const Ship *ship = &race_ships[index];
@@ -836,47 +874,12 @@ static void race_ship_indicators(const ShipGame *game)
             !ship_racer_effect_bit(race_racers, (int32_t)player,
                 race->visual->director ? race->visual->watch_mask[index] : ship->view_mask))
             continue;
-        const int16_t x = (uint16_t)ship->pos.vx + (uint16_t)camera->x;
-        const int16_t y = (uint16_t)ship->pos.vy + (uint16_t)camera->y - 256u;
-        const int16_t z = (uint16_t)ship->pos.vz + (uint16_t)camera->z;
-        ship_gte_vector(game->host->renderer.gte, 0, x, y, z);
-        gte_execute(game->host->renderer.gte, 0x4a180001);
-        const uint32_t depth = gte_read_data(game->host->renderer.gte, 19);
-        if (depth < 701) continue;
-        const int32_t scale = 0x400000u / depth;
-        const uint32_t sxy = gte_read_data(game->host->renderer.gte, 14);
-        int16_t xy[4][2];
-        for (unsigned j = 0; j < 4; ++j) {
-            xy[j][0] = (uint16_t)sxy + ((corners[j][0] * scale) >> 11);
-            xy[j][1] = (uint16_t)(sxy >> 16) + ((corners[j][1] * scale) >> 11);
-        }
-        const CVECTOR color = {255, 165, 0, 0};
-        POLY_F4 *quad = ship_effect_flat_quad(&game->host->renderer, xy, color, 0);
-        for (unsigned j = 0; j < 3; ++j) {
-            xy[j][0] = (uint16_t)sxy + ((corners[j + 4][0] * scale) >> 11);
-            xy[j][1] = (uint16_t)(sxy >> 16) + ((corners[j + 4][1] * scale) >> 11);
-        }
-        POLY_F3 *triangle = ship_effect_flat_triangle(&game->host->renderer, xy, color, 0);
-        ship_renderer_link(game->host->renderer.ot, quad);
-        ship_renderer_link(game->host->renderer.ot, triangle);
-        if (ship_scene_on) {
-            const int16_t anchor[3] = {x, y, z};
-            const SceneEffectCamera view = ship_scene_effect_camera(game->host->renderer.gte);
-            ship_scene_overlay_check(&view, anchor, sxy, "ship indicator");
-            for (unsigned part = 0; part < 2; part++) {
-                SceneOverlay draw = {.corners = 4 - part, .anchor = {x, y, z}};
-                /* Classic applies the depth scale after live projection. */
-                const int32_t size = ship_scene_classic_live ? 2048 : scale;
-                if (ship_scene_classic_live) draw.target_ship = index+1;
-                for (unsigned k = 0; k < draw.corners; k++)
-                    for (unsigned a = 0; a < 2; a++) draw.xy[k][a] = (corners[part * 4 + k][a] * size) >> 11;
-                ship_overlay_color(&draw, color);
-                ship_scene_overlay(&draw, &view);
-                if (ship_scene_classic_live)
-                    ship_scene_classic_patch(part ? (void *)triangle : (void *)quad,
-                                             SCENE_PATCH_INDICATOR, ship_scene_overlay_count()-1);
-            }
-        }
+        const int16_t anchor[3] = {
+            (int16_t)((uint16_t)ship->pos.vx + (uint16_t)camera->x),
+            (int16_t)((uint16_t)ship->pos.vy + (uint16_t)camera->y - 256u),
+            (int16_t)((uint16_t)ship->pos.vz + (uint16_t)camera->z),
+        };
+        race_ship_indicator_emit(&game->host->renderer, index, anchor);
     }
 }
 

@@ -86,7 +86,7 @@ bool ship_game_music_choose(ShipGame *game, const ShipMenuInput *input)
     }
     if (next == old && game->music_folder == old_folder) return false;
     ship_game_music_select(game, next);
-    game->host->frontend.presentation_mode = 2;
+    if (game->host) game->host->frontend.presentation_mode = 2;
     game->port_settings.music_scroll_fields = 0;
     return true;
 }

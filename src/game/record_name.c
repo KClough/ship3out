@@ -98,7 +98,7 @@ static void apply_code(ShipRecordName *s, int32_t player)
     code[8] = 0;
     const uint32_t codes = ship_cheat_codes(code, s->codes, s->cheats, s->profile);
     s->movie_cheat = player == -1 && (codes & SHIP_CHEAT_MOVIES);
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(s->menu)) {
         for (uint32_t matched = s->movie_cheat ? codes & ~SHIP_CHEAT_MOVIES : codes;
              matched; matched &= matched - 1) {
             const int16_t xy[4][2] = {{0, 0}, {512, 0}, {0, 256}, {512, 256}};
@@ -172,7 +172,7 @@ int32_t ship_name_edit(ShipRecordName *s, const Racer *racer, int32_t player, co
         else if (axis <= -93) left = true;
     }
     s->repeat->cursor = (int32_t)((uint32_t)s->repeat->cursor + 1);
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(menu)) {
         if (f->prompt_y) {
             if (f->scene == 12 || f->scene == 13)
                 ship_text_extended_string(s->prompt, menu->messages[123], x, f->prompt_y, 8,
@@ -268,7 +268,7 @@ bool ship_record_name(ShipRecordName *s, int32_t player)
     CodeState *c = s->entry;
     const int32_t x = menu->columns[0];
     int32_t row = 3;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(menu)) {
         char text[8 + 32 + 64 + 3];
         if (c->medal_index && s->mode != 1) {
             if (c->medal_index > 3 || !memchr(menu->messages[278], 0, 64)) abort();
@@ -296,11 +296,11 @@ bool ship_record_name(ShipRecordName *s, int32_t player)
         ship_sound_effect_play(s->sound, s->spatial, 22, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
     }
     const int32_t name_color = choosing && s->focus == SHIP_RECORD_NAME ? 18 : 15;
-    if (SHIP_MENU_GRAPHICS) {
+    if (ship_menu_publishing(menu)) {
         ship_menu_message(menu, 0x107, x, menu->rows[row++], name_color);
     }
     if (choosing) {
-        if (SHIP_MENU_GRAPHICS) {
+        if (ship_menu_publishing(menu)) {
             ship_text_string(menu->text, (const uint8_t *)s->default_name, x, menu->rows[row],
                              name_color, menu->link_mode, menu->font_override);
             ship_menu_message(menu, 0xd4, x, menu->rows[row + 1],
