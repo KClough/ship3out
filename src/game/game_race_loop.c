@@ -519,108 +519,100 @@ void ship_game_race_view_droid(ShipGame *game)
 }
 
 #ifndef SHIP_NO_DISPLAY
-/* A view's effect pass through `effects`, into the given record state and
- * retained packets. */
+/* One synchronous publication. Pool storage is borrowed only until its
+ * Scene records and native packets have been written, before spark expiry.
+ * Only the GTE, camera and bank selection survive for later substeps. */
 typedef struct {
+    ShipSpawnFrame frame;
     ShipSpawnEffects *spawn;
     const ShipDebrisEffects *debris;
-    TILE *weather_tiles, *backdrop_tiles;
-    TILE_1 *weather_dots;
-    POLY_G4 *backdrop_quads;
-    const ShipRaceStepView *saved;
-    const ShipSpawnView *projected;
-    uint8_t weather_offset;
+    const ShipParticleStorage *particles;
+    const ShipEventStorage *events;
+    const ShipEffectBirths *births;
+    const ShipFullEffects *full;
+    ShipWeatherEffects weather;
+    ShipBackdropEffects backdrop;
+    unsigned debris_buffer;
     bool pool;
-    const SceneRacePlayer *eye;
-} RaceEffectState;
+} RaceEffectPass;
 
-static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEffectState *state)
+static RaceEffectPass race_effect_pass(ShipGame *game, unsigned buffer, uint8_t weather_offset, bool pool)
 {
     ShipGameRace *race = &game->race;
+    RaceEffectPass pass = {
+        .frame = {
+            .frames = (const QuadTextureResource *const *)game->assets.effects.frames,
+            .fades = (const QuadTextureResource *const *)game->assets.effects.fades,
+            .spark = game->assets.effects.sparks[4], .aspect = race->effect_aspect, .buffer = buffer,
+        },
+        .spawn = &race->spawn, .debris = &race->debris, .debris_buffer = buffer,
+        .particles = &race->particles, .events = race->event_records,
+        .births = race->effects_update.step.count > 1 ? &race->effects_update.births : NULL,
+        .full = race->visual->full_effects, .pool = pool,
+    };
+    if (!race_split_screen && game->entry.track_id == 4) {
+        pass.weather = (ShipWeatherEffects){
+            .lanes = &race->weather.state, .tiles = race->weather.tiles, .dots = race->weather.dots,
+            .buffer = buffer, .tile_offset = weather_offset,
+        };
+    } else if (!race_split_screen && game->entry.track_id == 6) {
+        pass.backdrop = (ShipBackdropEffects){
+            .state = &race->backdrop.state, .lifetimes = &race->backdrop.lifetimes,
+            .tiles = race->backdrop.tiles, .tile_offset = race->visual->effect_banks.tile,
+            .quads = race->backdrop.quads + race->visual->effect_banks.quad,
+        };
+    }
+    return pass;
+}
+
+static void race_effects_publish(ShipEffects *effects, const RaceEffectPass *pass,
+                                 const ShipSpawnView *projected, bool substep, const ShipRaceStepView *restore)
+{
     /* The native pass already owns tile triples, bank styles, depth cue,
      * spawn rotation and draw modes. Capture it as one replaceable batch.
      * Other effects still use their PAL-relative scene anchors. */
-    const bool scratch = state->pool && state->saved && ship_scene_classic;
-    const bool batch = scratch || (state->pool && ship_scene_classic_live);
+    const bool batch = pass->pool && (substep ? ship_scene_classic : ship_scene_classic_live);
     ShipOrderingTag *ot = effects->renderer->ot;
-    const unsigned buffer = scratch ? state->saved->buffer : (unsigned)game->host->frame.index;
-    if (scratch) {
-        memset(ot, 0, SCENE_CLASSIC_BUCKETS * sizeof *ot);
-        const SceneRacePlayer *eye = state->eye;
-        if (eye) {
-            ViewObject *object = effects->camera->object;
-            object->x = eye->camera[0];
-            object->y = eye->camera[1];
-            object->z = eye->camera[2];
-            const ShipSceneCamera *base = &state->saved->scene;
-            int16_t rotation[3][3];
-            for (unsigned a = 0; a < 3; ++a)
-                for (unsigned k = 0; k < 3; ++k) {
-                    const float x = eye->camera_rotation[3*a+k];
-                    rotation[a][k] = (int16_t)(x + (x < 0 ? -0.5f : 0.5f));
-                }
-            ship_world_projection(effects->renderer->gte, rotation,
-                eye->camera_screen ? eye->camera_aspect : base->aspect,
-                eye->camera_screen ? eye->camera_screen : base->screen,
-                eye->camera_screen ? eye->camera_distance : base->distance);
-        }
-    } else if (batch) {
+    if (batch && !substep) {
         ship_scene_classic_runs(ot, SCENE_CLASSIC_MIDDLE);
         ship_scene_classic_mark(ot);
     }
-    ShipSpawnView substep;
-    const ShipSpawnView *projected = state->projected;
-    if (state->saved) {
-        ship_effect_spawns_update(effects->renderer->gte, effects->camera->object, state->spawn->records,
-                                  race_ships, NULL, &substep);
-        projected = &substep;
-    }
-    const ShipSpawnFrame spawn = {
-        .frames = (const QuadTextureResource *const *)game->assets.effects.frames,
-        .fades = (const QuadTextureResource *const *)game->assets.effects.fades,
-        .spark = game->assets.effects.sparks[4], .aspect = race->effect_aspect, .buffer = buffer,
-    };
-    ship_effect_spawns(effects, state->spawn, &spawn, projected);
-    if (!race_split_screen) {
-        if (game->entry.track_id == 4) {
-            const ShipWeatherEffects weather = {
-                .lanes = &race->weather.state, .tiles = state->weather_tiles,
-                .dots = state->weather_dots, .buffer = buffer,
-                .tile_offset = state->weather_offset,
-            };
-            ship_effect_weather(effects, &weather);
-        } else if (game->entry.track_id == 6) {
-            const ShipBackdropEffects backdrop = {
-                .state = &race->backdrop.state,
-                .tiles = state->backdrop_tiles,
-                .tile_offset = race->visual->effect_banks.tile,
-                .quads = state->backdrop_quads + race->visual->effect_banks.quad,
-                .lifetimes = &race->backdrop.lifetimes,
-            };
-            ship_effect_backdrop(effects, &backdrop);
-        }
-    }
+    ship_effect_spawns(effects, pass->spawn, &pass->frame, projected);
+    if (pass->weather.lanes) ship_effect_weather(effects, &pass->weather);
+    if (pass->backdrop.state) ship_effect_backdrop(effects, &pass->backdrop);
     if (batch) {
         ship_scene_classic_runs(ot, SCENE_CLASSIC_POOL);
-        if (!scratch) ship_scene_classic_mark(ot);
-        else if (state->eye) {
-            const MATRIX *local = &state->saved->camera.local;
+        if (!substep) ship_scene_classic_mark(ot);
+        else if (restore) {
+            const MATRIX *local = &restore->camera.local;
             effects->camera->object->x = local->t[0];
             effects->camera->object->y = local->t[1];
             effects->camera->object->z = local->t[2];
             Gte *g = effects->renderer->gte;
-            for (unsigned i = 0; i < 8; ++i) gte_write_ctrl(g, i, gte_read_ctrl(&state->saved->gte, i));
-            gte_write_ctrl(g, 26, gte_read_ctrl(&state->saved->gte, 26));
+            for (unsigned i = 0; i < 8; ++i) gte_write_ctrl(g, i, gte_read_ctrl(&restore->gte, i));
+            gte_write_ctrl(g, 26, gte_read_ctrl(&restore->gte, 26));
         }
     }
-    ship_effect_debris(effects, state->debris, game->host->frame.index);
+    ship_effect_debris(effects, pass->debris, pass->debris_buffer);
     const uint8_t *first = effects->renderer->packets;
-    ship_effect_events(effects, race->effects_update.step.count > 1 ? &race->effects_update.births : NULL);
+    effects->events = pass->events->records;
+    effects->event_lifetimes = pass->events->lifetimes;
+    effects->event_mask = &pass->events->mask;
+    effects->particles = pass->particles->records;
+    effects->particle_lifetimes = pass->particles->lifetimes;
+    effects->particle_walls = pass->particles->walls;
+    ship_effect_events(effects, pass->births);
     ship_effect_particles(effects);
-    if (race->visual->full_effects && ship_scene_on) {
+    effects->events = NULL;
+    effects->event_lifetimes = NULL;
+    effects->event_mask = NULL;
+    effects->particles = NULL;
+    effects->particle_lifetimes = NULL;
+    effects->particle_walls = NULL;
+    if (pass->full && ship_scene_on) {
         /* Record only. Never allocate packets or touch the live GTE/shared
          * scratch, including when replaying the pool for another view. */
-        ShipFullEffects *full = race->visual->full_effects;
+        const ShipFullEffects *full = pass->full;
         Gte gte = *effects->renderer->gte;
         ShipRenderer renderer = *effects->renderer;
         ShipEffects extra = {
@@ -637,10 +629,10 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
         ship_full_lines(&extra, &full->debris);
         ship_full_sprites(&extra);
     }
-    if (!state->saved && (ship_scene_classic_live || ship_scene_classic_full)) {
+    if (!substep && (ship_scene_classic_live || ship_scene_classic_full)) {
         /* Sprites use the packet arena; debris uses triple-buffered banks. */
         ship_scene_classic_replace(first, effects->renderer->packets);
-        const ShipDebrisEffects *d = state->debris;
+        const ShipDebrisEffects *d = pass->debris;
         ship_scene_classic_replace(d->lines, d->lines + SCENE_DEBRIS_COUNT * 3);
         if (d->trails_enabled)
             ship_scene_classic_replace(d->trail_lines, d->trail_lines + SCENE_DEBRIS_TRAILS * 3);
@@ -685,18 +677,14 @@ void ship_game_race_view_effects(ShipGame *game)
         SHIP_EMIT(game, "effects",
             if (race->visual->director)
                 ship_effect_spawns_reproject(&game->gte, race->active_camera->object, race->visual->eye->object,
-                                              race->spawn.records, &projected);
+                                              &projected);
             if (view) view->weather_offset = weather_offset;
             ShipEffects *effects = &race->visual->effects;
             effects->camera = race->visual->eye;
             effects->dither = game->host->display.dither_enabled;
             if (ship_scene_on) ship_scene_effects_stepped(stepped);
-            race_effects_draw(game, effects, &(RaceEffectState){
-                .projected = &projected, .weather_offset = weather_offset, .pool = pool,
-                .spawn = &race->spawn, .debris = &race->debris,
-                .weather_tiles = race->weather.tiles, .backdrop_tiles = race->backdrop.tiles,
-                .weather_dots = race->weather.dots, .backdrop_quads = race->backdrop.quads,
-            });
+            const RaceEffectPass pass = race_effect_pass(game, game->host->frame.index, weather_offset, pool);
+            race_effects_publish(effects, &pass, &projected, false, NULL);
             if (ship_scene_on) ship_scene_effects_stepped(false);
         );
     }
@@ -722,43 +710,43 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     ShipGameRace *race = &game->race;
     const unsigned phase = motion->phase;
     if (!ship_scene_on || race->effects_update.step.count < 2 || !race->visual->step_view_count) return;
-    /* Copies of everything the pass writes. Packet counts are those of
-     * weather_init, backdrop_init and ship_effect_debris_init. */
+    /* One disposable packet bank. Weather writes complete triples (201
+     * entries for a limit of 200); backdrop uses 4 groups of 64/9. */
     static ShipOrderingTag ot[1074];
     static uint8_t packets[256 * 1024];
-    static TILE weather_tiles[416], backdrop_tiles[514];
-    static TILE_1 weather_dots[402];
-    static POLY_G4 backdrop_quads[74];
-    static LINE_G2 lines[SCENE_DEBRIS_COUNT * 3];
-    static LINE_G4 trail_lines[SCENE_DEBRIS_TRAILS * 3];
-    static ShipEffects effects;
+    static TILE tiles[256];
+    static TILE_1 dots[201];
+    static POLY_G4 quads[36];
+    static LINE_G2 lines[SCENE_DEBRIS_COUNT];
+    static LINE_G4 trail_lines[SCENE_DEBRIS_TRAILS];
     static ShipSpawnEffects spawn;
-    static ShipDebrisEffects debris;
-    if (game->entry.track_id == 4) {
-        memcpy(weather_tiles, race->weather.tiles, sizeof weather_tiles);
-        memcpy(weather_dots, race->weather.dots, sizeof weather_dots);
-    } else if (game->entry.track_id == 6) {
-        memcpy(backdrop_tiles, race->backdrop.tiles, sizeof backdrop_tiles);
-        memcpy(backdrop_quads, race->backdrop.quads, sizeof backdrop_quads);
-    }
-    Gte *gte = game->host->renderer.gte;
-    const Gte saved = *gte;
+    ShipDebrisEffects debris;
+    debris.debris = race->debris.debris;
+    debris.trails_enabled = race->debris.trails_enabled;
+    if (debris.trails_enabled) debris.trails = race->debris.trails;
+    debris.lines = lines;
+    debris.trail_lines = trail_lines;
+    const bool pool = race_effect_pool(game);
+    const bool scratch = pool && ship_scene_classic;
     ship_scene_step_begin(phase);
     for (unsigned v = 0; v < race->visual->step_view_count; ++v) {
         const ShipRaceStepView *view = &race->visual->step_views[v];
-        *gte = view->gte;
+        Gte gte = view->gte;
         ShipCameraBinding binding;
         ViewCamera *camera = ship_camera_bind(&binding, &view->camera, &race->circuit.circuit);
         ShipRenderer renderer = game->host->renderer;
+        renderer.gte = &gte;
         renderer.ot = ot;
         renderer.packets = packets;
-        effects = race->visual->effects;
+        ShipEffects effects = race->visual->effects;
+#ifdef SHIP_PSX
+        uint32_t scratch_words[SHIP_SCRATCH_WORDS];
+        memcpy(scratch_words, effects.scratch, sizeof scratch_words);
+        effects.scratch = scratch_words;
+#endif
+        renderer.shared = effects.scratch;
         effects.renderer = &renderer;
         effects.camera = camera;
-        spawn = race->spawn;
-        debris = race->debris;
-        debris.lines = lines;
-        debris.trail_lines = trail_lines;
         ship_scene_step_view(view->scene_view, &view->scene);
         const SceneRacePlayer *eye_motion = NULL;
         for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p)
@@ -768,13 +756,54 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
         const int16_t *forward = view->scene.rotation + 6;
         const float *dir = eye_motion ? eye_motion->camera_rotation + 6 : NULL;
         const bool cut = dir && dir[0]*forward[0] + dir[1]*forward[1] + dir[2]*forward[2] <= 0;
-        race_effects_draw(game, &effects, &(RaceEffectState){
-            .weather_offset = view->weather_offset, .pool = race_effect_pool(game),
-            .spawn = &spawn, .debris = &debris,
-            .weather_tiles = weather_tiles, .backdrop_tiles = backdrop_tiles,
-            .weather_dots = weather_dots, .backdrop_quads = backdrop_quads,
-            .saved = view, .eye = cut ? NULL : eye_motion,
-        });
+        const unsigned buffer = scratch ? view->buffer : (unsigned)game->host->frame.index;
+        RaceEffectPass pass = race_effect_pass(game, buffer, view->weather_offset, pool);
+        pass.debris = &debris;
+        pass.debris_buffer = 0;
+        if (scratch) memset(ot, 0, SCENE_CLASSIC_BUCKETS * sizeof *ot);
+        const bool moving = scratch && eye_motion && !cut;
+        if (moving) {
+            camera->object->x = eye_motion->camera[0];
+            camera->object->y = eye_motion->camera[1];
+            camera->object->z = eye_motion->camera[2];
+            int16_t rotation[3][3];
+            for (unsigned a = 0; a < 3; ++a)
+                for (unsigned k = 0; k < 3; ++k) {
+                    const float x = eye_motion->camera_rotation[3*a+k];
+                    rotation[a][k] = (int16_t)(x + (x < 0 ? -0.5f : 0.5f));
+                }
+            ship_world_projection(&gte, rotation,
+                eye_motion->camera_screen ? eye_motion->camera_aspect : view->scene.aspect,
+                eye_motion->camera_screen ? eye_motion->camera_screen : view->scene.screen,
+                eye_motion->camera_screen ? eye_motion->camera_distance : view->scene.distance);
+        }
+        ShipSpawnView projected;
+        ship_effect_spawns_update(&gte, camera->object, race->spawn.records, race_ships, NULL, &projected);
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!(projected.visible & (1u << i))) continue;
+            const unsigned bank = projected.slots[i].enabled;
+            spawn.packets[bank][i][buffer] = pass.spawn->packets[bank][i][buffer];
+        }
+        pass.spawn = &spawn;
+        if (pass.weather.lanes) {
+            const TILE *styles = pass.weather.tiles + buffer * pass.weather.lanes->params[1] + view->weather_offset;
+            for (unsigned i = 0; i < 201; ++i) {
+                tiles[i].w = styles[i].w;
+                tiles[i].h = styles[i].h;
+            }
+            pass.weather.tiles = tiles;
+            pass.weather.dots = dots;
+            pass.weather.buffer = pass.weather.tile_offset = 0;
+        } else if (pass.backdrop.state) {
+            /* Classic indexes the display bank; R assigns styles by slot
+             * from bank zero. The unprojected quad tail colours survive. */
+            memcpy(tiles, pass.backdrop.tiles + (ship_scene_classic ? pass.backdrop.tile_offset : 0), sizeof tiles);
+            memcpy(quads, pass.backdrop.quads, sizeof quads);
+            pass.backdrop.tiles = tiles;
+            pass.backdrop.quads = quads;
+            pass.backdrop.tile_offset = 0;
+        }
+        race_effects_publish(&effects, &pass, &projected, true, moving ? view : NULL);
         ship_game_race_step_view_trails(game, camera, view->viewed, phase);
         /* Project onto the road below the same eye that produced the shot. */
         const ViewCamera *live = race->visual->director ? &race->visual->watch[view->scene_view].camera :
@@ -784,7 +813,6 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
         ship_game_race_scene_reflections(game, &effects, view, eye, live->section, phase);
     }
     ship_scene_step_end();
-    *gte = saved;
 }
 #endif
 

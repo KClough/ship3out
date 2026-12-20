@@ -118,13 +118,7 @@ void ship_game_race_simulation_init(ShipGame *game)
         effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
         effects->event_texture = game->assets.effects.event;
         effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
-        effects->particles = race->particles.records;
-        effects->particle_walls = race->particles.walls;
         effects->circuit = &race->circuit.circuit;
-        effects->particle_lifetimes = race->particles.lifetimes;
-        effects->events = &race->event_records->records[0];
-        effects->event_lifetimes = race->event_records->lifetimes;
-        effects->event_mask = &race->event_records->mask;
 #ifndef SHIP_NO_DISPLAY
         effects->particle_templates[0] = race->particles.templates;
         effects->particle_templates[1] = race->particles.templates + 16;

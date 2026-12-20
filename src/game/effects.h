@@ -182,7 +182,7 @@ typedef struct {
 } ShipDebrisEffects;
 
 typedef struct {
-    BackdropState *state;
+    const BackdropState *state;
     TILE *tiles;
     POLY_G4 *quads;
     const struct ShipBackdropLifetimes *lifetimes;
@@ -206,7 +206,7 @@ typedef struct {
 #endif
     const QuadTextureResource *particle_texture, *event_texture, *event_texture_two;
     const POLY_FT4 *particle_templates[2];
-    ParticlePoolRecord *particles; /* 31 slots */
+    const ParticlePoolRecord *particles; /* 31 slots */
     const SceneWallPlane *particle_walls;
     const Circuit *circuit;        /* scene only: particles' floor contacts */
     const uint16_t *particle_lifetimes;
@@ -277,19 +277,25 @@ typedef struct {
 typedef struct {
     int32_t anchor[3], depth;
     uint32_t sxy;
+    int16_t enabled;
+#ifndef SHIP_NO_DISPLAY
+    int16_t count, life;
+    uint8_t tint_rgb[3];
+    int32_t size, angle;
+#endif
 } ShipSpawnProjection;
 typedef struct {
     ShipSpawnProjection slots[4];
     unsigned candidates, visible;
 } ShipSpawnView;
 /* The last position advance is conditional on retail RTPS acceptance.
- * Keep the accepted pre-advance anchors, including life's final frame.
+ * Capture the pre-advance anchor and material of every candidate, even
+ * when only a spectator can see it or life just reached zero.
  * At PAL 2X-8X simulation already moved the records: pass NULL for
  * random_state to project only, including when resampling a moving eye. */
 void ship_effect_spawns_update(Gte *, const ViewObject *, SpawnRecord records[4], const Ship *ships,
                                 uint32_t *random_state, ShipSpawnView *);
-void ship_effect_spawns_reproject(Gte *, const ViewObject *source, const ViewObject *eye,
-                                   const SpawnRecord records[4], ShipSpawnView *);
+void ship_effect_spawns_reproject(Gte *, const ViewObject *source, const ViewObject *eye, ShipSpawnView *);
 void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *, const ShipSpawnView *);
 /* 80157be0: projects the target's position plus the camera object's
  * translation (wrapping, then truncated to halfwords) with RTPS on the bound

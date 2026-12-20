@@ -11,11 +11,13 @@ static int32_t add(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint3
 #ifndef SHIP_NO_DISPLAY
 static int32_t mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
 
-static POLY_FT4 *packet(ShipSpawnEffects *state, unsigned bank, unsigned slot, unsigned buffer)
+static POLY_FT4 *packet(ShipSpawnEffects *state, const ShipSpawnProjection *sample, unsigned slot, unsigned buffer)
 {
     if (buffer > 2)
         abort(); /* retail indexes past the three retained packet copies */
-    return &state->packets[bank][slot][buffer];
+    POLY_FT4 *out = &state->packets[sample->enabled][slot][buffer];
+    setRGB0(out, sample->tint_rgb[0], sample->tint_rgb[1], sample->tint_rgb[2]);
+    return out;
 }
 
 static void texture(POLY_FT4 *out, const QuadTextureResource *tex, int16_t count)
@@ -55,14 +57,14 @@ static int32_t distance_adjust(int32_t z)
 }
 #endif
 
-static bool spawn_project(Gte *g, const SpawnRecord *record, ShipSpawnProjection *sample)
+static bool spawn_project(Gte *g, ShipSpawnProjection *sample)
 {
     const int32_t x = sample->anchor[0], y = sample->anchor[1], z = sample->anchor[2];
     if (ship_abs(x) > 32767 || ship_abs(z) > 32767) return false;
     ship_gte_vector(g, 0, x, y, z);
     gte_execute(g, SHIP_GTE_RTPS);
     if (gte_read_ctrl(g, 31) & 0x80460000) return false;
-    if ((unsigned)record->enabled > 2) return false;
+    if ((unsigned)sample->enabled > 2) return false;
     sample->depth = (int32_t)gte_read_data(g, 19);
     sample->sxy = gte_read_data(g, 14);
     return true;
@@ -94,7 +96,19 @@ static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord 
     sample->anchor[0] = x;
     sample->anchor[1] = y;
     sample->anchor[2] = z;
-    if (!spawn_project(g, record, sample)) return false;
+    sample->enabled = record->enabled;
+#ifndef SHIP_NO_DISPLAY
+    sample->count = record->count;
+    sample->life = record->life;
+    sample->size = record->size;
+    if (!record->enabled) {
+        for (unsigned i = 0; i < 3; ++i) sample->tint_rgb[i] = record->tint_rgb[i];
+    } else {
+        sample->tint_rgb[0] = sample->tint_rgb[1] = sample->tint_rgb[2] = (uint8_t)(record->scale >> 12);
+        if (record->enabled == 1) sample->angle = record->angle;
+    }
+#endif
+    if (!spawn_project(g, sample)) return false;
     if (random_state) {
         record->x = add(record->x, record->a.vx);
         record->y = add(record->y, record->a.vy);
@@ -113,8 +127,7 @@ void ship_effect_spawns_update(Gte *g, const ViewObject *eye, SpawnRecord record
 }
 
 /* Reuse pre-advance positions, including particles outside the driver's frustum. */
-void ship_effect_spawns_reproject(Gte *g, const ViewObject *source, const ViewObject *eye,
-                                   const SpawnRecord records[4], ShipSpawnView *view)
+void ship_effect_spawns_reproject(Gte *g, const ViewObject *source, const ViewObject *eye, ShipSpawnView *view)
 {
     view->visible = 0;
     for (unsigned i = 0; i < 4; ++i) {
@@ -123,7 +136,7 @@ void ship_effect_spawns_reproject(Gte *g, const ViewObject *source, const ViewOb
         sample->anchor[0] = (uint32_t)sample->anchor[0] + (uint32_t)eye->x - (uint32_t)source->x;
         sample->anchor[1] = (uint32_t)sample->anchor[1] + (uint32_t)eye->y - (uint32_t)source->y;
         sample->anchor[2] = (uint32_t)sample->anchor[2] + (uint32_t)eye->z - (uint32_t)source->z;
-        if (spawn_project(g, &records[i], sample)) view->visible |= 1u << i;
+        if (spawn_project(g, sample)) view->visible |= 1u << i;
     }
 }
 
@@ -135,9 +148,8 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
     Gte *g = ctx->renderer->gte;
     for (unsigned slot = 0; slot < 4; ++slot) {
         if (!(view->visible & (1u << slot))) continue;
-        const SpawnRecord *record = &state->records[slot];
         const ShipSpawnProjection *sample = &view->slots[slot];
-        int32_t image = record->life;
+        int32_t image = sample->life;
         const uint32_t sxy = sample->sxy;
         const int32_t depth = sample->depth;
         const bool observe = ship_scene_on && !ship_scene_classic;
@@ -145,46 +157,42 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
         const POLY_FT4 *material = NULL;
         const int32_t *anchor = sample->anchor;
         int32_t sx = (int16_t)sxy, sy = (int16_t)(sxy >> 16);
-        if (record->enabled == 0) {
+        if (sample->enabled == 0) {
             if (image > 15)
                 abort(); /* retail reads past the sixteen frame textures */
             const int32_t adjust = depth < 1024 ? ((1024 - depth) << 7) >> 10 : 0;
-            const int32_t scale = mul(adjust + 64, record->size), h = scale >> 12;
+            const int32_t scale = mul(adjust + 64, sample->size), h = scale >> 12;
             const int32_t w = mul(h, frame->aspect) / 160;
-            POLY_FT4 *out = packet(state, 0, slot, frame->buffer);
-            out->r0 = record->tint_rgb[0];
-            out->g0 = record->tint_rgb[1];
-            out->b0 = record->tint_rgb[2];
+            POLY_FT4 *out = packet(state, sample, slot, frame->buffer);
             upright(out, sx - (w >> 1), sy - (scale >> 13), w, h);
-            texture(out, frame->frames[image], record->count);
+            texture(out, frame->frames[image], sample->count);
             ship_renderer_link(&ctx->renderer->ot[depth >> 6], out);
             if (observe) {
                 draw = ship_scene_effect_rect(anchor, -(w >> 1), -(scale >> 13), w, h);
                 material = out;
             }
         }
-        if (record->enabled == 2) {
+        if (sample->enabled == 2) {
             if (image >= 8)
                 image = 7;
             const int32_t factor = mul(distance_adjust(depth) + 64, fade_scales[7 - image]) >> 12;
-            const int32_t scale = mul(factor, record->size), h = scale >> 12;
+            const int32_t scale = mul(factor, sample->size), h = scale >> 12;
             const int32_t w = mul(h, frame->aspect) / 160;
-            POLY_FT4 *out = packet(state, 2, slot, frame->buffer);
-            out->r0 = out->g0 = out->b0 = (uint8_t)(record->scale >> 12);
+            POLY_FT4 *out = packet(state, sample, slot, frame->buffer);
             upright(out, sx - (w >> 1), sy - (scale >> 13), w, h);
-            texture(out, frame->fades[image], record->count);
+            texture(out, frame->fades[image], sample->count);
             ship_renderer_link(&ctx->renderer->ot[depth >> 6], out);
             if (observe) {
                 draw = ship_scene_effect_rect(anchor, -(w >> 1), -(scale >> 13), w, h);
                 material = out;
             }
         }
-        if (record->enabled == 1) {
-            const int32_t scale = mul(distance_adjust(depth) + 128, record->size), h = scale >> 12;
+        if (sample->enabled == 1) {
+            const int32_t scale = mul(distance_adjust(depth) + 128, sample->size), h = scale >> 12;
             const int32_t w = mul(h, frame->aspect) / 160;
             sy -= scale >> 13;
             sx -= w >> 1;
-            POLY_FT4 *out = packet(state, 1, slot, frame->buffer);
+            POLY_FT4 *out = packet(state, sample, slot, frame->buffer);
             static const int32_t turns[4] = {0, 0x400, 0xc00, 0x800};
             int16_t *corners[4][2] = {{&out->x0, &out->y0}, {&out->x1, &out->y1}, {&out->x2, &out->y2},
                                       {&out->x3, &out->y3}};
@@ -194,7 +202,7 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
                 material = out;
             }
             for (unsigned corner = 0; corner < 4; ++corner) {
-                const int32_t angle = add(record->angle, turns[corner]);
+                const int32_t angle = add(sample->angle, turns[corner]);
                 const int32_t c = rcos(angle);
                 const int32_t s = rsin(angle);
                 const int32_t dx = (mul(w, c) >> 12) - (mul(h, s) >> 12);
@@ -206,8 +214,7 @@ void ship_effect_spawns(ShipEffects *ctx, ShipSpawnEffects *state, const ShipSpa
                     draw.sprite.offset[corner][1] = dy - (scale >> 13);
                 }
             }
-            out->r0 = out->g0 = out->b0 = (uint8_t)(record->scale >> 12);
-            texture(out, frame->spark, record->count);
+            texture(out, frame->spark, sample->count);
             ship_renderer_link(&ctx->renderer->ot[depth >> 6], out);
         }
         if (material) {

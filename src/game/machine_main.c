@@ -373,25 +373,26 @@ static void race_trace_sample(unsigned sample)
                 h->lag_offset[0], h->lag_offset[1], h->lag_offset[2], lag[0], lag[1], lag[2],
                 h->velocity_accumulator[0], h->velocity_accumulator[1], h->velocity_accumulator[2], viewed->camera_sink, kind);
     }
-    const ShipEffects *effects = &game.race.visual->effects;
-    for (unsigned i = 0; effects->particles && i < 31; ++i) {
-        const ParticleRecord *p = &effects->particles[i].body;
+    const ShipParticleStorage *particles = &game.race.particles;
+    for (unsigned i = 0; particles->records && i < SCENE_PARTICLE_COUNT; ++i) {
+        const ParticleRecord *p = &particles->records[i].body;
         if (!p->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
                 schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 400 + i,
                 (int32_t)p->data0, (int32_t)p->data1, (int32_t)p->data2, (int16_t)p->velocity_x, (int16_t)p->velocity_y,
                 (int16_t)p->velocity_z, (int32_t)p->progress, (int32_t)p->stack_arg0, (int32_t)p->kind,
-                effects->particle_lifetimes ? effects->particle_lifetimes[i] : 0u, p->id);
+                (unsigned)particles->lifetimes[i], p->id);
     }
-    for (unsigned i = 0; effects->events && i < *effects->event_mask; ++i) {
-        const EventRec48 *e = &effects->events[i];
+    const ShipEventStorage *events = game.race.event_records;
+    for (unsigned i = 0; events && i < events->mask; ++i) {
+        const EventRec48 *e = &events->records[i];
         if (!e->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,0,%u,%u,%u,0\n", ticks,
                 schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 i < 255 ? 500 + i : 5000 + i,
                 (int32_t)e->data[0], (int32_t)e->data[1], (int32_t)e->data[2], (int16_t)e->h_a[0], (int16_t)e->h_a[1],
                 (int16_t)e->h_a[2], (int32_t)e->word_24, (int16_t)e->h_b[0],
-                effects->event_lifetimes ? effects->event_lifetimes[i] : 0u, e->id, (unsigned)e->pad_2c);
+                (unsigned)events->lifetimes[i], e->id, (unsigned)e->pad_2c);
     }
     const DebrisRing *debris = &game.race.debris.debris;
     for (int32_t i = 0; debris->records && i < debris->mask; ++i) {
