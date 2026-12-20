@@ -1727,6 +1727,48 @@ static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene
     return true;
 }
 
+/* The stress consumer subscribes to the normal incremental stream until
+ * it pins one race tick. Stop feeding it, advance the real consumer, then
+ * draw the old tick cold and warm. Neither consumer owns the input bytes. */
+typedef struct {
+    DecodedScene scene;
+    uint32_t serial, clock, crc;
+    bool done;
+} RetainedProbe;
+
+static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int limit,
+                           ColourMode color, unsigned draws)
+{
+    const DecodedScene *scene = &probe->scene;
+    const bool classic = scene->field.head.flags & SCENE_FIELD_CLASSIC;
+    const int w = scene->field.display[2], h = scene->field.display[3];
+    if (w <= 0 || h <= 0) return SDL_SetError("invalid retained viewport");
+    ClassicPresent *present = NULL;
+    RGpu *gpu = classic ? NULL : r_gpu_create(renderer);
+    const size_t bytes = (size_t)w * h * 3;
+    uint8_t *rgb = classic ? malloc(bytes) : NULL;
+    bool ok = classic ? rgb != NULL : gpu != NULL;
+    for (unsigned i = 0; ok && i < draws; ++i) {
+        uint32_t crc;
+        if (classic) {
+            ok = classic_present_picture(&present, scene, 1, true, color, rgb, w, h, 1);
+            if (!ok) break;
+            crc = SDL_crc32(0, rgb, bytes);
+        } else {
+            ok = r_gpu_draw(gpu, scene, 1, w, h, 1, limit, color, w, h, 1) &&
+                 r_gpu_check_redraw(gpu, &crc);
+            if (!ok) break;
+        }
+        if (!probe->serial) probe->crc = crc;
+        else if (crc != probe->crc)
+            ok = SDL_SetError("scene %u redraw %u: %08x != %08x", probe->serial, i + 1, crc, probe->crc);
+    }
+    free(rgb);
+    if (present) classic_present_free(present);
+    if (gpu) r_gpu_destroy(gpu);
+    return ok;
+}
+
 typedef struct {
     unsigned compared, different;
     uint64_t pixels;
@@ -3026,6 +3068,7 @@ int main(int argc, char **argv)
     uint32_t sampled_scene = 0;
     unsigned dropped = 0, repeated = 0;
     bool recreated = false;
+    RetainedProbe *probe = pattern && getenv("SHIP3OUT_RETAIN_CHECK") ? calloc(1, sizeof *probe) : NULL;
     uint32_t r_fields[3] = { 0, 0, 0 }, r_largest = 0, r_dropped = 0, r_shot_frame = UINT32_MAX;
     uint32_t r_drawn_frame = 0;
     uint64_t r_record_ns = 0, r_projection = 0, r_draw_ns = 0, r_bytes = 0, r_scene_rgb_bytes = 0;
@@ -4649,6 +4692,34 @@ int main(int argc, char **argv)
                     failed = true;
                     continue;
                 }
+                if (probe && !probe->done) {
+                    bool ok = true;
+                    const ColourMode color = use_r ? r_profile->color : classic->color;
+                    if (!probe->serial) {
+                        ok = scene_read(&probe->scene, scene_source->scene, f->scene_bytes, scene_ns, error, sizeof error);
+                        if (!ok) SDL_SetError("%s", error);
+                        if (ok && f->phase == PHASE_RACE && !f->loading && !f->halt && f->race_clock &&
+                            r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_UI)) {
+                            ok = check_retained(probe, renderer, r_texture_limit, color, 1);
+                            probe->serial = r_scene.field.serial;
+                            probe->clock = f->race_clock;
+                        }
+                    } else if (r_scene.field.serial && r_scene.field.serial != probe->serial &&
+                               f->race_clock != probe->clock) {
+                        ok = check_retained(probe, renderer, r_texture_limit, color, 100);
+                        if (ok) log_printf(stdout, LOG_NEUTRAL,
+                            "Retained scene %u after %u: 100 matching redraws (%08x)\n",
+                            probe->serial, r_scene.field.serial, probe->crc);
+                        probe->done = true;
+                        scene_free(&probe->scene);
+                    }
+                    if (!ok) {
+                        log_printf(stderr, LOG_DIFFERENCE, "Retained scene check: %s\n", SDL_GetError());
+                        failed = true;
+                        running = false;
+                        continue;
+                    }
+                }
                 if (profiling) decode_ns += SDL_GetTicksNS() - decode_start;
                 r_trace_scene(&r_scene, f->race_clock); /* dev: */
                 const bool scene = r_scene.field.serial != 0;
@@ -5865,6 +5936,10 @@ int main(int argc, char **argv)
     }
     r_gpu_destroy(r_gpu);
     scene_free(&r_scene);
+    if (probe) {
+        if (!probe->done) scene_free(&probe->scene);
+        free(probe);
+    }
     if (frozen) {
         scene_free(frozen);
         free(frozen);

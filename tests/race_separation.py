@@ -103,7 +103,9 @@ def compare(build, assets, tape):
                 observed = root / f'scheduled-{view}.bin'
                 output = run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
                               '--replay', tape, '--fps', 'pal', '--no-verify'], SHIP3OUT_RACE_AUDIT=observed,
-                             SHIP3OUT_PRESENT_PATTERN='100000000010000000003002011')
+                             SHIP3OUT_PRESENT_PATTERN='100000000010000000003002011', SHIP3OUT_RETAIN_CHECK='1')
+                if not re.search(r'Retained scene \d+ after \d+: 100 matching redraws', output):
+                    raise RuntimeError(f'{view}: missing retained-scene check: {output[-500:]}')
                 if not re.search(r'Presentation schedule: [1-9]\d* skipped, [1-9]\d* repeated, 1 recreated', output):
                     raise RuntimeError(f'{view}: incomplete presentation stress run: {output[-500:]}')
                 run([build / 'race-state-compare', observed, sim])

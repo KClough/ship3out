@@ -643,7 +643,7 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
     return r->shown;
 }
 
-bool r_gpu_shot(RGpu *r, const char *path)
+static bool read_target(RGpu *r, const char *path, uint32_t *crc)
 {
     if (!r->target) return SDL_SetError("R has drawn nothing yet");
     const Uint32 bytes = (Uint32)r->w * (Uint32)r->h * 4;
@@ -662,8 +662,13 @@ bool r_gpu_shot(RGpu *r, const char *path)
         if (fence && SDL_WaitForGPUFences(r->device, true, &fence, 1)) {
             const uint8_t *rgba = SDL_MapGPUTransferBuffer(r->device, download, false);
             if (rgba) {
-                ok = ship_shot_png(path, r->w, r->h, 4, rgba);
-                if (!ok) SDL_SetError("cannot write %s", path);
+                if (crc) {
+                    *crc = SDL_crc32(0, rgba, bytes);
+                    ok = true;
+                } else {
+                    ok = ship_shot_png(path, r->w, r->h, 4, rgba);
+                    if (!ok) SDL_SetError("cannot write %s", path);
+                }
                 SDL_UnmapGPUTransferBuffer(r->device, download);
             }
         }
@@ -671,4 +676,16 @@ bool r_gpu_shot(RGpu *r, const char *path)
     }
     SDL_ReleaseGPUTransferBuffer(r->device, download);
     return ok;
+}
+
+bool r_gpu_shot(RGpu *r, const char *path)
+{
+    return read_target(r, path, NULL);
+}
+
+bool r_gpu_check_redraw(RGpu *r, uint32_t *crc)
+{
+    /* The next submission must exercise the renderer, not reuse this target. */
+    r->serial = 0;
+    return read_target(r, NULL, crc);
 }
