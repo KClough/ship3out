@@ -80,8 +80,6 @@ bool psx_load_banks(ShipGame *game)
     const char *path = "\\STARTUP.BIN;1";
     const uint32_t size = ship_file_size(&game->files, path);
     static ShipGameHeaps storage __attribute__((section(".bss.psx_temp")));
-    _Static_assert(offsetof(ShipGameHeaps, boot.pages) - offsetof(ShipGameHeaps, boot.banks) == 0xb7000,
-                   "startup image layout");
     _Static_assert(sizeof storage.boot <= sizeof storage.temp_heap, "boot storage exceeds temp heap");
     if (size != sizeof storage.boot.banks + sizeof storage.boot.uploads ||
         ship_read_file(&game->files, path, storage.temp_heap + sizeof storage.boot.code) != size) return false;

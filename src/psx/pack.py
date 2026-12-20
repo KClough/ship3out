@@ -1,5 +1,7 @@
 """Repack PAL track banks for the PSX loader, preserving the PBP format."""
 import struct
+import sys
+from pathlib import Path
 from functools import lru_cache
 
 
@@ -98,23 +100,120 @@ def pack_points(data, size):
     return len(xyz), packed
 
 
+@lru_cache(maxsize=None)
+def scenery(data, size):
+    """Keep the native object header and paired XYZ layout. Share UVs and
+    exact four-byte colours; indices stay inline for early clipping."""
+    wire = decompress(data, size)
+    materials, colors, owners = {}, {}, {}
+    stream = bytearray()
+    strides = (0, 12, 24, 12, 24, 20, 28, 24, 36)
+    pos = 0
+    while pos < size:
+        owners[pos] = len(owners)
+        header = wire[pos:pos + 52]
+        vertices = (header[16] + 2) & ~1
+        count, radius = struct.unpack_from('>hi', header, 18)
+        if count <= 0 or any(header[32:36]):
+            raise ValueError('Invalid bare scenery object')
+        stream.extend(header[:18])
+        stream.extend(struct.pack('<hi16xiii', count, radius, *struct.unpack_from('>iii', header, 40)))
+        pos += 52
+        xyz = wire[pos:pos + 6 * vertices]
+        stream.extend(struct.pack(f'<{3 * vertices}h', *struct.unpack(f'>{3 * vertices}h', xyz)))
+        pos += len(xyz)
+        for _ in range(count):
+            kind, flags = wire[pos:pos + 2]
+            if not 1 <= kind <= 8:
+                raise ValueError('Unsupported scenery face')
+            face = bytes(wire[pos:pos + strides[kind]])
+            pos += len(face)
+            quad = kind in (3, 4, 7, 8)
+            ix = 4 if kind & 1 else 12 if kind == 6 else 16
+            material = 0
+            if not kind & 1:
+                texture, = struct.unpack_from('>h', face, 10 if kind == 6 else 2)
+                uv = 4 if kind == 6 else 8
+                if flags & 0x1c:
+                    flags = flags & 3 | 4
+                key = struct.pack('<hBB8s', texture, flags & 4, 4 if quad else 3,
+                                  face[uv:uv + (8 if quad else 6)])
+                material = materials.setdefault(key, len(materials))
+            stream.extend(struct.pack('<BBH', kind, flags, material))
+            stream.extend(face[ix:ix + 4])
+            if kind < 5:
+                stream.extend(face[ix + 4:])
+            else:
+                words = [face[i:i + 4] for i in range(ix + 4, len(face), 4)]
+                # Winding reverses RGB, not the unused fourth byte.
+                if kind in (6, 8) and len({word[3] for word in words}) != 1:
+                    raise ValueError('Inconsistent scenery colour padding')
+                ids = [colors.setdefault(word, len(colors)) for word in words]
+                stream.extend(struct.pack('<4H', *(ids if quad else ids + [0])))
+    if pos != size:
+        raise ValueError('Truncated scenery bank')
+    raw = (struct.pack('<III', len(owners), len(materials), len(colors)) +
+           b''.join(materials) + b''.join(colors) + stream)
+    return len(raw), compress(raw), owners
+
+
+@lru_cache(maxsize=None)
+def triangles(data, size, sections, model_data, model_size):
+    owners = scenery(model_data, model_size)[2]
+    wire = decompress(data, size)
+    table = bytearray(2 * (sections + 1))
+    pos = 0
+    for i in range(sections):
+        struct.pack_into('<H', table, i * 2, len(table) // 2)
+        span, count = wire[pos:pos + 2]
+        end = pos + span
+        pos += 2
+        for _ in range(count):
+            stride = (14, 24, 20, 30)[wire[pos + 10] >> 6]
+            owner, = struct.unpack_from('<I', wire, pos + 6)
+            table.extend(wire[pos:pos + stride])
+            if owner != 0xffffffff:
+                struct.pack_into('<I', table, len(table) - stride + 6, owners[owner])
+            pos += stride
+        if pos > end or end > size:
+            raise ValueError('Truncated triangle group')
+        pos = end
+    struct.pack_into('<H', table, sections * 2, len(table) // 2)
+    return len(table), compress(bytes(table))
+
+
 def pack_track(path):
     bank = bytearray(path.read_bytes())
     count, = struct.unpack_from('<I', bank, 0x50)
-    # The loader walks backwards. Below points come faces, sections,
-    # triangles and four speed-class tables. Only the higher slots vary.
     entry = struct.Struct('<III')
     toc = 0x58
-    points = toc + 7 * entry.size
-    offset, size, packed = entry.unpack_from(bank, points)
-    end = offset + ((packed + 3) & ~3)
-    if not size or size % 16 or entry.unpack_from(bank, points + entry.size)[0] != end:
-        raise ValueError(f'Unexpected point entry in {path}')
-    size, stream = pack_points(bytes(bank[offset:offset + packed]), size)
-    entry.pack_into(bank, points, offset, size, len(stream))
-    bank[offset:end] = stream + bytes(-len(stream) % 4)
-    delta = offset + ((len(stream) + 3) & ~3) - end
-    for pos in range(points + entry.size, toc + count * entry.size, entry.size):
-        old, = struct.unpack_from('<I', bank, pos)
-        struct.pack_into('<I', bank, pos, old + delta)
+    entries = list(entry.iter_unpack(bank[toc:toc + count * entry.size]))
+
+    def source(index):
+        offset, size, packed = entries[index]
+        return bytes(bank[offset:offset + packed]), size
+
+    # TOC slots below the animation bank are fixed across race variants.
+    models = source(10)
+    changes = {10: scenery(*models)[:2], 7: pack_points(*source(7)),
+               4: triangles(*source(4), entries[5][1] // 64, *models)}
+    delta = 0
+    for i, (offset, size, packed) in enumerate(entries):
+        offset += delta
+        if i in changes:
+            size, data = changes[i]
+            end = offset + ((packed + 3) & ~3)
+            if entries[i + 1][0] + delta != end or size == len(data):
+                raise ValueError(f'Unexpected archive layout in {path}, entry {i}')
+            packed = len(data)
+            bank[offset:end] = data + bytes(-packed % 4)
+            delta += offset + ((packed + 3) & ~3) - end
+        entry.pack_into(bank, toc + i * entry.size, offset, size, packed)
     return bank
+
+
+if __name__ == '__main__':
+    output = Path(sys.argv[1])
+    output.mkdir(parents=True, exist_ok=True)
+    for track in map(Path, sys.argv[2:]):
+        (output / f'{track.parent.name}-{track.name}').write_bytes(pack_track(track))

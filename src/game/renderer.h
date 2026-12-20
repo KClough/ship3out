@@ -125,6 +125,8 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                          const uint8_t *texture_table);
 /* Load partial XYZ, colour and UV writes without projecting the triangle. */
 void ship_renderer_triangle_load(ShipRenderer *ctx, const ShipRenderTriangle *triangle);
+/* Project the workspace after a native or packed material load. */
+void ship_renderer_triangle_project(ShipRenderer *ctx, unsigned flags, uint32_t texture, unsigned selector);
 void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangle,
                             unsigned selector);
 void ship_renderer_clip(ShipRenderer *ctx);
@@ -164,6 +166,10 @@ typedef struct { uint32_t sxy[4]; uint16_t index, depth; } ShipBillboardProjecti
  * count rounded up to a pair; primitive records retain fixed-width little-endian fields in their asset layout. */
 int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                             ShipModelVertex *workspace, const ShipModelSettings *settings);
+#ifdef SHIP_PSX
+void psx_render_scenery(ShipRenderer *ctx, const ShipModel *model, const ShipModelSettings *settings,
+                        ShipModelVertex *workspace);
+#endif
 /* Read the asset polygons without the retail projection, clipping or OT. */
 void ship_renderer_model_faces(const uint8_t *record, unsigned count, const ShipModelSettings *settings);
 /* Camera rotation is nine signed halfwords; output also preserves the

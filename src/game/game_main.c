@@ -69,14 +69,20 @@ enum { ROSTER_NAMES = 0x8016e0a4 };
 
 static size_t heap_bytes(size_t bytes) { return bytes / sizeof(heap_blk) * sizeof(heap_blk); }
 
+#ifdef SHIP_PSX
+/* The boot display is retired inside the frame lock before main heap init. */
+static union {
+    ShipBootPages pages;
+    _Alignas(16) uint8_t heap[SHIP_GAME_MAIN_BYTES];
+} main_storage;
+#endif
+
 static void game_heaps(ShipGame *game)
 {
 #ifdef SHIP_PSX
-    static _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
     ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
-                   main_heap, (u32)heap_bytes(sizeof main_heap));
-    /* The first header occupies unused bytes before SHADOW_PIXELS. Reserve
-     * the banks as a used block; only texture scratch uses the free tail. */
+                   main_storage.heap, (u32)heap_bytes(sizeof main_storage.heap));
+    /* The boot overlay reserves its first word range for the heap header. */
     ship_heap_reset(ship_temp_heap, game->heaps->boot.uploads);
 #else
     game->heaps = calloc(1, sizeof *game->heaps);
@@ -289,7 +295,7 @@ bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *asset
     for (unsigned i = 0; i < 6; ++i)
         game->host->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
 #ifdef SHIP_PSX
-    ShipBootPages *pages = &game->heaps->boot.pages;
+    ShipBootPages *pages = &main_storage.pages;
 #else
     ShipBootPages *pages = &host->boot;
 #endif

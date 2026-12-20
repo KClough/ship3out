@@ -97,6 +97,7 @@ static void prepare_track(const ShipCircuitResources *resources)
     for (size_t i = 0; i < inventory.count; ++i) {
         WorldBinding *binding = &inventory.bindings[i];
         const bool strip = binding->id < SCENE_MESH_BATCH;
+#ifndef SHIP_PSX
         if (!strip && !inventory.revision) {
             const unsigned slot = binding->id - SCENE_MESH_BATCH;
             const ShipRenderTriangle *t = &resources->batches[slot / 32].triangles[slot % 32].triangle;
@@ -104,6 +105,7 @@ static void prepare_track(const ShipCircuitResources *resources)
             *draw = ship_circuit_triangle_material(t);
             draw->batch_flags = t->flags;
         }
+#endif
         for (unsigned k = 0; k < (strip ? 4u : 3u); ++k) {
             if (inventory.revision && ship_scene_point_revision[binding->point[k]] <= inventory.revision) continue;
             binding->revision = revision;
@@ -116,6 +118,7 @@ static void prepare_track(const ShipCircuitResources *resources)
     inventory.revision = revision;
 }
 
+#ifndef SHIP_PSX
 static void prepare_objects(const void *context)
 {
     const ShipCircuitResources *resources = context;
@@ -173,6 +176,7 @@ void ship_game_world_load(const ShipCircuitResources *resources)
         ship_scene_prepare_scenery(prepare_objects, resources);
     }
 }
+#endif
 
 static void record_section(const ShipGameRenderer *game, unsigned section, unsigned selector,
                            const uint32_t *visible)
@@ -416,9 +420,13 @@ static void draw_world(void *context, const ShipWorldView *world)
     for(s16 i=0;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1;
         renderer->translation[0]=eye->x;renderer->translation[1]=eye->y;renderer->translation[2]=eye->z;
+#ifdef SHIP_PSX
+        ship_circuit_draw_batches(game->circuit, start, n, renderer, world->stamp, word >> 13, world->seen);
+#else
         for (unsigned j = start; j < start + n; ++j) {
             ship_circuit_draw_batch(&game->circuit->batches[j], renderer, world->stamp, word >> 13, world->seen);
         }
+#endif
     }
     if (ship_scene_on) {
         const uint64_t timer = ship_scene_time();

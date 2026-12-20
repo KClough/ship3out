@@ -465,10 +465,16 @@ static bool race_trail_mesh(const ShipGame *game, unsigned index, const RacerRes
         primitives = records;
     }
     const ViewObject *camera = race->visual->eye->object;
-#ifdef SHIP_PSX
-    if (psx_interpolate && psx_drawing_motion) block = psx_sample_trail(block, oriented);
-#endif
     const RacerResetEntry *head = &block->entries[block->value];
+#ifdef SHIP_PSX
+    if (psx_interpolate && psx_drawing_motion) {
+        const RacerResetBlock *sample = psx_sample_trail(block, oriented);
+        head = &sample->entries[sample->value];
+        /* Oriented sections all use the nozzle pose, but their original
+         * PAL slots still supply each section's colour. */
+        if (!oriented) block = sample;
+    }
+#endif
     const SVECTOR center = {
         (int16_t)((uint32_t)head->center.vx + (uint32_t)camera->x),
         (int16_t)((uint32_t)head->center.vy + (uint32_t)camera->y),

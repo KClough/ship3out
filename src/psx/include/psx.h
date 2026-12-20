@@ -27,6 +27,15 @@ enum {
 extern volatile unsigned psx_layers;
 extern unsigned psx_deferred;
 extern bool psx_drawing_motion, psx_endpoint;
+/* GCC emits R3000 DIV for /6. MULT's high word with ceil(2^32/6)
+ * and a sign correction gives the identical truncation toward zero. */
+static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
+{
+    int32_t delta = (old - now) * phase;
+    return now + ((int32_t)(((int64_t)delta * 0x2aaaaaab) >> 32) - (delta >> 31));
+}
+
+/* When head_only is set, only entries[value] is valid in the result. */
 const RacerResetBlock *psx_sample_trail(const RacerResetBlock *block, bool head_only);
 void psx_draw_motion(ViewCamera *view, unsigned phase, bool endpoint);
 void psx_finish_sample(void);

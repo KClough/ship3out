@@ -40,6 +40,12 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
     }
     /* 80171be8: models of up to 128 vertices project into the shared words. */
     ShipModelVertex *workspace = model.vertex_count <= 128 ? (ShipModelVertex *)game->renderer->shared : game->models;
+#ifdef SHIP_PSX
+    if (settings->track_space) {
+        psx_render_scenery(game->renderer, &model, settings, workspace);
+        return;
+    }
+#endif
     ship_renderer_model(game->renderer,&model,workspace,settings);
     if (ship_scene_on && settings->observe) ship_scene_model_end();
 }

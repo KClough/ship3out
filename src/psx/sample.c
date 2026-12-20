@@ -41,11 +41,6 @@ void psx_begin_samples(void)
     }
 }
 
-static int32_t interpolate(int32_t previous, int32_t current, int phase)
-{
-    return current + (previous - current) * phase / 6;
-}
-
 /* The second picture precedes the next world visit, so both can use
  * the same ordered selection. Freeze triangle membership as well: the
  * second pass must neither read nor update the gameplay visibility tags. */
@@ -81,13 +76,13 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
             for (unsigned j = 0; j < 3; ++j) {
                 const int old = sample.basis.m[i][j], now = basis->m[i][j];
                 if ((unsigned)(old - now + 2048) > 4096) blend = false;
-                mixed->m[i][j] = interpolate(old, now, phase);
+                mixed->m[i][j] = psx_blend(old, now, phase);
             }
         }
         if (blend) {
-            view->object->x = interpolate(sample.previous.t[0], eye->t[0], phase);
-            view->object->y = interpolate(sample.previous.t[1], eye->t[1], phase);
-            view->object->z = interpolate(sample.previous.t[2], eye->t[2], phase);
+            view->object->x = psx_blend(sample.previous.t[0], eye->t[0], phase);
+            view->object->y = psx_blend(sample.previous.t[1], eye->t[1], phase);
+            view->object->z = psx_blend(sample.previous.t[2], eye->t[2], phase);
         } else *mixed = *basis;
     }
     sample.previous = *eye;

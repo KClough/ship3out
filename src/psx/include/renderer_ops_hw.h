@@ -25,6 +25,16 @@ static inline void track_indices(const ShipTrackFace *face, int *left, int *righ
     *right = (int32_t)pair >> 16;
 }
 
+static inline void load_triangle_vectors(const ShipTriangleVertex *v)
+{
+    /* The 20-byte workspace vertices start with SXY, then packed XYZ. */
+    _Static_assert(offsetof(ShipTriangleVertex, x) == 4, "triangle vector offset");
+    __asm__ volatile ("lwc2 $0,4(%0)\n\tlwc2 $1,8(%0)\n\t"
+                      "lwc2 $2,24(%0)\n\tlwc2 $3,28(%0)\n\t"
+                      "lwc2 $4,44(%0)\n\tlwc2 $5,48(%0)"
+                      : : "r"(v), "m"(v[0]), "m"(v[1]), "m"(v[2]));
+}
+
 static inline void start_track(Gte *g, const ShipTrackVertex *v)
 {
     /* VZ0 consumes the low halfword only. Leave the scratch pad intact. */

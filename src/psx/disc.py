@@ -5,11 +5,8 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-from pack import pack_track
-
-program, files, iso = map(Path, sys.argv[1:])
+program, files, iso, staging = map(Path, sys.argv[1:])
 original = (files / 'SCES_028.45').read_bytes()
 # SDK entry points and absolute data pointers are specific to this pressing.
 if hashlib.sha256(original).hexdigest() != '0213f5292fa1d995ebe61f42d5dbdb6614e481cb3840ac5f1521c2dfdccc0a4d':
@@ -75,16 +72,14 @@ config.write_bytes(f'BOOT = cdrom:\\{boot};1\r\nTCB = 5\r\nEVENT = 16\r\nSTACK =
 # LIBCD reads only the first 2048 bytes of a directory. Omit the redundant
 # TRACK prefix so both single- and multiplayer archives are visible.
 archives = [f'WIPEOUT3/NFE.PB={files / "WIPEOUT3/NFE.PB"}']
-with TemporaryDirectory(dir=iso.parent) as staging:
-    for directory in ('WIPEOUT3', 'WIPEOUTC'):
-        tracks = sorted((files / directory).glob('TRACK*.PBP'))
-        if not tracks or 68 + 44 + 42 * len(tracks) > 2048:
-            sys.exit(f'Unexpected archive count for {directory}: {len(tracks)}')
-        for track in tracks:
-            packed = Path(staging) / f'{directory}-{track.name}'
-            packed.write_bytes(pack_track(track))
-            archives.append(f'{directory}/{track.name[5:]}={packed}')
-    subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
-                    '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
-                    f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
-                    f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *archives], check=True)
+for directory in ('WIPEOUT3', 'WIPEOUTC'):
+    tracks = sorted((files / directory).glob('TRACK*.PBP'))
+    if not tracks or 68 + 44 + 42 * len(tracks) > 2048:
+        sys.exit(f'Unexpected archive count for {directory}: {len(tracks)}')
+    for track in tracks:
+        packed = staging / f'{directory}-{track.name}'
+        archives.append(f'{directory}/{track.name[5:]}={packed}')
+subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
+                '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
+                f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
+                f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *archives], check=True)

@@ -1,0 +1,82 @@
+#include "scenery.h"
+#include <libgpu.h>
+#include "model_winding.h"
+#include "ship_abort.h"
+#include "track_object.h"
+
+const PsxMaterial *psx_materials;
+const u32 *psx_colors;
+
+ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
+{
+    _Static_assert(sizeof(TrackObject) == 52 && sizeof(PsxMaterial) == 12, "PSX scenery layout");
+    ShipTextureStore *textures = scene->textures;
+    u32 *bank = ship_archive_entry(1);
+    u8 *end = (u8 *)bank + ship_archive_entry_size();
+    scene->owner_count = bank[0];
+    PsxMaterial *materials = (PsxMaterial *)(bank + 3);
+    psx_materials = materials;
+    psx_colors = (const u32 *)(materials + bank[1]);
+    u8 *p = (u8 *)(psx_colors + bank[2]);
+    for (u32 i = 0; i < bank[1]; ++i) {
+        PsxMaterial *m = &materials[i];
+        int index = (s16)(scene->texture_base + (s16)m->clut);
+        if (index < 0 || index >= textures->count || !textures->textures[index]) abort();
+        const QuadTextureResource *tex = textures->textures[index];
+        unsigned corners = m->page >> 8;
+        m->clut = tex->header.component_2_or_clut;
+        m->page = (m->page & 4) ? GetTPage(tex->header.component_0_or_depth, 1, tex->pixel_x, tex->pixel_y)
+                                : tex->header.component_1_or_tpage;
+        for (unsigned j = 0; j < corners; ++j) {
+            u16 uv = m->uv[j];
+            m->uv[j] = (u8)(uv + tex->u_top_left[0]) | ((u16)(u8)((uv >> 8) + tex->v_top_left[0]) << 8);
+        }
+        if (textures->mirror) {
+            if (corners == 3) {
+                u16 tmp = m->uv[0]; m->uv[0] = m->uv[2]; m->uv[2] = tmp;
+            } else {
+                for (unsigned j = 0; j < 4; j += 2) {
+                    u16 tmp = m->uv[j]; m->uv[j] = m->uv[j+1]; m->uv[j+1] = tmp;
+                }
+            }
+        }
+        const u32 first = m->uv[0] | ((u32)m->clut << 16);
+        const u32 second = m->uv[1] | ((u32)m->page << 16);
+        m->packet[0] = first;
+        m->packet[1] = second;
+    }
+    ObjectHeader *head = (ObjectHeader *)p;
+    for (unsigned i = 0; i < scene->owner_count; ++i) {
+        TrackObject *obj = (TrackObject *)p;
+        ObjectHeader *node = (ObjectHeader *)p;
+        p += sizeof *obj;
+        obj->list.table = (VariableRecordTableEntry *)p;
+        p += ((obj->list.vertex_count + 2) & ~1) * 6;
+        obj->list.records = (VariableRecord *)p;
+        if (textures->mirror) {
+            obj->x = (s32)(0u - (u32)obj->x);
+            ship_model_reverse_vertices(node);
+        }
+        for (int j = 0; j < obj->list.count; ++j) {
+            unsigned kind = p[0];
+            if (textures->mirror) {
+                if ((kind - 1) & 2) ship_winding_swap4(p + 4);
+                else ship_winding_swap3(p + 4);
+                /* Retail only reverses the colours on textured Gouraud faces. */
+                u16 *c = (u16 *)(p + 8);
+                if (kind == 6) {
+                    u16 tmp = c[0]; c[0] = c[2]; c[2] = tmp;
+                } else if (kind == 8) {
+                    for (unsigned k = 0; k < 4; k += 2) {
+                        u16 tmp = c[k]; c[k] = c[k+1]; c[k+1] = tmp;
+                    }
+                }
+            }
+            p += psx_face_bytes(kind);
+        }
+        node->next = i + 1 < scene->owner_count ? (ObjectHeader *)p : NULL;
+    }
+    if (p != end) abort();
+    ship_archive_next();
+    return head;
+}

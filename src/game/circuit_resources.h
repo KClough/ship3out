@@ -10,6 +10,7 @@
 #include "circuit_config_wire.h"
 #include "wipe/scene.h"
 
+#ifndef SHIP_PSX
 typedef struct {
     ShipRenderTriangle triangle;
     const u32 *owner_frame; /* NULL is the wire FFFFFFFF always-visible marker. */
@@ -17,11 +18,14 @@ typedef struct {
     u16 owner_index; /* Bound once after the object table exists. */
 } ShipCircuitTriangle;
 typedef struct { ShipCircuitTriangle *triangles; u16 count; } ShipCircuitBatch;
+#endif
 typedef struct {
     Circuit circuit;
     u16 *visibility; size_t visibility_count;
     u8 *triangle_source; u32 triangle_bytes;
+#ifndef SHIP_PSX
     ShipCircuitBatch *batches;
+#endif
     TrackObject **objects; size_t object_count;
     Section *axis_section; s32 axis_x,axis_z;
     s16 lap_length; s32 origin_route;
@@ -57,9 +61,14 @@ TrackObject *ship_circuit_nearest_object(const ShipCircuitResources *resources,
     const s32 position[3], const Section *section);
 s32 ship_circuit_number_routes(ShipCircuitResources *resources);
 void ship_circuit_laps(ShipCircuitResources *resources,LapSlot *slots,size_t capacity,s32 count,u16 origin);
+#ifdef SHIP_PSX
+void ship_circuit_draw_batches(const ShipCircuitResources *resources, unsigned first, unsigned count,
+                               ShipRenderer *renderer, u32 frame, unsigned selector, const u32 *seen);
+#else
 void ship_circuit_draw_batch(const ShipCircuitBatch *batch, ShipRenderer *renderer, u32 frame,
                              unsigned selector, const u32 *seen);
 SceneDraw ship_circuit_triangle_material(const ShipRenderTriangle *triangle);
+#endif
 
 enum {
     SHIP_CIRCUIT_CONFIG_BYTES = sizeof(CircuitConfigWire),

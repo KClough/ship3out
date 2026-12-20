@@ -12,11 +12,6 @@ static unsigned trail_weight;
 unsigned psx_deferred;
 bool psx_drawing_motion, psx_endpoint;
 
-static int32_t blend(int32_t old, int32_t now, int weight)
-{
-    return now + (old - now) * weight / 6;
-}
-
 static bool nearby(int32_t old, int32_t now)
 {
     return (uint32_t)old - (uint32_t)now + 8192 < 16384;
@@ -24,9 +19,9 @@ static bool nearby(int32_t old, int32_t now)
 
 static void blend_vector(VECTOR *v, const VECTOR *old, int weight)
 {
-    v->vx = blend(old->vx, v->vx, weight);
-    v->vy = blend(old->vy, v->vy, weight);
-    v->vz = blend(old->vz, v->vz, weight);
+    if (old->vx != v->vx) v->vx = psx_blend(old->vx, v->vx, weight);
+    if (old->vy != v->vy) v->vy = psx_blend(old->vy, v->vy, weight);
+    if (old->vz != v->vz) v->vz = psx_blend(old->vz, v->vz, weight);
 }
 
 
@@ -50,8 +45,8 @@ static void draw_shadows(ShipRaceVisual *visual, unsigned weight, unsigned buffe
                     !nearby(old->pos.vz, out->pos.vz)) break;
                 blend_vector(&out->pos, &old->pos, weight);
                 for (unsigned a = 0; a < 3; ++a) {
-                    out->dir[a] = blend(old->dir[a], out->dir[a], weight);
-                    out->side[a] = blend(old->side[a], out->side[a], weight);
+                    out->dir[a] = psx_blend(old->dir[a], out->dir[a], weight);
+                    out->side[a] = psx_blend(old->side[a], out->side[a], weight);
                 }
                 break;
             }
@@ -69,7 +64,14 @@ const RacerResetBlock *psx_sample_trail(const RacerResetBlock *in, bool head_onl
     int i = in->value;
     if (!weight || !in->entries[i].flag) return in;
     RacerResetBlock *out = &ring;
-    *out = *in;
+    /* Nozzle consumers use only the head. Ribbon sections use their
+     * two axes directly and never read the nozzle direction. */
+    if (head_only) {
+        out->value = i;
+        out->entries[i] = in->entries[i];
+    } else {
+        *out = *in;
+    }
     const int count = game.race.visual->trails.count;
     for (int n = 1; n < count; ++n) {
         RacerResetEntry *v = &out->entries[i];
@@ -79,7 +81,7 @@ const RacerResetBlock *psx_sample_trail(const RacerResetBlock *in, bool head_onl
         if (!nearby(old->center.vx, v->center.vx) || !nearby(old->center.vy, v->center.vy) ||
             !nearby(old->center.vz, v->center.vz)) break;
         blend_vector(&v->center, &old->center, weight);
-        blend_vector(&v->direction, &old->direction, weight);
+        if (head_only) blend_vector(&v->direction, &old->direction, weight);
         blend_vector(&v->axis_a, &old->axis_a, weight);
         blend_vector(&v->axis_b, &old->axis_b, weight);
         if (head_only) break;
@@ -106,9 +108,9 @@ static void draw_fleet(ShipGameRenderer *render, ShipRaceVisual *visual, ViewCam
                 nearby(previous_pose->t[2], pose->t[2])) {
                 MATRIX *m = &mixed[i][j];
                 for (unsigned a = 0; a < 3; ++a) {
-                    m->t[a] = blend(previous_pose->t[a], pose->t[a], weight);
+                    m->t[a] = psx_blend(previous_pose->t[a], pose->t[a], weight);
                     for (unsigned b = 0; b < 3; ++b)
-                        m->m[a][b] = blend(previous_pose->m[a][b], pose->m[a][b], weight);
+                        m->m[a][b] = psx_blend(previous_pose->m[a][b], pose->m[a][b], weight);
                 }
                 pose = m;
             }

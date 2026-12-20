@@ -27,7 +27,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
     const s16 (*vertices)[6] = ctx->clip->vertices;
     ShipClipOrder quad_order, tri_order;
     s16 *order;
-    s32 i, prev, a, b, fraction;
+    s32 i, prev;
     s32 tx, ty, tz;
     ClipVertex *dst;
 
@@ -114,31 +114,65 @@ void ship_renderer_clip(ShipRenderer *ctx)
     }
     near *= 4;
 
-    /* Clip the near plane, retaining polygon order. */
-    prev = count - 1;
-    for (i = 0; i < count; i++) {
-        if (input[prev].z >= near) {
-            output[produced].x = input[prev].x;
-            output[produced].y = input[prev].y;
-            output[produced].z = input[prev].z;
-            if (ctx->clip->attributes & 1) output[produced].uv = input[prev].uv;
-            if (ctx->clip->attributes & 2) output[produced].color = input[prev].color;
-            produced++;
-            if (input[i].z < near) fraction = 1;
-            else fraction = 0;
+    /* Each plane starts with the previous vertex. Five passes on a
+     * fully inside polygon rotate a quad by one, a triangle by two.
+     * Append only the wrapped prefix; preserve the exact projection
+     * order, including the final GTE FIFO and packet triangulation. */
+    for (i = 0; i < count; ++i) {
+        const ClipVertex *v = &input[i];
+        if (v->z < near) break;
+        const s32 x = screen * v->x, y = screen * v->y;
+        const s32 h = horizontal * v->z, vlim = vertical * v->z;
+        if (h < x || h < -x || vlim < y || vlim < -y) break;
+    }
+    if (i == count) {
+        input[count] = input[0];
+        if (count == 4) {
+            input[5] = input[1];
+            input[6] = input[2];
+            output = input + 3;
         } else {
-            if (input[i].z >= near) fraction = 1;
-            else fraction = 0;
+            output = input + 1;
         }
-        if (fraction == 1) {
-            if (input[prev].z > input[i].z) {
-                a = prev;
-                b = i;
-            } else {
-                a = i;
-                b = prev;
-            }
-            fraction = (s32)((u32)(near - input[a].z) << 8) / (input[b].z - input[a].z);
+        produced = count;
+        goto project;
+    }
+
+    /* Near, right, left, bottom, top. Carry each signed distance forward:
+     * adjacent edges share it. Starting with the previous vertex preserves
+     * the winding and the rotation even on passes without intersections. */
+    for (int plane = 0; plane < 5; ++plane) {
+        if (plane) {
+            count = produced;
+            produced = 0;
+            swap = output;
+            output = input;
+            input = swap;
+        }
+        if (!count) break;
+        const s32 extent = plane < 3 ? horizontal : vertical;
+        const s32 scale = plane & 1 ? -screen : screen;
+        prev = count - 1;
+        s32 last = input[prev].z - near;
+        if (plane) last = extent * input[prev].z + scale * (plane < 3 ? input[prev].x : input[prev].y);
+        for (i = 0; i < count; prev = i++) {
+            s32 distance = input[i].z - near;
+            if (plane) distance = extent * input[i].z + scale * (plane < 3 ? input[i].x : input[i].y);
+            if (last >= 0) output[produced++] = input[prev];
+            const s32 before = last;
+            last = distance;
+            if ((before ^ distance) >= 0) continue;
+
+            /* Always interpolate from greater Z, with the current vertex
+             * winning ties. Keep the original signed division and wrap of
+             * the 8-bit shift (opposite signs for left and top). */
+            const bool descending = input[prev].z > input[i].z;
+            const int a = descending ? prev : i, b = descending ? i : prev;
+            const s32 da = descending ? before : distance;
+            const s32 db = descending ? distance : before;
+            const bool reverse = plane == 2 || plane == 4;
+            const s32 numerator = (s32)((reverse ? (u32)da : 0u - (u32)da) << 8);
+            const s32 fraction = numerator / (reverse ? da - db : db - da);
             output[produced].x = input[a].x + (((input[b].x - input[a].x) * fraction) >> 8);
             output[produced].y = input[a].y + (((input[b].y - input[a].y) * fraction) >> 8);
             output[produced].z = input[a].z + (((input[b].z - input[a].z) * fraction) >> 8);
@@ -153,217 +187,9 @@ void ship_renderer_clip(ShipRenderer *ctx)
             }
             produced++;
         }
-        prev = i;
-    }
-    count = produced;
-    produced = 0;
-    swap = output;
-    output = input;
-    input = swap;
-
-    /* Clip the right plane, retaining polygon order. */
-    prev = count - 1;
-    for (i = 0; i < count; i++) {
-        fraction = horizontal * input[prev].z - screen * input[prev].x;
-        if (fraction >= 0) {
-            output[produced].x = input[prev].x;
-            output[produced].y = input[prev].y;
-            output[produced].z = input[prev].z;
-            if (ctx->clip->attributes & 1) output[produced].uv = input[prev].uv;
-            if (ctx->clip->attributes & 2) output[produced].color = input[prev].color;
-            produced++;
-            fraction = horizontal * input[i].z - screen * input[i].x;
-            if (fraction < 0) fraction = 1;
-            else fraction = 0;
-        } else {
-            fraction = horizontal * input[i].z - screen * input[i].x;
-            if (fraction >= 0) fraction = 1;
-            else fraction = 0;
-        }
-        if (fraction == 1) {
-            if (input[prev].z > input[i].z) {
-                a = prev;
-                b = i;
-            } else {
-                a = i;
-                b = prev;
-            }
-            fraction = horizontal * (input[b].z - input[a].z) - screen * (input[b].x - input[a].x);
-            if (fraction == 0) return;
-            fraction = (s32)((u32)(screen * input[a].x - horizontal * input[a].z) << 8) / fraction;
-            output[produced].x = input[a].x + (((input[b].x - input[a].x) * fraction) >> 8);
-            output[produced].y = input[a].y + (((input[b].y - input[a].y) * fraction) >> 8);
-            output[produced].z = input[a].z + (((input[b].z - input[a].z) * fraction) >> 8);
-            if (ctx->clip->attributes & 1) {
-                output[produced].uv.bytes.u = input[a].uv.bytes.u + (((input[b].uv.bytes.u - input[a].uv.bytes.u) * fraction) >> 8);
-                output[produced].uv.bytes.v = input[a].uv.bytes.v + (((input[b].uv.bytes.v - input[a].uv.bytes.v) * fraction) >> 8);
-            }
-            if (ctx->clip->attributes & 2) {
-                output[produced].color.r = input[a].color.r + (((input[b].color.r - input[a].color.r) * fraction) >> 8);
-                output[produced].color.g = input[a].color.g + (((input[b].color.g - input[a].color.g) * fraction) >> 8);
-                output[produced].color.b = input[a].color.b + (((input[b].color.b - input[a].color.b) * fraction) >> 8);
-            }
-            produced++;
-        }
-        prev = i;
-    }
-    count = produced;
-    produced = 0;
-    swap = output;
-    output = input;
-    input = swap;
-
-    /* Clip the left plane, retaining polygon order. */
-    prev = count - 1;
-    for (i = 0; i < count; i++) {
-        fraction = horizontal * input[prev].z + screen * input[prev].x;
-        if (fraction >= 0) {
-            output[produced].x = input[prev].x;
-            output[produced].y = input[prev].y;
-            output[produced].z = input[prev].z;
-            if (ctx->clip->attributes & 1) output[produced].uv = input[prev].uv;
-            if (ctx->clip->attributes & 2) output[produced].color = input[prev].color;
-            produced++;
-            fraction = horizontal * input[i].z + screen * input[i].x;
-            if (fraction < 0) fraction = 1;
-            else fraction = 0;
-        } else {
-            fraction = horizontal * input[i].z + screen * input[i].x;
-            if (fraction >= 0) fraction = 1;
-            else fraction = 0;
-        }
-        if (fraction == 1) {
-            if (input[prev].z > input[i].z) {
-                a = prev;
-                b = i;
-            } else {
-                a = i;
-                b = prev;
-            }
-            fraction = -(horizontal * (input[b].z - input[a].z) + screen * (input[b].x - input[a].x));
-            if (fraction == 0) return;
-            fraction = (s32)((u32)(screen * input[a].x + horizontal * input[a].z) << 8) / fraction;
-            output[produced].x = input[a].x + (((input[b].x - input[a].x) * fraction) >> 8);
-            output[produced].y = input[a].y + (((input[b].y - input[a].y) * fraction) >> 8);
-            output[produced].z = input[a].z + (((input[b].z - input[a].z) * fraction) >> 8);
-            if (ctx->clip->attributes & 1) {
-                output[produced].uv.bytes.u = input[a].uv.bytes.u + (((input[b].uv.bytes.u - input[a].uv.bytes.u) * fraction) >> 8);
-                output[produced].uv.bytes.v = input[a].uv.bytes.v + (((input[b].uv.bytes.v - input[a].uv.bytes.v) * fraction) >> 8);
-            }
-            if (ctx->clip->attributes & 2) {
-                output[produced].color.r = input[a].color.r + (((input[b].color.r - input[a].color.r) * fraction) >> 8);
-                output[produced].color.g = input[a].color.g + (((input[b].color.g - input[a].color.g) * fraction) >> 8);
-                output[produced].color.b = input[a].color.b + (((input[b].color.b - input[a].color.b) * fraction) >> 8);
-            }
-            produced++;
-        }
-        prev = i;
-    }
-    count = produced;
-    produced = 0;
-    swap = output;
-    output = input;
-    input = swap;
-
-    /* Clip the bottom plane, retaining polygon order. */
-    prev = count - 1;
-    for (i = 0; i < count; i++) {
-        fraction = vertical * input[prev].z - screen * input[prev].y;
-        if (fraction >= 0) {
-            output[produced].x = input[prev].x;
-            output[produced].y = input[prev].y;
-            output[produced].z = input[prev].z;
-            if (ctx->clip->attributes & 1) output[produced].uv = input[prev].uv;
-            if (ctx->clip->attributes & 2) output[produced].color = input[prev].color;
-            produced++;
-            fraction = vertical * input[i].z - screen * input[i].y;
-            if (fraction < 0) fraction = 1;
-            else fraction = 0;
-        } else {
-            fraction = vertical * input[i].z - screen * input[i].y;
-            if (fraction >= 0) fraction = 1;
-            else fraction = 0;
-        }
-        if (fraction == 1) {
-            if (input[prev].z > input[i].z) {
-                a = prev;
-                b = i;
-            } else {
-                a = i;
-                b = prev;
-            }
-            fraction = vertical * (input[b].z - input[a].z) - screen * (input[b].y - input[a].y);
-            if (fraction == 0) return;
-            fraction = (s32)((u32)(screen * input[a].y - vertical * input[a].z) << 8) / fraction;
-            output[produced].x = input[a].x + (((input[b].x - input[a].x) * fraction) >> 8);
-            output[produced].y = input[a].y + (((input[b].y - input[a].y) * fraction) >> 8);
-            output[produced].z = input[a].z + (((input[b].z - input[a].z) * fraction) >> 8);
-            if (ctx->clip->attributes & 1) {
-                output[produced].uv.bytes.u = input[a].uv.bytes.u + (((input[b].uv.bytes.u - input[a].uv.bytes.u) * fraction) >> 8);
-                output[produced].uv.bytes.v = input[a].uv.bytes.v + (((input[b].uv.bytes.v - input[a].uv.bytes.v) * fraction) >> 8);
-            }
-            if (ctx->clip->attributes & 2) {
-                output[produced].color.r = input[a].color.r + (((input[b].color.r - input[a].color.r) * fraction) >> 8);
-                output[produced].color.g = input[a].color.g + (((input[b].color.g - input[a].color.g) * fraction) >> 8);
-                output[produced].color.b = input[a].color.b + (((input[b].color.b - input[a].color.b) * fraction) >> 8);
-            }
-            produced++;
-        }
-        prev = i;
-    }
-    count = produced;
-    produced = 0;
-    swap = output;
-    output = input;
-    input = swap;
-
-    /* Clip the top plane, retaining polygon order. */
-    prev = count - 1;
-    for (i = 0; i < count; i++) {
-        fraction = vertical * input[prev].z + screen * input[prev].y;
-        if (fraction >= 0) {
-            output[produced].x = input[prev].x;
-            output[produced].y = input[prev].y;
-            output[produced].z = input[prev].z;
-            if (ctx->clip->attributes & 1) output[produced].uv = input[prev].uv;
-            if (ctx->clip->attributes & 2) output[produced].color = input[prev].color;
-            produced++;
-            fraction = vertical * input[i].z + screen * input[i].y;
-            if (fraction < 0) fraction = 1;
-            else fraction = 0;
-        } else {
-            fraction = vertical * input[i].z + screen * input[i].y;
-            if (fraction >= 0) fraction = 1;
-            else fraction = 0;
-        }
-        if (fraction == 1) {
-            if (input[prev].z > input[i].z) {
-                a = prev;
-                b = i;
-            } else {
-                a = i;
-                b = prev;
-            }
-            fraction = -(vertical * (input[b].z - input[a].z) + screen * (input[b].y - input[a].y));
-            if (fraction == 0) return;
-            fraction = (s32)((u32)(screen * input[a].y + vertical * input[a].z) << 8) / fraction;
-            output[produced].x = input[a].x + (((input[b].x - input[a].x) * fraction) >> 8);
-            output[produced].y = input[a].y + (((input[b].y - input[a].y) * fraction) >> 8);
-            output[produced].z = input[a].z + (((input[b].z - input[a].z) * fraction) >> 8);
-            if (ctx->clip->attributes & 1) {
-                output[produced].uv.bytes.u = input[a].uv.bytes.u + (((input[b].uv.bytes.u - input[a].uv.bytes.u) * fraction) >> 8);
-                output[produced].uv.bytes.v = input[a].uv.bytes.v + (((input[b].uv.bytes.v - input[a].uv.bytes.v) * fraction) >> 8);
-            }
-            if (ctx->clip->attributes & 2) {
-                output[produced].color.r = input[a].color.r + (((input[b].color.r - input[a].color.r) * fraction) >> 8);
-                output[produced].color.g = input[a].color.g + (((input[b].color.g - input[a].color.g) * fraction) >> 8);
-                output[produced].color.b = input[a].color.b + (((input[b].color.b - input[a].color.b) * fraction) >> 8);
-            }
-            produced++;
-        }
-        prev = i;
     }
 
+project:
     tx = (s32)gte_read_ctrl(ctx->gte, 5);
     ty = (s32)gte_read_ctrl(ctx->gte, 6);
     tz = (s32)gte_read_ctrl(ctx->gte, 7);
