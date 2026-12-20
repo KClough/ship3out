@@ -277,11 +277,14 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_prepare(game, i);
 #ifndef SHIP_PSX
         if (capture) {
-            /* Exhaust brightness reads the preceding raster page. Observation
-             * must not change which pages are produced. */
+            /* A valid exhaust box always reads y < 256. When glow starts
+             * on the lower page, its first read needs the preceding upper
+             * page, even though that view did not itself show a glow.
+             * Smaller subsequent reads leave the tail of that sample live. */
             const bool glow_view = game->race.playback_mode == 2 || game->race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
-            game->host->frame.skip_scene_draw = skip_scene && !glow_view;
+            const bool feedback_page = !race_split_screen && game->host->presentation.page == 1;
+            game->host->frame.skip_scene_draw = skip_scene && !glow_view && !feedback_page;
             game->host->renderer.scratch_only = ship_scene_on && game->host->frame.skip_scene_draw &&
                                          !game->host->frame.legacy_checkpoints;
             ship_scene_classic_live = ship_scene_classic && !game->host->frame.classic_pal &&

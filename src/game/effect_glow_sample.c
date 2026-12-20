@@ -20,24 +20,24 @@ int32_t ship_effect_glow_volume(int32_t *brightness, const uint32_t *pixels, int
 }
 
 int32_t ship_effect_glow_sample(RacerTrailState *state, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[0x1000])
+                                const Racer *player, int32_t clock, uint32_t pixels[0x1000], RECT *read)
 {
-    if (state->glow_box_clock != (int32_t)((uint32_t)clock - 1u) && state->glow_box_clock != clock)
+    *read = (RECT){0};
+    if ((uint32_t)clock - (uint32_t)state->glow_box_clock > 1)
+        return 0;
+    /* A larger box can count the tail left by an older, wider transfer.
+     * The readback bank is shared by the racers and is never cleared here. */
+    const int32_t total = state->glow_box_width * state->glow_box_height;
+    if (total > 0x1000 || total == 0 || !ship_racer_type_zero(racers, index))
         return 0;
     const uint32_t mask = player->destroyed ? 0x4210 : 0x7fff;
-    const int32_t total = state->glow_box_width * state->glow_box_height;
-    if (total > 0x1000 || total == 0)
-        return 0;
-    int32_t value = 0;
-    if (ship_racer_type_zero(racers, index)) {
-        value = ship_effect_glow_volume(&state->glow_brightness, pixels, total, mask);
-        /* Retail passes the state box itself as the RECT. An idle GPU runs
-         * the read at once and clamps the caller's width and height in
-         * place; a queued read clamps its own copy and leaves rect as is. */
-        RECT rect = {state->glow_box_x, state->glow_box_y, state->glow_box_width, state->glow_box_height};
-        StoreImage(&rect, pixels);
-        state->glow_box_width = rect.w;
-        state->glow_box_height = rect.h;
-    }
-    return value;
+    const int32_t volume = ship_effect_glow_volume(&state->glow_brightness, pixels, total, mask);
+    /* Publish the request before StoreImage can clamp the caller's RECT.
+     * A queued transfer instead clamps its private copy. */
+    *read = (RECT){state->glow_box_x, state->glow_box_y, state->glow_box_width, state->glow_box_height};
+    RECT rect = *read;
+    StoreImage(&rect, pixels);
+    state->glow_box_width = rect.w;
+    state->glow_box_height = rect.h;
+    return volume;
 }

@@ -408,8 +408,6 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 /* Wet-track lights at the substep's ship and camera poses. */
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
-int32_t ship_game_race_trail_fade(ShipGame *);
-uint32_t ship_game_race_road_sparks(const ShipGame *);
 void ship_game_race_view_trails(ShipGame *);
 void ship_game_race_view_trails_draw(const ShipGame *, int32_t fade, uint32_t road_seed);
 void ship_game_race_view_tail(ShipGame *, int32_t index);

@@ -135,6 +135,8 @@ typedef struct {
 /* Retained by the renderer, never allocated by a detached race. */
 typedef struct {
     RacerTrailState trail_state[15];
+    RECT glow_read[15];
+    uint8_t glow_volume[15];
     RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
     ShipTrailHistory scene_trail_samples[15];
     ObjectHeader *trail_models;

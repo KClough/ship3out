@@ -2440,7 +2440,9 @@ static void glow_box_cases(FILE *out)
         const int16_t page = n % 3 == 0 ? 0 : n % 3 == 1 ? 1 : (int16_t)(corner_random() | 2);
         const uint32_t unused[3] = {corner_random(), corner_random(), corner_random()};
         (void)player; (void)unused;
-        ship_effect_glow_box(&effects, block, ship, state, clock, page);
+        const RacerResetEntry *head = &block->entries[block->value];
+        ship_effect_glow_fans(&effects, &head->center, ship);
+        ship_effect_glow_box(gte, camera, head, ship, state, clock, page);
         if (state->glow_box_clock == clock) ++glow_box_stamps;
         else if (!page) ++glow_box_shifts;
         assert(fwrite(state, sizeof *state, 1, out) == 1);
@@ -2466,7 +2468,9 @@ static void glow_box_cases(FILE *out)
         RacerTrailState *state = &trail[index];
         *state = (RacerTrailState){-7, 0, 0, 0, 0, 0};
         const int16_t page = (int16_t)(k / 12);
-        ship_effect_glow_box(&effects, block, ship, state, 1000 + (int32_t)k, page);
+        const RacerResetEntry *head = &block->entries[block->value];
+        ship_effect_glow_fans(&effects, &head->center, ship);
+        ship_effect_glow_box(gte, camera, head, ship, state, 1000 + (int32_t)k, page);
         assert(state->glow_box_width == 84 && state->glow_box_height == 64);
         if (state->glow_box_clock == 1000 + (int32_t)k) ++glow_box_stamps;
         else if (!page) ++glow_box_shifts;
@@ -2539,7 +2543,14 @@ static void glow_sample_cases(FILE *out)
         int32_t result;
         racers[index].control_type = type;
         player->destroyed = destroyed;
-        result = ship_effect_glow_sample(state, racers, (int32_t)index, player, clock, pixels);
+        RECT read;
+        result = ship_effect_glow_sample(state, racers, (int32_t)index, player, clock, pixels, &read);
+        if (stamp < 4 && !type && area && area <= 0x1000) {
+            assert(read.x == before.glow_box_x && read.y == before.glow_box_y);
+            assert(read.w == before.glow_box_width && read.h == before.glow_box_height);
+        } else {
+            assert(!read.w && !read.h && before.glow_brightness == state->glow_brightness);
+        }
         DrawSync(0);
         if (before.glow_brightness != state->glow_brightness) ++glow_sample_counted;
         if (result > 0) ++glow_sample_lit;

@@ -716,13 +716,6 @@ void ship_game_race_view_effects(ShipGame *game)
     }
 }
 
-void ship_game_race_view_trails(ShipGame *game)
-{
-    const int32_t fade = ship_game_race_trail_fade(game);
-    const uint32_t seed = ship_game_race_road_sparks(game);
-    if (ship_game_capturing(game)) SHIP_EMIT(game, "trails", ship_game_race_view_trails_draw(game, fade, seed));
-}
-
 #ifndef SHIP_NO_DISPLAY
 void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
 {

@@ -506,21 +506,18 @@ int32_t ship_effect_glow_volume(int32_t *brightness, const uint32_t *pixels, int
 void ship_effect_axis_fan(ShipEffects *, const VECTOR *, const VECTOR *a, const VECTOR *b,
                           int32_t radius, int32_t count, CVECTOR edge, CVECTOR center,
                           uint8_t alpha);
-/* 80149930: glow box for the record block->entries[block->value] (the
- * caller's player-racer reset block for this ship) and its ship. Builds the
- * oriented points (width 42, length 0), draws a white radius-2 and a
- * black-edged, class-coloured radius-6 axis fan (12 segments, alpha 255) at
- * the record center with axes (lateral_x/y/z) * 18 >> 12 and
- * up_axis * 18 >> 12, then projects the four points (RTPT, then RTPS for
- * the fourth) on the current GTE. The signed screen extremes start at
+/* 80149930: the two axis fans may be reprojected for each picture.
+ * White radius 2, black-edged class colour radius 6; the colour lookup
+ * rejects classes above 7 after the white fan. */
+void ship_effect_glow_fans(ShipEffects *, const VECTOR *pos, const Ship *);
+/* Project the PAL nozzle once for the next StoreImage. Oriented points
+ * (width 42, length 0), RTPT then RTPS. The signed screen extremes start at
  * (512, 256) and (-1, -1); the box stores halfword left/top/width/height.
  * A box with 0 < left < 511 - width, 0 < top < 255 - height and a nonzero
  * area stamps glow_box_clock with clock; any other box adds 256 to top while
- * page is 0. Ship classes above 7 abort when the class colour is read,
- * after the first fan. block->value must index entries, as the ring writer
- * keeps it. */
-void ship_effect_glow_box(ShipEffects *, const RacerResetBlock *block, const Ship *ship,
-                          RacerTrailState *state, int32_t clock, int16_t page);
+ * page is 0. */
+void ship_effect_glow_box(Gte *, const ViewCamera *, const RacerResetEntry *, const Ship *,
+                          RacerTrailState *, int32_t clock, int16_t page);
 /* 80145544: glow visibility 0..255 from the previous readback. Returns 0
  * unless state->glow_box_clock is clock or clock - 1 and the signed box area
  * width * height is nonzero and at most 0x1000. A type-zero racer
@@ -533,7 +530,8 @@ void ship_effect_glow_box(ShipEffects *, const RacerResetBlock *block, const Shi
  * runs at once stores LIBGPU's clamped width (0..1024) and height back into
  * the state; a queued read clamps only its copy. Boxes outside VRAM are
  * reachable (a failing box sampled under the previous clock's stamp) and
- * are transferred as LIBGPU does. Other racers return 0. */
+ * are transferred as LIBGPU does. Other racers return 0. `read` receives
+ * the original unclamped request for Classic, or an empty RECT if idle. */
 int32_t ship_effect_glow_sample(RacerTrailState *, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[0x1000]);
+                                const Racer *player, int32_t clock, uint32_t pixels[0x1000], RECT *read);
 #endif

@@ -8,6 +8,7 @@
 #include "asset.h"
 #include "camera_player.h"
 #include "camera_simulation.h"
+#include "camera_projection.h"
 #include "game_scalars.h"
 #include "racer_state.h"
 #include "scene_record.h"
@@ -581,7 +582,7 @@ static bool trail_visible(const ShipGameRace *race, const Racer *active, unsigne
 
 /* Only the native near-ship pass advances the cosmetic stream. Replay
  * those draws from its starting seed when emitting the road glows. */
-uint32_t ship_game_race_road_sparks(const ShipGame *game)
+static uint32_t race_road_sparks(const ShipGame *game)
 {
     const ShipGameRace *race = &game->race;
     const uint32_t seed = cosmetic_random;
@@ -642,7 +643,57 @@ static void race_track_glow(const ShipGame *game, ShipEffects *effects, unsigned
     }
 }
 
-/* 8014683c: flare/fans, previous-image visibility and next glow box. */
+static bool trail_view_visible(const ShipGameRace *race, unsigned index)
+{
+    const uint8_t mask = race->visual->director ? race->visual->watch_mask[index] : race_ships[index].view_mask;
+    return trail_visible(race, race_active_racer, index, mask);
+}
+
+static bool trail_exhaust_visible(const ShipGameRace *race, unsigned index)
+{
+    if (index != race_active_racer->ship_index) return race->frame_clock >= 101;
+    return race->visual->director || !(race_ships[index].flags & 0x10004);
+}
+
+/* 8014683c visits the shared image bank in ship order. Sample the old
+ * rectangle before publishing the next one, even on a held race clock.
+ * Neither the interpolated nozzle nor an extra picture owns this history. */
+static void race_glow_update(const ShipGame *game)
+{
+    const ShipGameRace *race = &game->race;
+    const Racer *active = race_active_racer;
+    if (race_countdown_state.countdown > 0 ||
+        !(race->playback_mode == 2 || game->race_menu.director || (active->destroyed && !race_split_screen)))
+        return;
+    ShipRaceVisual *visual = race->visual;
+    const ShipCameraFrame *frame = &visual->published[visual->current_view];
+    Gte projection = {0};
+#ifdef SHIP_PSX
+    /* A Gte on the console aliases COP2. Restore the sampled world lens. */
+    uint32_t saved[11];
+    for (unsigned i = 0; i < 11; ++i) saved[i] = gte_read_ctrl(&projection, i < 8 ? i : i + 16);
+#endif
+    ship_world_projection(&projection, frame->basis.m, frame->lens.aspect, frame->lens.screen, frame->lens.distance);
+    gte_write_ctrl(&projection, 24, (uint32_t)frame->geometry[0] << 16);
+    gte_write_ctrl(&projection, 25, (uint32_t)frame->geometry[1] << 16);
+    const RacerResetBlock *blocks = race_racers[race_primary_racer_index].engine_trail_bank;
+    for (unsigned i = 0; i < 15; ++i) {
+        if (!ship_racer_type_zero_mode_one(race_racers, i) || !trail_view_visible(race, i) ||
+            !trail_exhaust_visible(race, i)) continue;
+        const RacerResetEntry *entry = &blocks[i].entries[blocks[i].value];
+        if (!entry->flag) continue;
+        RacerTrailState *state = &visual->trail_state[i];
+        visual->glow_volume[i] = ship_effect_glow_sample(state, race_racers, i, active, race->frame_clock,
+                                                        visual->glow_pixels, &visual->glow_read[i]);
+        ship_effect_glow_box(&projection, visual->eye, entry, &race_ships[i], state, race->frame_clock,
+                             (int16_t)game->host->presentation.page);
+    }
+#ifdef SHIP_PSX
+    for (unsigned i = 0; i < 11; ++i) gte_write_ctrl(&projection, i < 8 ? i : i + 16, saved[i]);
+#endif
+}
+
+/* Reproject the flare and fans with the PAL visit's visibility. */
 static void race_trail_glow(const ShipGame *game, const RacerResetBlock *block,
                             unsigned index, int32_t volume, uint32_t *road_seed)
 {
@@ -684,36 +735,16 @@ static void race_trail_glow(const ShipGame *game, const RacerResetBlock *block,
             if (replace) ship_scene_classic_flare(index, first, game->host->renderer.packets);
             if (record_flare) ship_scene_exhaust_end();
         } else {
-            RacerTrailState *state = &race->visual->trail_state[index];
+            volume = race->visual->glow_volume[index];
             if (ship_scene_classic) {
-                SceneClassicGlow sample = {
+                const RECT read = race->visual->glow_read[index];
+                const SceneClassicGlow sample = {
                     .head = {SCENE_CLASSIC_GLOW, 0, sizeof sample}, .ship = index,
                     .page = game->host->presentation.page, .color = {color.r, color.g, color.b},
                     .mask = race_active_racer->destroyed ? 0x4210 : 0x7fff,
+                    .x = read.x, .y = read.y, .width = read.w, .height = read.h,
                 };
-                const int area = state->glow_box_width * state->glow_box_height;
-                if ((uint32_t)race->frame_clock - (uint32_t)state->glow_box_clock <= 1 &&
-                    area > 0 && area <= 4096) {
-                    sample.x = state->glow_box_x;
-                    sample.y = state->glow_box_y;
-                    sample.width = state->glow_box_width;
-                    sample.height = state->glow_box_height;
-                }
                 ship_scene_classic_glow(&sample);
-            }
-#ifdef SHIP_PSX
-            /* A second picture must not advance the feedback filter. */
-            static int32_t tick_volume[15];
-            if (psx_interpolate && psx_endpoint) volume = tick_volume[index];
-            else
-#endif
-            {
-                volume = game->host->frame.skip_scene_draw ? 0 :
-                    ship_effect_glow_sample(state, race_racers, (int32_t)index, race_active_racer,
-                                            race->frame_clock, race->visual->glow_pixels);
-#ifdef SHIP_PSX
-                if (psx_interpolate && psx_drawing_motion) tick_volume[index] = volume;
-#endif
             }
             if (volume) {
                 const int32_t half = volume >> 1;
@@ -726,8 +757,7 @@ static void race_trail_glow(const ShipGame *game, const RacerResetBlock *block,
 #ifdef SHIP_PSX
             if (psx_interpolate && psx_drawing_motion) caster = &psx_render_ships[index];
 #endif
-            ship_effect_glow_box(&race->visual->effects, block, caster,
-                &race->visual->trail_state[index], race->frame_clock, (int16_t)game->host->presentation.page);
+            ship_effect_glow_fans(&race->visual->effects, &pos, caster);
             if (ship_scene_on) ship_scene_exhaust_end();
             if (ship_scene_classic) ship_scene_classic_flare(index, first, game->host->renderer.packets);
         }
@@ -832,7 +862,7 @@ static void scene_ship_exhaust(const ShipGame *game, unsigned viewed, uint32_t r
 
 /* Finish the followed ship's history after the particle pass: an autopilot
  * thrust sample consumes the same random stream. Drawing only reads it. */
-int32_t ship_game_race_trail_fade(ShipGame *game)
+static int32_t race_trail_fade(ShipGame *game)
 {
     const ShipGameRace *race = &game->race;
     if (race_countdown_state.countdown > 0 || race_split_screen) return -1;
@@ -853,6 +883,16 @@ static void scene_trail_fade(const ShipGameRace *race, int32_t fade)
     }
 }
 
+void ship_game_race_view_trails(ShipGame *game)
+{
+    const int32_t fade = race_trail_fade(game);
+    const uint32_t seed = race_road_sparks(game);
+    if (!ship_game_capturing(game)) return;
+    if (ship_scene_on && fade >= 0) scene_trail_fade(&game->race, fade);
+    race_glow_update(game);
+    SHIP_EMIT(game, "trails", ship_game_race_view_trails_draw(game, fade, seed));
+}
+
 /* 801461c4 / 80146480 / 801466c8. Two ordered passes, then tip strips. */
 void ship_game_race_view_trails_draw(const ShipGame *game, int32_t fade, uint32_t road_seed)
 {
@@ -868,7 +908,6 @@ void ship_game_race_view_trails_draw(const ShipGame *game, int32_t fade, uint32_
 #endif
     race->visual->gouraud_quad_bytes = 0;
     race->visual->trail_quads = 0;
-    if (ship_scene_on && fade >= 0) scene_trail_fade(race, fade);
     if (ship_scene_classic_live) race->visual->step_views[race->visual->step_view_count - 1].road_count = 0;
     if (race_countdown_state.countdown > 0) return;
     for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(game->host->renderer.gte, i, 0);
@@ -912,12 +951,10 @@ void ship_game_race_view_trails_draw(const ShipGame *game, int32_t fade, uint32_
     }
     for (unsigned i = 0; i < 15; ++i) {
         const Ship *ship = &race_ships[i];
-        const uint8_t mask = race->visual->director ? race->visual->watch_mask[i] : ship->view_mask;
-        if (!trail_visible(race, active, i, mask)) continue;
-        if (exhaust && i != active->ship_index) {
-            if (race->frame_clock >= 101) race_trail_glow(game, &blocks[i], i, 128, &road_seed);
-        } else if (exhaust && (race->visual->director || !(ship->flags & 0x10004))) {
-            race_trail_glow(game, &blocks[i], i, race_trail_volume(game, i, NULL), &road_seed);
+        if (!trail_view_visible(race, i)) continue;
+        if (exhaust && trail_exhaust_visible(race, i)) {
+            const int32_t volume = i == active->ship_index ? race_trail_volume(game, i, NULL) : 128;
+            race_trail_glow(game, &blocks[i], i, volume, &road_seed);
         }
         if (mesh && race_link_mode == 2 && ship_racer_type_zero(race_racers, i)) {
             /* Both rings are the active racer's: key them to its ship. */
