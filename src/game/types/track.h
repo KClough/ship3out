@@ -7,7 +7,16 @@ typedef struct {
     s32 vx;
     s32 vy;
     s32 vz;
-} TrackPoint;
+} TrackVector;
+
+/* Only stored circuit vertices have a bounded range. Sums, differences
+ * and derived gameplay positions retain full signed 32-bit components. */
+#ifdef SHIP_PSX
+#include "psx_track_point.h"
+typedef PsxTrackPoint TrackPoint;
+#else
+typedef TrackVector TrackPoint;
+#endif
 
 typedef struct {
     s16 vx;

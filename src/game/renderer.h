@@ -15,7 +15,13 @@
 typedef OT_TYPE ShipOrderingTag;
 #endif
 
+#ifdef SHIP_PSX
+#include "psx_track_point.h"
+typedef PsxTrackPoint ShipTrackPoint;
+#else
 typedef struct { int32_t x, y, z; } ShipTrackPoint;
+_Static_assert(sizeof(ShipTrackPoint) == 12, "track point wire layout");
+#endif
 typedef struct {
     int16_t point[4], normal[3];
     uint8_t texture, flags, color[4], reserved[4];
@@ -105,7 +111,6 @@ typedef struct {
     bool visible;
 } ShipRenderTriangle;
 
-_Static_assert(sizeof(ShipTrackPoint) == 12, "track point wire layout");
 _Static_assert(sizeof(ShipTrackFace) == 24, "track face wire layout");
 _Static_assert(sizeof(ShipTrackVertex) == 16, "track projection workspace");
 _Static_assert(sizeof(ShipTriangleVertex) == 20, "triangle workspace layout");

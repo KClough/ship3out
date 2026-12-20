@@ -90,12 +90,20 @@ def compress(data):
 
 # Single/split and alternate banks often share the same point stream.
 @lru_cache(maxsize=None)
-def pack_points(data, size):
+def pack_points(data, size, sections):
     wire = decompress(data, size)
-    if any(reserved for reserved, in struct.iter_unpack('<12xI', wire)):
-        raise ValueError('Unexpected nonzero fourth word in track points')
-    xyz = b''.join(point for point, in struct.iter_unpack('<12s4x', wire))
-    packed = compress(xyz)
+    xyz = bytearray(size // 2)
+    # Eight wave steps per section. Even if every section shared the same
+    # point for all three moving corners, raising it must not wrap Y.
+    min_y = -0x800000 + sections * 8 * (250 + 200 + 200)
+    for i, (x, y, z, reserved) in enumerate(struct.iter_unpack('<iiiI', wire)):
+        if reserved:
+            raise ValueError('Unexpected nonzero fourth word in track points')
+        # The mirrored X coordinate must also fit.
+        if not (-0x80000 < x < 0x80000 and -0x80000 <= z < 0x80000 and min_y <= y < 0x800000):
+            raise ValueError(f'Track point {i} outside PSX range: {(x, y, z)}')
+        struct.pack_into('<Q', xyz, 8 * i, (x & 0xfffff) | ((y & 0xffffff) << 20) | ((z & 0xfffff) << 44))
+    packed = compress(bytes(xyz))
     if len(packed) == len(xyz):
         raise ValueError('Compressed points indistinguishable from a stored entry')
     return len(xyz), packed
@@ -228,8 +236,9 @@ def pack_track(path):
 
     # TOC slots below the animation bank are fixed across race variants.
     models = source(10)
-    changes = {10: scenery(*models)[:2], 7: pack_points(*source(7)),
-               4: triangles(*source(4), entries[5][1] // 64, *models)}
+    sections = entries[5][1] // 64
+    changes = {10: scenery(*models)[:2], 7: pack_points(*source(7), sections),
+               4: triangles(*source(4), sections, *models)}
     delta = 0
     for i, (offset, size, packed) in enumerate(entries):
         offset += delta

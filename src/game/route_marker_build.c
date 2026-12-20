@@ -81,9 +81,9 @@ void ship_route_marker_initialize(Gte *gte, RouteMarker *entry, const Circuit *c
         }
     }
     entry->state = 0; entry->face = face; entry->section = section;
-    entry->edge_midpoint = (TrackPoint){(p->vx+r->vx)>>1, ((p->vy+r->vy)>>1)-250, (p->vz+r->vz)>>1};
+    entry->edge_midpoint = (TrackVector){(p->vx+r->vx)>>1, ((p->vy+r->vy)>>1)-250, (p->vz+r->vz)>>1};
     p = &points[face[1].point[0]]; q = &points[face[1].point[1]];
-    entry->next_midpoint = (TrackPoint){(p->vx+q->vx)>>1, ((p->vy+q->vy)>>1)-250, (p->vz+q->vz)>>1};
+    entry->next_midpoint = (TrackVector){(p->vx+q->vx)>>1, ((p->vy+q->vy)>>1)-250, (p->vz+q->vz)>>1};
 }
 
 /* 8012583c. Odd packed vertices store z before x/y. */

@@ -8,9 +8,9 @@ typedef struct {
     MATRIX transform;
     TrackFace *face;
     Section *section;
-    TrackPoint edge_midpoint;
+    TrackVector edge_midpoint;
     s32 edge_midpoint_pad; /* 89%: Retained word after the edge midpoint XYZ. */
-    TrackPoint next_midpoint;
+    TrackVector next_midpoint;
     s32 next_midpoint_pad; /* 89%: Retained word after the next midpoint XYZ. */
     s16 state;
     s16 width;

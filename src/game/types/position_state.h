@@ -13,7 +13,7 @@ typedef struct {
     s16 grid_short[9][3];
     /* 0x4fa: first halfword of the gate grid's spilled tenth triple. */
     s16 grid_spill;
-    TrackPoint target;
+    TrackVector target;
     u8 unknown_508[0xc];
     s32 activity_counter; /* 90%: Counter decays per update and rises during gate interaction. */
     s32 full_scale;

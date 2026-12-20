@@ -4,8 +4,7 @@
 
 void ship_circuit_load_points(ShipCircuitResources *resources, bool mirror)
 {
-    /* pack.py drops the fourth word so LZSS writes straight to the rear heap. */
-    _Static_assert(sizeof(TrackPoint) == 12, "packed PSX track point");
+    /* The archive expands directly into the mutable circuit array. */
     Circuit *c = &resources->circuit;
     c->point_count = ship_archive_entry_size() / sizeof(TrackPoint);
     c->points = ship_archive_entry(1);

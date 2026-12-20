@@ -2,7 +2,7 @@
 #include "effects.h"
 const Section *ship_effect_near_section(const Section *section, VECTOR position)
 {
-    TrackPoint delta;
+    TrackVector delta;
     const Section *best;
     const Section *branch = NULL;
     const Section *start;

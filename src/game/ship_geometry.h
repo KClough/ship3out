@@ -121,7 +121,7 @@ typedef struct {
      * callback. The caller supplies it: the launcher lives in sound-game.a,
      * which links against this library, not the other way round. */
     void (*settle)(CallbackRecord *, const ShipWeapons *);
-    TrackPoint *settle_target;  /* DAT_801e9818.target */
+    TrackVector *settle_target;  /* DAT_801e9818.target */
     Gte *gte;                   /* 8014c704's SquareRoot0 */
 } ShipHomingUpdate;
 /* 8014cb54, a weapon record hook reading `ShipWeapons.homing`, on a record
