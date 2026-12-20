@@ -2,6 +2,7 @@
 .section .entry,"ax"
 .globl _start
 _start:
+#ifndef SHIP_PSX_2MB
     /* Do not clear the program through a retail 2 MiB RAM mirror. */
     li      $t0, 0x80010000
     lw      $t1, 0($t0)
@@ -11,6 +12,7 @@ _start:
     nop
     bne     $t1, $t3, 2f
     sw      $t1, 0($t0)
+#endif
     la      $sp, __stack
     li      $t0, 0x8017c000
     li      $gp, 0x8017be3c

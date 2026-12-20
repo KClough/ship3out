@@ -39,13 +39,28 @@ $(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/mai
 $(PSX)/psx/cold.o: private PSX_FLAGS += -Os -fno-lto
 PSX_LD := $(wildcard src/psx/*.ld)
 PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
+PSX_IMAGES += $(PSX)/2mb/ship3out
 $(PSX_IMAGES:=.elf): private PSX_FLAGS += $(PSX_COMPACT)
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
 PSX_CAPPED := psx/main game/frame_vblank game/frame_wait
 PSX_CAPPED_OBJS := $(filter-out $(PSX_CAPPED:%=$(PSX)/%.o),$(PSX_OBJS)) \
     $(PSX_CAPPED:%=$(PSX)/30fps/%.o)
 
-.PHONY: psx psx-unlocked psx-30fps psx-hold
+# Stock PAL: size-first except the geometry and model submission loops.
+# Keep the fixed 25 Hz clock without the optional interpolation page.
+PSX_STOCK := $(PSX)/2mb
+PSX_STOCK_OBJS := $(PSX_OBJS:$(PSX)/%=$(PSX_STOCK)/%)
+PSX_STOCK_HOT := renderer renderer_clip model_renderer game_world billboards_submit game_models
+$(PSX_STOCK_OBJS): private PSX_FLAGS += -DSHIP_PSX_2MB
+$(filter-out $(PSX_STOCK_HOT:%=$(PSX_STOCK)/game/%.o),$(PSX_STOCK_OBJS)): private PSX_FLAGS += -Os
+$(PSX_CAPPED:%=$(PSX_STOCK)/%.o): private PSX_FLAGS += -DSHIP_PSX_FIXED
+$(PSX_STOCK)/psx/main.o: private PSX_FLAGS += -fno-jump-tables
+$(PSX_STOCK)/psx/cold.o: private PSX_FLAGS += -fno-lto
+$(PSX_STOCK)/ship3out.elf: private PSX_FLAGS += -Os -Wl,--defsym=__stock_ram=1
+$(PSX_STOCK)/ship3out.elf: $(PSX_STOCK_OBJS)
+
+.PHONY: psx psx-2mb psx-unlocked psx-30fps psx-hold
+psx-2mb: $(PSX_STOCK)/ship3out.iso
 psx: $(PSX)/ship3out.iso
 # Benchmark only: race display flips on DMA completion, not every two fields.
 psx-unlocked: $(PSX)/unlocked/ship3out.iso
@@ -76,6 +91,9 @@ $(PSX_LIBC)/lib/libc.a: src/psx/mips.ini | $(PSX_CC)
 $(PSX)/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -MMD -MP -c $< -o $@
+$(PSX_STOCK)/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+	@mkdir -p $(@D)
+	@$(PSX_CC) $(PSX_FLAGS) -MMD -MP -c $< -o $@
 $(PSX)/unlocked/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_UNLOCKED -MMD -MP -c $< -o $@
@@ -85,7 +103,7 @@ $(PSX)/hold/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 $(PSX)/30fps/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_30FPS -MMD -MP -c $< -o $@
-$(PSX)/psx/entry.o: src/psx/entry.S src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+$(PSX)/psx/entry.o $(PSX_STOCK)/psx/entry.o: src/psx/entry.S src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	$(PSX_CC) $(PSX_FLAGS) -c $< -o $@
 $(PSX)/ship3out.elf: $(PSX_OBJS)
@@ -116,3 +134,4 @@ $(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader %.cold src/psx/disc.py 
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks
 -include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)
+-include $(PSX_STOCK_OBJS:.o=.d)

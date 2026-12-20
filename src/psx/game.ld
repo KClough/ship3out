@@ -9,11 +9,16 @@ NOCROSSREFS_TO(.pause .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS_TO(.results .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS_TO(.restart .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS(.pause .results .restart .boot .loader .frontend)
+/* On stock machines the course arena sits between the resident program
+   and the fixed SDK. Leave 64 KiB for malloc below the SDK work area. */
+stock = DEFINED(__stock_ram);
+course_base = stock ? 0x800b8000 : 0x80200000;
+globals_end = stock ? 0x801d9000 : 0x801e9000;
 MEMORY
 {
-    program : ORIGIN = 0x80010000, LENGTH = 0x8015c318 - 0x80010000
-    globals : ORIGIN = 0x8017c000, LENGTH = 0x801e9000 - 0x8017c000
-    course  : ORIGIN = 0x80200000, LENGTH = 0x803e0000 - 0x80200000
+    program : ORIGIN = 0x80010000, LENGTH = (stock ? course_base : 0x8015c318) - 0x80010000
+    globals : ORIGIN = 0x8017c000, LENGTH = globals_end - 0x8017c000
+    course  : ORIGIN = course_base, LENGTH = (stock ? 0x8015c000 : 0x803e0000) - course_base
 }
 SECTIONS
 {
@@ -52,16 +57,16 @@ SECTIONS
         }
     } > course
     __arena = ADDR(.course);
-    ASSERT(SIZEOF(.boot) <= 0x3000, "boot exceeds ShipGameHeaps prefix")
+    ASSERT(SIZEOF(.boot) <= (stock ? 0x4000 : 0x3000), "boot exceeds CD window prefix")
     ASSERT(SIZEOF(.loader) < SIZEOF(.course), "loader exceeds course heap")
     ASSERT(SIZEOF(.frontend) < SIZEOF(.course), "frontend exceeds course heap")
-    __heap_start = ADDR(.course) + SIZEOF(.course);
+    __heap_start = stock ? globals_end : ADDR(.course) + SIZEOF(.course);
     /* The BIOS loads the executable in the first 2 MiB. The user's SDK
        occupies 8015c318..8017bfff and has fixed references into its BSS. */
     .handoff : { KEEP(*(.entry)) *(.handoff) } > program
     /* One executable slot, three DMA-aligned images backed by SPU RAM.
        Only resident handoffs may switch banks. Keep switch tables local. */
-    OVERLAY ALIGN(64) : AT(0x81000000) {
+    OVERLAY ALIGN(512) : AT(0x81000000) {
         .pause {
             *(.text.ship_game_race_pause* .rodata.ship_game_race_pause*)
             . = ALIGN(64);
@@ -91,9 +96,8 @@ SECTIONS
     /* Retail's game globals, below the fixed SDK work area near 801ea000.
        Keep the separate course arena out of this range. */
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } > globals
-    /* Reserve the top 128 KiB of the 4 MiB map for the stack. */
-    __heap_end = ORIGIN(course) + LENGTH(course);
-    __stack = 0x803ffff0;
-    ASSERT(__heap_end - __heap_start >= 0x20000, "not enough room for dynamic race data")
+    __heap_end = stock ? 0x801e9000 : ORIGIN(course) + LENGTH(course);
+    __stack = stock ? 0x801ffff0 : 0x803ffff0;
+    ASSERT(__heap_end - __heap_start >= (stock ? 0x10000 : 0x20000), "not enough room for dynamic race data")
     /DISCARD/ : { *(.reginfo .MIPS.abiflags .pdr .comment .note* .eh_frame*) }
 }
