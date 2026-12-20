@@ -51,6 +51,9 @@ static bool wait_tick(void)
     for (;;) {
         ship_frame_enter(frame);
         const int32_t late = (int32_t)((uint32_t)game.poll.clock - psx_tick_ms);
+        /* A late tick starts recovery. End it as soon as we have time
+         * to wait for input, not just when we reach the current field. */
+        if (late != 0) frame->recover = late > 0;
         if (frame->busy) ship_frame_try_flip(frame);
         const bool pending = frame->busy;
         ship_frame_leave(frame);
@@ -77,6 +80,7 @@ static void race(void)
     /* Keep retail input recording. The host fixed_race flag additionally
      * records per-ship substep histories, which this 1x schedule never uses. */
     psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
+    game_host.frame.recover = game_host.frame.paced = false;
 #endif
 #if defined(SHIP_PSX_UNLOCKED) || defined(SHIP_PSX_FIXED)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.

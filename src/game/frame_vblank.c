@@ -62,14 +62,21 @@ void ship_frame_try_flip(ShipFrame *frame)
     int32_t taken=(frame->tail+1)&7;
     if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
 #ifdef SHIP_PSX_30FPS
-    /* Counter 1 counts PAL scanlines (~15.62 kHz). Allow one extra
-     * tick for the partial first line. No catch-up after late flips. */
-    static uint16_t last;
-    if(!frame->period){
-        uint16_t now=(uint16_t)GetRCnt(RCntCNT1);
-        if((uint16_t)(now-last)<522)return;
-        last=now;
-    }
+    /* Counter 1 counts PAL scanlines. Recover at most a quarter field
+     * after a late flip. A long stall starts a fresh timeline. */
+    if (!frame->period) {
+        enum { interval = 522, field = 314, recovery = field / 4 };
+        const uint16_t now = (uint16_t)GetRCnt(RCntCNT1);
+        const uint16_t elapsed = now - frame->flip_line;
+        if (frame->paced && elapsed < interval) return;
+        unsigned credit = 0;
+        if (frame->paced && frame->recover && elapsed < interval + field) {
+            const unsigned late = elapsed - interval;
+            credit = late < recovery ? late : recovery;
+        }
+        frame->flip_line = now - credit;
+        frame->paced = true;
+    } else frame->paced = false;
 #endif
     flip(frame,taken);
 }

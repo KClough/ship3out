@@ -49,6 +49,10 @@ typedef struct {
     bool queued_pause[8], shown_pause;
     uint32_t queued_scene[8],shown_scene,shown_puts;
     struct { unsigned count; LinkMenu menu; } menu_pending, menu_queue[8], menu_shown;
+#ifdef SHIP_PSX
+    uint16_t flip_line;
+    bool paced, recover;
+#endif
 } ShipFrame;
 
 /* The SDK and original game are single-machine-thread owners. A bound frame
