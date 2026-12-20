@@ -338,15 +338,21 @@ void ship_game_race_view_prepare(ShipGame *game, int32_t index)
     if (!capture) return;
     SHIP_EMIT(game, "projection",
         ShipRaceVisual *visual = race->visual;
-        ShipWatchCamera *watch = visual->director ? &visual->watch[index != race_primary_racer_index] : NULL;
-        visual->eye = watch ? &watch->camera : racer->camera;
-        race->visual->effects.camera = visual->eye;
-        race->visual->effects.dither = game->host->display.dither_enabled;
-        SetGeomOffset(racer->geom_offset_x, racer->geom_offset_y);
+        visual->current_view = index != race_primary_racer_index;
+        ShipWatchCamera *watch = visual->director ? &visual->watch[visual->current_view] : NULL;
         const unsigned cls = racer_class_index;
         ship_game_projection(&game->host->game_renderer, watch ? watch->left : racer->camera_left,
                               watch ? watch->right : racer->camera_right,
                               racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
+        const ShipGameRenderer *render = &game->host->game_renderer;
+        ShipCameraFrame *frame = &visual->published[visual->current_view];
+        ship_camera_publish(frame, watch ? &watch->camera : racer->camera, &race->circuit.circuit,
+                            (ShipViewProjection){render->screen, render->aspect, render->distance},
+                            racer->geom_offset_x, racer->geom_offset_y);
+        visual->eye = ship_camera_bind(&visual->binding, frame, &race->circuit.circuit);
+        visual->effects.camera = visual->eye;
+        visual->effects.dither = game->host->display.dither_enabled;
+        SetGeomOffset(frame->geometry[0], frame->geometry[1]);
     );
 }
 
@@ -598,7 +604,10 @@ static void race_effects_draw(ShipGame *game, ShipEffects *effects, const RaceEf
         ship_scene_classic_runs(ot, SCENE_CLASSIC_POOL);
         if (!scratch) ship_scene_classic_mark(ot);
         else if (state->eye) {
-            *effects->camera->object = state->saved->object;
+            const MATRIX *local = &state->saved->camera.local;
+            effects->camera->object->x = local->t[0];
+            effects->camera->object->y = local->t[1];
+            effects->camera->object->z = local->t[2];
             Gte *g = effects->renderer->gte;
             for (unsigned i = 0; i < 8; ++i) gte_write_ctrl(g, i, gte_read_ctrl(&state->saved->gte, i));
             gte_write_ctrl(g, 26, gte_read_ctrl(&state->saved->gte, 26));
@@ -660,8 +669,7 @@ void ship_game_race_view_effects(ShipGame *game)
         view = &race->visual->step_views[race->visual->step_view_count++];
         view->gte = *game->host->renderer.gte;
         view->buffer = game->host->frame.index;
-        view->camera = *race->visual->eye;
-        view->object = *race->visual->eye->object;
+        view->camera = race->visual->published[race->visual->current_view];
         view->scene = ship_scene_open_camera();
         view->scene_view = ship_scene_open_view();
         view->viewed = (unsigned)race_active_racer->ship_index;
@@ -746,15 +754,14 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
     for (unsigned v = 0; v < race->visual->step_view_count; ++v) {
         const ShipRaceStepView *view = &race->visual->step_views[v];
         *gte = view->gte;
-        ViewObject object = view->object;
-        ViewCamera camera = view->camera;
-        camera.object = &object;
+        ShipCameraBinding binding;
+        ViewCamera *camera = ship_camera_bind(&binding, &view->camera, &race->circuit.circuit);
         ShipRenderer renderer = game->host->renderer;
         renderer.ot = ot;
         renderer.packets = packets;
         effects = race->visual->effects;
         effects.renderer = &renderer;
-        effects.camera = &camera;
+        effects.camera = camera;
         spawn = race->spawn;
         debris = race->debris;
         debris.lines = lines;
@@ -775,7 +782,7 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
             .weather_dots = weather_dots, .backdrop_quads = backdrop_quads,
             .saved = view, .eye = cut ? NULL : eye_motion,
         });
-        ship_game_race_step_view_trails(game, &camera, view->viewed, phase);
+        ship_game_race_step_view_trails(game, camera, view->viewed, phase);
         /* Project onto the road below the same eye that produced the shot. */
         const ViewCamera *live = race->visual->director ? &race->visual->watch[view->scene_view].camera :
                                                  race_racers[view->viewed].camera;

@@ -295,11 +295,27 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
                 psx_sample_world(game, i);
             else
 #endif
-                ship_game_visit_world(&race->circuit, &race->visibility, race_racers[i].camera,
+            {
+                ShipGameVisibility visible = race->visibility;
+                const ViewCamera *camera = race_racers[i].camera;
+                if (driving_view) {
+                    /* Keep the original registration and alias rules. */
+                    for (unsigned slot = 0; slot < 2; ++slot)
+                        if (visible.cameras[slot] == camera) visible.cameras[slot] = race->visual->eye;
+                    camera = race->visual->eye;
+                }
+                ship_game_visit_world(&race->circuit, &visible, camera,
                                       driving_view ? &ship_game_render_world : NULL, driving_view ? &game->host->game_renderer : NULL);
-            if (capture && race->visual->director)
-                ship_game_visit_watch_world(&race->circuit, &race->visual->watch_visibility, race->visual->eye,
+            }
+            if (capture && race->visual->director) {
+                ShipWatchVisibility *watch = &race->visual->watch_visibility;
+                const unsigned slot = race->visual->current_view;
+                const ViewCamera *registered = watch->view.cameras[slot];
+                watch->view.cameras[slot] = race->visual->eye;
+                ship_game_visit_watch_world(&race->circuit, watch, race->visual->eye,
                                             &ship_game_render_world, &game->host->game_renderer);
+                watch->view.cameras[slot] = registered;
+            }
         );
         ship_game_race_view_hud(game, i);
         const ShipEnginePair engines = ship_game_race_view_ships(game, i);

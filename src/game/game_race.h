@@ -5,6 +5,8 @@
 #include "race_assets.h"
 #include "circuit_resources.h"
 #include "game_visibility.h"
+#include "presentation_camera.h"
+#include "presentation_fleet.h"
 #include "event_scene.h"
 #include "billboards.h"
 #include "route_markers.h"
@@ -80,8 +82,7 @@ typedef struct {
  * substep blocks (ship_game_race_step_effects). */
 typedef struct {
     Gte gte;
-    ViewCamera camera;
-    ViewObject object;
+    ShipCameraFrame camera;
     ShipSceneCamera scene;
     uint32_t scene_view;
     uint8_t weather_offset;
@@ -142,6 +143,9 @@ typedef struct {
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
     ShipRaceStepView step_views[2];
     uint8_t step_view_count;
+    ShipCameraFrame published[SCENE_RACE_PLAYERS];
+    ShipCameraBinding binding;
+    unsigned current_view;
     ViewCamera *eye; /* Current output eye, never installed as the gameplay camera. */
     ShipWatchCamera watch[SCENE_RACE_PLAYERS];
     bool director, director_clearance;
