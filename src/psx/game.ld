@@ -8,6 +8,9 @@ SECTIONS
     .text : { KEEP(*(.entry)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.* .rdata .rdata.*) }
     .data : { *(.data .data.* .sdata .sdata.*) }
+    /* disc.py zero-fills the executable through the fixed SDK boundary.
+       The BIOS therefore initializes these objects without a second clear. */
+    .low_bss (NOLOAD) : { *(.bss.psx_low) }
     ASSERT(. <= 0x8015c318, "game overlaps PSY-Q")
     . = 0x80200000;
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) }

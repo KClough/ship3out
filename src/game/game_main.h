@@ -44,10 +44,26 @@ enum {
 #endif
 };
 
-/* The retail allocators serve both startup assets and the active circuit.
- * No display memory, ordering tables or frame queues live in these arenas. */
 typedef struct {
+    ShipOrderingTag ot[2][1074];
+    uint8_t packets[2][81920];
+} ShipBootPages;
+
+/* On console the startup image is read in one CD transfer. Only the
+ * prefix remains resident after the logo and SPU uploads. */
+typedef struct {
+#ifdef SHIP_PSX
+    _Alignas(16) uint8_t resident[0x44000];
+    union {
+        struct {
+            uint8_t uploads[0xc1000 - 0x44000];
+            ShipBootPages pages;
+        } boot;
+        _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
+    };
+#else
     _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
+#endif
     _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGameHeaps;
 
@@ -57,8 +73,9 @@ typedef void (*ShipDrawAudit)(const struct ShipGame *, const char *stage, bool e
 /* Supplied by the interactive application. The simulator has no host. */
 typedef struct {
     ShipDisplay display;
-    ShipOrderingTag ot[2][1074];
-    uint8_t packets[2][81920];
+#ifndef SHIP_PSX
+    ShipBootPages boot;
+#endif
     ShipFrame frame;
     ShipFramePresentation presentation;
     ShipControllerDriver controller;

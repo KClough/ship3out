@@ -139,8 +139,10 @@ void ship_event_sample(ShipEventModel *sample, const ShipEventFrame *frame, cons
 {
     const EventScript *script = event->script;
     const unsigned i = (unsigned)event->index;
-    if (i == 0) ramp_used = 0;
-    ramp_track(script, i, frame->timer_step);
+    if (SHIP_SCENE_AVAILABLE) {
+        if (i == 0) ramp_used = 0;
+        ramp_track(script, i, frame->timer_step);
+    }
     const ObjectHeader *object = script->obj;
     const MATRIX *pose = (const MATRIX *)object->transform;
     const bool record = ship_scene_on && ship_scene_in_range(pose->t[0], pose->t[1], pose->t[2]);

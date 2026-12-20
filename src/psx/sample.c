@@ -20,7 +20,7 @@ static struct {
     _Alignas(4) uint8_t packets[SHIP_FRAME_PACKET_BYTES];
     POLY_FT4 quads[750];
     POLY_FT3 triangles[190];
-} sample;
+} sample __attribute__((section(".bss.psx_low")));
 
 void psx_reset_samples(void)
 {

@@ -64,10 +64,7 @@ static size_t heap_bytes(size_t bytes) { return bytes / sizeof(heap_blk) * sizeo
 
 static void game_heaps(ShipGame *game)
 {
-#ifdef SHIP_PSX
-    static ShipGameHeaps heaps;
-    game->heaps = &heaps;
-#else
+#ifndef SHIP_PSX
     game->heaps = calloc(1, sizeof *game->heaps);
     if (!game->heaps) abort();
 #endif
@@ -275,13 +272,16 @@ bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *asset
     }
     for (unsigned i = 0; i < 6; ++i)
         game->host->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
+#ifdef SHIP_PSX
+    ShipBootPages *pages = &game->heaps->boot.pages;
+#else
+    ShipBootPages *pages = &host->boot;
+#endif
     for (unsigned i = 0; i < 2; ++i) {
-        game->host->display.ot[i] = game->host->ot[i];
-        game->host->display.packets[i] = game->host->packets[i];
-        game->host->frame.buffers[i].ot = game->host->ot[i];
-        game->host->frame.buffers[i].packets = game->host->packets[i];
+        host->display.ot[i] = host->frame.buffers[i].ot = pages->ot[i];
+        host->display.packets[i] = host->frame.buffers[i].packets = pages->packets[i];
     }
-    game->host->display.packet_capacity = sizeof game->host->packets[0];
+    host->display.packet_capacity = sizeof pages->packets[0];
     game->host->controller.poll = &game->poll;
     game->host->controller.frame = &game->host->frame;
     game->host->frame.renderer = &game->host->renderer;
@@ -315,9 +315,9 @@ void ship_sim_close(ShipGame *game)
 #ifndef SHIP_PSX
     free(game->heaps);
     game->heaps = NULL;
+    ship_executable_free(&game->executable);
 #endif
     if (ship_psyz_gte_bind(game->previous_gte) != &game->gte) abort();
-    ship_executable_free(&game->executable);
     for (unsigned i = 0; i < SHIP_FILE_HANDLES; i++)
         ship_file_close(&game->files.handles[i]);
     ship_disc_close(&game->disc);
@@ -394,8 +394,8 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #ifndef SHIP_PSX
     for (unsigned i = 0; i < sizeof ship_movie_names / sizeof *ship_movie_names; ++i)
         ship_movie_sectors(&game->disc, ship_movie_names[i], &game->movie_start[i], &game->movie_end[i]);
-#endif
     game_heaps(game);
+#endif
     if (!skip_presents)
         for (unsigned i = 0; i < 120; ++i) VSync(0);
 
@@ -416,16 +416,28 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         .allocation_records = game->host->spu_records, .samples = game->samples,
     };
     ship_sound_startup(&startup);
+#ifdef SHIP_PSX
+    /* No sample pointers may survive reuse of the upload area. */
+    memset(game->samples, 0, sizeof game->samples);
+    game->executable.size = sizeof game->heaps->resident;
+    memset(game->heaps->boot.uploads, 0, sizeof game->heaps->boot.uploads);
+#endif
     /* Retail's playlist has its own root-counter seed, separate from BIOS rand. */
     if (music_seed) game->sound_random = music_seed;
     ship_controller_install(&game->host->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
     ship_controller_delay(&game->poll, &game->host->frame, 0);
     ship_sound_output_mode(&game->sound, 2, (ShipSoundExternal){0});
+#ifndef SHIP_PSX
     ship_heap_reset(ship_active_heap, NULL);
+#endif
     /* The small embedded pools serve boot's display/controller setup only.
      * Runtime buffers need native-width packets/polygons and heap ownership
      * compatible with ship_frame_resize. Main's reset above precedes them. */
     ship_frame_enter(&game->host->frame);
+#ifdef SHIP_PSX
+    /* Retire the boot pages and install their replacements atomically. */
+    game_heaps(game);
+#endif
     const int32_t buffers = game->host->frame.count;
     game->host->frame.count = 0;
     ship_frame_resize(&game->host->frame, ship_active_heap, buffers);

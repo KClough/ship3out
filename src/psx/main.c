@@ -8,7 +8,7 @@
 #include <libetc.h>
 #include <stdio.h>
 
-ShipGame game;
+ShipGame game __attribute__((section(".bss.psx_low")));
 static ShipGameHost game_host;
 
 uint32_t psx_tick_ms;
