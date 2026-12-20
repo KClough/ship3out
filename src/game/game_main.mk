@@ -81,8 +81,13 @@ sim:
 $(BUILD)/race-state-compare: tests/race_state_compare.c src/semantic_registry.c include/wipe/semantic.h include/wipe/semantic_fields.h include/wipe/semantic_pools.h | $(BUILD)
 	$(CC) $(WARN) -Iinclude $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 
+$(BUILD)/presentation-camera: tests/presentation_camera.c src/game/presentation_camera.h | $(BUILD)
+	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/game $(CFLAGS) $(LDFLAGS) -MMD -MP -o $@ $<
+-include $(BUILD)/presentation-camera.d
+
 .PHONY: check-race-separation
-check-race-separation: $(BUILD)/ship3out $(BUILD)/ship3out-machine-g $(BUILD)/race-state-compare sim
+check-race-separation: $(BUILD)/ship3out $(BUILD)/ship3out-machine-g $(BUILD)/race-state-compare $(BUILD)/presentation-camera sim
+	$(BUILD)/presentation-camera
 	python3 tests/race_separation.py $(BUILD) $(if $(ASSETS),"$(ASSETS)")
 
 SIM_SRCS := src/game/sim_main.c src/game/sim_input.c src/game/semantic_native.c src/semantic_registry.c
