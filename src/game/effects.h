@@ -98,7 +98,13 @@ typedef struct {
 /* Retail's ring: 256 records, mask 255. PAL 2X-8X trails missile smoke every
  * substep (weapon_missile.h), so substepped races widen the mask to the full
  * capacity and the ring keeps as long a span of updates. */
-enum { SHIP_EVENT_CAPACITY = SCENE_EVENT_CAPACITY, SHIP_SMOKE_RGB = 0x181820 };
+#ifdef SHIP_PSX
+/* Even at 30 Hz only presentation is interpolated. Simulation stays at PAL 1X. */
+enum { SHIP_EVENT_CAPACITY = 256 };
+#else
+enum { SHIP_EVENT_CAPACITY = SCENE_EVENT_CAPACITY };
+#endif
+enum { SHIP_SMOKE_RGB = 0x181820 };
 typedef struct {
     uint32_t index;
     EventRec48 records[SHIP_EVENT_CAPACITY];

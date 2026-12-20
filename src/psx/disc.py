@@ -79,4 +79,4 @@ for directory in ('WIPEOUT3', 'WIPEOUTC'):
     archives.extend(f'{directory}/{track.name[5:]}={track}' for track in tracks)
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
-                *languages, *archives], check=True)
+                f'MENU.BIN={program.with_suffix(".menu")}', *languages, *archives], check=True)

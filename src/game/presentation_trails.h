@@ -15,7 +15,12 @@ typedef struct {
 
 typedef struct {
     ShipTrailEmitter emitters[15];
+#ifdef SHIP_PSX
+    /* Both GPU pictures consume these rings before the next insertion. */
+    const RacerResetBlock *engines, *tips[2];
+#else
     RacerResetBlock engines[15], tips[2];
+#endif
     uint32_t seed;
     int32_t fade, count;
     uint8_t player, page;

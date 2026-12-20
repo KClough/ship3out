@@ -56,10 +56,12 @@ void ship_game_race_reset(ShipGame *game, int32_t mode, int32_t poll_clock)
     }
     memset(race->next_hyperthrust, 0, sizeof race->next_hyperthrust);
     memset(race->step_sections, 0, sizeof race->step_sections);
+#ifndef SHIP_PSX
     memset(&race->contacts, 0, sizeof race->contacts);
+    memset(race->ai_motion, 0, sizeof race->ai_motion);
+#endif
     memset(race->wall_impacts, 0, sizeof race->wall_impacts);
     memset(race->track_motion, 0, sizeof race->track_motion);
-    memset(race->ai_motion, 0, sizeof race->ai_motion);
     race->crossings_pending = 0;
     if (ship_game_capturing(game)) race->visual->music_banner = 0;
     game->sound_engine.reverb_gate = 0; /* 80176270 */
@@ -335,10 +337,13 @@ void ship_game_race_view_prepare(ShipGame *game, int32_t index)
         race_driving_lens(game, racer);
     }
     if (!capture) return;
+    ShipWatchCamera *watch = NULL;
+#ifndef SHIP_PSX
+    if (race->visual->director) watch = &race->visual->watch[index != race_primary_racer_index];
+#endif
     SHIP_EMIT(game, "projection",
         ShipRaceVisual *visual = race->visual;
         visual->current_view = index != race_primary_racer_index;
-        ShipWatchCamera *watch = visual->director ? &visual->watch[visual->current_view] : NULL;
         const unsigned cls = racer_class_index;
         ship_game_projection(&game->host->game_renderer, watch ? watch->left : racer->camera_left,
                               watch ? watch->right : racer->camera_right,
@@ -657,6 +662,7 @@ void ship_game_race_view_effects(ShipGame *game)
     const bool capture = ship_game_capturing(game);
     const bool pool = capture && race_effect_pool(game);
     ShipRaceStepView *view = NULL;
+#ifndef SHIP_PSX
     if (capture && stepped && ship_scene_on && race->visual->step_view_count < 2) {
         view = &race->visual->step_views[race->visual->step_view_count++];
         view->gte = *game->host->renderer.gte;
@@ -666,6 +672,7 @@ void ship_game_race_view_effects(ShipGame *game)
         view->scene_view = ship_scene_open_view();
         view->viewed = (unsigned)race_active_racer->ship_index;
     }
+#endif
 #endif
     ShipSpawnView projected;
     ship_effect_spawns_update(&game->view_gte, race->active_camera->object, race->spawn.records, race_ships,
@@ -704,7 +711,7 @@ void ship_game_race_view_effects(ShipGame *game)
     }
 }
 
-#ifndef SHIP_NO_DISPLAY
+#if !defined(SHIP_NO_DISPLAY) && !defined(SHIP_PSX)
 void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
 {
     ShipGameRace *race = &game->race;
@@ -739,11 +746,6 @@ void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
         renderer.ot = ot;
         renderer.packets = packets;
         ShipEffects effects = race->visual->effects;
-#ifdef SHIP_PSX
-        uint32_t scratch_words[SHIP_SCRATCH_WORDS];
-        memcpy(scratch_words, effects.scratch, sizeof scratch_words);
-        effects.scratch = scratch_words;
-#endif
         renderer.shared = effects.scratch;
         effects.renderer = &renderer;
         effects.camera = camera;

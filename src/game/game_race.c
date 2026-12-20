@@ -368,8 +368,10 @@ void ship_game_race_trails(ShipGame *game)
     _Static_assert(sizeof(TrailQuad) == sizeof(VariableRecord), "trail primitive storage");
     race_trail_rings(game);
     ShipGameRace *race = &game->race;
+#ifndef SHIP_PSX
     memset(race->visual->scene_trails, 0, sizeof race->visual->scene_trails);
     memset(race->visual->scene_trail_samples, 0, sizeof race->visual->scene_trail_samples);
+#endif
     for (unsigned i = 0; i < race_racer_count; ++i)
         race->visual->trail_state[i] = (RacerTrailState){.glow_box_clock = -2};
     heap_blk *heap = ship_temp_heap;

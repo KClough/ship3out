@@ -4,6 +4,7 @@
 #include "ship_abort.h"
 #include "frame_internal.h"
 #include "racer_effects.h"
+#include "file_io.h"
 #include <libcd.h>
 #include <libetc.h>
 #include <stdio.h>
@@ -57,7 +58,11 @@ static bool wait_tick(void)
         if (frame->busy) ship_frame_try_flip(frame);
         const bool pending = frame->busy;
         ship_frame_leave(frame);
-        if (late >= 0) return late >= 40;
+        /* Six pictures span five PAL updates. A double picture takes
+         * 66.7 ms; its 26.7 ms debt can round up to two fields and takes
+         * several single pictures to repay. Only skip once the measured
+         * debt exceeds a whole update. Never shift the input deadline. */
+        if (late >= 0) return psx_interpolate && !race_split_screen ? late > 40 : late >= 40;
         if (!pending) VSync(0);
     }
 }
@@ -141,6 +146,40 @@ static void race(void)
     psx_racing = false;
 }
 
+extern void psx_flush_cache(void);
+extern uint8_t __menu_end[];
+
+static __attribute__((noinline, section(".menu_entry"))) void frontend(void)
+{
+    ship_game_frontend_open(&game);
+    ship_game_frontend_begin(&game);
+    ship_game_frontend_assets(&game);
+    ship_game_frontend_finish(&game);
+    while (!game.session.quit) {
+        ship_game_frontend_poll(&game);
+        ship_game_frontend_draw(&game);
+        ship_game_frontend_input(&game);
+        ship_game_frontend_present(&game);
+    }
+    ship_game_frontend_end(&game);
+}
+
+/* Only this resident section can enter the overlay. Keep it separate even
+ * when LTO inlines race setup into main. */
+static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
+{
+    /* Only the menu's free tail is available until its code returns. */
+    heap_blk *arena = ship_temp_heap;
+    const char *path = "\\MENU.BIN;1";
+    const size_t bytes = (uintptr_t)__menu_end - (uintptr_t)arena;
+    if (ship_file_size(&game.files, path) != bytes ||
+        ship_read_file(&game.files, path, arena) != bytes) abort();
+    psx_flush_cache();
+    ship_temp_heap = (heap_blk *)__menu_end;
+    frontend();
+    ship_temp_heap = arena;
+}
+
 int main(void)
 {
     ResetCallback();
@@ -149,17 +188,7 @@ int main(void)
     ship_game_boot(&game, 0);
     ship_game_startup(&game);
     for (;;) {
-        ship_game_frontend_open(&game);
-        ship_game_frontend_begin(&game);
-        ship_game_frontend_assets(&game);
-        ship_game_frontend_finish(&game);
-        while (!game.session.quit) {
-            ship_game_frontend_poll(&game);
-            ship_game_frontend_draw(&game);
-            ship_game_frontend_input(&game);
-            ship_game_frontend_present(&game);
-        }
-        ship_game_frontend_end(&game);
+        run_frontend();
         ship_game_race_session(&game);
         do race(); while (ship_game_race_next(&game));
         race_link_mode = 2;

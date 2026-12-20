@@ -108,9 +108,13 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
 }
 
 /* Retain the later layer (HUD, sky, particles) at its original depth. */
-static void replace_world(ShipOrderingTag *ot, const ShipOrderingTag *from, const ShipOrderingTag *to)
+static void replace_world(ShipOrderingTag *ot, const ShipOrderingTag *heads,
+                          const ShipOrderingTag *from, const ShipOrderingTag *to)
 {
     for (unsigned i = 0; i < BUCKETS; ++i) {
+        /* Restore the endpoint's dynamic head while visiting this bucket.
+         * No second walk over the 4 KiB table after DMA retires. */
+        ot[i] = heads[i];
         if (from[i].tag == to[i].tag) continue;
         ShipOrderingTag *tail = &ot[i];
         while (tail->tag != from[i].tag) tail = nextPrim(tail);
@@ -168,11 +172,9 @@ void psx_present_sample(void)
     ShipOrderingTag *ot = buffer->ot;
     /* Drop the previous draw environment and mask. Each bucket now has
      * zero or more dynamic packets followed by its recorded world head. */
-    if (psx_deferred) {
-        memcpy(ot, sample.base, sizeof sample.base);
-        psx_deferred = 0;
-    } else ot[BUCKETS - 1].tag = getaddr(&frame->masks[frame->index]);
-    replace_world(ot, sample.early, sample.late);
+    if (!psx_deferred) ot[BUCKETS - 1].tag = getaddr(&frame->masks[frame->index]);
+    replace_world(ot, psx_deferred ? sample.base : ot, sample.early, sample.late);
+    psx_deferred = 0;
     const unsigned page = host->presentation.page;
     DR_ENV *old = &host->display.overlay[page ^ 1].dr_env;
     DR_ENV *next = &host->display.overlay[page].dr_env;

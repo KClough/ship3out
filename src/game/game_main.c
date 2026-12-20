@@ -71,12 +71,19 @@ static size_t heap_bytes(size_t bytes) { return bytes / sizeof(heap_blk) * sizeo
 
 static void game_heaps(ShipGame *game)
 {
-#ifndef SHIP_PSX
+#ifdef SHIP_PSX
+    static _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
+    ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
+                   main_heap, (u32)heap_bytes(sizeof main_heap));
+    /* The first header occupies unused bytes before SHADOW_PIXELS. Reserve
+     * the banks as a used block; only texture scratch uses the free tail. */
+    ship_heap_reset(ship_temp_heap, game->heaps->boot.uploads);
+#else
     game->heaps = calloc(1, sizeof *game->heaps);
     if (!game->heaps) abort();
-#endif
     ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
                    game->heaps->main_heap, (u32)heap_bytes(sizeof game->heaps->main_heap));
+#endif
 }
 
 bool ship_game_open(ShipGame *game, ShipGameHost *host, const char *assets)
@@ -428,7 +435,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #ifdef SHIP_PSX
     /* No sample pointers may survive reuse of the upload area. */
     memset(game->samples, 0, sizeof game->samples);
-    game->executable.size = sizeof game->heaps->resident;
+    game->executable.size = sizeof game->heaps->boot.banks;
     memset(game->heaps->boot.uploads, 0, sizeof game->heaps->boot.uploads);
 #endif
     /* Retail's playlist has its own root-counter seed, separate from BIOS rand. */
@@ -693,6 +700,22 @@ void ship_game_startup(ShipGame *game)
     ship_startup_assets_load(&game->assets);
     startup_publish(game);
     DrawSync(0);
+#ifdef SHIP_PSX
+    /* Models were decoded into the main heap, including the droid's own
+     * copy backing its animation streams. The last shadow upload has
+     * retired; drop the input views before the menu resets the temp heap.
+     * SDK and game data at fixed addresses bypass the CD image. */
+    game->executable = (ShipExecutableData){0};
+    memset(game->models.banks, 0, sizeof game->models.banks);
+    memset(game->models.images, 0, sizeof game->models.images);
+    memset(game->models.models, 0, sizeof game->models.models);
+    memset(game->assets.effect_banks, 0, sizeof game->assets.effect_banks);
+    game->assets.route_image = game->assets.droid_bank = game->assets.shadow_pixels = NULL;
+    game->assets.droid_model = NULL;
+    game->texture_batch.count = 0;
+    memset(game->host->texture_images, 0, sizeof game->host->texture_images);
+    memset(game->host->frame.commands, 0, sizeof game->host->frame.commands);
+#endif
 }
 
 static void startup_records(ShipGame *game)

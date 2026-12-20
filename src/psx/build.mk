@@ -21,6 +21,11 @@ PSX_COLD := $(filter $(PSX)/game/frontend% $(PSX)/game/game_frontend% $(PSX)/gam
     $(PSX)/game/startup% $(PSX)/game/card% $(PSX)/game/heap_% $(PSX)/game/archive% \
     $(PSX)/game/port_settings% $(PSX)/game/game_race_menu.o $(PSX)/game/progression% \
     $(PSX)/game/game_main.o $(PSX)/game/game_race.o $(PSX)/game/model_loader.o \
+    $(PSX)/game/animation_assets.o $(PSX)/game/texture_% $(PSX)/game/scene_models.o \
+    $(PSX)/game/race_assets% $(PSX)/game/circuit_config% \
+    $(PSX)/game/circuit_sections.o $(PSX)/game/circuit_objects.o $(PSX)/game/circuit_laps.o \
+    $(PSX)/game/recording% $(PSX)/game/challenge% $(PSX)/game/standings% $(PSX)/game/pause% \
+    $(PSX)/game/music% $(PSX)/game/text_% \
     $(PSX)/psx/archive_open.o $(PSX)/psx/cd.o,$(PSX_OBJS))
 $(PSX_COLD): private PSX_FLAGS += -Os
 PSX_LD := $(wildcard src/psx/*.ld)
@@ -82,8 +87,10 @@ $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	    -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
 $(PSX_IMAGES:=.bin): %.bin: %.elf
-	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary $< $@
-$(PSX_IMAGES:=.iso): %.iso: %.bin src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend $< $@
+$(PSX_IMAGES:=.menu): %.menu: %.elf
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .frontend $< $@
+$(PSX_IMAGES:=.iso): %.iso: %.bin %.menu src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@
 -include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)

@@ -139,22 +139,30 @@ typedef struct {
     RacerTrailState trail_state[15];
     RECT glow_read[15];
     uint8_t glow_volume[15];
+#ifndef SHIP_PSX
     RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
     ShipTrailHistory scene_trail_samples[15];
+#endif
     ObjectHeader *trail_models;
     uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
     uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
+#ifndef SHIP_PSX
     ShipRaceStepView step_views[2];
     uint8_t step_view_count;
+#endif
     ShipCameraFrame published[SCENE_RACE_PLAYERS];
     ShipCameraBinding binding;
     unsigned current_view;
     ViewCamera *eye; /* Current output eye, never installed as the gameplay camera. */
+#ifndef SHIP_PSX
     ShipWatchCamera watch[SCENE_RACE_PLAYERS];
     bool director, director_clearance;
     ShipWatchVisibility watch_visibility;
     Gte watch_gte;
+#else
+    bool director;
+#endif
     uint8_t watch_mask[15];
     ShipHudPackets hud_packets;
     ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
@@ -247,7 +255,16 @@ typedef struct {
     int16_t route_levels[7];
     uint8_t route_palette[7][4];
     uint8_t config[SHIP_CIRCUIT_CONFIG_BYTES];
+#ifdef SHIP_PSX
+    /* Pointer-free little-endian records already have the native camera layout. */
+    union {
+        uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
+        CircuitEntry camera_entries[128];
+    };
+    _Static_assert(128 * sizeof(CircuitEntry) == SHIP_CIRCUIT_ENTRIES_BYTES, "camera entry layout");
+#else
     uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
+#endif
     FaceSlot bonuses[24];
     /* 8012268c's pre-loop setup (800f8464..800edec0). */
     ShipBirds birds;
@@ -291,8 +308,10 @@ typedef struct {
     ShipTrackMotion track_motion[15];
     double pitch_fractions[15]; /* Reduced input at 2×–8×: residual above the retail pitch field */
     uint16_t precise_pitch_players;
+#ifndef SHIP_PSX
     ShipAiMotion ai_motion[15]; /* the PAL update's AI decisions, for its substeps */
     ShipContactTimes contacts;
+#endif
     uint16_t contact_pushed[15];    /* dev: the same since the last trace sample */
     /* PAL 2X-8X lap crossings: each ship's section and position after its
      * latest step; its latest forward crossing of the lap line, in PAL
@@ -320,7 +339,9 @@ typedef struct {
     uint16_t pause_fields; /* pause updates, scrolling its playing track */
     ShipGameRaceMenu results;
     uint16_t event_page; /* alternating script bank, seeded on entry */
+#ifndef SHIP_PSX
     CircuitEntry camera_entries[128];
+#endif
     CircuitView camera_views[CIRCUIT_VIEW_COUNT];
     int16_t camera_modes[CIRCUIT_ROUTE_MODE_COUNT];
     ShipCameraRoute camera_route;

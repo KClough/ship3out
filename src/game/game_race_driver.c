@@ -18,6 +18,16 @@
 #include "psx.h"
 #endif
 
+static ShipWatchVisibility *race_watch(ShipRaceVisual *visual)
+{
+#ifdef SHIP_PSX
+    (void)visual;
+    return NULL;
+#else
+    return visual->director ? &visual->watch_visibility : NULL;
+#endif
+}
+
 #ifndef SHIP_NO_DISPLAY
 void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock)
 {
@@ -136,7 +146,9 @@ bool ship_game_race_frame_input(ShipGame *game)
 
 void ship_game_race_publish_world(ShipGame *game)
 {
+#ifndef SHIP_PSX
     game->race.visual->step_view_count = 0;
+#endif
     ShipGameRace *race = &game->race;
     publish_pickups(race->visual);
     race->visual->text_index = game->host->frame.index * 300;
@@ -174,8 +186,9 @@ bool ship_game_race_frame(ShipGame *game, ShipRaceTick *tick)
 void ship_game_race_view_begin(const ShipGame *game)
 {
     const ShipGameRace *race = &game->race;
-    game->host->game_renderer.frame = race->visual->director ? race->visual->watch_visibility.view.frame : race->visibility.frame;
-    game->host->game_renderer.watch = race->visual->director ? &race->visual->watch_visibility : NULL;
+    ShipWatchVisibility *watch = race_watch(race->visual);
+    game->host->game_renderer.frame = watch ? watch->view.frame : race->visibility.frame;
+    game->host->game_renderer.watch = watch;
     ship_frame_claim(&game->host->frame);
     game->race.visual->hud_packets.buffer = (int16_t)game->host->frame.index;
     game->race.visual->text_index = (uint32_t)game->host->frame.primitive_base;
@@ -331,11 +344,10 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
             sink = ship_game_render_world;
             sink.draw = publish_world_view;
         }
-        const bool spectator = capture && race->visual->director;
+        ShipWatchVisibility *watch = capture ? race_watch(race->visual) : NULL;
         ship_game_visit_world(&race->circuit, &race->visibility, race_racers[i].camera,
-                              capture && !spectator ? &sink : NULL, game);
-        if (spectator) {
-            ShipWatchVisibility *watch = &race->visual->watch_visibility;
+                              capture && !watch ? &sink : NULL, game);
+        if (watch) {
             const unsigned slot = race->visual->current_view;
             ship_game_visit_watch_world(&race->circuit, watch, watch->view.cameras[slot], &sink, game);
         }

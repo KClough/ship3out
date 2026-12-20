@@ -25,3 +25,10 @@ _start:
 2:
     b       2b
     nop
+
+/* BIOS A(44h): invalidate the instruction cache after menu DMA. */
+.globl psx_flush_cache
+psx_flush_cache:
+    li      $t0, 0xa0
+    jr      $t0
+    li      $t1, 0x44
