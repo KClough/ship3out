@@ -73,19 +73,27 @@ void ship_file_close(ShipFile *file)
     *file = (ShipFile){0};
 }
 
-/* The game reads the early banks from CD. The SDK's tables and mutable
- * initialized data already occupy their original addresses in the EXE. */
-bool psx_load_banks(ShipGame *game)
+/* STARTUP.BIN omits the language span. Read whole sectors, including
+ * the shared boundary sectors, and keep the packed address base expected
+ * by ship_executable_at. Only one window is live at a time. */
+void psx_load_startup(ShipGame *game, PsxStartupStage stage)
 {
-    const char *path = "\\STARTUP.BIN;1";
-    const uint32_t size = ship_file_size(&game->files, path);
-    static ShipGameHeaps storage __attribute__((section(".bss.psx_temp")));
-    _Static_assert(sizeof storage.boot <= sizeof storage.temp_heap, "boot storage exceeds temp heap");
-    if (size != sizeof storage.boot.banks + sizeof storage.boot.uploads ||
-        ship_read_file(&game->files, path, storage.temp_heap + sizeof storage.boot.code) != size) return false;
-    game->heaps = &storage;
-    game->executable = (ShipExecutableData){storage.temp_heap + sizeof storage.boot.code, 0x80010000, size};
-    return true;
+    enum { LOGO_OFFSET = 0x39800, SOUND_OFFSET = 0x4d000, END = 0xb7000 };
+    static const struct { uint32_t start, end; } spans[] = {
+        [PSX_LOGO] = {LOGO_OFFSET, SOUND_OFFSET + SHIP_FILE_SECTOR},
+        [PSX_SAMPLES] = {SOUND_OFFSET, END},
+        [PSX_BANKS] = {0, PSX_BOOT_BANKS},
+    };
+    _Static_assert(PSX_BOOT_CODE + END - SOUND_OFFSET <= SHIP_GAME_TEMP_BYTES,
+                   "startup transfer exceeds course arena");
+    ShipFile *file = ship_file_open(&game->files, "\\STARTUP.BIN;1", NULL);
+    if (!file || file->size != END) abort();
+    const uint32_t start = spans[stage].start, bytes = spans[stage].end - start;
+    uint8_t *window = game->heaps->temp_heap + PSX_BOOT_CODE;
+    file->offset = start;
+    if (ship_file_read(file, window, bytes / SHIP_FILE_SECTOR) != bytes / SHIP_FILE_SECTOR) abort();
+    ship_file_close(file);
+    game->executable = (ShipExecutableData){window, 0x80010000 + start, bytes};
 }
 
 static bool playing;

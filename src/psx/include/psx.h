@@ -6,7 +6,9 @@
 /* Fixed-address services and the console's one game instance. */
 extern ShipGame game;
 long ChangeClearRCnt(long counter, long clear);
-bool psx_load_banks(ShipGame *game);
+enum { PSX_BOOT_CODE = 0x3000, PSX_BOOT_BANKS = 0x3a000 };
+typedef enum { PSX_LOGO, PSX_SAMPLES, PSX_BANKS } PsxStartupStage;
+void psx_load_startup(ShipGame *game, PsxStartupStage stage);
 void psx_music_init(ShipGame *game);
 extern bool psx_racing;
 void psx_cold_init(void);

@@ -80,10 +80,10 @@ static union {
 static void game_heaps(ShipGame *game)
 {
 #ifdef SHIP_PSX
-    ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
+    ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(game->heaps->temp_bytes),
                    main_storage.heap, (u32)heap_bytes(sizeof main_storage.heap));
     /* The boot overlay reserves its first word range for the heap header. */
-    ship_heap_reset(ship_temp_heap, game->heaps->boot.uploads);
+    ship_heap_reset(ship_temp_heap, game->heaps->temp_heap + PSX_BOOT_CODE + PSX_BOOT_BANKS);
 #else
     game->heaps = calloc(1, sizeof *game->heaps);
     if (!game->heaps) abort();
@@ -97,12 +97,21 @@ bool ship_game_open(ShipGame *game, ShipGameHost *host, const char *assets)
     return ship_game_open_source(game, host, assets, NULL);
 }
 
+static void bind_samples(ShipGame *game)
+{
+    const ShipExecutableData *exe = &game->executable;
+    for (unsigned i = 0; i < 64; ++i) {
+        uint32_t address = ship_executable_word(exe, SAMPLE_TABLE + i * 4);
+        if (!address) break;
+        /* Upload transfers the payload rounded up to 64 bytes. */
+        uint32_t payload = (ship_asset_be32(ship_executable_at(exe, address, 48) + 12) + 63u) & ~63u;
+        game->samples[i] = ship_executable_at(exe, address, 48 + payload);
+    }
+}
+
 static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
 {
-#ifdef SHIP_PSX
-    /* The console's single game is already zeroed by startup. */
-    if (!psx_load_banks(game)) return false;
-#else
+#ifndef SHIP_PSX
     memset(game, 0, sizeof *game);
     if (image) {
         game->disc = *image;
@@ -228,14 +237,8 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
     }
     game->texture_batch.capacity = 400;
 
-    for (unsigned i = 0; i < 64; ++i) {
-        uint32_t address = ship_executable_word(exe, SAMPLE_TABLE + i * 4);
-        if (!address) break;
-        /* Upload transfers the payload rounded up to 64 bytes. */
-        uint32_t payload = (ship_asset_be32(ship_executable_at(exe, address, 48) + 12) + 63u) & ~63u;
-        game->samples[i] = ship_executable_at(exe, address, 48 + payload);
-    }
 #ifndef SHIP_PSX
+    bind_samples(game);
     for (unsigned i = 0; i < 6; ++i) {
         game->language.tables[i] = ship_executable_at(exe, language_tables[i], STARTUP_END - language_tables[i]);
         game->language.table_bytes[i] = STARTUP_END - language_tables[i];
@@ -382,6 +385,9 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 
     ResetCallback();
 #endif
+#ifdef SHIP_PSX
+    psx_load_startup(game, PSX_LOGO);
+#endif
     ResetGraph(0);
     SetGraphDebug(0);
     ship_startup_clear(startup_clear);
@@ -413,7 +419,11 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         VSync(0);
     }
 
-#ifndef SHIP_PSX
+#ifdef SHIP_PSX
+    /* DrawSync retired the logo DMA; its pixels now live in VRAM. */
+    psx_load_startup(game, PSX_SAMPLES);
+    bind_samples(game);
+#else
     for (unsigned i = 0; i < sizeof ship_movie_names / sizeof *ship_movie_names; ++i)
         ship_movie_sectors(&game->disc, ship_movie_names[i], &game->movie_start[i], &game->movie_end[i]);
     game_heaps(game);
@@ -441,8 +451,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #ifdef SHIP_PSX
     /* No sample pointers may survive reuse of the upload area. */
     memset(game->samples, 0, sizeof game->samples);
-    game->executable.size = sizeof game->heaps->boot.banks;
-    memset(game->heaps->boot.uploads, 0, sizeof game->heaps->boot.uploads);
+    psx_load_startup(game, PSX_BANKS);
 #endif
     /* Retail's playlist has its own root-counter seed, separate from BIOS rand. */
     if (music_seed) game->sound_random = music_seed;

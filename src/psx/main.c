@@ -225,6 +225,15 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 
 static __attribute__((noinline, section(".boot_entry"))) void boot(void)
 {
+    /* Only the interpolated build needs a third, independent DMA stream. */
+#ifdef SHIP_PSX_30FPS
+    enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES + sizeof(PsxPacketPage) };
+#else
+    enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES };
+#endif
+    static _Alignas(16) uint8_t arena[ARENA_BYTES] __attribute__((section(".bss.psx_temp")));
+    static ShipGameHeaps heaps = {arena, sizeof arena};
+    game.heaps = &heaps;
     if (!ship_game_open(&game, &game_host, NULL)) abort();
     ship_game_boot(&game, 0);
     ship_game_startup(&game);

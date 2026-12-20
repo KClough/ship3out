@@ -37,7 +37,7 @@ enum {
 #ifdef SHIP_PSX
     /* The CD window grows from the front, opposite resident course data.
      * Both frame pages live in the main heap, including split play. */
-    SHIP_GAME_TEMP_BYTES = 0xcc000,
+    SHIP_GAME_TEMP_BYTES = 0xa8000,
     SHIP_GAME_MAIN_BYTES = 0x50000,
 #else
     SHIP_GAME_TEMP_BYTES = 0x220000,
@@ -50,19 +50,12 @@ typedef struct {
     uint8_t packets[2][81920];
 } ShipBootPages;
 
-/* The console loads boot code, banks and uploads into the course arena.
- * After the uploads retire, only code and banks stay reserved until the
- * first menu. Boot display pages instead borrow the future main heap. */
+/* The console reuses one course arena for each CD transfer. Its size
+ * depends on whether the build also draws interpolation endpoints. */
 typedef struct {
 #ifdef SHIP_PSX
-    union {
-        struct {
-            uint8_t code[0x3000]; /* .boot, including the initial heap header */
-            uint8_t banks[0x3a000];
-            uint8_t uploads[0xb7000 - 0x3a000];
-        } boot;
-        _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
-    };
+    uint8_t *temp_heap;
+    uint32_t temp_bytes;
 #else
     _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
     _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];

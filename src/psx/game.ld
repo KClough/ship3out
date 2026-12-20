@@ -24,7 +24,7 @@ SECTIONS
         /* Leave room for the arena's first heap header while running. */
         .boot {
             . = 32;
-            *(.boot_entry .text.game_data_open* .text.ship_game_open*
+            *(.boot_entry .text.psx_load_startup* .text.game_data_open* .text.ship_game_open*
               .text.ship_game_boot* .text.ship_game_startup* .text.ship_startup_clear*)
             . = ALIGN(2048);
             __boot_end = .;

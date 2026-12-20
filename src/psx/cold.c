@@ -54,7 +54,7 @@ static void activate(int image)
 
 void psx_cold_init(void)
 {
-    uint8_t *source = game.heaps->boot.uploads;
+    uint8_t *source = game.heaps->temp_heap + PSX_BOOT_CODE + PSX_BOOT_BANKS;
     const char *path = "\\COLD.BIN;1";
     const uint32_t bytes = sizes[PAUSE] + sizes[RESULTS] + sizes[RESTART];
     if (ship_file_size(&game.files, path) != bytes ||
