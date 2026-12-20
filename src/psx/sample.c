@@ -14,7 +14,8 @@ static struct {
     MATRIX previous, basis;
     ShipCameraBinding binding;
     unsigned weight;
-    ShipWatchVisibility visibility;
+    ShipWorldView world;
+    uint32_t seen[(INT16_MAX + 1) / 32];
     ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
     _Alignas(4) uint8_t packets[SHIP_FRAME_PACKET_BYTES];
     POLY_FT4 quads[750];
@@ -31,6 +32,25 @@ void psx_reset_samples(void)
 static int32_t interpolate(int32_t previous, int32_t current, int phase)
 {
     return current + (previous - current) * phase / 6;
+}
+
+/* The second picture precedes the next world visit, so both can use
+ * the same ordered selection. Freeze triangle membership as well: the
+ * second pass must neither read nor update the gameplay visibility tags. */
+static void retain_world(void *context, const ShipWorldView *world)
+{
+    ShipGameRenderer *render = context;
+    sample.world = *world;
+    sample.world.eye = NULL;
+    size_t count = render->circuit->object_count;
+    if (count > INT16_MAX + 1u) count = INT16_MAX + 1u;
+    memset(sample.seen, 0, ((count + 31) / 32) * sizeof *sample.seen);
+    for (size_t i = 0; i < world->object_count; ++i) {
+        const unsigned id = world->objects[i].index;
+        sample.seen[id / 32] |= 1u << (id % 32);
+    }
+    sample.world.seen = sample.seen;
+    ship_game_render_world.draw(context, world);
 }
 
 void psx_sample_world(ShipGame *source, int index)
@@ -76,7 +96,9 @@ void psx_sample_world(ShipGame *source, int index)
         memcpy(sample.late, render->renderer->ot, sizeof sample.late);
         sample.index = index;
     }
-    ship_game_visit_world(&race->circuit, &visible, view, &ship_game_render_world, render);
+    ShipWorldSink sink = ship_game_render_world;
+    if (pair) sink.draw = retain_world;
+    ship_game_visit_world(&race->circuit, &visible, view, &sink, render);
     if (pair) memcpy(sample.early, render->renderer->ot, sizeof sample.early);
 }
 
@@ -116,15 +138,12 @@ void psx_present_sample(void)
     extra.packets = sample.packets;
     extra.quads = sample.quads;
     extra.split = sample.triangles;
-    sample.visibility.view = game.race.visibility;
-    memset(sample.visibility.seen[0], 0, sizeof sample.visibility.seen[0]);
     const ShipCameraFrame *camera = &game.race.visual->published[0];
     ViewCamera *view = ship_camera_bind(&sample.binding, camera, &game.race.circuit.circuit);
-    sample.visibility.view.cameras[0] = view;
+    sample.world.eye = view->object;
     SetGeomOffset(camera->geometry[0], camera->geometry[1]);
     render->renderer = &extra;
-    ship_game_visit_watch_world(&game.race.circuit, &sample.visibility, view,
-                                &ship_game_render_world, render);
+    ship_game_render_world.draw(render, &sample.world);
     if (psx_deferred) {
         extra.ot = sample.base;
         psx_draw_motion(view, 0, true);
