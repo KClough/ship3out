@@ -6,9 +6,9 @@ void ship_frame_wait(ShipFrame *frame)
     for(;;){
         ship_psyz_advance_atomic(2);
         ship_frame_enter(frame);
-#ifdef SHIP_PSX
-        /* The benchmark still waits for the same draw-complete interrupt.
-         * Poll between critical sections so DMA and pad IRQs can run. */
+#ifdef SHIP_PSX_30FPS
+        /* DMA may have finished before the scanline deadline. Never
+         * hold interrupts masked while waiting for that deadline. */
         if(!frame->period && !frame->enabled)ship_frame_try_flip(frame);
 #endif
         int32_t ready=frame->enabled;
@@ -18,6 +18,7 @@ void ship_frame_wait(ShipFrame *frame)
         ship_psyz_advance_atomic(2);
         if(ready)break;
 #ifdef SHIP_PSX
+        /* The unlocked queue signals readiness on DMA completion. */
         if(!frame->period)continue;
 #endif
         ship_psyz_advance_atomic(2);

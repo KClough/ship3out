@@ -60,8 +60,18 @@ void ship_frame_flush_race(ShipFrame *frame)
 void ship_frame_try_flip(ShipFrame *frame)
 {
     int32_t taken=(frame->tail+1)&7;
-    if(frame->busy && taken!=frame->head && frame->commands[taken].kind==-1)
-        flip(frame,taken);
+    if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
+#ifdef SHIP_PSX_30FPS
+    /* Counter 1 counts PAL scanlines (~15.62 kHz). Allow one extra
+     * tick for the partial first line. No catch-up after late flips. */
+    static uint16_t last;
+    if(!frame->period){
+        uint16_t now=(uint16_t)GetRCnt(RCntCNT1);
+        if((uint16_t)(now-last)<522)return;
+        last=now;
+    }
+#endif
+    flip(frame,taken);
 }
 
 void ship_frame_vblank(void)

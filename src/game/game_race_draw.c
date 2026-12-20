@@ -14,6 +14,9 @@
 #include <stdio.h>
 #include "ship_abort.h"
 #include <string.h>
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 
 /* The local airbrake rotation has no translation. Preserve the two LLIR
  * products and the hinge position from the first one. */
@@ -307,6 +310,12 @@ static void race_ship_cockpit_draw(const ShipGame *game, unsigned index, const V
     const ObjectHeader *node = race->models.cockpit;
     const ViewObject *view = (const ViewObject *)node->transform;
     const uint8_t *color = race->cockpit_color;
+#ifdef SHIP_PSX
+    if (psx_interpolate && (psx_deferred & PSX_PLAYER)) {
+        psx_capture_hull(index, node, color, ship->cls != 5);
+        return;
+    }
+#endif
     if (ship->cls == 5) {
         const uint32_t tint = color[0] | (uint32_t)color[1] << 8 | (uint32_t)color[2] << 16;
         const bool live = record && !ship_scene_classic && (game->motion_players & (1u << index));
@@ -371,8 +380,16 @@ static void race_ship_draw(const ShipGame *game, int32_t view, unsigned index, R
     const bool director = race->visual->director && !ship_scene_classic;
     const bool world_pose = game->motion_step.count > 1 || wreck_on_track || director;
     const bool full = pose == RACE_SHIP_FULL;
-    if (full || pose == RACE_SHIP_DISTANT)
+    if (full || pose == RACE_SHIP_DISTANT) {
+#ifdef SHIP_PSX
+        const int first = race->visual->model_queue.count;
+#endif
         race_ship_queue(game, index, selected, full, record && (ship_scene_classic || !world_pose), poses);
+#ifdef SHIP_PSX
+        if (psx_interpolate && (psx_deferred & (index == (unsigned)racer->ship_index ? PSX_PLAYER : PSX_OPPONENTS)))
+            psx_capture_parts(index, &race->visual->model_queue, first);
+#endif
+    }
     if (!record || (!race->visual->director && (ship->flags & 0x10000))) return;
 
     const bool hide_own = !race->visual->director && race->playback_mode != 2 && index == (unsigned)view && (ship->flags & 0x10004) == 4;
@@ -479,7 +496,12 @@ void ship_game_race_view_shadows(const ShipGame *game)
         .racers = race_racers, .active = race_active_racer,
         .order = race->grid_order, .phase = race->models.phases,
         .spectator_mask = race->visual->director ? race->visual->watch_mask : NULL,
-        .count = game->entry.entrant_count, .buffer = game->host->frame.index,
+        .count = game->entry.entrant_count,
+#ifdef SHIP_PSX
+        .buffer = psx_interpolate && psx_endpoint ? 2 : game->host->frame.index,
+#else
+        .buffer = game->host->frame.index,
+#endif
         .enabled = game->host->display.dither_bits, .phase_step = !race_countdown_state.halt,
         .classic_grid = stepped,
     };
@@ -487,6 +509,10 @@ void ship_game_race_view_shadows(const ShipGame *game)
         ship_scene_classic_runs(game->host->renderer.ot, SCENE_CLASSIC_MIDDLE);
         ship_scene_classic_mark(game->host->renderer.ot);
     }
-    ship_effect_shadows(&race->visual->effects, &shadows, race_ships);
+    const Ship *casters = race_ships;
+#ifdef SHIP_PSX
+    if (psx_interpolate && psx_drawing_motion) casters = psx_render_ships;
+#endif
+    ship_effect_shadows(&race->visual->effects, &shadows, casters);
     if (stepped) ship_scene_classic_mark(game->host->renderer.ot);
 }

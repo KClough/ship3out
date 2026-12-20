@@ -2,6 +2,8 @@
 #include "game_state.h"
 #include "circuit_ops.h"
 #include "ship_abort.h"
+#include "frame_internal.h"
+#include "racer_effects.h"
 #include <libcd.h>
 #include <libetc.h>
 #include <stdio.h>
@@ -9,8 +11,57 @@
 ShipGame game;
 static ShipGameHost game_host;
 
-/* One simulation step per Legacy frame. There is no host presentation
- * clock: the existing queue retires through DrawSync and VBlank callbacks. */
+uint32_t psx_tick_ms;
+
+void psx_publish_pad(ShipGame *source)
+{
+    ShipControllerPoll *poll = &source->poll;
+    ShipFrame *frame = &source->host->frame;
+    ship_frame_enter(frame);
+    /* Keep samples newer than this deadline for catch-up ticks. The
+     * counter is the number of fields since the last stored sample. */
+    const unsigned fields = ((uint32_t)poll->clock - psx_tick_ms) / 20;
+    const unsigned newer = (fields + poll->delay - poll->counter) / (poll->delay + 1);
+    const unsigned available = (poll->write_index - poll->read_index) & 15;
+    const unsigned due = available > newer ? available - newer : 0;
+    poll->published = (poll->read_index + due) & 15;
+    /* The first tick can inherit an entire ring from the loading screen. */
+    if (due > 2) poll->read_index = (poll->published - 2) & 15;
+    ship_frame_leave(frame);
+}
+
+#ifdef SHIP_PSX_30FPS
+const bool psx_interpolate = true;
+#ifndef PSX_LAYERS
+#define PSX_LAYERS PSX_ALL
+#endif
+/* Debugger-selectable at tick boundaries for layer cost measurements. */
+volatile unsigned psx_layers = PSX_LAYERS;
+#else
+const bool psx_interpolate = false;
+volatile unsigned psx_layers;
+#endif
+
+#ifdef SHIP_PSX_FIXED
+const bool psx_fixed = true;
+
+static bool wait_tick(void)
+{
+    ShipFrame *frame = &game_host.frame;
+    for (;;) {
+        ship_frame_enter(frame);
+        const int32_t late = (int32_t)((uint32_t)game.poll.clock - psx_tick_ms);
+        if (frame->busy) ship_frame_try_flip(frame);
+        const bool pending = frame->busy;
+        ship_frame_leave(frame);
+        if (late >= 0) return late >= 40;
+        if (!pending) VSync(0);
+    }
+}
+#else
+const bool psx_fixed = false;
+#endif
+
 static void race(void)
 {
     ship_game_race_resources(&game);
@@ -22,16 +73,48 @@ static void race(void)
     ship_game_race_scene(&game);
     ship_game_race_setup(&game);
     ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
-#ifdef SHIP_PSX_UNLOCKED
+#ifdef SHIP_PSX_FIXED
+    /* Keep retail input recording. The host fixed_race flag additionally
+     * records per-ship substep histories, which this 1x schedule never uses. */
+    psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
+#endif
+#if defined(SHIP_PSX_UNLOCKED) || defined(SHIP_PSX_FIXED)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.
      * Keep the real controller/VBlank clock as the measurement time base. */
     game_host.frame.period = 0;
+#endif
+#ifdef SHIP_PSX_FIXED
+    if (psx_interpolate) psx_reset_samples();
+#elif defined(SHIP_PSX_UNLOCKED)
     uint32_t start = ship_game_race_clock(&game);
     unsigned frames = 0;
 #endif
     ShipRaceTick tick;
-    while (ship_game_race_frame(&game, &tick)) {
-        if (ship_game_race_complete(&game, false, NULL, 0))
+    for (;;) {
+#ifdef SHIP_PSX_FIXED
+        const bool behind = wait_tick();
+#endif
+        if (!ship_game_race_frame(&game, &tick)) break;
+#ifdef SHIP_PSX_FIXED
+        /* Catch up through the same view updates without recording a picture. */
+        ShipRaceVisual *visual = game.race.visual;
+        if (behind && !race_countdown_state.halt &&
+            !ship_racers_disabled(race_racers, game.race.wrecks, race_racer_count)) {
+            game.race.visual = NULL;
+            if (psx_interpolate) psx_reset_samples();
+        }
+#endif
+        const bool restart = ship_game_race_complete(&game, false, NULL, 0);
+#ifdef SHIP_PSX_FIXED
+        game.race.visual = visual;
+        if (psx_interpolate && !restart) psx_present_sample();
+        psx_tick_ms += 40;
+        if (restart) {
+            psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
+            if (psx_interpolate) psx_reset_samples();
+        }
+#endif
+        if (restart)
             ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
 #ifdef SHIP_PSX_UNLOCKED
         ++frames;

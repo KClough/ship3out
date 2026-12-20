@@ -15,13 +15,19 @@ PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wi
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
 PSX_LD := $(wildcard src/psx/*.ld)
-PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out
+PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
+PSX_CAPPED := psx/main game/frame_vblank game/frame_wait
+PSX_CAPPED_OBJS := $(filter-out $(PSX_CAPPED:%=$(PSX)/%.o),$(PSX_OBJS)) \
+    $(PSX_CAPPED:%=$(PSX)/30fps/%.o)
 
-.PHONY: psx psx-unlocked
+.PHONY: psx psx-unlocked psx-30fps psx-hold
 psx: $(PSX)/ship3out.iso
 # Benchmark only: race display flips on DMA completion, not every two fields.
 psx-unlocked: $(PSX)/unlocked/ship3out.iso
+# Both use fixed PAL gameplay. Hold leaves the previous page on scanout.
+psx-30fps: $(PSX)/30fps/ship3out.iso
+psx-hold: $(PSX)/hold/ship3out.iso
 
 # The toolchain zip includes MIPS-I soft-float libgcc. Override PSX_GCC with
 # an installed bin directory on hosts other than x86-64 Linux.
@@ -49,11 +55,19 @@ $(PSX)/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 $(PSX)/unlocked/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_UNLOCKED -MMD -MP -c $< -o $@
+$(PSX)/hold/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+	@mkdir -p $(@D)
+	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -MMD -MP -c $< -o $@
+$(PSX)/30fps/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+	@mkdir -p $(@D)
+	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_30FPS -MMD -MP -c $< -o $@
 $(PSX)/psx/entry.o: src/psx/entry.S src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	$(PSX_CC) $(PSX_FLAGS) -c $< -o $@
 $(PSX)/ship3out.elf: $(PSX_OBJS)
 $(PSX)/unlocked/ship3out.elf: $(PSX_UNLOCKED_OBJS)
+$(PSX)/30fps/ship3out.elf: $(PSX_CAPPED_OBJS)
+$(PSX)/hold/ship3out.elf: $(subst $(PSX)/30fps/psx/main.o,$(PSX)/hold/main.o,$(PSX_CAPPED_OBJS))
 $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	@$(PSX_CC) $(PSX_FLAGS) -nostdlib $(addprefix -T,$(PSX_LD)) -Wl,--gc-sections,-Map,$(@:.elf=.map) \
 	    -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
@@ -63,4 +77,4 @@ $(PSX_IMAGES:=.bin): %.bin: %.elf
 $(PSX_IMAGES:=.iso): %.iso: %.bin src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@
--include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d
+-include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)

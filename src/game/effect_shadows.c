@@ -2,6 +2,9 @@
 #include "effects_internal.h"
 #include <math.h>
 #include "shadow_grid.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 
 static const TrackFace *floor_face(const Circuit *circuit, const Section *section)
 {
@@ -144,7 +147,15 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const
             ((rsin((int32_t)(int16_t)(state->phase[id] + state->phase_step) * 256) >> 7) + 32) & 255;
         if (classic && intensity >= 0) {
             shadow->intensity = intensity;
-            for (unsigned bank = 0; bank < 3; ++bank)
+            unsigned first = 0, end = 3;
+#ifdef SHIP_PSX
+            /* A second presentation can be built while DMA reads the first. */
+            if (psx_interpolate && psx_drawing_motion) {
+                first = state->buffer;
+                end = first + 1;
+            }
+#endif
+            for (unsigned bank = first; bank < end; ++bank)
                 for (unsigned i = 0; i < 16; ++i) {
                     POLY_FT4 *packet = &shadow->quads[bank][i];
                     packet->r0 = packet->g0 = packet->b0 = intensity;

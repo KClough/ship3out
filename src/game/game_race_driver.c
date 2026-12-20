@@ -13,6 +13,9 @@
 #include "cpu_profile.h"
 #include "pal.h"
 #include <string.h>
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 
 #ifndef SHIP_NO_DISPLAY
 void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock)
@@ -39,6 +42,9 @@ void ship_game_race_exit(ShipGame *game, bool reset_session)
 
 int32_t ship_game_race_clock(ShipGame *game)
 {
+#ifdef SHIP_PSX
+    if (psx_fixed && !game->host->frame.period) return (int32_t)psx_tick_ms;
+#endif
     return ship_controller_clock(&game->poll, &game->host->frame);
 }
 
@@ -84,7 +90,11 @@ bool ship_game_race_frame_input(ShipGame *game)
     if (!race_split_screen)
         ship_effect_banks(&race->visual->effect_banks, 0, game->entry.track_id, (int16_t)game->host->frame.index,
                           &race->weather.state, &race->backdrop.state);
-    ship_controller_publish(&game->poll, &game->host->frame);
+#ifdef SHIP_PSX
+    if (psx_fixed) psx_publish_pad(game);
+    else
+#endif
+        ship_controller_publish(&game->poll, &game->host->frame);
     ShipRaceInput input = {0};
     while (ship_controller_take(&game->poll, &game->host->frame)) ++input.polls;
     uint8_t samples[2][8];
@@ -280,8 +290,13 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
 #endif
         const bool driving_view = capture && !race->visual->director;
         SHIP_EMIT(game, "world",
-            ship_game_visit_world(&race->circuit, &race->visibility, race_racers[i].camera,
-                                  driving_view ? &ship_game_render_world : NULL, driving_view ? &game->host->game_renderer : NULL);
+#ifdef SHIP_PSX
+            if (psx_interpolate && driving_view && !race_split_screen)
+                psx_sample_world(game, i);
+            else
+#endif
+                ship_game_visit_world(&race->circuit, &race->visibility, race_racers[i].camera,
+                                      driving_view ? &ship_game_render_world : NULL, driving_view ? &game->host->game_renderer : NULL);
             if (capture && race->visual->director)
                 ship_game_visit_watch_world(&race->circuit, &race->visual->watch_visibility, race->visual->eye,
                                             &ship_game_render_world, &game->host->game_renderer);
@@ -289,7 +304,10 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_hud(game, i);
         const ShipEnginePair engines = ship_game_race_view_ships(game, i);
         ship_game_race_engine_sound(game, i, engines);
-        if (capture) SHIP_EMIT(game, "shadows", ship_game_race_view_shadows(game));
+#ifdef SHIP_PSX
+        if (!psx_interpolate || !(psx_deferred & PSX_SHADOWS))
+#endif
+            if (capture) SHIP_EMIT(game, "shadows", ship_game_race_view_shadows(game));
         ship_game_race_view_trails_update(game, i, first);
         ship_game_race_view_controller(game, i);
         ship_game_race_view_birds(game);
@@ -304,6 +322,9 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_trails(game);
         ship_game_race_view_tail(game, i);
         ship_game_race_view_flush(game);
+#ifdef SHIP_PSX
+        if (psx_interpolate && capture && psx_deferred) psx_finish_sample();
+#endif
         if (capture) {
 #ifndef SHIP_PSX
             ship_scene_classic_live = false;

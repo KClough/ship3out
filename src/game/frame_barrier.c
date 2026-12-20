@@ -18,6 +18,10 @@ void ship_frame_barrier(ShipFrame *frame,DISPENV *environment)
         const size_t size = link_menu_bytes(frame->menu_pending.count, frame->menu_pending.menu.view);
         if (size) memcpy(&frame->menu_queue[tail].menu, &frame->menu_pending.menu, size);
         frame->head=(tail+1)&7;frame->busy=1;
+#ifdef SHIP_PSX
+        /* DMA can finish before the display command is enqueued. */
+        if(!frame->period)ship_frame_try_flip(frame);
+#endif
     }else if(ship_scene_on)ship_scene_discard();
     frame->menu_pending.count = 0;
     frame->menu_pending.menu.view = 0;
