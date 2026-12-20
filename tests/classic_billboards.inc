@@ -40,7 +40,7 @@ static void test_billboards(void)
     scene.previous_effect_draws = &old;
     scene.effect_pose_end[1] = 1;
     view->effects_end = 3;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(r.packets == (void *)(out+3) && nextPrim(ot+8) == out+2 && nextPrim(out+2) == out+1);
     assert(out[0].x0 == 158 && out[1].x0 == 166 && out[2].x0 == 174);
     assert(out[0].code == 0x2c && out[1].code == 0x2e && out[1].g0 == 80 && out[1].tpage == 37 &&
@@ -53,7 +53,7 @@ static void test_billboards(void)
     eye->camera_rotation[3] = -4096;
     view->effects_end = 1;
     r.packets = (void *)out;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(out[0].x0 == 164 && out[0].y0 == 128 && out[0].x1 == 164 && out[0].y1 == 112);
     eye->camera_rotation[0] = eye->camera_rotation[4] = 4096;
     eye->camera_rotation[1] = eye->camera_rotation[3] = 0;
@@ -61,18 +61,18 @@ static void test_billboards(void)
     view->effects_end = 49;
     draws[48].draw.billboard.anchor[0] = 400;
     r.packets = (void *)out;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(r.packets == (void *)(out+48));
     /* The 49th becomes visible only in the live eye. Retail drops the batch. */
     eye->camera[0] = -100;
     r.packets = (void *)out;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(r.packets == (void *)out);
     /* Full can expose more than 48 static lights. A second batch must not
      * erase the first or reuse its material. */
     view->view.classic_full = 1;
     draws[48].draw.tpage = 23;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(r.packets == (void *)(out+49) && nextPrim(ot+8) == out+48 && nextPrim(out+48) == out+47);
     assert(out[48].tpage == 23 && out[47].tpage == 37 && out[48].x0 > out[47].x0);
     view->view.classic_full = 0;
@@ -90,11 +90,11 @@ static void test_billboards(void)
     draws[0].draw.billboard.anchor[0] = 60;
     draws[0].draw.billboard.origin[0] = 32;
     draws[0].draw.billboard.origin[2] = 512;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(out[0].x0 == 188);
     shot->owner += 32;
     r.packets = (void *)out;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(out[0].x0 == 172);
 
     /* Flight reports the shot above the road. Both native fan and core
@@ -114,7 +114,7 @@ static void test_billboards(void)
     draws[4].draw.motion_key = SCENE_EFFECT_KEY_PLASMA | key | 32u;
     draws[4].draw.billboard.anchor[1] = 16;
     r.packets = (void *)&packets;
-    classic_models_submit(&scene, 0, 1, false, glow.view, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, glow.view, &r);
     assert(r.packets == (void *)(out+1) && nextPrim(ot+6) == packets.fan+3 && nextPrim(ot+8) == out);
     assert(packets.fan[0].code == 0x32 && packets.fan[0].g0 == 45 && packets.fan[0].x0 == 176 &&
            packets.fan[0].y0 == 128 && packets.fan[0].x1 == 168 && packets.fan[3].x2 == 168);

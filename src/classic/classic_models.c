@@ -8,6 +8,28 @@
 #include "effects.h"
 #include "classic_billboards.h"
 #include "classic_wake.h"
+#include <stdlib.h>
+
+/* Resolve decoder offsets into renderer-private OT links. A retained page
+ * lasts for the PAL picture; the shorter stepped page is reusable per eye. */
+bool classic_bind_packets(uint8_t **page,size_t *capacity,const ClassicPackets *source)
+{
+    if (!source->packet_bytes) return true;
+    if (source->packet_bytes>*capacity) {
+        size_t bytes=SDL_max(source->packet_bytes,2 * *capacity);
+        uint8_t *buf=realloc(*page,bytes);
+        if (!buf) return false;
+        *page=buf;
+        *capacity=bytes;
+    }
+    memcpy(*page,source->packets,source->packet_bytes);
+    for (size_t at=0;at<source->packet_bytes;) {
+        ClassicTag *tag=(void *)(*page+at);
+        at=tag->next;
+        tag->next=(uintptr_t)(*page+at);
+    }
+    return true;
+}
 
 /* The ribbon is already sampled at the live nozzle. Repack its rings for
  * Classic's native clipping, shading and ordering, without moving it again. */
@@ -496,12 +518,12 @@ static void classic_anchor(const DecodedScene *scene, unsigned v, Gte *g, const 
     }
 }
 
-static void classic_patches(const DecodedScene *scene, unsigned v, Gte *g, const SceneView *camera)
+static void classic_patches(const DecodedScene *scene, unsigned v, Gte *g, const SceneView *camera, uint8_t *packets)
 {
     const ClassicViewData *view=&scene->views[v].classic;
     for (size_t i=view->patches_first;i<view->patches_end;++i) {
         const ClassicPatch *p=scene->classic.patches+i;
-        uint32_t *words=(void *)(scene->classic.retained.packets+p->offset);
+        uint32_t *words=(void *)(packets+p->offset);
         memcpy(words,p->original,p->words*sizeof *words);
         if (p->kind==SCENE_PATCH_ANCHOR || p->kind==SCENE_PATCH_INDICATOR)
             classic_anchor(scene,v,g,camera,p,words);
@@ -529,7 +551,7 @@ static void classic_flares(const DecodedScene *scene, unsigned v, const SceneVie
 }
 
 void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, bool trackside,
-                           ClassicGlowView *glow, ShipRenderer *r)
+                           ClassicDrawPackets packets, ClassicGlowView *glow, ShipRenderer *r)
 {
     const DecodedView *view = &scene->views[v];
     size_t run=trackside ? view->classic.runs_end : view->classic.runs_first;
@@ -558,7 +580,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     }
     classic_set_camera(r,camera,live_eye);
     if (!trackside && view->classic.patches_first!=view->classic.patches_end)
-        classic_patches(scene,v,r->gte,camera);
+        classic_patches(scene,v,r->gte,camera,packets.retained);
     if (shadows) classic_shadows(scene,v,camera,r);
     const ClassicPackets *retained=&scene->classic.retained;
     if (!trackside && view->view.classic_live) {
@@ -566,7 +588,8 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
         const ClassicPackets *pool=stepped ? &scene->classic.step[v] : retained;
         const size_t limit=stepped ? pool->run_count : view->classic.runs_end;
         for (size_t i=stepped ? 0 : view->classic.runs_first;i<limit;++i)
-            if (pool->runs[i].stage==SCENE_CLASSIC_POOL) classic_link_run(pool,pool->runs+i,r->ot);
+            if (pool->runs[i].stage==SCENE_CLASSIC_POOL)
+                classic_link_run(stepped ? packets.step : packets.retained,pool->runs+i,r->ot);
     }
     const DecodedEffect *ribbons[SCENE_SHIP_COUNT]={0}, *end=NULL;
     bool flares=!trackside && view->view.classic_flares;
@@ -655,7 +678,7 @@ void classic_models_submit(const DecodedScene *scene, unsigned v, double blend, 
     for (size_t at=view->classic.instances_first;;) {
         while (run<view->classic.runs_end && retained->runs[run].model_at<=at) {
             const ClassicRun *layer=&retained->runs[run++];
-            if (layer->stage==SCENE_CLASSIC_MIDDLE) classic_link_run(retained,layer,r->ot);
+            if (layer->stage==SCENE_CLASSIC_MIDDLE) classic_link_run(packets.retained,layer,r->ot);
         }
         const SceneClassicInstance *inst = at==view->classic.instances_end ? NULL :
             (const void *)(scene->classic.instances+at);

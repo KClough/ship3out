@@ -1735,6 +1735,32 @@ typedef struct {
     bool done;
 } RetainedProbe;
 
+static uint32_t retained_inputs(const DecodedScene *s)
+{
+    uint32_t crc=SDL_crc32(0,s,sizeof *s);
+#define SPAN(ptr,bytes) do { if ((bytes)!=0) crc=SDL_crc32(crc,(ptr),(bytes)); } while (0)
+#define ROWS(ptr,n) SPAN(ptr,(n)*sizeof *(ptr))
+    ROWS(s->vram,SCENE_VRAM_W*SCENE_VRAM_H);
+    ROWS(s->draws,s->draw_count);
+    ROWS(s->points,s->point_count);
+    ROWS(s->effects,s->effect_count);
+    ROWS(s->step_effects,s->step_effect_count);
+    ROWS(s->effect_cameras,s->effect_camera_count);
+    ROWS(s->step_effect_cameras,s->step_effect_camera_count);
+    SPAN(s->classic.instances,s->classic.instance_bytes);
+    SPAN(s->remastered.instances,s->remastered.instance_bytes);
+    ROWS(s->remastered.overlays,s->remastered.overlay_count);
+    ROWS(s->classic.patches,s->classic.patch_count);
+    for (unsigned i=0;i<=s->view_count;++i) {
+        const ClassicPackets *p=i ? &s->classic.step[i-1] : &s->classic.retained;
+        SPAN(p->packets,p->packet_bytes);
+        ROWS(p->runs,p->run_count);
+    }
+#undef ROWS
+#undef SPAN
+    return crc;
+}
+
 static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int limit,
                            ColourMode color, unsigned draws)
 {
@@ -1742,6 +1768,7 @@ static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int lim
     const bool classic = scene->field.head.flags & SCENE_FIELD_CLASSIC;
     const int w = scene->field.display[2], h = scene->field.display[3];
     if (w <= 0 || h <= 0) return SDL_SetError("invalid retained viewport");
+    const uint32_t inputs = retained_inputs(scene);
     ClassicPresent *present = NULL;
     RGpu *gpu = classic ? NULL : r_gpu_create(renderer);
     const size_t bytes = (size_t)w * h * 3;
@@ -1765,6 +1792,7 @@ static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int lim
     free(rgb);
     if (present) classic_present_free(present);
     if (gpu) r_gpu_destroy(gpu);
+    if (ok && retained_inputs(scene) != inputs) return SDL_SetError("retained scene changed during draw");
     return ok;
 }
 

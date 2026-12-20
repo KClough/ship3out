@@ -86,16 +86,6 @@ static bool read_classic_run(ClassicSceneData *classic, ClassicPackets *s, Scene
     return true;
 }
 
-/* Build native links only after the packet arena has stopped growing. */
-static void link_packets(ClassicPackets *s)
-{
-    for (size_t at=0;at<s->packet_bytes;) {
-        ClassicTag *tag=(void *)(s->packets+at);
-        at=tag->next;
-        tag->next=(uintptr_t)(s->packets+at);
-    }
-}
-
 static void free_packets(ClassicPackets *s)
 {
     free(s->runs);
@@ -955,7 +945,6 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     if (step_view >= 0) {
         scene->step_end[step_view] = scene->step_effect_count;
         if (scene->motion.phase != scene->step_phase) goto invalid;
-        for (unsigned v=0;v<field.views;++v) link_packets(&c->step[v]);
     } else if (scene->motion.phase != scene->step_phase) {
         clear_step_effects(scene);
     }
@@ -968,7 +957,6 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
                : field.generation != scene->generation)))) goto invalid;
     if (rebuild) {
         scene->draw_version++;
-        link_packets(&c->retained);
         for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
             if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
             /* Don't cross-fade world and effects from two different lenses. */

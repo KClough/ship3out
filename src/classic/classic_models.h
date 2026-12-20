@@ -21,8 +21,12 @@ typedef struct {
 void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, const uint16_t *pixels,
                          double blend, bool pal);
 
+/* Private links and patched words. Run descriptors stay in the publication. */
+typedef struct { uint8_t *retained, *step; } ClassicDrawPackets;
+bool classic_bind_packets(uint8_t **page,size_t *capacity,const ClassicPackets *source);
+
 /* Classic draws trackside objects between strips and batch triangles;
  * the model queue (ships, weapons, scenery) follows the circuit. */
 void classic_models_submit(const DecodedScene *scene, unsigned view, double blend, bool trackside,
-                           ClassicGlowView *glow, ShipRenderer *renderer);
+                           ClassicDrawPackets packets, ClassicGlowView *glow, ShipRenderer *renderer);
 #endif

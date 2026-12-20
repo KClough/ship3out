@@ -7,6 +7,10 @@ struct ClassicPresent {
     ClassicCircuit *circuit;
     ClassicSky sky;
     ClassicGlow glow;
+    ClassicDrawPackets draw;
+    size_t retained_cap, step_cap;
+    uint64_t packet_epoch;
+    uint32_t packet_serial;
     uint16_t pixels[SCENE_VRAM_W * SCENE_VRAM_H];
     int16_t x, y;
     uint64_t texture_version, texture_epoch;
@@ -124,6 +128,11 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
     }
     ClassicPresent *p=*state;
     if (!(s->field.head.flags & SCENE_FIELD_UI) && !prepare(p,s)) return false;
+    if (!p->draw.retained || p->packet_epoch!=s->resource_epoch || p->packet_serial!=s->draw_version) {
+        if (!classic_bind_packets(&p->draw.retained,&p->retained_cap,&s->classic.retained)) return false;
+        p->packet_epoch=s->resource_epoch;
+        p->packet_serial=s->draw_version;
+    }
     const int16_t *rect=s->field.display;
     const size_t pixels=(size_t)width*height*scale*scale;
     if (scale>1 && pixels>p->scaled_pixels) {
@@ -143,7 +152,9 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
         Gte g={0}; ShipClipInput clip={0};
         ShipRenderer r={.gte=&g,.ot=p->ot,.shared=p->shared,.clip=&clip,.packets=p->packets,
             .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles};
-        classic_view_submit(p->circuit,&p->sky,s,v,blend,&p->glow.view[v],&r);
+        if (s->step_phase && s->step_phase==s->motion.phase &&
+            !classic_bind_packets(&p->draw.step,&p->step_cap,&s->classic.step[v])) return false;
+        classic_view_submit(p->circuit,&p->sky,s,v,blend,p->draw,&p->glow.view[v],&r);
         classic_submit_ot(p->ot+SCENE_CLASSIC_BUCKETS-1);
     }
     classic_raster_rgb(rgb,width*3,rect[0],rect[1],width,height);
@@ -161,5 +172,6 @@ void classic_present_free(ClassicPresent *p)
     if (!p) return;
     classic_circuit_free(p->circuit);
     free(p->scaled);
+    free(p->draw.retained); free(p->draw.step);
     free(p->packets); free(p->quads); free(p->split); free(p);
 }
