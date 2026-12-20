@@ -19,21 +19,29 @@ void ship_game_visible_objects(const ShipCircuitResources *, const Section *view
                                ShipVisibleObject *visit, const void *context);
 
 typedef struct {
+    s32 origin[3];
+    u16 index;
+    bool fresh;
+} ShipWorldObject;
+
+typedef struct {
     const ViewObject *eye;
     const Section *section;
     unsigned direction;
     u32 stamp;
     const u32 *seen; /* Director only: this camera's object bits, independent of model names. */
+    const ShipWorldObject *objects;
+    size_t object_count;
 } ShipWorldView;
 
-/* begin receives NULL for an unregistered camera (no further callbacks).
- * Return true to also see entries already tagged, e.g. a repeated camera.
- * Driving visits install poses before object and tag afterwards. Director
- * visits only set seen bits. Tags are final by end, before triangle batches. */
+/* The sink lends scratch for one synchronous visit. Draw sees the completed
+ * poses and stamps, never the mutable objects. A repeated index retains its
+ * authored position in the list if repeats is set. NULL means unregistered. */
 typedef struct {
-    bool (*begin)(void *, const ShipWorldView *);
-    void (*object)(void *, const ShipWorldView *, const TrackObject *, unsigned index, bool fresh);
-    void (*end)(void *, const ShipWorldView *);
+    ShipWorldObject *storage;
+    size_t capacity;
+    bool repeats;
+    void (*draw)(void *, const ShipWorldView *);
 } ShipWorldSink;
 
 void ship_game_visit_world(ShipCircuitResources *, const ShipGameVisibility *, const ViewCamera *,

@@ -63,32 +63,34 @@ void ship_game_visible_objects(const ShipCircuitResources *resources, const Sect
 }
 
 typedef struct {
-    ShipWorldView view;
+    ShipWorldView *view;
     TrackObject *const *objects;
     u32 *seen;
     const ShipWorldSink *sink;
-    void *context;
-    bool repeats;
 } WorldVisit;
 
 static void visit_object(const void *opaque, unsigned index)
 {
     const WorldVisit *visit = opaque;
     TrackObject *object = visit->objects[index];
-    const u32 stamp = visit->view.stamp;
+    ShipWorldView *view = visit->view;
     u32 *seen = visit->seen;
-    const bool fresh = seen ? !ship_circuit_object_seen(seen, index) : ship_track_object_stamp(object) != stamp;
-    if (fresh && !seen) {
-        object->view->x = object->x;
-        object->view->y = object->y;
-        object->view->z = object->z;
-    }
-    if (visit->sink && (fresh || visit->repeats))
-        visit->sink->object(visit->context, &visit->view, object, index, fresh);
+    const bool fresh = seen ? !ship_circuit_object_seen(seen, index) : ship_track_object_stamp(object) != view->stamp;
     if (fresh) {
-        if (seen) seen[index / 32] |= 1u << (index % 32);
-        else ship_track_object_set_stamp(object, stamp);
+        if (seen) {
+            seen[index / 32] |= 1u << (index % 32);
+        } else {
+            object->view->x = object->x;
+            object->view->y = object->y;
+            object->view->z = object->z;
+            ship_track_object_set_stamp(object, view->stamp);
+        }
     }
+    const ShipWorldSink *sink = visit->sink;
+    if (!sink || (!fresh && !sink->repeats)) return;
+    if (view->object_count == sink->capacity) abort();
+    sink->storage[view->object_count++] = (ShipWorldObject){
+        .origin = {object->x, object->y, object->z}, .index = index, .fresh = fresh};
 }
 
 static void visit_world(const ShipCircuitResources *resources, const ShipGameVisibility *visibility,
@@ -97,20 +99,19 @@ static void visit_world(const ShipCircuitResources *resources, const ShipGameVis
     /* Retail tests both slots; the second wins when cameras alias. */
     const unsigned slot = camera == visibility->cameras[1];
     if (!slot && camera != visibility->cameras[0]) {
-        if (sink) sink->begin(context, NULL);
+        if (sink) sink->draw(context, NULL);
         return;
     }
     const unsigned direction = visibility->directions[slot];
     if (direction >= 3) abort();
     u32 *seen = watch ? watch->seen[slot] : NULL;
-    WorldVisit visit = {
-        .view = {.eye = camera->object, .section = camera->section, .direction = direction,
-                 .stamp = visibility->frame | slot, .seen = seen},
-        .objects = resources->objects, .seen = seen, .sink = sink, .context = context,
+    ShipWorldView view = {
+        .eye = camera->object, .section = camera->section, .direction = direction,
+        .stamp = visibility->frame | slot, .seen = seen, .objects = sink ? sink->storage : NULL,
     };
-    if (sink) visit.repeats = sink->begin(context, &visit.view);
+    const WorldVisit visit = {.view = &view, .objects = resources->objects, .seen = seen, .sink = sink};
     ship_game_visible_objects(resources, camera->section, direction, visit_object, &visit);
-    if (sink) sink->end(context, &visit.view);
+    if (sink) sink->draw(context, &view);
 }
 
 void ship_game_visit_world(ShipCircuitResources *resources, const ShipGameVisibility *visibility,

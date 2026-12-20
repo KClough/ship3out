@@ -465,32 +465,43 @@ static void index_case(FILE *out,u16 initial){arenas();
 }
 
 typedef struct {
+    const TrackObject *source;
     unsigned fresh, repeated;
     u32 stamp;
 } WatchVisit;
 
-static bool watch_begin(void *context, const ShipWorldView *view)
+static void watch_draw(void *context, const ShipWorldView *view)
 {
     WatchVisit *visit = context;
-    *visit = (WatchVisit){.stamp = view->stamp};
-    return true;
+    const TrackObject *source = visit->source;
+    assert(ship_track_object_stamp(source) == 0xfeed);
+    assert(source->view->x == 0 && source->view->y == 0 && source->view->z == 0);
+    *visit = (WatchVisit){.source = source, .stamp = view->stamp};
+    assert(ship_circuit_object_seen(view->seen, 0));
+    for (size_t i = 0; i < view->object_count; ++i) {
+        const ShipWorldObject *object = &view->objects[i];
+        assert(object->index == 0);
+        assert(object->origin[0] == 17 && object->origin[1] == -5 && object->origin[2] == 29);
+        if (object->fresh) {
+            assert(i == 0);
+            ++visit->fresh;
+        } else ++visit->repeated;
+    }
 }
 
-static void watch_object(void *context, const ShipWorldView *view, const TrackObject *object,
-                         unsigned index, bool fresh)
+static void driving_draw(void *context, const ShipWorldView *view)
 {
-    WatchVisit *visit = context;
-    assert(index == 0 && ship_circuit_object_seen(view->seen, index) == !fresh);
-    assert(ship_track_object_stamp(object) == 0xfeed);
-    assert(object->view->x == 0 && object->view->y == 0 && object->view->z == 0);
-    if (fresh) ++visit->fresh;
-    else ++visit->repeated;
-}
-
-static void watch_end(void *context, const ShipWorldView *view)
-{
-    const WatchVisit *visit = context;
-    assert(visit->stamp == view->stamp && ship_circuit_object_seen(view->seen, 0));
+    TrackObject **objects = context;
+    assert(!view->seen && view->object_count == 3);
+    /* The last pose and tag are already installed at draw entry. */
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(ship_track_object_stamp(objects[i]) == view->stamp);
+        assert(objects[i]->view->x == objects[i]->x);
+    }
+    assert(view->objects[0].index == 1 && view->objects[0].fresh);
+    assert(view->objects[1].index == 0 && view->objects[1].fresh);
+    assert(view->objects[2].index == 0 && !view->objects[2].fresh);
+    assert(view->objects[0].origin[0] == 42 && view->objects[1].origin[0] == 21);
 }
 
 static void watch_visibility_case(void)
@@ -525,8 +536,9 @@ static void watch_visibility_case(void)
     assert(ship_game_watch_stamp(&watch, &track[2]) == (watch.view.frame | 3));
     assert(ship_game_watch_stamp(&watch, &track[3]) == (watch.view.frame | 2));
     assert(ship_game_watch_stamp(NULL, &track[2]) == 0x7892);
-    const ShipWorldSink sink = {watch_begin, watch_object, watch_end};
-    WatchVisit visit;
+    ShipWorldObject selected[2];
+    const ShipWorldSink sink = {.storage = selected, .capacity = 2, .repeats = true, .draw = watch_draw};
+    WatchVisit visit = {.source = &object};
     ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
     assert(visit.stamp == watch.view.frame && visit.fresh == 1 && visit.repeated == 1);
     ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
@@ -558,6 +570,22 @@ static void watch_visibility_case(void)
     object.x = 21;
     ship_game_visit_world(&resources, &players, &player, NULL, NULL);
     assert(pose.x == 17);
+
+    /* Reverse object order within each section; retain the repeat
+     * from the later section without treating it as another pose write. */
+    ViewObject other_pose = {0};
+    TrackObject other = {.view = &other_pose, .x = 42};
+    TrackObject *both[] = {&object, &other};
+    s16 indices[] = {0, 1};
+    track[0].objects = indices;
+    track[0].object_count = 2;
+    resources.objects = both;
+    resources.object_count = 2;
+    ShipWorldObject entries[3];
+    const ShipWorldSink driving_sink = {.storage = entries, .capacity = 3, .repeats = true, .draw = driving_draw};
+    ship_game_visibility(&players, &circuit, 1, &player, 0, &player);
+    ship_game_visit_world(&resources, &players, &player, &driving_sink, both);
+    assert(ship_track_object_stamp(&other) == (players.frame | 1));
 }
 
 typedef ShipBirdRecord BirdRecord;

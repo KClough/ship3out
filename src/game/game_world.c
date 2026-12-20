@@ -60,12 +60,12 @@ static void verify_strip(const ShipGameRenderer *game, const Circuit *c, const S
     }
 }
 
-static void record_object(const TrackObject *object, unsigned index)
+static void record_object(const VariableRecordList *list, unsigned index, s32 x, s32 y, s32 z)
 {
     const SceneInstance instance = { .mode = SCENE_MODEL_WORLD, .owner = SCENE_OWNER_TRACK + index,
-        .translation = {object->x, object->y, object->z} };
-    if (ship_scene_classic) ship_game_classic_detail(&object->list, &instance, NULL, 20);
-    else ship_game_model_detail(&object->list, &instance, NULL, NULL);
+        .translation = {x, y, z} };
+    if (ship_scene_classic) ship_game_classic_detail(list, &instance, NULL, 20);
+    else ship_game_model_detail(list, &instance, NULL, NULL);
 }
 
 /* The loader owns the section graph, retail lists and object table.
@@ -119,7 +119,10 @@ static void prepare_track(const ShipCircuitResources *resources)
 static void prepare_objects(const void *context)
 {
     const ShipCircuitResources *resources = context;
-    for (size_t i = 0; i < resources->object_count; ++i) record_object(resources->objects[i], i);
+    for (size_t i = 0; i < resources->object_count; ++i) {
+        const TrackObject *object = resources->objects[i];
+        record_object(&object->list, i, object->x, object->y, object->z);
+    }
 }
 
 void ship_game_world_load(const ShipCircuitResources *resources)
@@ -205,7 +208,8 @@ static void record_radius(const ShipGameRenderer *game, const uint32_t *visible)
     for (size_t i = 0; i < game->circuit->object_count; ++i) {
         const TrackObject *object = game->circuit->objects[i];
         if (visible && (visible[i / 32] & (1u << (i % 32)))) continue;
-        if (ship_scene_in_range(object->x, object->y, object->z)) record_object(object, i);
+        if (ship_scene_in_range(object->x, object->y, object->z))
+            record_object(&object->list, i, object->x, object->y, object->z);
     }
 }
 
@@ -235,7 +239,7 @@ static void record_sections(const ShipGameRenderer *game, const u16 *words, int 
     for (size_t i = 0; i < game->circuit->object_count; ++i) {
         const TrackObject *object = game->circuit->objects[i];
         if (visible[i / 32] & (1u << (i % 32))) continue;
-        record_object(object, i);
+        record_object(&object->list, i, object->x, object->y, object->z);
     }
 }
 
@@ -253,15 +257,15 @@ static void begin_selection(const ShipGameRenderer *game, bool observe)
     memset(recording.visible, 0, (game->circuit->object_count + 31) / 32 * sizeof *recording.visible);
 }
 
-static void select_object(const TrackObject *object, unsigned index)
+static void select_object(const VariableRecordList *list, unsigned index, s32 x, s32 y, s32 z)
 {
     const uint32_t bit = UINT32_C(1) << (index % 32);
     uint32_t *word = &recording.visible[index / 32];
     if (*word & bit) return;
     *word |= bit;
-    if (!recording.observe && ship_scene_in_range(object->x, object->y, object->z)) {
+    if (!recording.observe && ship_scene_in_range(x, y, z)) {
         const uint64_t timer = ship_scene_time();
-        record_object(object, index);
+        record_object(list, index, x, y, z);
         ship_scene_timed(timer);
     }
 }
@@ -269,7 +273,8 @@ static void select_object(const TrackObject *object, unsigned index)
 static void sample_object(const void *context, unsigned index)
 {
     const ShipCircuitResources *resources = context;
-    select_object(resources->objects[index], index);
+    const TrackObject *object = resources->objects[index];
+    select_object(&object->list, index, object->x, object->y, object->z);
 }
 
 static void record_sample(const void *context, const ShipWorldSample *sample)
@@ -327,26 +332,30 @@ void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsig
     ship_scene_world_replace(view, &sample, record_sample, game);
 }
 
-static void world_object(void *context, const ShipWorldView *view, const TrackObject *object,
-                         unsigned index, bool fresh)
+static void world_objects(ShipGameRenderer *game, const ShipWorldView *world)
 {
-    if (ship_scene_on) select_object(object, index);
-    if (!fresh) return;
-    const ViewObject *eye = view->eye;
-    ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {
-        (u32)eye->x + (u32)object->x, (u32)eye->y + (u32)object->y, (u32)eye->z + (u32)object->z}};
-    const int32_t origin[3] = {object->x, object->y, object->z};
-    const bool record = ship_scene_on && recording.observe && ship_scene_in_range(object->x, object->y, object->z);
-    ship_game_model(context, &object->list, NULL, &settings,
-                    record ? SCENE_OWNER_TRACK + index : SHIP_MODEL_QUEUE_ONLY, origin, NULL);
+    const ViewObject *eye = world->eye;
+    for (size_t i = 0; i < world->object_count; ++i) {
+        const ShipWorldObject *object = &world->objects[i];
+        const unsigned index = object->index;
+        const VariableRecordList *list = &game->circuit->objects[index]->list;
+        const s32 *p = object->origin;
+        if (ship_scene_on) select_object(list, index, p[0], p[1], p[2]);
+        if (!object->fresh) continue;
+        ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {
+            (u32)eye->x + (u32)p[0], (u32)eye->y + (u32)p[1], (u32)eye->z + (u32)p[2]}};
+        const bool record = ship_scene_on && recording.observe && ship_scene_in_range(p[0], p[1], p[2]);
+        ship_game_model(game, list, NULL, &settings,
+                        record ? SCENE_OWNER_TRACK + index : SHIP_MODEL_QUEUE_ONLY, p, NULL);
+    }
 }
 
-static bool world_begin(void *context, const ShipWorldView *world)
+static void draw_world(void *context, const ShipWorldView *world)
 {
-    const ShipGameRenderer *game = context;
+    ShipGameRenderer *game = context;
     if (!world) {
         game->renderer->scratch_only = false;
-        return false;
+        return;
     }
     const ViewObject *eye = world->eye;
     const MATRIX *rotation = ship_game_camera_matrix(game, (const TransformObject *)eye->rotation);
@@ -363,7 +372,6 @@ static bool world_begin(void *context, const ShipWorldView *world)
         ship_scene_classic_frustum(renderer);
         ship_scene_classic_runs(renderer->ot, SCENE_CLASSIC_EARLY);
     }
-    /* The live object walk feeds both scene selection and retail models. */
     if (ship_scene_on) {
         ship_scene_world_begin(view, direction);
         const uint64_t timer = ship_scene_time();
@@ -401,16 +409,7 @@ static bool world_begin(void *context, const ShipWorldView *world)
             }
         }
     }
-    return ship_scene_on;
-}
-
-static void world_end(void *context, const ShipWorldView *world)
-{
-    const ShipGameRenderer *game = context;
-    ShipRenderer *renderer = game->renderer;
-    const ViewObject *eye = world->eye;
-    const u16 *words = world->section->visibility_lists[world->direction];
-    const s16 count = world->section->visibility_counts[world->direction];
+    world_objects(game, world);
     memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
     memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
     renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;
@@ -433,8 +432,12 @@ static void world_end(void *context, const ShipWorldView *world)
     if (ship_scene_classic) ship_scene_classic_mark(renderer->ot);
 }
 
+/* One synchronous renderer, not a per-camera stack allocation. The PSX
+ * only submits fresh models; scene capture also needs repeated indices. */
+static ShipWorldObject selection[SHIP_SCENE_AVAILABLE ? INT16_MAX + 1 : 1024];
 const ShipWorldSink ship_game_render_world = {
-    .begin = world_begin,
-    .object = world_object,
-    .end = world_end,
+    .storage = selection,
+    .capacity = sizeof selection / sizeof *selection,
+    .repeats = SHIP_SCENE_AVAILABLE,
+    .draw = draw_world,
 };
