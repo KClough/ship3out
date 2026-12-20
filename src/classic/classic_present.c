@@ -7,6 +7,9 @@ struct ClassicPresent {
     ClassicCircuit *circuit;
     ClassicSky sky;
     ClassicGlow glow;
+    uint16_t pixels[SCENE_VRAM_W * SCENE_VRAM_H];
+    int16_t x, y;
+    uint64_t texture_version, texture_epoch;
     uint32_t serial, shared[256];
     uint64_t epoch;
     size_t nq, nt, bytes;
@@ -90,6 +93,26 @@ static bool prepare(ClassicPresent *p,const DecodedScene *s)
     return true;
 }
 
+/* Draw only into Classic's pages. Texture deltas can share a scanline
+ * with the previous picture; copying whole rows would erase feedback. */
+static void update_pages(ClassicPresent *p, const DecodedScene *s)
+{
+    if (!p->texture_version || p->texture_epoch != s->resource_epoch ||
+        s->texture_version - p->texture_version > R_VRAM_LOG) {
+        memcpy(p->pixels, s->vram, sizeof p->pixels);
+    } else {
+        for (uint64_t version=p->texture_version+1; version<=s->texture_version; ++version) {
+            const RVramWrite *write=&s->vram_log[version % R_VRAM_LOG];
+            for (unsigned row=write->first; row<write->end; ++row) {
+                const unsigned at=row*SCENE_VRAM_W+write->x;
+                memcpy(p->pixels+at, s->vram+at, write->width*sizeof *p->pixels);
+            }
+        }
+    }
+    p->texture_epoch=s->resource_epoch;
+    p->texture_version=s->texture_version;
+}
+
 bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double blend, bool pal,
                              ColourMode mode,uint8_t *rgb,int width,int height,unsigned scale)
 {
@@ -109,8 +132,11 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
         p->scaled=buf;
         p->scaled_pixels=pixels;
     }
-    classic_glow_sample(&p->glow,s,blend,pal);
-    classic_raster_begin(s->vram,mode);
+    update_pages(p,s);
+    p->x=rect[0];
+    p->y=rect[1];
+    classic_glow_sample(&p->glow,s,p->pixels,blend,pal);
+    classic_raster_begin(p->pixels,mode);
     if (scale>1)
         classic_raster_scale(p->scaled,rgb,rect[0],rect[1],width,height,scale);
     for (unsigned v=0;v<s->view_count;++v) {
@@ -124,11 +150,10 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
     return true;
 }
 
-void classic_present_native(const DecodedScene *s,ColourMode mode,uint8_t *rgb,int width,int height)
+void classic_present_native(ClassicPresent *p,ColourMode mode,uint8_t *rgb,int width,int height)
 {
-    const int16_t *rect=s->field.display;
-    classic_raster_begin(s->vram,mode);
-    classic_raster_rgb(rgb,width*3,rect[0],rect[1],width,height);
+    classic_raster_begin(p->pixels,mode);
+    classic_raster_rgb(rgb,width*3,p->x,p->y,width,height);
 }
 
 void classic_present_free(ClassicPresent *p)

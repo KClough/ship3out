@@ -304,22 +304,22 @@ int main(void)
         assert(draw.plume[0].r0==100+phase);
         assert(draw.plume[0].x0==184+(int)phase || draw.plume[0].x1==184+(int)phase);
     }
-    /* Sampling is delayed by one read, even as substeps redraw the same
-     * page. The destroyed camera accepts a lower threshold than replay. */
+    /* Bright prior pixels must not override the published PAL sample. */
     uint16_t *vram=decoded.vram;
     decoded.views[0].classic.glow_count=1;
     SceneClassicGlow *box=decoded.views[0].classic.glows;
     *box=(SceneClassicGlow){.x=10,.y=1,.width=2,.height=1,.mask=0x7fff,.color={255,128,32}};
     vram[SCENE_VRAM_W+10]=0x4210;
     decoded.held=1;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(!glow.view[0].volume[0]);
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(!glow.view[0].volume[0]);
     box->mask=0x4210;
+    box->volume=255;
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(glow.view[0].volume[0]==255);
     vram[SCENE_VRAM_W+10]=0;
     decoded.views[0].effects_first=36;
@@ -327,8 +327,8 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.step_phase=decoded.motion.phase=phase;
         ship->position[0]=2*phase;
-        classic_glow_sample(&glow,&decoded,1,true);
-        assert(glow.brightness[0]==63);
+        classic_glow_sample(&glow,&decoded,vram,1,true);
+        assert(glow.view[0].volume[0]==255);
         struct { POLY_G3 star[4],halo[24],disc[24]; POLY_F3 hull[2]; } draw={0};
         renderer.packets=(void *)&draw;
         classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
@@ -382,22 +382,22 @@ int main(void)
      * Only the last projected nozzle is lit, not the recorded PAL box. */
     for (unsigned steps=2;steps<=8;steps*=2) {
         ClassicGlow timed={0};
-        classic_glow_sample(&timed,&decoded,0,false);
+        classic_glow_sample(&timed,&decoded,vram,0,false);
         ClassicGlowView *live=&timed.view[0];
         for (unsigned i=1;i<=steps;++i) {
             live->visible=1;
             live->center[0][0]=100+i;
             live->center[0][1]=260;
             vram[260*SCENE_VRAM_W+100+i]=0x4210;
-            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            classic_glow_sample(&timed,&decoded,vram,(double)i/steps,false);
             vram[260*SCENE_VRAM_W+100+i]=0;
             const double level=live->brightness[0];
-            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            classic_glow_sample(&timed,&decoded,vram,(double)i/steps,false);
             assert(live->brightness[0]==level);
         }
         assert(live->brightness[0]>63.749 && live->brightness[0]<63.751);
         ++decoded.held;
-        classic_glow_sample(&timed,&decoded,0.5,false);
+        classic_glow_sample(&timed,&decoded,vram,0.5,false);
         assert(live->brightness[0]>45.07 && live->brightness[0]<45.09);
     }
     decoded.views[0].effects_first=decoded.views[0].classic.glow_count=0;

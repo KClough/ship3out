@@ -13,14 +13,13 @@ typedef struct {
 typedef struct {
     uint64_t epoch;
     uint32_t generation, held;
-    uint32_t pixels[4096/2];
-    int32_t brightness[SCENE_SHIP_COUNT];
     ClassicGlowView view[SCENE_VIEWS_MAX];
     double blend;
     bool pal;
 } ClassicGlow;
 
-void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, double blend, bool pal);
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, const uint16_t *pixels,
+                         double blend, bool pal);
 
 /* Classic draws trackside objects between strips and batch triangles;
  * the model queue (ships, weapons, scenery) follows the circuit. */

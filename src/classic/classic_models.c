@@ -127,7 +127,8 @@ static double glow_level(const uint16_t *vram, const int16_t center[2], const Sc
     return 255.0*lit/area;
 }
 
-void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, double blend, bool pal)
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, const uint16_t *pixels,
+                         double blend, bool pal)
 {
     if (state->pal!=pal || state->generation!=scene->generation || state->epoch!=scene->resource_epoch) {
         memset(state,0,sizeof *state);
@@ -150,32 +151,14 @@ void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, double b
         for (unsigned i=0; i<view->glow_count; ++i) {
             const SceneClassicGlow *box=&view->glows[i];
             const unsigned ship=box->ship;
-            if (!pal) {
+            if (pal) {
+                out->volume[ship]=box->volume;
+            } else {
                 if (!weight) weight=1-SDL_pow(0.5,elapsed);
-                const double level=(visible & (1u<<ship)) ? glow_level(scene->vram,out->center[ship],box) : 0;
+                const double level=(visible & (1u<<ship)) ? glow_level(pixels,out->center[ship],box) : 0;
                 out->brightness[ship]+=(level-out->brightness[ship])*weight;
                 out->volume[ship]=(uint8_t)SDL_min(255.0,out->brightness[ship]*8);
-                continue;
             }
-            /* PAL consumes the previous shared transfer in submission order. */
-            const int total=box->width*box->height;
-            out->volume[ship]=total ? ship_effect_glow_volume(
-                &state->brightness[box->ship],state->pixels,total,box->mask) : 0;
-            if (!total) continue;
-            uint8_t *dst=(uint8_t *)state->pixels;
-            for (int row=0; row<box->height; ++row) {
-                const uint16_t *src=scene->vram+((box->y+row)&(SCENE_VRAM_H-1))*SCENE_VRAM_W;
-                unsigned x=box->x & (SCENE_VRAM_W-1);
-                for (unsigned left=box->width; left;) {
-                    const unsigned n=SDL_min(left,SCENE_VRAM_W-x);
-                    memcpy(dst,src+x,n*sizeof *src);
-                    dst+=n*sizeof *src;
-                    left-=n;
-                    x=0;
-                }
-            }
-            /* GP0 clears the unused half of an odd final transfer word. */
-            if (total&1) state->pixels[total>>1]&=0xffffu;
         }
     }
 }

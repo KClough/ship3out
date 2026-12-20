@@ -383,7 +383,6 @@ typedef struct MachineThread MachineThread;
 
 typedef struct {
     ClassicPresent *renderer;
-    const DecodedScene *scene;
     uint8_t *native;
     size_t native_cap;
     uint64_t motion, texture, epoch;
@@ -920,7 +919,7 @@ static const uint8_t *native_picture(const Machine *m)
         cache->native = native;
         cache->native_cap = bytes;
     }
-    classic_present_native(cache->scene, cache->color, cache->native, cache->width, cache->height);
+    classic_present_native(cache->renderer, cache->color, cache->native, cache->width, cache->height);
     return cache->native;
 }
 
@@ -1719,7 +1718,7 @@ static bool render_classic(ClassicCache *cache, Machine *out, const DecodedScene
     }
     if (!classic_present_picture(&cache->renderer, scene, blend, pal, color, out->rgb, w, h, scale)) return false;
     *cache = (ClassicCache){.renderer = cache->renderer, .serial = scene->held, .epoch = scene->resource_epoch,
-                       .scene = scene, .native = cache->native, .native_cap = cache->native_cap,
+                       .native = cache->native, .native_cap = cache->native_cap,
                        .requested = requested, .scale = scale,
                        .motion = scene->motion_version, .texture = scene->texture_version,
                        .blend = blend, .pal = pal, .color = color, .width = w, .height = h, .dirty = true};
@@ -4660,8 +4659,7 @@ int main(int argc, char **argv)
                         }
                         continue;
                     }
-                    if (classic_cache.scene == frozen || pending_bank) {
-                        classic_cache.scene = NULL;
+                    if (classic_cache.epoch == frozen->resource_epoch || pending_bank) {
                         classic_cache.serial = 0;
                         ref->classic_rgb = NULL;
                     }

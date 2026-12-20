@@ -2,9 +2,8 @@
 #include "effects_internal.h"
 #include "racer_effects.h"
 
-/* Both rasterizers consume the previous read, before requesting the next
- * one. Only complete pixel pairs participate, even for an odd-sized box. */
-int32_t ship_effect_glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t total, uint32_t mask)
+/* Count only complete pixel pairs, even for an odd-sized box. */
+static int32_t glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t total, uint32_t mask)
 {
     int32_t lit = 0;
     for (int32_t i = 0; i < (total >> 1); ++i) {
@@ -31,7 +30,7 @@ int32_t ship_effect_glow_sample(RacerTrailState *state, const Racer *racers, int
     if (total > 0x1000 || total == 0 || !ship_racer_type_zero(racers, index))
         return 0;
     const uint32_t mask = player->destroyed ? 0x4210 : 0x7fff;
-    const int32_t volume = ship_effect_glow_volume(&state->glow_brightness, pixels, total, mask);
+    const int32_t volume = glow_volume(&state->glow_brightness, pixels, total, mask);
     /* Publish the request before StoreImage can clamp the caller's RECT.
      * A queued transfer instead clamps its private copy. */
     *read = (RECT){state->glow_box_x, state->glow_box_y, state->glow_box_width, state->glow_box_height};
