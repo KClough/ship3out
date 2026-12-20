@@ -10,6 +10,7 @@
 #include "racer_effects.h"
 #include "resource_runtime.h"
 #include "scene_record.h"
+#include "ship_abort.h"
 #include "cpu_profile.h"
 #include "pal.h"
 #include <string.h>
@@ -284,9 +285,18 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
             const bool glow_view = game->race.playback_mode == 2 || game->race_menu.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
             const bool feedback_page = !race_split_screen && game->host->presentation.page == 1;
-            game->host->frame.skip_scene_draw = skip_scene && !glow_view && !feedback_page;
-            game->host->renderer.scratch_only = ship_scene_on && game->host->frame.skip_scene_draw &&
-                                         !game->host->frame.legacy_checkpoints;
+            ShipFrame *frame = &game->host->frame;
+            frame->skip_scene_draw = skip_scene && !glow_view;
+            frame->retain_feedback = feedback_page && frame->skip_scene_draw;
+            if (ship_scene_on && glow_view && !feedback_page && !race_split_screen) {
+                /* The latest submission is still pinned. Resolve its page
+                 * only at the transition, before drawing the other page. */
+                const uint32_t source = ship_scene_feedback_source();
+                int origin[2];
+                if (source && !ship_frame_redraw(source, origin)) abort();
+            }
+            game->host->renderer.scratch_only = ship_scene_on && frame->skip_scene_draw &&
+                                               !frame->retain_feedback && !frame->legacy_checkpoints;
             ship_scene_classic_live = ship_scene_classic && !game->host->frame.classic_pal &&
                                       game->race.effects_update.step.count > 1;
         }

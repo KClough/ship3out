@@ -1209,6 +1209,14 @@ uint32_t ship_scene_retain_view(const OT_TYPE *tag, const ShipSkyProjection *sky
     return source;
 }
 
+uint32_t ship_scene_feedback_source(void)
+{
+    if (!waiting_count) return 0;
+    const SceneBuffer *prior = &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING];
+    return prior->skipped_draw && !prior->ui && prior->classic.count && prior->display[1] == 0
+        ? prior->serial : 0;
+}
+
 const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped)
 {
     for (unsigned i = 0; i < waiting_count; i++) {

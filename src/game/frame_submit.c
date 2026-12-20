@@ -25,11 +25,12 @@ void ship_frame_submit(ShipFrame *frame,DRAWENV *environment)
         ShipSkyProjection *sky = &frame->buffers[frame->index].sky;
         if (!skip && sky->pending)
             ship_sky_materialize(sky, &scene_grid_primitives[frame->index]);
-        if (skip && frame->legacy_checkpoints) {
+        if (skip && (frame->legacy_checkpoints || frame->retain_feedback)) {
             const uint32_t source = ship_scene_retain_view(head, sky, &scene_grid_primitives[frame->index]);
             int origin[2];
-            if (source && !ship_frame_redraw(source, origin)) abort();
+            if (source && frame->legacy_checkpoints && !ship_frame_redraw(source, origin)) abort();
         }
+        frame->retain_feedback = false;
         command->draw=skip?&empty_draw:head;
         frame->head=(tail+1)&7;
         command->kind=(int16_t)frame->index;

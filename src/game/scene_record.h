@@ -188,6 +188,7 @@ typedef struct {
 /* Returns a TV source that must be drawn now for exact checkpoints. */
 uint32_t ship_scene_retain_view(const OT_TYPE *head, const ShipSkyProjection *sky, const GridPrimitiveSet *grid);
 const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped);
+uint32_t ship_scene_feedback_source(void);
 /* ship_frame_barrier: `display` queued, so the open scene closes; returns
  * its serial, or 0 for a scene not recorded whole. */
 uint32_t ship_scene_close(const DISPENV *display);
