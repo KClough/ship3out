@@ -35,19 +35,18 @@ static inline void start_track(Gte *g, const ShipTrackVertex *v)
 static inline uint32_t read_track(Gte *g, ShipTrackVertex *v, const ShipTrackVertex *next)
 {
     (void)g;
-    uint32_t depth;
+    /* SZ3 supplies the low halfword. finish_track replaces its unused
+     * high half with the clip flags immediately after this transfer. */
     if (next) {
-        /* V0 is independent of the pending result. Cover its input delay
-         * with the two transfers, and the MFC2 load delay with SWC2. */
         __asm__ volatile ("lwc2 $0,0(%2)\n\tlwc2 $1,4(%2)\n\t"
-                          "mfc2 %0,$19\n\tswc2 $14,8(%3)\n\t.word %4"
-                          : "=&r"(depth), "=m"(v->sxy)
+                          "swc2 $19,12(%3)\n\tswc2 $14,8(%3)\n\t.word %4"
+                          : "=m"(v->depth_flags), "=m"(v->sxy)
                           : "r"(next), "r"(v), "i"(SHIP_GTE_RTPS), "m"(*next));
     } else {
-        __asm__ volatile ("mfc2 %0,$19\n\tswc2 $14,8(%2)"
-                          : "=&r"(depth), "=m"(v->sxy) : "r"(v));
+        __asm__ volatile ("swc2 $19,12(%2)\n\tswc2 $14,8(%2)"
+                          : "=m"(v->depth_flags), "=m"(v->sxy) : "r"(v));
     }
-    return depth;
+    return v->depth;
 }
 
 static inline uint32_t projection_result(Gte *g, uint32_t *depth)
