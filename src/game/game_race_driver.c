@@ -253,6 +253,29 @@ bool ship_game_race_frame_end(ShipGame *game)
     return false;
 }
 
+/* Selection and gameplay stamps always use the registered camera.
+ * Only the sink substitutes a sampled pose, after the visit completes. */
+static void publish_world_view(void *context, const ShipWorldView *selection)
+{
+    ShipGame *game = context;
+    ShipRaceVisual *visual = game->race.visual;
+    ShipGameRenderer *renderer = &game->host->game_renderer;
+    if (!selection) {
+        ship_game_render_world.draw(renderer, NULL);
+        return;
+    }
+    ShipWorldView world = *selection;
+    world.eye = visual->eye->object;
+#ifdef SHIP_PSX
+    if (psx_interpolate && !race_split_screen) {
+        psx_sample_world(game, race_active_racer - race_racers, &world, !race_countdown_state.halt);
+        return;
+    }
+#endif
+    SHIP_EMIT(game, "world", ship_game_render_world.draw(renderer, &world));
+}
+
+
 /* One authored visit per local racer, in grid order. A capture consumes
  * transient values here before the next view advances them. */
 bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_submit)(unsigned), unsigned update)
@@ -301,35 +324,19 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
                                       game->race.effects_update.step.count > 1;
         }
 #endif
-        const bool driving_view = capture && !race->visual->director;
-        SHIP_EMIT(game, "world",
-#ifdef SHIP_PSX
-            if (psx_interpolate && driving_view && !race_split_screen)
-                psx_sample_world(game, i);
-            else
-#endif
-            {
-                ShipGameVisibility visible = race->visibility;
-                const ViewCamera *camera = race_racers[i].camera;
-                if (driving_view) {
-                    /* Keep the original registration and alias rules. */
-                    for (unsigned slot = 0; slot < 2; ++slot)
-                        if (visible.cameras[slot] == camera) visible.cameras[slot] = race->visual->eye;
-                    camera = race->visual->eye;
-                }
-                ship_game_visit_world(&race->circuit, &visible, camera,
-                                      driving_view ? &ship_game_render_world : NULL, driving_view ? &game->host->game_renderer : NULL);
-            }
-            if (capture && race->visual->director) {
-                ShipWatchVisibility *watch = &race->visual->watch_visibility;
-                const unsigned slot = race->visual->current_view;
-                const ViewCamera *registered = watch->view.cameras[slot];
-                watch->view.cameras[slot] = race->visual->eye;
-                ship_game_visit_watch_world(&race->circuit, watch, race->visual->eye,
-                                            &ship_game_render_world, &game->host->game_renderer);
-                watch->view.cameras[slot] = registered;
-            }
-        );
+        ShipWorldSink sink;
+        if (capture) {
+            sink = ship_game_render_world;
+            sink.draw = publish_world_view;
+        }
+        const bool spectator = capture && race->visual->director;
+        ship_game_visit_world(&race->circuit, &race->visibility, race_racers[i].camera,
+                              capture && !spectator ? &sink : NULL, game);
+        if (spectator) {
+            ShipWatchVisibility *watch = &race->visual->watch_visibility;
+            const unsigned slot = race->visual->current_view;
+            ship_game_visit_watch_world(&race->circuit, watch, watch->view.cameras[slot], &sink, game);
+        }
         ship_game_race_view_hud(game, i);
         const ShipEnginePair engines = ship_game_race_view_ships(game, i);
         ship_game_race_engine_sound(game, i, engines);

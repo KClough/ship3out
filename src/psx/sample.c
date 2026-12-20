@@ -37,9 +37,8 @@ static int32_t interpolate(int32_t previous, int32_t current, int phase)
 /* The second picture precedes the next world visit, so both can use
  * the same ordered selection. Freeze triangle membership as well: the
  * second pass must neither read nor update the gameplay visibility tags. */
-static void retain_world(void *context, const ShipWorldView *world)
+static void retain_world(ShipGameRenderer *render, const ShipWorldView *world)
 {
-    ShipGameRenderer *render = context;
     sample.world = *world;
     sample.world.eye = NULL;
     size_t count = render->circuit->object_count;
@@ -50,10 +49,9 @@ static void retain_world(void *context, const ShipWorldView *world)
         sample.seen[id / 32] |= 1u << (id % 32);
     }
     sample.world.seen = sample.seen;
-    ship_game_render_world.draw(context, world);
 }
 
-void psx_sample_world(ShipGame *source, int index)
+void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool running)
 {
     ShipGameRace *race = &source->race;
     ShipGameRenderer *render = &source->host->game_renderer;
@@ -62,7 +60,7 @@ void psx_sample_world(ShipGame *source, int index)
     const int phase = sample.phase;
     ViewCamera *view = ship_camera_bind(&sample.binding, frame, &race->circuit.circuit);
     /* Do not sweep through a camera cut or a teleport. */
-    bool blend = phase && !race_countdown_state.halt;
+    bool blend = phase && running;
     for (unsigned i = 0; i < 3; ++i)
         if ((uint32_t)eye->t[i] - (uint32_t)sample.previous.t[i] + 8192 >= 16384) blend = false;
     if (blend) {
@@ -85,17 +83,15 @@ void psx_sample_world(ShipGame *source, int index)
     sample.phase = phase == 5 ? 1 : phase + 1;
     psx_deferred = psx_layers & PSX_ALL;
     sample.weight = blend ? phase : 0;
-    ShipGameVisibility visible = race->visibility;
-    visible.cameras[0] = view;
+    world->eye = view->object;
     const bool pair = phase == 5 && blend;
     if (pair) {
         /* Both sets of world chains end at the same original OT links. */
         memcpy(sample.late, render->renderer->ot, sizeof sample.late);
         sample.index = index;
+        retain_world(render, world);
     }
-    ShipWorldSink sink = ship_game_render_world;
-    if (pair) sink.draw = retain_world;
-    ship_game_visit_world(&race->circuit, &visible, view, &sink, render);
+    ship_game_render_world.draw(render, world);
     if (pair) memcpy(sample.early, render->renderer->ot, sizeof sample.early);
 }
 

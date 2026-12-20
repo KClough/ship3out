@@ -13,7 +13,7 @@ extern uint32_t psx_tick_ms;
 extern const bool psx_fixed;
 extern const bool psx_interpolate;
 void psx_publish_pad(ShipGame *source);
-void psx_sample_world(ShipGame *source, int index);
+void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool running);
 void psx_reset_samples(void);
 void psx_present_sample(void);
 
