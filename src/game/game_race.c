@@ -102,9 +102,11 @@ static void race_archive(ShipGame *game)
     race->first_view = 1;
     ship_track_path(race->path, entry->track_id, ".PBP;1", race_cheat_flags.boosted_handling,
                     race_split_screen, ship_executable_at(&game->executable, 0x8016d918, 24));
+#ifndef SHIP_PSX
     /* A level load starts a fresh temp heap (retail did this while placing
      * the archive in it; the archive itself is host memory). */
     ship_heap_reset(ship_temp_heap, NULL);
+#endif
     ship_archive_open(&game->files, race->path);
     race->allocation_heap = ship_active_heap;
     ship_active_heap = ship_temp_heap;
@@ -191,7 +193,9 @@ void ship_game_race_resources(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     race_require_entry();
+#ifndef SHIP_PSX
     ship_game_music_fade(game);
+#endif
     race_archive(game);
     race->chunk_count = 0;
     race->chunk_indices = ship_texture_indices(&race->chunk_count);

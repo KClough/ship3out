@@ -544,15 +544,14 @@ void ship_game_frontend_input(ShipGame *game)
         return;
     }
     ShipPortSettings *settings = &game->port_settings;
+#ifndef SHIP_PSX
     const bool categories = (settings->values.flags & LINK_SETTINGS_CATEGORIES) != 0;
     if (front->screen == 11 && (categories || settings->open)) {
         const ShipSettingsPage section = categories
             ? (settings->open ? settings->page : SHIP_SETTINGS_OPTIONS) : SHIP_SETTINGS_LEGACY;
         const ShipSettingsAction action = ship_port_settings_input(game, section, &input, false);
         if (action == SHIP_SETTINGS_BACK || action == SHIP_SETTINGS_NAME_MOVIES) {
-#ifndef SHIP_PSX
             if (action == SHIP_SETTINGS_NAME_MOVIES) frontend_movie_cheat(game);
-#endif
             const ShipSettingsPage parent = ship_settings_parent(section);
             if (parent != SHIP_SETTINGS_OPTIONS) {
                 settings->page = parent;
@@ -585,6 +584,7 @@ void ship_game_frontend_input(ShipGame *game)
         }
         return;
     }
+#endif
     if (front->screen == 20 && front->save_confirm) {
         if (ship_menu_input(&input, 4)) {
             frontend_sound(game, 7);
@@ -700,12 +700,14 @@ void ship_game_frontend_input(ShipGame *game)
             else front->save_status = ship_game_save(game, save);
             return;
         }
+#ifndef SHIP_PSX
         if (front->screen == 11 && pages[11].selected == SHIP_PORT_SETTINGS_FRONT_ROW &&
             game->port_settings.values.flags & LINK_SETTINGS_ENABLED) {
             game->port_settings.open = true;
             frontend_sound(game, 7);
             return;
         }
+#endif
         if (front->screen == 10) frontend_sound(game, 7);
         if (frontend_chosen(front) == 36) {
             const int16_t mode = pages[12].selected;

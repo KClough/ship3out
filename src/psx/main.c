@@ -5,6 +5,7 @@
 #include "frame_internal.h"
 #include "racer_effects.h"
 #include "file_io.h"
+#include "heap.h"
 #include <libcd.h>
 #include <libetc.h>
 #include <stdio.h>
@@ -70,13 +71,42 @@ static bool wait_tick(void)
 const bool psx_fixed = false;
 #endif
 
-static void race(void)
+extern void psx_flush_cache(void);
+extern uint8_t __arena[], __boot_end[], __menu_end[], __loader_end[];
+_Static_assert(sizeof(heap_blk) <= 32, "overlay header space");
+
+static void load_overlay(const char *path, uint8_t *end)
+{
+    const size_t bytes = (uintptr_t)end - (uintptr_t)__arena;
+    if (ship_file_size(&game.files, path) != bytes ||
+        ship_read_file(&game.files, path, __arena) != bytes) abort();
+    psx_flush_cache();
+}
+
+static __attribute__((noinline, section(".load_entry"))) void build_course(void)
 {
     ship_game_race_resources(&game);
     ship_game_race_build(&game);
     /* The menu and race share the same loader. Drop even the last TOC
      * and input window before starting the countdown. */
     ship_archive_close();
+}
+
+static __attribute__((noinline, section(".handoff"))) void load_course(void)
+{
+    /* Stop CD-DA before the first data seek, not inside the loader. */
+    ship_game_music_fade(&game);
+    load_overlay("\\COURSE.BIN;1", __loader_end);
+    /* The first block owns the loader until its last instruction returns.
+     * Release just that block, keeping all course allocations in place. */
+    ship_heap_reset(ship_temp_heap, __loader_end);
+    build_course();
+    ship_heap_free(ship_temp_heap, (uintptr_t)(ship_temp_heap + 1));
+}
+
+static void race(void)
+{
+    load_course();
     psx_racing = true;
     ship_game_race_trails(&game);
     ship_circuit_fix_visibility(&game.race.circuit);
@@ -146,9 +176,6 @@ static void race(void)
     psx_racing = false;
 }
 
-extern void psx_flush_cache(void);
-extern uint8_t __menu_end[];
-
 static __attribute__((noinline, section(".menu_entry"))) void frontend(void)
 {
     ship_game_frontend_open(&game);
@@ -170,23 +197,31 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 {
     /* Only the menu's free tail is available until its code returns. */
     heap_blk *arena = ship_temp_heap;
-    const char *path = "\\MENU.BIN;1";
-    const size_t bytes = (uintptr_t)__menu_end - (uintptr_t)arena;
-    if (ship_file_size(&game.files, path) != bytes ||
-        ship_read_file(&game.files, path, arena) != bytes) abort();
-    psx_flush_cache();
+    load_overlay("\\MENU.BIN;1", __menu_end);
     ship_temp_heap = (heap_blk *)__menu_end;
     frontend();
     ship_temp_heap = arena;
+}
+
+static __attribute__((noinline, section(".boot_entry"))) void boot(void)
+{
+    if (!ship_game_open(&game, &game_host, NULL)) abort();
+    ship_game_boot(&game, 0);
+    ship_game_startup(&game);
+}
+
+static __attribute__((noinline, section(".handoff"))) void run_boot(void)
+{
+    load_overlay("\\BOOT.BIN;1", __boot_end);
+    boot();
 }
 
 int main(void)
 {
     ResetCallback();
     SetVideoMode(1);
-    if (!CdInit() || !ship_game_open(&game, &game_host, NULL)) abort();
-    ship_game_boot(&game, 0);
-    ship_game_startup(&game);
+    if (!CdInit()) abort();
+    run_boot();
     for (;;) {
         run_frontend();
         ship_game_race_session(&game);

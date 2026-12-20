@@ -11,7 +11,7 @@ PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zer
     -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
 PSX_HOST := sim_main sim_input machine_main machine_process game_stack semantic_native raster_worker disc file_backend \
     music_playlist music_decode music_source cdda recording_browser game_movie mdec str frame_redraw scene_record gpu_footer_data
-PSX_HOST += archive_open language_select
+PSX_HOST += archive_open language_select circuit_points
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
@@ -87,10 +87,14 @@ $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	    -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
 $(PSX_IMAGES:=.bin): %.bin: %.elf
-	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend $< $@
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader $< $@
+$(PSX_IMAGES:=.boot): %.boot: %.elf
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .boot $< $@
+$(PSX_IMAGES:=.loader): %.loader: %.elf
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .loader $< $@
 $(PSX_IMAGES:=.menu): %.menu: %.elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .frontend $< $@
-$(PSX_IMAGES:=.iso): %.iso: %.bin %.menu src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
+$(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader src/psx/disc.py src/psx/pack.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
-	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@
+	python3 -B src/psx/disc.py $< "$(PSX_ASSETS)/files" $@
 -include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)

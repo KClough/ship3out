@@ -211,8 +211,13 @@ adjust:
         --counts[0];
     }
     if (counts[menu] < 0 || counts[menu] > 6) abort();
-    const bool categories = menu == 1 && s->port_settings && (s->port_settings->values.flags & LINK_SETTINGS_CATEGORIES);
-    const uint32_t inputs = categories ? s->port_settings->values.input_devices : 0;
+#ifdef SHIP_PSX
+    const ShipPortSettings *settings = NULL;
+#else
+    const ShipPortSettings *settings = s->port_settings;
+#endif
+    const bool categories = menu == 1 && settings && (settings->values.flags & LINK_SETTINGS_CATEGORIES);
+    const uint32_t inputs = categories ? settings->values.input_devices : 0;
     const int32_t category_rows = CAT_CONTROLS + ((inputs & LINK_INPUT_ACTION_MENU) != 0);
     static const uint8_t orders[][CAT_CONTROLS + 1] = {
         {CAT_AUDIO, CAT_VIDEO, CAT_GAME, CAT_MISC, CAT_CONTROLS},
@@ -222,7 +227,7 @@ adjust:
     int32_t port_row = -1;
     if (categories) {
         counts[1] += category_rows - 1;
-    } else if (menu == 1 && s->port_settings) {
+    } else if (menu == 1 && settings) {
         port_row = counts[1] < 3 ? counts[1] : 3; /* before Exit Game in older recordings */
         ++counts[1];
     }
@@ -243,7 +248,7 @@ adjust:
         if (++*r->page == counts[menu]) *r->page = 0;
         if (*r->phase == 6 && menu == 1 && *r->page == hidden_restart) ++*r->page;
     }
-    if (categories && (s->port_settings->values.flags & LINK_SETTINGS_FAST_MENU) &&
+    if (categories && (settings->values.flags & LINK_SETTINGS_FAST_MENU) &&
         *r->page >= 1 && *r->page <= category_rows &&
         (ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)))
         return CATEGORY_ACTION + order[*r->page - 1];
@@ -263,7 +268,7 @@ adjust:
                 if (category <= CAT_GAME)
                     ship_menu_message(m, setup_messages[category], m->columns[0], y, mode);
                 else {
-                    const char *title = category == CAT_MISC ? SHIP_SETTINGS_MISC_TITLE : ship_settings_controls_title(s->port_settings);
+                    const char *title = category == CAT_MISC ? SHIP_SETTINGS_MISC_TITLE : ship_settings_controls_title(settings);
                     ship_text_string(m->text, (const uint8_t *)title, m->columns[0], y, mode, m->link_mode, m->font_override);
                 }
             } else if (i == port_row)
@@ -414,12 +419,14 @@ void ship_menu_pause(ShipPauseMenu *s)
         return;
     }
     if (*r->options) { *r->level = 8; ship_menu_options(s); return; }
+#ifndef SHIP_PSX
     if (s->port_settings && (s->port_settings->values.flags & LINK_SETTINGS_MENU_BACK) &&
         r->countdown->halt == 1 && *r->fade == -1 && !*r->confirmation && !*r->course && !*r->statistics &&
         ship_racer_type_zero_mode_one(r->racers, paused) && ship_menu_input(r->input, 4)) {
         ship_menu_action(r, SHIP_MENU_BACK_TO_RACE);
         return;
     }
+#endif
     if (*r->recording_mode == 2 && ship_racer_type_zero_mode_one(r->racers, paused)) {
         if (*r->fade == -1) {
             if (*r->confirmation) ship_menu_restart_confirm(r, s->clock, s->cursor);
@@ -435,6 +442,7 @@ void ship_menu_pause(ShipPauseMenu *s)
                 else if (*r->course) ship_menu_course_confirm(s);
                 else {
                     *s->dispatch = ship_menu_choices(s, 1);
+#ifndef SHIP_PSX
                     if (*s->dispatch >= PORT_SETTINGS_ACTION) {
                         if (ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)) {
                             ship_sound_effect_play(r->sound, r->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
@@ -447,6 +455,7 @@ void ship_menu_pause(ShipPauseMenu *s)
                         }
                         return;
                     }
+#endif
                 }
             } else {
                 *r->level = 8;

@@ -662,17 +662,19 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
         frontend_undrawn("legend", screen);
     default:
     menu_options: {
-        const bool categorized_root = screen == 11 &&
-            (game->port_settings.values.flags & LINK_SETTINGS_CATEGORIES) && !game->port_settings.open;
-        if (!categorized_root && !(screen == 11 && game->port_settings.open)) {
-            const uint16_t flags = ship_asset_u16(pages[screen].title + 2);
-            hint = (flags & 6) == 2 ? 83 : (flags & 14) == 4 ? 84 : 85;
-        }
+#ifndef SHIP_PSX
+        if (screen == 11 && ((game->port_settings.values.flags & LINK_SETTINGS_CATEGORIES) ||
+                             game->port_settings.open)) break;
+#endif
+        const uint16_t flags = ship_asset_u16(pages[screen].title + 2);
+        hint = (flags & 6) == 2 ? 83 : (flags & 14) == 4 ? 84 : 85;
         break;
     }
     }
     if (hint >= 0) ship_text_extended_string(text, messages[hint], 107, 213, 8, 8, game->text_shade);
+#ifndef SHIP_PSX
     if (screen == 11 && game->port_settings.open) ship_port_settings_hint(game, text, false, 107, 213, 8);
+#endif
     char legend[128];
     const int32_t x = screen == 1 ? 28 : 111;
     int16_t advance = 0;
@@ -916,6 +918,7 @@ void ship_game_frontend_prepare_input(ShipGame *game)
     const LinkSettings *settings = &game->port_settings.values;
     if (screen == 3 && (settings->flags & LINK_SETTINGS_FAST_MENU))
         page->items[6].enabled = (front->connected & 3) == 3;
+#ifndef SHIP_PSX
     if (screen == 11) {
         const bool available = (settings->flags & LINK_SETTINGS_ENABLED) && !(settings->flags & LINK_SETTINGS_CATEGORIES);
         ShipFrontendMenuItem *port = &page->items[SHIP_PORT_SETTINGS_FRONT_ROW];
@@ -930,6 +933,7 @@ void ship_game_frontend_prepare_input(ShipGame *game)
         exit->enabled = available;
         ship_asset_put16(page->title + 0x42, SHIP_PORT_SETTINGS_FRONT_ROW + 1 + available);
     }
+#endif
     const int16_t count = (int16_t)ship_asset_u16(page->title + 0x42);
     while (page->selected > 0 && !page->items[page->selected].enabled) --page->selected;
     if (!page->selected)
@@ -999,9 +1003,10 @@ void ship_game_frontend_draw(ShipGame *game)
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
+    const bool player_menu = link_player_menu(game->port_settings.values.input_devices);
+#ifndef SHIP_PSX
     const ShipPortSettings *settings = &game->port_settings;
     const bool categories = (settings->values.flags & LINK_SETTINGS_CATEGORIES) != 0;
-    const bool player_menu = link_player_menu(settings->values.input_devices);
     if (screen == 11 && (categories || settings->open)) {
         const ShipSettingsPage section = categories
             ? (settings->open ? settings->page : SHIP_SETTINGS_OPTIONS) : SHIP_SETTINGS_LEGACY;
@@ -1012,6 +1017,7 @@ void ship_game_frontend_draw(ShipGame *game)
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
+#endif
     if (screen == 20) {
         static const char *const status[] = {
             [SHIP_SAVE_LOADED] = "Game loaded",

@@ -1,7 +1,10 @@
 OUTPUT_ARCH(mips)
 ENTRY(_start)
-/* Only the resident handoff may call back into menu code. */
-NOCROSSREFS_TO(.frontend .text)
+/* Only the resident handoff may enter an overlay, never a resident
+   callback, a saved function pointer or another overlay. */
+NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader)
+NOCROSSREFS_TO(.boot .text .rodata .data .frontend .loader)
+NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot)
 MEMORY
 {
     program : ORIGIN = 0x80010000, LENGTH = 0x8015c318 - 0x80010000
@@ -14,12 +17,37 @@ SECTIONS
        Keep pause, results and all shared helpers in the resident image. */
     OVERLAY ORIGIN(course) : {
         .course { *(.bss.psx_temp) }
+        /* Leave room for the arena's first heap header while running. */
+        .boot {
+            . = 32;
+            *(.boot_entry .text.game_data_open* .text.ship_game_open*
+              .text.ship_game_boot* .text.ship_game_startup* .text.ship_startup_clear*)
+            . = ALIGN(2048);
+            __boot_end = .;
+        }
+        .loader {
+            . = 32;
+            *(.load_entry .text.ship_game_race_resources* .text.ship_game_race_build*
+              .text.ship_scene_load_resources* .text.ship_race_models_build* .text.race_grid*
+              .text.ship_route_marker_model* .text.ship_section_markers_build*
+              .text.ship_circuit_markers_build* .text.ship_circuit_load_*
+              .text.ship_circuit_mirror_* .text.ship_circuit_fix_triangles*
+              .text.ship_circuit_face_slots*)
+            . = ALIGN(2048);
+            __loader_end = .;
+        }
         .frontend {
             *(.menu_entry .text.ship_game_frontend_* .text.frontend_*)
+            /* Switch tables follow their instructions; pooled strings
+               may also belong to resident save and autoload paths. */
+            INPUT_SECTION_FLAGS (!SHF_MERGE) *(.rodata.ship_game_frontend_* .rodata.frontend_*)
             . = ALIGN(2048);
             __menu_end = .;
         }
     } > course
+    __arena = ADDR(.course);
+    ASSERT(SIZEOF(.boot) <= 0x3000, "boot exceeds ShipGameHeaps prefix")
+    ASSERT(SIZEOF(.loader) < SIZEOF(.course), "loader exceeds course heap")
     ASSERT(SIZEOF(.frontend) < SIZEOF(.course), "frontend exceeds course heap")
     __heap_start = ADDR(.course) + SIZEOF(.course);
     /* The BIOS loads the executable in the first 2 MiB. The user's SDK

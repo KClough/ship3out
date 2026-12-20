@@ -57,6 +57,7 @@ typedef struct {
 #ifdef SHIP_PSX
     union {
         struct {
+            uint8_t code[0x3000]; /* .boot, including the initial heap header */
             uint8_t banks[0x3a000];
             uint8_t uploads[0xb7000 - 0x3a000];
             ShipBootPages pages;

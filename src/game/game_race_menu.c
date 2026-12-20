@@ -50,9 +50,11 @@ void ship_game_race_pause(ShipGame *game)
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
     const bool capture = ship_game_capturing(game);
+#ifndef SHIP_PSX
     char song[sizeof(ShipMusicTags) + 4] = "";
     if (capture && (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
         ship_game_music_song(game, game->music_track, song, sizeof song, true);
+#endif
     ShipTextRenderer text = {0};
     ShipExtendedTextRenderer *extended = NULL;
     if (capture) {
@@ -120,7 +122,10 @@ void ship_game_race_pause(ShipGame *game)
         .option = &state->option,
         .track_count = game->playlist.count + 1, .music_label = capture ? race_music_label : NULL, .music_data = game,
         .music_choose = race_music_choose,
-        .playing = song, .playing_fields = race->pause_fields++,
+#ifndef SHIP_PSX
+        .playing = song,
+#endif
+        .playing_fields = race->pause_fields++,
         .music_folder = &game->music_folder, .saved_music_folder = game->saved_music_folder,
         .music_extended = &game->music_extended, .saved_music_extended = game->saved_music_extended,
         .controller_frames = &race->pause_frames,
@@ -135,12 +140,17 @@ void ship_game_race_pause(ShipGame *game)
         .standings = state->standings, .saved_scores = state->saved_scores,
         .pilot_names = game->session.player_names,
         .autopilot = (void (*)())ship_ai_control,
+#ifndef SHIP_PSX
         .port_settings = game->port_settings.values.flags & LINK_SETTINGS_ENABLED ? &game->port_settings : NULL,
+#endif
     };
+#ifdef SHIP_PSX
+    const bool was_open = false;
+#else
     ShipPortSettings *settings = &game->port_settings;
     const bool was_open = settings->open;
     const bool fast = (settings->values.flags & LINK_SETTINGS_FAST_MENU) != 0;
-    ShipSettingsPage section = settings->page;
+#endif
     if (!was_open) {
         const bool options_open = state->options;
         ship_menu_pause(&pause);
@@ -148,8 +158,9 @@ void ship_game_race_pause(ShipGame *game)
             game->saved_music_folder = game->music_folder;
             game->saved_music_extended = game->music_extended;
         }
-        section = settings->page;
     }
+#ifndef SHIP_PSX
+    const ShipSettingsPage section = settings->page;
     if (was_open && fast && ship_port_settings_input(game, section, &input, true) == SHIP_SETTINGS_BACK) {
         const ShipSettingsPage parent = ship_settings_parent(section);
         if (parent != SHIP_SETTINGS_OPTIONS) {
@@ -183,6 +194,7 @@ void ship_game_race_pause(ShipGame *game)
             }
         }
     }
+#endif
     state->next_course = pause.course;
     if (capture) {
         game->host->renderer.packets = (uint8_t *)text.next;
