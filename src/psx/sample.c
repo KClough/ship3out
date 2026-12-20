@@ -18,9 +18,7 @@ static struct {
     ShipWorldView world;
     uint32_t seen[(INT16_MAX + 1) / 32];
     ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
-    uint8_t *packets;
-    POLY_FT4 quads[750];
-    POLY_FT3 triangles[190];
+    PsxPacketPage *endpoint;
 } sample __attribute__((section(".bss.psx_low")));
 
 void psx_reset_samples(void)
@@ -33,11 +31,11 @@ void psx_reset_samples(void)
 void psx_begin_samples(void)
 {
     psx_reset_samples();
-    /* Reuse the load window's end of the arena. Split play already
-     * reserves a third page and never submits an interpolated view. */
+    /* The next PAL tick can start before endpoint DMA retires. Keep its
+     * page independent, in the loading window released after course setup. */
     if (!race_split_screen) {
-        sample.packets = ship_heap_alloc_front(ship_temp_heap, SHIP_FRAME_PACKET_BYTES);
-        if (!sample.packets) abort();
+        sample.endpoint = ship_heap_alloc_front(ship_temp_heap, sizeof *sample.endpoint);
+        if (!sample.endpoint) abort();
     }
 }
 
@@ -139,9 +137,9 @@ void psx_present_sample(void)
     ShipGameRenderer *render = &host->game_renderer;
     ShipRenderer extra = host->renderer;
     extra.ot = sample.late;
-    extra.packets = sample.packets;
-    extra.quads = sample.quads;
-    extra.split = sample.triangles;
+    extra.packets = sample.endpoint->packets;
+    extra.quads = sample.endpoint->quads;
+    extra.split = sample.endpoint->triangles;
     const ShipCameraFrame *camera = &game.race.visual->published[0];
     ViewCamera *view = ship_camera_bind(&sample.binding, camera, &game.race.circuit.circuit);
     sample.world.eye = view->object;

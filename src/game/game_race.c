@@ -633,7 +633,11 @@ void ship_game_race_setup(ShipGame *game)
     ship_resources_finish(ship_game_resources(game));
     ship_frame_mask(frame, 1);
     race_cadence(race);
+    /* PSX keeps the two full boot-replacement pages. Split views claim
+     * them in turn; the DMA callback releases each independently. */
+#ifndef SHIP_PSX
     ship_frame_resize(frame, ship_temp_heap, race->frames + 1);
+#endif
     for (int32_t i = 0; i < frame->count; ++i) {
         game->host->display.ot[i] = frame->buffers[i].ot;
         game->host->display.packets[i] = frame->buffers[i].packets;

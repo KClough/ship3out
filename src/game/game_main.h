@@ -35,8 +35,8 @@
  * heap's extra 128 KiB holds PAL 2X-8X's wider event ring (effects.h). */
 enum {
 #ifdef SHIP_PSX
-    /* Includes the third packet page in split play. The CD window grows
-     * from the front, opposite the resident course and menu allocations. */
+    /* The CD window grows from the front, opposite resident course data.
+     * Both frame pages live in the main heap, including split play. */
     SHIP_GAME_TEMP_BYTES = 0xcc000,
     SHIP_GAME_MAIN_BYTES = 0x50000,
 #else

@@ -8,6 +8,16 @@
  * replacement includes both the pointer-sized tag and trailing ABI padding. */
 enum { SHIP_FRAME_PACKET_BYTES=(81920/8)*sizeof(DR_TPAGE) };
 
+#ifdef SHIP_PSX
+/* One DMA lifetime. Keep the independent cursors and full capacities;
+ * track emission and the general packet stream interleave. */
+typedef struct {
+    uint8_t packets[SHIP_FRAME_PACKET_BYTES];
+    POLY_FT4 quads[750];
+    POLY_FT3 triangles[190];
+} PsxPacketPage;
+#endif
+
 typedef struct {
     int16_t kind;
     ShipOrderingTag *draw;
