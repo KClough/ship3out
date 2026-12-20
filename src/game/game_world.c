@@ -342,8 +342,15 @@ static void world_objects(ShipGameRenderer *game, const ShipWorldView *world)
     for (size_t i = 0; i < world->object_count; ++i) {
         const ShipWorldObject *object = &world->objects[i];
         const unsigned index = object->index;
-        const VariableRecordList *list = &game->circuit->objects[index]->list;
+        const TrackObject *model = game->circuit->objects[index];
+        const VariableRecordList *list = &model->list;
+#ifdef SHIP_PSX
+        /* Both samples finish before the next update. The authored
+         * coordinates are stable; only the view and stamp are mutable. */
+        const s32 p[] = {model->x, model->y, model->z};
+#else
         const s32 *p = object->origin;
+#endif
         if (ship_scene_on) select_object(list, index, p[0], p[1], p[2]);
         if (!object->fresh) continue;
         ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {

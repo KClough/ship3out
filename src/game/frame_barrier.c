@@ -25,7 +25,9 @@ void ship_frame_barrier(ShipFrame *frame,DISPENV *environment)
         if(!frame->period)ship_frame_try_flip(frame);
 #endif
     }else if(ship_scene_on)ship_scene_discard();
+#ifndef SHIP_PSX
     frame->menu_pending.count = 0;
     frame->menu_pending.menu.view = 0;
+#endif
     ship_frame_leave(frame);
 }

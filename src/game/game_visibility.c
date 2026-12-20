@@ -90,7 +90,10 @@ static void visit_object(const void *opaque, unsigned index)
     if (!sink || (!fresh && !sink->repeats)) return;
     if (view->object_count == sink->capacity) abort();
     sink->storage[view->object_count++] = (ShipWorldObject){
-        .origin = {object->x, object->y, object->z}, .index = index, .fresh = fresh};
+#ifndef SHIP_PSX
+        .origin = {object->x, object->y, object->z},
+#endif
+        .index = index, .fresh = fresh};
 }
 
 static void visit_world(const ShipCircuitResources *resources, const ShipGameVisibility *visibility,

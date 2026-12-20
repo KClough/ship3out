@@ -26,7 +26,7 @@ void ship_scene_load_resources(u8 track_id)
     ship_backdrop_setup(ship_archive_entry(0), track_id);
     ship_archive_next();
     record = scene_grid_primitives;
-    for (i = 2; i >= 0; i--) {
+    for (i = 0; i < SHIP_FRAME_PAGES; ++i) {
         ship_grid_primitives_init(record, (const u16 *)texture);
         record++;
     }

@@ -22,7 +22,7 @@ struct ShipStartupFonts {
     ShipTextureStore *textures;
     ShipTextureBatch *batch;
     const void *bank, *hud_banks[14];
-    POLY_FT4 *packets; /* 900 packets. */
+    POLY_FT4 *packets; /* SHIP_TEXT_PACKETS entries. */
     ShipOrderingTag *head;
     ShipResourceRuntime *runtime;
     ShipDisplay *display;

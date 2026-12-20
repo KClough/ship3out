@@ -44,7 +44,7 @@ void ship_font_bank_decode(ShipFontResources *fonts, ShipTextureStore *textures,
 
 void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textures,
                                ShipTextureBatch *batch, const void *bank,
-                               POLY_FT4 packets[900], ShipOrderingTag *head)
+                               POLY_FT4 packets[SHIP_TEXT_PACKETS], ShipOrderingTag *head)
 {
     s16 base = textures->count;
     ship_font_bank_decode(fonts, textures, batch, bank);
@@ -56,7 +56,7 @@ void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textur
         .font8_textures = {base+11,base+6,base+7,base+8,base+9,base+10},
         .side8_textures = {base+12,base+13}, .side9_textures = {base+25,base+26},
         .font16_textures = {base+17,base+14,base+15,base+16}};
-    for (unsigned i = 0; i < 900; ++i) {
+    for (unsigned i = 0; i < SHIP_TEXT_PACKETS; ++i) {
         SetPolyFT4(&packets[i]); packets[i].tpage = 0x19; packets[i].code = 0x2d;
         packets[i].r0 = packets[i].g0 = packets[i].b0 = 255; SetSemiTrans(&packets[i], 0);
     }

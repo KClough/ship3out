@@ -10,6 +10,7 @@
 void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h)
 {
     assert(row < LINK_MENU_TARGETS);
+#ifndef SHIP_PSX
     LinkMenu *menu = &ship_frame_current->menu_pending.menu;
     if (!menu->view) {
         memset(menu->targets, 0, sizeof menu->targets);
@@ -17,6 +18,10 @@ void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h)
     }
     assert(menu->view == view);
     menu->targets[row] = (LinkMenuTarget){x, y, w, h};
+#else
+    /* Pointer hit targets belong to the host UI, not the PSX pad menu. */
+    (void)view; (void)x; (void)y; (void)w; (void)h; (void)row;
+#endif
 }
 
 void ship_frontend_grid(ShipFrontendGrid *state)

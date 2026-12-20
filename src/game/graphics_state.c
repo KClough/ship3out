@@ -14,7 +14,7 @@ SpeedClass race_speed_class;
 /* FUN_80110894 initializes exactly three records. The original allocation is
  * 0x67ec bytes: three times (175 * 36 + 64 * 40 + 2 * 4). Its host allocation
  * follows sizeof(GridPrimitiveSet), including widened links and packet alignment. */
-GridPrimitiveSet scene_grid_primitives[3];
+GridPrimitiveSet scene_grid_primitives[SHIP_FRAME_PAGES];
 s32 scene_sky_row_spacing;
 s32 scene_sky_center_y;
 s32 scene_sky_edge_drop;

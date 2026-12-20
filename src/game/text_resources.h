@@ -31,7 +31,7 @@ typedef struct {
 void ship_font_configure(ShipFontLayouts *fonts, s32 font, s32 mode);
 
 /* Font-resource portion of 80104ac4: actual packed font TIM bank, texture
- * selectors, 900 initialized FT4 packets and the six configured layouts.
+ * selectors, a page of initialized FT4 packets per buffer and the six configured layouts.
  * Loading/frame scheduling and HUD remain explicit calls owned by the front
  * end, not hidden side effects of glyph decoding. Renderer head is supplied
  * by the native display owner. */
@@ -45,5 +45,5 @@ void ship_font_bank_decode(ShipFontResources *fonts, ShipTextureStore *textures,
                            ShipTextureBatch *batch, const void *bank);
 void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textures,
                                ShipTextureBatch *batch, const void *bank,
-                               POLY_FT4 packets[900], ShipOrderingTag *head);
+                               POLY_FT4 packets[SHIP_TEXT_PACKETS], ShipOrderingTag *head);
 #endif

@@ -970,7 +970,9 @@ void ship_game_frontend_draw(ShipGame *game)
     ShipExtendedTextRenderer *text = &game->host->fonts.renderer;
     text->base.next = game->host->text_packets + game->host->frame.primitive_base;
     text->base.head = game->host->renderer.ot;
+#ifndef SHIP_PSX
     game->host->frame.menu_pending.menu.view = 0;
+#endif
     const int update = game->port_settings.update;
     if (update && screen != 1) {
         char offer[48];

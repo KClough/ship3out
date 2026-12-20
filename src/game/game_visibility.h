@@ -19,7 +19,9 @@ void ship_game_visible_objects(const ShipCircuitResources *, const Section *view
                                ShipVisibleObject *visit, const void *context);
 
 typedef struct {
+#ifndef SHIP_PSX
     s32 origin[3];
+#endif
     u16 index;
     bool fresh;
 } ShipWorldObject;

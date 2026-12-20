@@ -11,6 +11,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Text and sky are retained by frame index until DMA completes. The
+ * PSX interpolation endpoint reuses the driving view's overlays. */
+#ifdef SHIP_PSX
+enum { SHIP_FRAME_PAGES = 2 };
+#else
+enum { SHIP_FRAME_PAGES = 3 };
+#endif
+enum { SHIP_TEXT_PACKETS = SHIP_FRAME_PAGES * 300 };
+
 #ifndef SHIP_ORDERING_TAG_DEFINED
 typedef OT_TYPE ShipOrderingTag;
 #endif

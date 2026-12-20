@@ -86,7 +86,7 @@ typedef struct {
     OT_TYPE *resource_tables[2];
     uint8_t view_status[2];
     ShipFontResources fonts;
-    POLY_FT4 text_packets[900];
+    POLY_FT4 text_packets[SHIP_TEXT_PACKETS];
     ShipRenderer renderer;
     ShipGameRenderer game_renderer;
     ShipFrontendRuntime frontend;
