@@ -7,6 +7,7 @@
 #include "game_visibility.h"
 #include "presentation_camera.h"
 #include "presentation_fleet.h"
+#include "presentation_trails.h"
 #include "event_scene.h"
 #include "billboards.h"
 #include "route_markers.h"
@@ -134,6 +135,7 @@ typedef struct {
 
 /* Retained by the renderer, never allocated by a detached race. */
 typedef struct {
+    ShipTrailFrame trails;
     RacerTrailState trail_state[15];
     RECT glow_read[15];
     uint8_t glow_volume[15];

@@ -409,7 +409,7 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
 void ship_game_race_view_trails(ShipGame *);
-void ship_game_race_view_trails_draw(const ShipGame *, int32_t fade, uint32_t road_seed);
+void ship_game_race_view_trails_draw(const ShipGame *, const ShipTrailFrame *);
 void ship_game_race_view_tail(ShipGame *, int32_t index);
 void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);

@@ -6,33 +6,11 @@
 #include <string.h>
 
 static MATRIX mixed[15][3];
-typedef struct {
-    VECTOR pos;
-    int32_t dir[3], up_axis[3], lateral_x, lateral_y, lateral_z;
-} Axes;
-static Axes previous[15];
-static Ship sampled[15];
 static RacerResetBlock ring;
 static unsigned trail_weight;
-static bool have_trails;
-static int32_t trail_fade;
-static uint32_t trail_seed;
 
 unsigned psx_deferred;
 bool psx_drawing_motion, psx_endpoint;
-const Ship *psx_render_ships;
-
-void psx_begin_motion(void)
-{
-    have_trails = false;
-}
-
-void psx_capture_trails(int32_t fade, uint32_t road_seed)
-{
-    have_trails = true;
-    trail_fade = fade;
-    trail_seed = road_seed;
-}
 
 static int32_t blend(int32_t old, int32_t now, int weight)
 {
@@ -51,48 +29,6 @@ static void blend_vector(VECTOR *v, const VECTOR *old, int weight)
     v->vz = blend(old->vz, v->vz, weight);
 }
 
-static void sample_axes(unsigned weight)
-{
-    psx_render_ships = race_ships;
-    if (psx_endpoint || !have_trails) return;
-    if (weight) psx_render_ships = sampled;
-    for (unsigned i = 0; i < 15; ++i) {
-        if (i != (unsigned)race_active_racer->ship_index) continue;
-        const Ship *now = &race_ships[i];
-        Axes *old = &previous[i];
-        Ship *out = &sampled[i];
-        if (weight) {
-            out->cls = now->cls;
-            out->flags = now->flags;
-            out->flags_ec = now->flags_ec;
-            out->section = now->section;
-            out->view_mask = now->view_mask;
-            out->pos = now->pos;
-            if (nearby(old->pos.vx, now->pos.vx) && nearby(old->pos.vy, now->pos.vy) && nearby(old->pos.vz, now->pos.vz)) {
-                blend_vector(&out->pos, &old->pos, weight);
-                for (unsigned j = 0; j < 3; ++j) {
-                    out->dir[j] = blend(old->dir[j], now->dir[j], weight);
-                    out->up_axis[j] = blend(old->up_axis[j], now->up_axis[j], weight);
-                }
-                out->lateral_x = blend(old->lateral_x, now->lateral_x, weight);
-                out->lateral_y = blend(old->lateral_y, now->lateral_y, weight);
-                out->lateral_z = blend(old->lateral_z, now->lateral_z, weight);
-            } else {
-                memcpy(out->dir, now->dir, sizeof out->dir);
-                memcpy(out->up_axis, now->up_axis, sizeof out->up_axis);
-                out->lateral_x = now->lateral_x;
-                out->lateral_y = now->lateral_y;
-                out->lateral_z = now->lateral_z;
-            }
-        }
-        old->pos = now->pos;
-        memcpy(old->dir, now->dir, sizeof old->dir);
-        memcpy(old->up_axis, now->up_axis, sizeof old->up_axis);
-        old->lateral_x = now->lateral_x;
-        old->lateral_y = now->lateral_y;
-        old->lateral_z = now->lateral_z;
-    }
-}
 
 static void draw_shadows(ShipRaceVisual *visual, unsigned weight, unsigned buffer)
 {
@@ -134,17 +70,19 @@ const RacerResetBlock *psx_sample_trail(const RacerResetBlock *in, bool head_onl
     if (!weight || !in->entries[i].flag) return in;
     RacerResetBlock *out = &ring;
     *out = *in;
-    for (int n = 1; n < game.race.trail_count; ++n) {
+    const int count = game.race.visual->trails.count;
+    for (int n = 1; n < count; ++n) {
         RacerResetEntry *v = &out->entries[i];
-        if (++i == game.race.trail_count) i = 0;
+        if (++i == count) i = 0;
         const RacerResetEntry *old = &in->entries[i];
         if (!v->flag || !old->flag) break;
         if (!nearby(old->center.vx, v->center.vx) || !nearby(old->center.vy, v->center.vy) ||
             !nearby(old->center.vz, v->center.vz)) break;
         blend_vector(&v->center, &old->center, weight);
-        if (head_only) break;
+        blend_vector(&v->direction, &old->direction, weight);
         blend_vector(&v->axis_a, &old->axis_a, weight);
         blend_vector(&v->axis_b, &old->axis_b, weight);
+        if (head_only) break;
     }
     return out;
 }
@@ -203,16 +141,15 @@ void psx_draw_motion(ViewCamera *view, unsigned weight, bool endpoint)
     effects->renderer = renderer;
     psx_endpoint = endpoint;
     psx_drawing_motion = true;
-    sample_axes(weight);
     const MATRIX *rotation = (const MATRIX *)view->object->rotation;
     const ShipCameraFrame *frame = &visual->published[0];
     SetGeomOffset(frame->geometry[0], frame->geometry[1]);
     ship_world_projection(renderer->gte, rotation->m, frame->lens.aspect, frame->lens.screen, frame->lens.distance);
     draw_fleet(render, visual, view, weight);
     if (psx_deferred & PSX_SHADOWS) draw_shadows(visual, weight, endpoint ? 2 : game.host->frame.index);
-    if (have_trails) {
+    if (psx_deferred & (PSX_TRAILS | PSX_EXHAUST)) {
         trail_weight = weight;
-        ship_game_race_view_trails_draw(&game, trail_fade, trail_seed);
+        ship_game_race_view_trails_draw(&game, &visual->trails);
     }
     ShipModelQueue *queue = &visual->model_queue;
     if (queue->count) {

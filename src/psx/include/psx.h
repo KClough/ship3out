@@ -25,10 +25,7 @@ enum {
 extern volatile unsigned psx_layers;
 extern unsigned psx_deferred;
 extern bool psx_drawing_motion, psx_endpoint;
-extern const Ship *psx_render_ships;
 const RacerResetBlock *psx_sample_trail(const RacerResetBlock *block, bool head_only);
-void psx_begin_motion(void);
-void psx_capture_trails(int32_t fade, uint32_t road_seed);
 void psx_draw_motion(ViewCamera *view, unsigned phase, bool endpoint);
 void psx_finish_sample(void);
 

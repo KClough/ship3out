@@ -284,13 +284,13 @@ typedef struct {
     uint32_t mode;
 } SceneClassicShadow;
 
-/* Classic owns the pixels and brightness history. A zero box means no
- * read this tick; the nozzle disc itself is still drawn. */
+/* PAL brightness comes from the authored transfer. Intermediate pictures
+ * can sample Classic's own page around the moving nozzle. */
 typedef struct {
     SceneHeader head;
     int16_t x, y, width, height;
     uint16_t mask;
-    uint8_t ship, page, color[3], reserved;
+    uint8_t ship, page, color[3], volume;
 } SceneClassicGlow;
 
 enum { SCENE_SHADOW_SECTIONS = 4 };

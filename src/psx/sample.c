@@ -84,10 +84,7 @@ void psx_sample_world(ShipGame *source, int index)
     sample.basis = *basis;
     sample.phase = phase == 5 ? 1 : phase + 1;
     psx_deferred = psx_layers & PSX_ALL;
-    if (psx_deferred) {
-        psx_begin_motion();
-        sample.weight = blend ? phase : 0;
-    }
+    sample.weight = blend ? phase : 0;
     ShipGameVisibility visible = race->visibility;
     visible.cameras[0] = view;
     const bool pair = phase == 5 && blend;
