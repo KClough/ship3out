@@ -26,7 +26,7 @@ s32 ship_circuit_routes(ShipCircuitRoutes *routes,Circuit *circuit,s32 mode)
  if(view<0||view>=CIRCUIT_ROUTE_COUNT)abort();
  u8 *entries=table+view*sizeof(CircuitRouteWire)+offsetof(CircuitRouteWire,entry_number);
  for(unsigned j=0;j<2;++j){u8 *slot=entries+j*4;s32 index=(s32)ship_asset_u32(slot);
- if(index>=0){if((size_t)index>=routes->entry_count)abort();routes->entry=routes->entries+index*0xe8;
+ if(index>=0){if((size_t)index>=routes->entry_count)abort();routes->entry=routes->entries+index*sizeof(CircuitEntry);
  /* Keep the mutable serialized selection as bytes, not an unaligned s32*. */
  routes->entry_index=slot;break;}}}
  for(unsigned i=0;i<CIRCUIT_ROUTE_COUNT;++i){u8 *p=table+i*sizeof(CircuitRouteWire)+offsetof(CircuitRouteWire,route_number);

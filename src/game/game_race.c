@@ -589,7 +589,7 @@ static void race_routes(ShipGame *game)
     if (race_speed_class.camera_routes_enabled) {
         race->routes = (ShipCircuitRoutes){
             .wire = race->config, .bytes = sizeof race->config,
-            .entries = race->config_entries, .entry_count = sizeof race->config_entries / 0xe8};
+            .entries = race->config_entries, .entry_count = CIRCUIT_ENTRY_COUNT};
         /* 80175eb0, the view-blend mode, is retail-initialized 0 and never written. */
         ship_circuit_routes(&race->routes, &race->circuit.circuit, 0);
     } else {

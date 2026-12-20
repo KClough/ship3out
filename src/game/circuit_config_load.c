@@ -17,13 +17,27 @@ void ship_circuit_config_load(u8 config[SHIP_CIRCUIT_CONFIG_BYTES],
 
     const u8 *source = ship_archive_entry(0);
     memcpy(config, source, SHIP_CIRCUIT_CONFIG_BYTES);
-    memcpy(entries, source + SHIP_CIRCUIT_CONFIG_BYTES, SHIP_CIRCUIT_ENTRIES_BYTES);
+    source += SHIP_CIRCUIT_CONFIG_BYTES;
+#ifdef SHIP_PSX
+    /* Skip unused fields while the archive is live; never stage the full table. */
+    for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i, source += CIRCUIT_ENTRY_WIRE_BYTES) {
+        u8 *entry = entries + i * sizeof(CircuitEntry);
+        memcpy(entry + offsetof(CircuitEntry, position_mode), source + 0x08, 16);
+        memcpy(entry + offsetof(CircuitEntry, unknown_1c), source + 0x1c, 4);
+        memcpy(entry + offsetof(CircuitEntry, blend), source + 0x2c, 24);
+        memcpy(entry + offsetof(CircuitEntry, duration), source + 0xe0, 8);
+    }
+#else
+    memcpy(entries, source, SHIP_CIRCUIT_ENTRIES_BYTES);
+#endif
     ship_archive_next();
     if (*mirror) {
-        for (unsigned i = 0; i < 128; ++i) {
-            u8 *entry = entries + i * 0xe8;
-            ship_asset_put32(entry + 0x0c, 0u - ship_asset_u32(entry + 0x0c));
-            ship_asset_put32(entry + 0x1c, 0u - ship_asset_u32(entry + 0x1c));
+        for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i) {
+            u8 *entry = entries + i * sizeof(CircuitEntry);
+            u8 *x = entry + offsetof(CircuitEntry, position_x);
+            u8 *other = entry + offsetof(CircuitEntry, unknown_1c);
+            ship_asset_put32(x, 0u - ship_asset_u32(x));
+            ship_asset_put32(other, 0u - ship_asset_u32(other));
         }
     }
 }

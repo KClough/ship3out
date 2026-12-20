@@ -256,12 +256,11 @@ typedef struct {
     uint8_t route_palette[7][4];
     uint8_t config[SHIP_CIRCUIT_CONFIG_BYTES];
 #ifdef SHIP_PSX
-    /* Pointer-free little-endian records already have the native camera layout. */
+    /* The loader packs the little-endian camera fields directly into this array. */
     union {
         uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
-        CircuitEntry camera_entries[128];
+        CircuitEntry camera_entries[CIRCUIT_ENTRY_COUNT];
     };
-    _Static_assert(128 * sizeof(CircuitEntry) == SHIP_CIRCUIT_ENTRIES_BYTES, "camera entry layout");
 #else
     uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
 #endif
@@ -340,7 +339,7 @@ typedef struct {
     ShipGameRaceMenu results;
     uint16_t event_page; /* alternating script bank, seeded on entry */
 #ifndef SHIP_PSX
-    CircuitEntry camera_entries[128];
+    CircuitEntry camera_entries[CIRCUIT_ENTRY_COUNT];
 #endif
     CircuitView camera_views[CIRCUIT_VIEW_COUNT];
     int16_t camera_modes[CIRCUIT_ROUTE_MODE_COUNT];

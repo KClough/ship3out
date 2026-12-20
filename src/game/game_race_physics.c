@@ -71,8 +71,8 @@ void ship_game_race_simulation_init(ShipGame *game)
     }
     /* Entry records contain no pointers; decode the fields consumed by the
      * camera rather than installing serialized PSX addresses in native views. */
-    for (unsigned i = 0; i < 128; ++i) {
-        const uint8_t *wire = race->config_entries + i * 0xe8;
+    for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i) {
+        const uint8_t *wire = race->config_entries + i * CIRCUIT_ENTRY_WIRE_BYTES;
         CircuitEntry *entry = &race->camera_entries[i];
         entry->position_mode = (int16_t)ship_asset_u16(wire + 8);
         entry->distance = (int16_t)ship_asset_u16(wire + 10);

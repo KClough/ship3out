@@ -7,7 +7,7 @@
 #include "renderer.h"
 #include "face_slot.h"
 #include "lap_slot.h"
-#include "circuit_config_wire.h"
+#include "circuit_config.h"
 #include "wipe/scene.h"
 
 #ifndef SHIP_PSX
@@ -72,10 +72,10 @@ SceneDraw ship_circuit_triangle_material(const ShipRenderTriangle *triangle);
 
 enum {
     SHIP_CIRCUIT_CONFIG_BYTES = sizeof(CircuitConfigWire),
-    SHIP_CIRCUIT_ENTRIES_BYTES = 0x7400
+    SHIP_CIRCUIT_ENTRIES_BYTES = CIRCUIT_ENTRY_COUNT * sizeof(CircuitEntry)
 };
-/* 800f4838: load/unwind one resource; mirror is read after unwind. Both
- * outputs remain serialized bytes; pointer fixups belong to ShipCircuitRoutes. */
+/* 800f4838: load/unwind one resource; mirror is read after unwind. Entries
+ * are little-endian bytes at the resident stride (compact only on PSX). */
 void ship_circuit_config_load(u8 config[SHIP_CIRCUIT_CONFIG_BYTES],
                               u8 entries[SHIP_CIRCUIT_ENTRIES_BYTES], const u8 *mirror);
 
