@@ -10,8 +10,8 @@
 
 enum { SCENE_VIEWS_MAX = 4, R_SHIP_WALLS = 12, R_KEYED_CONTACTS = 256, R_VRAM_LOG = 32 };
 
-/* The VRAM rows a texture write covered, first to end, at its texture_version. */
-typedef struct { uint64_t version; uint16_t first, end; } RVramWrite;
+/* A decoded texture rectangle. R uploads rows, Classic preserves adjacent pixels. */
+typedef struct { uint64_t version; uint16_t first, end, x, width; } RVramWrite;
 
 typedef struct {
     SceneClassicFrustum frustum;
@@ -119,8 +119,6 @@ typedef struct {
     bool road_paced;    /* interpolate within the substep when presenting on the clock */
     ROverlay *overlays;
     size_t overlay_count, overlay_cap, overlay_quads;
-    /* The last R_VRAM_LOG writes, at texture_version % R_VRAM_LOG. */
-    RVramWrite vram_log[R_VRAM_LOG];
 } RemasteredSceneData;
 
 typedef struct {
@@ -165,6 +163,7 @@ typedef struct {
     size_t step_first[SCENE_VIEWS_MAX], step_end[SCENE_VIEWS_MAX];
     uint32_t step_phase;
     uint16_t *vram;
+    RVramWrite vram_log[R_VRAM_LOG];
     uint64_t texture_version, motion_version;
     ClassicSceneData classic;
     RemasteredSceneData remastered;

@@ -1666,7 +1666,7 @@ static void vram_rows(const DecodedScene *scene, uint64_t uploaded, uint32_t *fi
         return;
     uint32_t low = SCENE_VRAM_H, high = 0;
     for (uint64_t version = uploaded + 1; version <= scene->texture_version; version++) {
-        const RVramWrite *write = &scene->remastered.vram_log[version % R_VRAM_LOG];
+        const RVramWrite *write = &scene->vram_log[version % R_VRAM_LOG];
         if (write->version != version || write->first >= write->end || write->end > SCENE_VRAM_H) return;
         low = SDL_min(low, write->first);
         high = SDL_max(high, write->end);
