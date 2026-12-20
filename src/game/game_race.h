@@ -145,7 +145,7 @@ typedef struct {
 #endif
     ObjectHeader *trail_models;
     uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
-    uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
+    uint32_t glow_pixels[SHIP_GLOW_WORDS]; /* 801e57f8, shared StoreImage readback */
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
 #ifndef SHIP_PSX
     ShipRaceStepView step_views[2];

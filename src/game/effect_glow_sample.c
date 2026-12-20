@@ -19,7 +19,8 @@ static int32_t glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t 
 }
 
 int32_t ship_effect_glow_sample(RacerTrailState *state, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[0x1000], RECT *read)
+                                const Racer *player, int32_t clock, uint32_t pixels[SHIP_GLOW_WORDS],
+                                RECT *read)
 {
     *read = (RECT){0};
     if ((uint32_t)clock - (uint32_t)state->glow_box_clock > 1)
@@ -27,7 +28,7 @@ int32_t ship_effect_glow_sample(RacerTrailState *state, const Racer *racers, int
     /* A larger box can count the tail left by an older, wider transfer.
      * The readback bank is shared by the racers and is never cleared here. */
     const int32_t total = state->glow_box_width * state->glow_box_height;
-    if (total > 0x1000 || total == 0 || !ship_racer_type_zero(racers, index))
+    if (total > SHIP_GLOW_MAX_PIXELS || total == 0 || !ship_racer_type_zero(racers, index))
         return 0;
     const uint32_t mask = player->destroyed ? 0x4210 : 0x7fff;
     const int32_t volume = glow_volume(&state->glow_brightness, pixels, total, mask);

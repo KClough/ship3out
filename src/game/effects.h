@@ -537,6 +537,15 @@ void ship_effect_glow_fans(ShipEffects *, const VECTOR *pos, const Ship *);
  * page is 0. */
 void ship_effect_glow_box(Gte *, const ViewCamera *, const RacerResetEntry *, const Ship *,
                           RacerTrailState *, int32_t clock, int16_t page);
+enum { SHIP_GLOW_MAX_PIXELS = 0x1000 };
+#ifdef SHIP_PSX
+/* LIBGPU 8015e7fc clamps negative dimensions to zero and caps positive
+ * ones at VRAM size. It rounds the whole area up to pairs, not each row:
+ * the CPU takes the remainder before DMA transfers full 16-word blocks. */
+enum { SHIP_GLOW_WORDS = (SHIP_GLOW_MAX_PIXELS + 1) / 2 };
+#else
+enum { SHIP_GLOW_WORDS = 0x1000 };
+#endif
 /* 80145544: glow visibility 0..255 from the previous readback. Returns 0
  * unless state->glow_box_clock is clock or clock - 1 and the signed box area
  * width * height is nonzero and at most 0x1000. A type-zero racer
@@ -544,7 +553,7 @@ void ship_effect_glow_box(Gte *, const ViewCamera *, const RacerResetEntry *, co
  * pixels, the halfwords with every mask bit set (0x4210 while the player
  * racer is destroyed, else 0x7fff), smooths lit * 255 / area into
  * glow_brightness (halfway from it, floored at 0), returns that times 8 clamped
- * to 0..255 and queues StoreImage of the box into pixels (0x1000 words).
+ * to 0..255 and queues StoreImage of the box into the shared pixel bank.
  * As in retail, which passes the state box as the RECT, a read the idle GPU
  * runs at once stores LIBGPU's clamped width (0..1024) and height back into
  * the state; a queued read clamps only its copy. Boxes outside VRAM are
@@ -552,5 +561,6 @@ void ship_effect_glow_box(Gte *, const ViewCamera *, const RacerResetEntry *, co
  * are transferred as LIBGPU does. Other racers return 0. `read` receives
  * the original unclamped request for Classic, or an empty RECT if idle. */
 int32_t ship_effect_glow_sample(RacerTrailState *, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[0x1000], RECT *read);
+                                const Racer *player, int32_t clock, uint32_t pixels[SHIP_GLOW_WORDS],
+                                RECT *read);
 #endif
