@@ -9,7 +9,7 @@
 #include <stdio.h>
 
 ShipGame game __attribute__((section(".bss.psx_low")));
-static ShipGameHost game_host;
+static ShipGameHost game_host __attribute__((section(".bss.psx_low")));
 
 uint32_t psx_tick_ms;
 
@@ -69,6 +69,10 @@ static void race(void)
 {
     ship_game_race_resources(&game);
     ship_game_race_build(&game);
+    /* The menu and race share the same loader. Drop even the last TOC
+     * and input window before starting the countdown. */
+    ship_archive_close();
+    psx_racing = true;
     ship_game_race_trails(&game);
     ship_circuit_fix_visibility(&game.race.circuit);
     ship_circuit_clear_marks(&game.race.circuit.circuit);
@@ -88,7 +92,7 @@ static void race(void)
     game_host.frame.period = 0;
 #endif
 #ifdef SHIP_PSX_FIXED
-    if (psx_interpolate) psx_reset_samples();
+    if (psx_interpolate) psx_begin_samples();
 #elif defined(SHIP_PSX_UNLOCKED)
     uint32_t start = ship_game_race_clock(&game);
     unsigned frames = 0;
@@ -134,6 +138,7 @@ static void race(void)
 #endif
     }
     ship_game_race_unload(&game);
+    psx_racing = false;
 }
 
 int main(void)

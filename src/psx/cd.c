@@ -6,8 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Only data access is fenced. CD-DA playback uses the separate control
+ * commands below and remains available throughout a race. */
+bool psx_racing;
+
 static bool find_file(const char *path, CdlFILE *file)
 {
+    if (psx_racing) return false;
     if (path[0] && path[1] == ':') path += 2;
     char name[64];
     size_t i = 0;
@@ -47,6 +52,7 @@ ShipFile *ship_file_open(ShipFiles *files, const char *path, bool *missing)
 
 uint32_t ship_file_read(ShipFile *file, void *destination, uint32_t sectors)
 {
+    if (psx_racing) return 0;
     const uint32_t remaining = file->size - file->offset;
     uint32_t bytes = sectors * SHIP_FILE_SECTOR;
     if (bytes > remaining) bytes = remaining;
@@ -74,7 +80,7 @@ bool psx_load_banks(ShipGame *game)
     const char *path = "\\STARTUP.BIN;1";
     const uint32_t size = ship_file_size(&game->files, path);
     static ShipGameHeaps storage;
-    _Static_assert(offsetof(ShipGameHeaps, boot.pages) == 0xc1000, "startup image layout");
+    _Static_assert(offsetof(ShipGameHeaps, boot.pages) == 0xb7000, "startup image layout");
     _Static_assert(sizeof storage.boot <= sizeof storage.temp_heap, "boot storage exceeds temp heap");
     if (size != offsetof(ShipGameHeaps, boot.pages) ||
         ship_read_file(&game->files, path, &storage) != size) return false;

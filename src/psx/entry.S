@@ -2,10 +2,10 @@
 .section .entry,"ax"
 .globl _start
 _start:
-    /* Do not clear the program through a 2 or 4 MiB RAM mirror. */
+    /* Do not clear the program through a retail 2 MiB RAM mirror. */
     li      $t0, 0x80010000
     lw      $t1, 0($t0)
-    li      $t2, 0x80410000
+    li      $t2, 0x80210000
     sw      $zero, 0($t2)
     lw      $t3, 0($t0)
     nop

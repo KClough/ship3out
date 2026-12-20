@@ -181,7 +181,10 @@ typedef struct {
     SceneWallPlane weapon_scene_impacts[15];
     SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
     ShipEffects effects;
-    ShipFullEffects full_storage, *full_effects;
+#ifndef SHIP_PSX
+    ShipFullEffects full_storage;
+#endif
+    ShipFullEffects *full_effects;
     bool record_scene;
     ShipPickupPulse pad_pulses[64];
     unsigned pulse_count;

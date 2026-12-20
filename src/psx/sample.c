@@ -2,6 +2,7 @@
 #include "game_state.h"
 #include "frame_internal.h"
 #include "transform_object.h"
+#include "ship_abort.h"
 #include <string.h>
 
 /* Five PAL intervals contain six display samples. Only the last interval
@@ -17,7 +18,7 @@ static struct {
     ShipWorldView world;
     uint32_t seen[(INT16_MAX + 1) / 32];
     ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
-    _Alignas(4) uint8_t packets[SHIP_FRAME_PACKET_BYTES];
+    uint8_t *packets;
     POLY_FT4 quads[750];
     POLY_FT3 triangles[190];
 } sample __attribute__((section(".bss.psx_low")));
@@ -27,6 +28,17 @@ void psx_reset_samples(void)
     sample.phase = 0;
     sample.index = -1;
     psx_deferred = 0;
+}
+
+void psx_begin_samples(void)
+{
+    psx_reset_samples();
+    /* Reuse the load window's end of the arena. Split play already
+     * reserves a third page and never submits an interpolated view. */
+    if (!race_split_screen) {
+        sample.packets = ship_heap_alloc_front(ship_temp_heap, SHIP_FRAME_PACKET_BYTES);
+        if (!sample.packets) abort();
+    }
 }
 
 static int32_t interpolate(int32_t previous, int32_t current, int phase)

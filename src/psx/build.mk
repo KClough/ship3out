@@ -11,9 +11,18 @@ PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zer
     -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
 PSX_HOST := sim_main sim_input machine_main machine_process game_stack semantic_native raster_worker disc file_backend \
     music_playlist music_decode music_source cdda recording_browser game_movie mdec str frame_redraw scene_record gpu_footer_data
+PSX_HOST += archive_open language_select
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
+# Keep the per-frame simulation and geometry kernels at -O3. Size-optimize
+# code that runs at startup, on load or in the frontend.
+PSX_COLD := $(filter $(PSX)/game/frontend% $(PSX)/game/game_frontend% $(PSX)/game/nfe% \
+    $(PSX)/game/startup% $(PSX)/game/card% $(PSX)/game/heap_% $(PSX)/game/archive% \
+    $(PSX)/game/port_settings% $(PSX)/game/game_race_menu.o $(PSX)/game/progression% \
+    $(PSX)/game/game_main.o $(PSX)/game/game_race.o $(PSX)/game/model_loader.o \
+    $(PSX)/psx/archive_open.o $(PSX)/psx/cd.o,$(PSX_OBJS))
+$(PSX_COLD): private PSX_FLAGS += -Os
 PSX_LD := $(wildcard src/psx/*.ld)
 PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))

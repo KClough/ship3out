@@ -2,6 +2,9 @@
 #include "asset.h"
 #include "ship_abort.h"
 #include <string.h>
+#ifdef SHIP_PSX
+#include "psx_language.h"
+#endif
 
 /* PS-X EXE: 2048-byte header, "PS-X EXE" magic, text address at 0x18 and
  * text size (a whole number of sectors) at 0x1c. */
@@ -33,6 +36,12 @@ uint8_t *ship_executable_at(const ShipExecutableData *data, uint32_t address, ui
 #ifdef SHIP_PSX
     if (address >= 0x8016cc00 && address < 0x8017c000 && bytes <= 0x8017c000 - address)
         return (uint8_t *)address;
+    if (address < PSX_LANGUAGE_BEGIN) {
+        if (bytes > PSX_LANGUAGE_BEGIN - address) abort();
+    } else {
+        if (address < PSX_LANGUAGE_BEGIN + PSX_LANGUAGE_BYTES) abort();
+        address -= PSX_LANGUAGE_BYTES;
+    }
 #endif
     if (address < data->base || bytes > data->size || address - data->base > data->size - bytes) abort();
     return data->image + (address - data->base);
@@ -50,6 +59,8 @@ char *ship_executable_string(const ShipExecutableData *data, uint32_t address)
     uint32_t end = data->base + data->size;
 #ifdef SHIP_PSX
     if (address >= 0x8016cc00) end = 0x8017c000;
+    else if (address < PSX_LANGUAGE_BEGIN) end = PSX_LANGUAGE_BEGIN;
+    else end += PSX_LANGUAGE_BYTES;
 #endif
     if (!memchr(s, 0, end - address)) abort();
     return (char *)s;

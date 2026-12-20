@@ -30,17 +30,24 @@
 #include <stdlib.h>
 #ifdef SHIP_PSX
 #include "psx.h"
+#include "psx_language.h"
 #endif
 
 /* Retail 8016ce4c and 8016dbf0. */
 static const RECT startup_clear[2] = {{0, 0, 1024, 256}, {0, 256, 1024, 256}};
 static const RECT logo_rect = {115, 213, 729, 54};
+enum { LOGO = 0x80053ddc, SAMPLE_TABLE = 0x80067168, MODEL_END = 0x80053dc8 };
+#ifdef SHIP_PSX
+/* The banks before the language overlay now end at the cut in STARTUP.BIN. */
+enum { STARTUP_END = PSX_LANGUAGE_BEGIN };
+#else
 /* Retail language selectors 0..5 and the end of the startup-data prefix that
  * bounds every table's walk. */
 static const uint32_t language_tables[6] = {
     0x8004d208, 0x8004b4f4, 0x80049bf0, 0x8004eeec, 0x80048004, 0x80050c30,
 };
-enum { LOGO = 0x80053ddc, SAMPLE_TABLE = 0x80067168, STARTUP_END = 0x80053dc8 };
+enum { STARTUP_END = MODEL_END };
+#endif
 /* Retail initialized data: pad calibration, palette rectangles and bounds. */
 enum { PAD_CALIBRATION = 0x80175d64, PALETTE_RECTS = 0x8017487c, PALETTE_BOUNDS = 0x8017489c };
 /* Glyph widths: font18, font8, font8 mode 1, font9 mode 1, font16, font8 mode 2. */
@@ -215,10 +222,12 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
         uint32_t payload = (ship_asset_be32(ship_executable_at(exe, address, 48) + 12) + 63u) & ~63u;
         game->samples[i] = ship_executable_at(exe, address, 48 + payload);
     }
+#ifndef SHIP_PSX
     for (unsigned i = 0; i < 6; ++i) {
         game->language.tables[i] = ship_executable_at(exe, language_tables[i], STARTUP_END - language_tables[i]);
         game->language.table_bytes[i] = STARTUP_END - language_tables[i];
     }
+#endif
 
     game->text_shade = (int32_t)ship_executable_word(exe, 0x80173f9c);
     /* InitGeom sets COP2 control registers, not the core's reciprocal table. */
@@ -639,7 +648,7 @@ static void startup_models(ShipGame *game)
         .droid = &game->droid,
         .route_image = ship_executable_at(exe, ROUTE_IMAGE, STARTUP_END - ROUTE_IMAGE),
         .droid_bank = ship_executable_at(exe, DROID_BANK, STARTUP_END - DROID_BANK),
-        .droid_model = ship_executable_at(exe, DROID_MODEL, STARTUP_END - DROID_MODEL),
+        .droid_model = ship_executable_at(exe, DROID_MODEL, MODEL_END - DROID_MODEL),
         .shadow_pixels = ship_executable_at(exe, SHADOW_PIXELS, STARTUP_END - SHADOW_PIXELS),
     };
     for (unsigned i = 0; i < 4; ++i)

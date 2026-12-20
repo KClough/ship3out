@@ -35,9 +35,10 @@
  * heap's extra 128 KiB holds PAL 2X-8X's wider event ring (effects.h). */
 enum {
 #ifdef SHIP_PSX
-    /* Leave room for the disc banks, packed archive and decoder scratch. */
-    SHIP_GAME_TEMP_BYTES = 0x180000,
-    SHIP_GAME_MAIN_BYTES = 0x100000,
+    /* Includes the third packet page in split play. The CD window grows
+     * from the front, opposite the resident course and menu allocations. */
+    SHIP_GAME_TEMP_BYTES = 0x118000,
+    SHIP_GAME_MAIN_BYTES = 0x54000,
 #else
     SHIP_GAME_TEMP_BYTES = 0x220000,
     SHIP_GAME_MAIN_BYTES = 0x400000,
@@ -53,10 +54,10 @@ typedef struct {
  * prefix remains resident after the logo and SPU uploads. */
 typedef struct {
 #ifdef SHIP_PSX
-    _Alignas(16) uint8_t resident[0x44000];
+    _Alignas(16) uint8_t resident[0x3a000];
     union {
         struct {
-            uint8_t uploads[0xc1000 - 0x44000];
+            uint8_t uploads[0xb7000 - 0x3a000];
             ShipBootPages pages;
         } boot;
         _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];

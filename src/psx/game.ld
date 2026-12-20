@@ -15,8 +15,9 @@ SECTIONS
     . = 0x80200000;
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) }
     __heap_start = ALIGN(16);
-    __heap_end = 0x807e0000;
-    __stack = 0x807ffff0;
-    ASSERT(__heap_end - __heap_start >= 0x1c0000, "not enough room for startup data and track archives")
+    /* Reserve the top 128 KiB of the 4 MiB map for the stack. */
+    __heap_end = 0x803e0000;
+    __stack = 0x803ffff0;
+    ASSERT(__heap_end - __heap_start >= 0x20000, "not enough room for dynamic race data")
     /DISCARD/ : { *(.reginfo .MIPS.abiflags .pdr .comment .note* .eh_frame*) }
 }

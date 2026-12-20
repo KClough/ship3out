@@ -118,6 +118,7 @@ bool ship_game_race_frame_input(ShipGame *game)
         return false;
     }
     race->visual->record_scene = ship_scene_on;
+#ifndef SHIP_PSX
     if (ship_scene_classic_full || (SHIP_SCENE_AVAILABLE && ship_scene_full_world())) {
         if (!race->visual->full_effects) {
             race->visual->full_effects = &race->visual->full_storage;
@@ -129,6 +130,7 @@ bool ship_game_race_frame_input(ShipGame *game)
         /* A late switch to Full starts cold, never resurrects old history. */
         race->visual->full_effects = NULL;
     }
+#endif
     return true;
 }
 

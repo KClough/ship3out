@@ -6,6 +6,9 @@
 #include "ship_abort.h"
 #include <stdbool.h>
 #include <string.h>
+#ifdef SHIP_PSX
+#include "archive_psx.h"
+#endif
 
 ShipArchive ship_archive;
 
@@ -25,6 +28,9 @@ static void *own(size_t bytes)
 void ship_archive_close(void)
 {
     ShipArchive *a = &ship_archive;
+#ifdef SHIP_PSX
+    if (a->file) psx_archive_release();
+#endif
     for (size_t i = 0; i < a->owned_count; ++i) free(a->owned[i]);
     free(a->owned);
     free(a->file);
@@ -58,7 +64,6 @@ void *ship_archive_entry_capacity(s32 mode, u32 capacity)
     if (!a->toc) abort();
     if (a->next == UINT32_MAX) return NULL;
     const u8 *entry = a->toc + a->next * 12;
-    const u8 *source = a->base + ship_asset_u32(entry);
     const u32 size = ship_asset_u32(entry + 4);
     const bool packed = size != ship_asset_u32(entry + 8);
     const u32 bytes = size > capacity ? size : capacity;
@@ -66,11 +71,21 @@ void *ship_archive_entry_capacity(s32 mode, u32 capacity)
     if (mode != 0) {
         buffer = ship_heap_alloc_rear(ship_temp_heap, bytes);
         if (!buffer) abort();
+#ifdef SHIP_PSX
+    } else if (a->file) {
+        /* Stored entries borrow the CD window until advance. Keep the last
+         * entry independently: NFE's text lines point into it in the menu. */
+        buffer = packed || capacity > size || !a->next ? own(bytes) : NULL;
+#endif
     } else if (packed || capacity > size) {
         buffer = own(bytes);
     } else {
-        return (void *)source;
+        return (void *)(a->base + ship_asset_u32(entry));
     }
+#ifdef SHIP_PSX
+    if (a->file) return psx_archive_entry(entry, buffer);
+#endif
+    const u8 *source = a->base + ship_asset_u32(entry);
     if (packed) ship_lzss_decode(source, buffer, size);
     else memcpy(buffer, source, size);
     return buffer;
@@ -84,5 +99,8 @@ void *ship_archive_entry(s32 mode)
 void ship_archive_next(void)
 {
     if (!ship_archive.toc) abort();
+#ifdef SHIP_PSX
+    if (ship_archive.file && ship_archive.next != UINT32_MAX) psx_archive_advance();
+#endif
     if (ship_archive.next != UINT32_MAX) --ship_archive.next;
 }

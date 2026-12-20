@@ -1,5 +1,6 @@
 """Build a personal PAL disc from an existing Ship3out import."""
 import hashlib
+import re
 import struct
 import subprocess
 import sys
@@ -32,8 +33,37 @@ with exe.open('wb') as out:
         out.seek(2048 + first)
         out.write(payload[first:end])
 
+# Strip 20 sectors between the last bank and the first model. Keep retail
+# addresses in the sample table: ship_executable_at translates the suffix.
 startup = iso.with_name('startup.bin')
-startup.write_bytes(payload[:0xc1000])  # startup banks through the last SPU sample
+with startup.open('wb') as out:
+    out.write(payload[:0x80048004 - base])
+    out.write(payload[0x80052004 - base:0xc1000])
+
+
+def language_bytes(selector, address):
+    # The first five tables terminate at semicolons or control bytes.
+    # The raw alternate instead walks NULs into the following model data.
+    stop = re.compile(rb'[;\x00-\x0d]' if selector < 5 else rb'\x00')
+    pos = address - base
+    result = bytearray()
+    for _ in range(346):
+        end = stop.search(payload, pos, 0x80053dc8 - base).start()
+        result.extend(payload[pos:end])
+        result.append(0)
+        pos = end + 1
+        while payload[pos] < 14:
+            pos += 1
+    return result
+
+
+languages = []
+tables = (0x8004d208, 0x8004b4f4, 0x80049bf0, 0x8004eeec, 0x80048004, 0x80050c30)
+for selector, address in enumerate(tables):
+    path = iso.with_name(f'LANG{selector}.BIN')
+    path.write_bytes(language_bytes(selector, address))
+    languages.append(f'{path.name}={path}')
+
 config = iso.with_name('system.cnf')
 # Keep the PAL prefix for auto-detection, not the original game's serial
 # (emulators use it to select patches and memory-card filenames).
@@ -49,4 +79,4 @@ for directory in ('WIPEOUT3', 'WIPEOUTC'):
     archives.extend(f'{directory}/{track.name[5:]}={track}' for track in tracks)
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
-                *archives], check=True)
+                *languages, *archives], check=True)
