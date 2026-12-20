@@ -18,7 +18,11 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
         palette[i] = ship_asset_u16(bytes + 12 + i * 2);
         pixels[i] = ship_asset_u16(bytes + pixel_offset + i * 2);
     }
+#ifdef SHIP_PSX
+    QuadTextureResource *texture = psx_alloc_texture();
+#else
     QuadTextureResource *texture = ship_heap_alloc_rear(ship_active_heap, sizeof *texture);
+#endif
     if (!texture) abort();
     texture->header.component_0_or_depth = type;
     if (!type && (u32)(pixels[0] - 1) < 2) {

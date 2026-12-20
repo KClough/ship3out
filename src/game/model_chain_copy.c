@@ -4,6 +4,7 @@
 #include "ship_abort.h"
 #include <string.h>
 
+#include <stdbool.h>
 /* 801316a0 accepts the full resident primitive dialect, unlike the draw
  * helper's deliberately zero-stride unsupported kinds. */
 static size_t copy_chain(const ObjectHeader *source, uint8_t *destination)
@@ -20,8 +21,17 @@ static size_t copy_chain(const ObjectHeader *source, uint8_t *destination)
             if (kind >= sizeof strides || !strides[kind]) abort();
             primitive_bytes += strides[kind];
         }
+#ifdef SHIP_PSX
+        /* Race previews only remap the root palette. Share all vertices
+         * and the untouched brake records with the resident class model. */
+        const size_t table_bytes = 0;
+        const bool private_records = from == source;
+        if (!private_records) primitive_bytes = 0;
+#else
+        const bool private_records = true;
         const size_t table_bytes = ((from->list.vertex_count + 2u) & ~1u) *
                                    sizeof(VariableRecordTableEntry);
+#endif
         const size_t padding = (0u - used) & (_Alignof(ObjectHeader) - 1u);
         const size_t bytes = sizeof(ObjectHeader) + sizeof(TransformObject) +
                              table_bytes + primitive_bytes;
@@ -32,10 +42,12 @@ static size_t copy_chain(const ObjectHeader *source, uint8_t *destination)
             memcpy(object, from, sizeof *object);
             object->transform = (TransformObject *)(object + 1);
             memcpy(object->transform, from->transform, sizeof *object->transform);
-            object->list.table = (VariableRecordTableEntry *)(object->transform + 1);
-            memcpy(object->list.table, from->list.table, table_bytes);
-            object->list.records = (VariableRecord *)((uint8_t *)object->list.table + table_bytes);
-            memcpy(object->list.records, from->list.records, primitive_bytes);
+            uint8_t *payload = (uint8_t *)(object->transform + 1);
+#ifndef SHIP_PSX
+            object->list.table = memcpy(payload, from->list.table, table_bytes);
+#endif
+            if (private_records)
+                object->list.records = memcpy(payload + table_bytes, from->list.records, primitive_bytes);
             object->next = NULL;
             if (previous) previous->next = object;
             previous = object;

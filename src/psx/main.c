@@ -83,10 +83,30 @@ static void load_overlay(const char *path, uint8_t *end)
     psx_flush_cache();
 }
 
+/* Course texture descriptors retire together at arena reset. Frontend
+ * textures, in contrast, must remain individually freeable. */
+static QuadTextureResource *course_textures;
+static int texture_slots = -1;
+
+QuadTextureResource *psx_alloc_texture(void)
+{
+    if (texture_slots < 0 || ship_active_heap != ship_temp_heap)
+        return ship_heap_alloc_rear(ship_active_heap, sizeof(QuadTextureResource));
+    if (!texture_slots) {
+        texture_slots = 16;
+        course_textures = ship_heap_alloc_rear(ship_temp_heap, texture_slots * sizeof *course_textures);
+        if (!course_textures) abort();
+    }
+    return &course_textures[--texture_slots];
+}
+
 static __attribute__((noinline, section(".load_entry"))) void build_course(void)
 {
+    texture_slots = 0;
     ship_game_race_resources(&game);
     ship_game_race_build(&game);
+    texture_slots = -1;
+    course_textures = NULL;
     /* The menu and race share the same loader. Drop even the last TOC
      * and input window before starting the countdown. */
     ship_archive_close();

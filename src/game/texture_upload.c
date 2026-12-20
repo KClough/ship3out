@@ -34,7 +34,11 @@ QuadTextureResource *ship_texture_upload_indexed(void *data, s16 blend)
         palette[i] = ship_asset_u16(bytes + 12 + i * 2);
         pixels[i] = ship_asset_u16(bytes + pixel_rect + i * 2);
     }
+#ifdef SHIP_PSX
+    QuadTextureResource *texture = psx_alloc_texture();
+#else
     QuadTextureResource *texture = ship_heap_alloc_rear(ship_active_heap, sizeof *texture);
+#endif
     if (!type) {
         if (!palette[0] && !palette[1]) {
             palette[0] = texture_palette_cursor_x; palette[1] = texture_palette_cursor_y;

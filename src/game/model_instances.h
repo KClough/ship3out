@@ -37,8 +37,9 @@ ObjectHeader *ship_model_instance_clone(const ObjectHeader *);
 /* 801316a0: complete finite embedded-transform chain, with actual decoded
  * table/record/next owners. One rear allocation in heap; headers, transforms,
  * packed tables and full resident primitive dialect (1..23 except 9) are deep
- * copied, and internal owners rebuilt at native alignment. Parent links remain
- * the source identities, even when they point into the source chain. Caller
+ * copied, and internal owners rebuilt at native alignment. PSX race previews
+ * borrow immutable vertex tables and non-root records from the class chain.
+ * Parent links remain the source identities even within the chain. Caller
  * frees the returned head once. NULL source returns NULL without allocation;
  * unsupported primitives and allocation failure abort. No partial byte spans
  * or bare-transform sources (not admitted by retail's relocation walk). */

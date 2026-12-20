@@ -5,6 +5,10 @@
 #include "quad_texture.h"
 #include "files.h"
 
+#ifdef SHIP_PSX
+QuadTextureResource *psx_alloc_texture(void);
+#endif
+
 /* Archives (.PB/.PBP): u32 entry count at 0x50, then {offset, size, packed}
  * u32 triples at 0x58, offsets from the archive start; packed != size marks
  * an LZSS entry. Loaders take entries last to first through one cursor.

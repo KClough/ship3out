@@ -37,7 +37,7 @@ enum {
 #ifdef SHIP_PSX
     /* Includes the third packet page in split play. The CD window grows
      * from the front, opposite the resident course and menu allocations. */
-    SHIP_GAME_TEMP_BYTES = 0xd0000,
+    SHIP_GAME_TEMP_BYTES = 0xcc000,
     SHIP_GAME_MAIN_BYTES = 0x50000,
 #else
     SHIP_GAME_TEMP_BYTES = 0x220000,

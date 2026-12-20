@@ -32,7 +32,9 @@ SECTIONS
               .text.ship_route_marker_model* .text.ship_section_markers_build*
               .text.ship_circuit_markers_build* .text.ship_circuit_load_*
               .text.ship_circuit_mirror_* .text.ship_circuit_fix_triangles*
-              .text.ship_circuit_face_slots* .text.psx_load_scenery* .text.race_circuit*)
+              .text.ship_circuit_face_slots* .text.psx_load_scenery* .text.race_circuit*
+              .text.ship_billboards_load* .text.ship_race_assets_load* .text.preview_copy*
+              .text.ship_model_palette_remap* .text.ship_model_texture_rebase*)
             . = ALIGN(2048);
             __loader_end = .;
         }

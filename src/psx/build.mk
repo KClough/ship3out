@@ -25,9 +25,13 @@ PSX_COLD := $(filter $(PSX)/game/frontend% $(PSX)/game/game_frontend% $(PSX)/gam
     $(PSX)/game/race_assets% $(PSX)/game/circuit_config% \
     $(PSX)/game/circuit_sections.o $(PSX)/game/circuit_objects.o $(PSX)/game/circuit_laps.o \
     $(PSX)/game/recording% $(PSX)/game/challenge% $(PSX)/game/standings% $(PSX)/game/pause% \
+    $(PSX)/game/menu_% $(PSX)/game/race_result% $(PSX)/game/race_models_build.o \
+    $(PSX)/game/%_init.o $(PSX)/game/%_load.o $(PSX)/game/%_reset.o \
     $(PSX)/game/music% $(PSX)/game/text_% \
     $(PSX)/psx/archive_open.o $(PSX)/psx/cd.o,$(PSX_OBJS))
 $(PSX_COLD): private PSX_FLAGS += -Os
+# LTO otherwise inlines the loaders and pause screens back into the main loop.
+$(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/main.o: private PSX_FLAGS += -Os
 PSX_LD := $(wildcard src/psx/*.ld)
 PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
@@ -82,9 +86,11 @@ $(PSX)/ship3out.elf: $(PSX_OBJS)
 $(PSX)/unlocked/ship3out.elf: $(PSX_UNLOCKED_OBJS)
 $(PSX)/30fps/ship3out.elf: $(PSX_CAPPED_OBJS)
 $(PSX)/hold/ship3out.elf: $(subst $(PSX)/30fps/psx/main.o,$(PSX)/hold/main.o,$(PSX_CAPPED_OBJS))
+# Console UI and TTY diagnostics use strings and integers. Keep 64-bit
+# formatting, but don't pull picolibc's floating-point conversions into RAM.
 $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	@$(PSX_CC) $(PSX_FLAGS) -nostdlib $(addprefix -T,$(PSX_LD)) -Wl,--gc-sections,-Map,$(@:.elf=.map) \
-	    -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
+	    -Wl,--defsym=vfprintf=__l_vfprintf -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
 $(PSX_IMAGES:=.bin): %.bin: %.elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader $< $@
