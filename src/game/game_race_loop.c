@@ -1,6 +1,9 @@
 /* Native 8012268c race loop, recovered from ag3-decomp src/fun_8012268c.c.
  * Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include "game_state.h"
 #include "camera_player.h"
 #include "camera_update.h"
@@ -260,10 +263,18 @@ static void race_view_menu(ShipGame *game)
         ship_sound_reverb_depth(&game->sound, 0);
         ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
         /* 80137df4 is empty in retail. */
+#ifdef SHIP_PSX
+        psx_pause();
+#else
         ship_game_race_pause(game);
-    } else if (ship_racers_disabled(race_racers, race->wrecks, race_racer_count))
+#endif
+    } else if (ship_racers_disabled(race_racers, race->wrecks, race_racer_count)) {
+#ifdef SHIP_PSX
+        psx_results();
+#else
         ship_game_race_results(game);
-    else {
+#endif
+    } else {
         race->pause_initial = 1;
         race->pause_fields = 0;
     }

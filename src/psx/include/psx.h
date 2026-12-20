@@ -9,6 +9,10 @@ long ChangeClearRCnt(long counter, long clear);
 bool psx_load_banks(ShipGame *game);
 void psx_music_init(ShipGame *game);
 extern bool psx_racing;
+void psx_cold_init(void);
+void psx_pause(void);
+void psx_results(void);
+void psx_restart(int32_t mode, int32_t clock);
 
 extern uint32_t psx_tick_ms;
 extern const bool psx_fixed;

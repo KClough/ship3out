@@ -134,7 +134,7 @@ static void race(void)
     ship_game_race_begin(&game);
     ship_game_race_scene(&game);
     ship_game_race_setup(&game);
-    ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
+    psx_restart(game.frontend_result, ship_game_race_clock(&game));
 #ifdef SHIP_PSX_FIXED
     /* Keep retail input recording. The host fixed_race flag additionally
      * records per-ship substep histories, which this 1x schedule never uses. */
@@ -178,7 +178,7 @@ static void race(void)
         }
 #endif
         if (restart)
-            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
+            psx_restart(game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
 #ifdef SHIP_PSX_UNLOCKED
         ++frames;
         const uint32_t now = ship_game_race_clock(&game);
@@ -242,6 +242,7 @@ int main(void)
     SetVideoMode(1);
     if (!CdInit()) abort();
     run_boot();
+    psx_cold_init();
     for (;;) {
         run_frontend();
         ship_game_race_session(&game);

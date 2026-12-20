@@ -32,6 +32,8 @@ PSX_COLD := $(filter $(PSX)/game/frontend% $(PSX)/game/game_frontend% $(PSX)/gam
 $(PSX_COLD): private PSX_FLAGS += -Os
 # LTO otherwise inlines the loaders and pause screens back into the main loop.
 $(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/main.o: private PSX_FLAGS += -Os
+# Never inline an overlay into the resident DMA handoff.
+$(PSX)/psx/cold.o: private PSX_FLAGS += -Os -fno-lto
 PSX_LD := $(wildcard src/psx/*.ld)
 PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
@@ -93,7 +95,9 @@ $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	    -Wl,--defsym=vfprintf=__l_vfprintf -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
 $(PSX_IMAGES:=.bin): %.bin: %.elf
-	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader $< $@
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader -R .pause -R .results -R .restart $< $@
+$(PSX_IMAGES:=.cold): %.cold: %.elf
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .pause -j .results -j .restart $< $@
 $(PSX_IMAGES:=.boot): %.boot: %.elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .boot $< $@
 $(PSX_IMAGES:=.loader): %.loader: %.elf
@@ -104,7 +108,7 @@ PSX_TRACKS := $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 $(PSX)/tracks.stamp: src/psx/pack.py $(PSX_TRACKS)
 	python3 $< $(PSX)/tracks $(PSX_TRACKS)
 	@touch $@
-$(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
+$(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader %.cold src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks
 -include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)

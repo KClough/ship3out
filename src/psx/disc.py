@@ -82,4 +82,5 @@ for directory in ('WIPEOUT3', 'WIPEOUTC'):
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
                 f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
+                f'COLD.BIN={program.with_suffix(".cold")}',
                 f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *archives], check=True)

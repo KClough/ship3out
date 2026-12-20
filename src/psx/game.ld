@@ -5,6 +5,10 @@ ENTRY(_start)
 NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader)
 NOCROSSREFS_TO(.boot .text .rodata .data .frontend .loader)
 NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot)
+NOCROSSREFS_TO(.pause .text .rodata .data .boot .loader .frontend)
+NOCROSSREFS_TO(.results .text .rodata .data .boot .loader .frontend)
+NOCROSSREFS_TO(.restart .text .rodata .data .boot .loader .frontend)
+NOCROSSREFS(.pause .results .restart .boot .loader .frontend)
 MEMORY
 {
     program : ORIGIN = 0x80010000, LENGTH = 0x8015c318 - 0x80010000
@@ -55,7 +59,30 @@ SECTIONS
     /* The BIOS loads the executable in the first 2 MiB. The user's SDK
        occupies 8015c318..8017bfff and has fixed references into its BSS. */
     .handoff : { KEEP(*(.entry)) *(.handoff) } > program
-    .text : { *(.text .text.*) } > program
+    /* One executable slot, three DMA-aligned images backed by SPU RAM.
+       Only resident handoffs may switch banks. Keep switch tables local. */
+    OVERLAY ALIGN(64) : AT(0x81000000) {
+        .pause {
+            *(.text.ship_game_race_pause* .rodata.ship_game_race_pause*)
+            . = ALIGN(64);
+        }
+        .results {
+            *(.text.ship_game_race_results* .rodata.ship_game_race_results*)
+            . = ALIGN(64);
+        }
+        .restart {
+            *(.text.ship_game_race_restart* .text.ship_game_race_reset.*
+              .rodata.ship_game_race_restart* .rodata.ship_game_race_reset.*)
+            . = ALIGN(64);
+        }
+    } > program
+    __cold_slot = ABSOLUTE(ADDR(.pause));
+    __pause_size = SIZEOF(.pause);
+    __results_size = SIZEOF(.results);
+    __restart_size = SIZEOF(.restart);
+    ASSERT(__pause_size && __results_size && __restart_size, "missing SPU overlay")
+    ASSERT(__pause_size + __results_size + __restart_size <= 32768, "SPU overlay budget exceeded")
+    .text : AT(ADDR(.text)) { *(.text .text.*) } > program
     .rodata : { *(.rodata .rodata.* .rdata .rdata.*) } > program
     .data : { *(.data .data.* .sdata .sdata.*) } > program
     /* disc.py zero-fills the executable through the fixed SDK boundary.
