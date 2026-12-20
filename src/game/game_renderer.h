@@ -25,6 +25,7 @@ typedef struct {
      * each only once per view, including across capacity flushes. */
     const TransformObject *parents[2];
     MATRIX parent_pose[2];
+    MATRIX projected[64]; /* output scratch; never overwrite a resident model's transform */
     uint32_t scene_owners[64];
     ShipModelLater scene_later[64]; /* the next PAL update, for R ramps and fades */
     s32 count;

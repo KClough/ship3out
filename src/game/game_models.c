@@ -23,7 +23,7 @@ static void render_models(ShipGameRenderer *game, ShipModelQueue *queue)
     if(queue->count>64)abort();
     if (ship_scene_classic) ship_scene_classic_runs(game->renderer->ot, SCENE_CLASSIC_MIDDLE);
     for(s32 i=0;i<queue->count;++i){
-        TransformObject *transform = queue->nodes[i]->transform;
+        const TransformObject *transform = queue->nodes[i]->transform;
         const TransformObject *parent = transform->parent;
         Gte *gte = game->renderer->gte;
         const unsigned slot = queue->parents[0] && queue->parents[0] != parent;
@@ -33,12 +33,9 @@ static void render_models(ShipGameRenderer *game, ShipModelQueue *queue)
             view = resolve_parent(gte, parent, pose);
             if (view == pose) queue->parents[slot] = parent;
         }
-        /* Only the leaf's projection cache is renderer-owned. The pose
-         * itself can still be in use by the driving view and its trails. */
         const MATRIX *local = queue->poses[i] ? queue->poses[i] : (const MATRIX *)transform;
-        MATRIX *projected = (MATRIX *)transform->cached_transform;
+        MATRIX *projected = &queue->projected[i];
         ship_gte_compose_transform(gte, view, local, projected);
-        transform->transform_dirty = 0;
         ship_scene_scale_matrix(projected, game->aspect, game->distance);
     }
     gte_write_ctrl(game->renderer->gte,26,game->screen);
@@ -56,7 +53,7 @@ static void render_models(ShipGameRenderer *game, ShipModelQueue *queue)
             (owner >> 16) == (SCENE_OWNER_SHIP_EFFECT >> 16) || (owner >> 16) == (SCENE_OWNER_TRAIL >> 16) ||
             (owner >> 16) == (SCENE_OWNER_WEAPON >> 16);
         const MATRIX *local = queue->poses[i] ? queue->poses[i] : (const MATRIX *)node->transform;
-        ship_game_model(game, &node->list, (const MATRIX *)node->transform->cached_transform, &settings, owner, NULL,
+        ship_game_model(game, &node->list, &queue->projected[i], &settings, owner, NULL,
                         ship_scene_classic && mover ? local : NULL);
     }
     if (ship_scene_classic) ship_scene_classic_mark(game->renderer->ot);

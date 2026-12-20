@@ -598,6 +598,23 @@ static void notify_model(const ShipWeaponView *view,const ShipWeapons *weapons,C
  notify(record,weapons);
  ship_weapon_emit(view,weapons,record,weapons->output);
 }
+
+/* The retail dump interleaves local matrices and the last projection of
+ * each node. These fixtures flush at most once before the final draw;
+ * repeated preset nodes survive in the unused suffix of a full queue. */
+static void capture_projection(FILE *out,const ShipModelQueue *queue,int count,const TransformObject *source)
+{
+ TransformObject retail=*source;
+ for(int i=0;i<64;++i){
+  const int slot=(count+i)%64;
+  if(queue->nodes[slot] && queue->nodes[slot]->transform==source){
+   memcpy(retail.cached_transform,&queue->projected[slot],sizeof retail.cached_transform);
+   retail.transform_dirty=0;
+  }
+ }
+ assert(fwrite(&retail,68,1,out)==1);
+}
+
 /* kind 0: world and model pipeline; 1: record/gate notify hooks over the
  * model queue; 2: bird draws over the model queue; 3: bird projection
  * with HUD points and draws over the model queue. */
@@ -660,10 +677,12 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  for(unsigned i=0;i<3;++i){nodes[i].list=*model;TransformObject *t=&transforms[i];t->local_m00=t->local_m11=t->local_m22=4096;t->local_tx=i*120;t->local_ty=-(s32)i*64;
   nodes[i].transform=t;t->parent=root;
  }
- static ShipModelQueue queue;queue.count=0;
+ ShipModelQueue queue={0};
  for(unsigned i=0;i<3;++i)ship_model_queue_push(&game,&queue,&nodes[i],(u8)i,0x7733aa+i,0);
+ TransformObject before[3];memcpy(before,transforms,sizeof before);
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<3;++i)assert(fwrite(&transforms[i],68,1,out)==1);
+ assert(!memcmp(before,transforms,sizeof before));
+ for(unsigned i=0;i<3;++i)capture_projection(out,&queue,3,&transforms[i]);
  }else if(kind==1){
  /* Model queue: a selector-dependent preset (up to the full 64), then the
     record/gate notify hooks, so the flush lands at each push position. */
@@ -681,7 +700,7 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   record->x=(s32)(selector*100+r*37)-300;record->y=-(s32)(selector*53)+r*11;record->z=selector==6&&r==3?0x7fffffff:(s32)(r*400+selector*7);
   record->angle_x=record_angles[(selector+r)%8];record->angle_y=record_angles[(selector+r+3)%8];record->angle_z=record_angles[(selector+r+5)%8];}
  s32 preset=presets[selector];
- static ShipModelQueue queue;queue.count=0;static Position gate;
+ ShipModelQueue queue={0};static Position gate;
  const ShipGateHazard hazard={.gate=&gate};
  ShipWeaponOutput output;
  const ShipWeapons notify={.entries=entries,.gate_hazard=&hazard,.output=&output};
@@ -701,8 +720,9 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   word(out,queue.count);
  }
  for(s32 j=0;j<queue.count;++j){word(out,(u32)(queue.nodes[j]-nodes));word(out,queue.modes[j]);if(queue.modes[j]==1)word(out,queue.colors[j]);}
+ const int count=queue.count;
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<NODES;++i)assert(fwrite(&transforms[i],68,1,out)==1);
+ for(unsigned i=0;i<NODES;++i)capture_projection(out,&queue,count,&transforms[i]);
  }else{
  /* Bird draws (800fa864, identical 800fbeb8 over the other frames): the
     same presets put the 64-entry flush inside each hook in turn, and two
@@ -732,7 +752,7 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  }
  static const s32 presets[8]={0,64,64,64,61,64,63,2};
  s32 preset=presets[selector];
- static ShipModelQueue queue;queue.count=0;
+ ShipModelQueue queue={0};
  for(s32 j=0;j<preset;++j)ship_model_queue_push(&game,&queue,&nodes[j%NODES],(u8)(j%3),0x7733aa+j,0);
  if(kind==2)for(unsigned step=0;step<7;++step){unsigned k=(step+selector)%NODES,bbird=(step+selector/4)%2;
   ship_bird_draw(&game,&queue,&birds[k],&frames[bbird],k,false);word(out,queue.count);
@@ -776,8 +796,9 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   word(out,(u16)c->yaw_error);word(out,(u16)c->pitch_error);word(out,(u16)c->roll_rate);}
  }
  for(s32 j=0;j<queue.count;++j){word(out,(u32)(queue.nodes[j]-nodes));word(out,queue.modes[j]);if(queue.modes[j]==1)word(out,queue.colors[j]);}
+ const int count=queue.count;
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<NODES;++i){assert(fwrite(&transforms[i],68,1,out)==1);assert(fwrite(tables[i],sizeof tables[i],1,out)==1);}
+ for(unsigned i=0;i<NODES;++i){capture_projection(out,&queue,count,&transforms[i]);assert(fwrite(tables[i],sizeof tables[i],1,out)==1);}
  }
  for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}
  capture=out;
