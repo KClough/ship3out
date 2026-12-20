@@ -15,27 +15,31 @@ PSX_HOST += archive_open language_select circuit_points circuit_triangles port_s
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
-# Keep the per-frame simulation and geometry kernels at -O3. Size-optimize
-# code that runs at startup, on load or in the frontend.
-PSX_COLD := $(filter $(PSX)/game/frontend% $(PSX)/game/game_frontend% $(PSX)/game/nfe% \
-    $(PSX)/game/startup% $(PSX)/game/card% $(PSX)/game/heap_% $(PSX)/game/archive% \
-    $(PSX)/game/port_settings% $(PSX)/game/game_race_menu.o $(PSX)/game/progression% \
-    $(PSX)/game/game_main.o $(PSX)/game/game_race.o $(PSX)/game/model_loader.o \
-    $(PSX)/game/animation_assets.o $(PSX)/game/texture_% $(PSX)/game/scene_models.o \
-    $(PSX)/game/race_assets% $(PSX)/game/circuit_config% \
-    $(PSX)/game/circuit_sections.o $(PSX)/game/circuit_objects.o $(PSX)/game/circuit_laps.o \
-    $(PSX)/game/recording% $(PSX)/game/challenge% $(PSX)/game/standings% $(PSX)/game/pause% \
-    $(PSX)/game/menu_% $(PSX)/game/race_result% $(PSX)/game/race_models_build.o \
-    $(PSX)/game/%_init.o $(PSX)/game/%_load.o $(PSX)/game/%_reset.o \
-    $(PSX)/game/music% $(PSX)/game/text_% \
-    $(PSX)/psx/archive_open.o $(PSX)/psx/cd.o,$(PSX_OBJS))
-$(PSX_COLD): private PSX_FLAGS += -Os
-# LTO otherwise inlines the loaders and pause screens back into the main loop.
-$(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/main.o: private PSX_FLAGS += -Os
+# Keep the projection and physics kernels specialized. Limit code expansion
+# in the rest of the frame, and size-optimize setup and event-specific paths.
+PSX_KERNELS := renderer renderer_clip model_renderer game_world billboards_submit \
+    game_race_physics ai_control physics_step wall_contact
+PSX_SMALL := frontend% game_frontend% nfe% startup% card% heap_% archive% \
+    game_race_menu.o progression% game_main.o game_race.o model_loader.o texture_% \
+    scene_models.o race_assets% circuit_config% circuit_sections.o circuit_objects.o \
+    circuit_laps.o record% challenge% standings% pause% menu_% race_result% \
+    race_models_build.o %_init.o %_load.o %_reset.o music% text_% weapon% targeted% \
+    homing% drain% bird% droid% gate% camera_replay% camera_route% race_setup% \
+    race_progress% race_grid% race_unload% pickup% animation% link% save% time_trial% \
+    route_marker% ship_grid% racer_restart% game_state%
+PSX_SMALL_OBJS := $(filter $(PSX_SMALL:%=$(PSX)/game/%),$(PSX_OBJS)) \
+    $(PSX)/psx/archive_open.o $(PSX)/psx/cd.o
+PSX_COMPACT := -fno-peel-loops -fno-unswitch-loops -fno-ipa-cp-clone
+$(filter-out $(PSX_SMALL_OBJS) $(PSX_KERNELS:%=$(PSX)/game/%.o) $(PSX)/psx/main.o \
+    $(PSX)/psx/cold.o $(PSX)/psx/entry.o,$(PSX_OBJS)): private PSX_FLAGS += $(PSX_COMPACT)
+$(PSX_SMALL_OBJS): private PSX_FLAGS += -Os
+# A jump table in shared rodata cannot refer into an overlay.
+$(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/main.o: private PSX_FLAGS += -Os -fno-jump-tables
 # Never inline an overlay into the resident DMA handoff.
 $(PSX)/psx/cold.o: private PSX_FLAGS += -Os -fno-lto
 PSX_LD := $(wildcard src/psx/*.ld)
 PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(PSX)/hold/ship3out
+$(PSX_IMAGES:=.elf): private PSX_FLAGS += $(PSX_COMPACT)
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
 PSX_CAPPED := psx/main game/frame_vblank game/frame_wait
 PSX_CAPPED_OBJS := $(filter-out $(PSX_CAPPED:%=$(PSX)/%.o),$(PSX_OBJS)) \
