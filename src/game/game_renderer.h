@@ -16,6 +16,12 @@ typedef struct {
     ShipModelVertex models[256]; /* 8018f0cc: models of more than 128 vertices */
 } ShipGameRenderer;
 
+/* Assets are circuit-local; local matrices belong to the publication. */
+typedef struct {
+    const ObjectHeader *node;
+    MATRIX local;
+} ShipModelPose;
+
 /* Retail's model queue: nodes 801e2624, modes 801e248c, colours 801e24cc and
  * count 801762d0. count stays within 0..64. */
 typedef struct {
@@ -25,6 +31,7 @@ typedef struct {
      * each only once per view, including across capacity flushes. */
     const TransformObject *parents[2];
     MATRIX parent_pose[2];
+    MATRIX sampled[64];
     MATRIX projected[64]; /* output scratch; never overwrite a resident model's transform */
     uint32_t scene_owners[64];
     ShipModelLater scene_later[64]; /* the next PAL update, for R ramps and fades */
@@ -36,6 +43,8 @@ typedef struct {
  * A count outside 0..64 aborts. */
 void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, const ObjectHeader *node,
                            u8 mode, u32 color, uint32_t scene_owner);
+void ship_model_queue_pose(ShipGameRenderer *, ShipModelQueue *, const ShipModelPose *,
+                           u8 mode, uint32_t scene_owner);
 /* What the last pushed node shows at the next PAL update (see ShipModelSettings). */
 void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later);
 void ship_game_projection(ShipGameRenderer *game,s16 left,s16 right,s32 width,

@@ -724,7 +724,9 @@ static void marker_cases(FILE *out)
                 for (unsigned i = 0; i < 8; ++i)
                     table[i] = &textures[i];
                 ShipMarkerEffects marker = {table, &phase, &energies[energy], 0, 0, 0};
-                ship_effect_marker(&effects, &marker, ship, 0, mode);
+                ShipMarkerSample sample;
+                ship_marker_sample(&sample, &marker, ship, 0, mode);
+                ship_effect_marker(&effects, &sample);
                 snapshot(out);
             }
 }
@@ -2654,7 +2656,14 @@ static void burst_cases(FILE *out)
         ship_effect_expanding_burst(record, &weapons);
         assert(output.kind == (type ? SHIP_WEAPON_NONE : SHIP_WEAPON_BURST));
         const ShipWeaponView view = {.effects = &effects, .billboards = &scene, .entries = entries};
-        ship_weapon_emit(&view, &weapons, record, &output);
+        ShipWeaponSample sample;
+        ship_weapon_sample(&sample, &weapons, record, NULL);
+        const int32_t saved_x = record->x;
+        record->x = 0;
+        alternation ^= 1;
+        ship_weapon_emit(&view, &sample);
+        alternation ^= 1;
+        record->x = saved_x;
         word(out, (uint32_t)record->x);
         word(out, (uint32_t)record->y);
         word(out, (uint32_t)record->z);
@@ -2707,13 +2716,15 @@ static void drain_marker_cases(FILE *out)
                 for (unsigned i = 0; i < 8; ++i)
                     table[i] = &textures[i];
                 const ShipMarkerEffects marker = {table, phases, energy_values, 0, 0, 0};
-                const ShipWeaponView view = {.effects = &effects, .markers = &marker};
+                const ShipWeaponView view = {.effects = &effects};
                 CallbackRecord record = {.kind_data = {(uint8_t)target, 0x5a}};
                 ShipWeaponOutput output = {0};
                 const ShipWeapons weapons = {.ships = ships, .output = &output};
                 ship_drain_draw(&record, &weapons);
                 assert(output.kind == SHIP_WEAPON_DRAIN && output.target == target);
-                ship_weapon_emit(&view, &weapons, &record, &output);
+                ShipWeaponSample sample;
+                ship_weapon_sample(&sample, &weapons, &record, &marker);
+                ship_weapon_emit(&view, &sample);
                 snapshot(out);
             }
 }

@@ -383,7 +383,9 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         ship_effect_axis_fan(&effects, &center, &a, &b, 197, 7, (CVECTOR){131, 47, 19, 0},
                              (CVECTOR){23, 211, 191, 0}, 167);
         marker_ship.pos = center;
-        ship_effect_marker(&effects, &marker, &marker_ship, 0, 1);
+        ShipMarkerSample marker_sample;
+        ship_marker_sample(&marker_sample, &marker, &marker_ship, 0, 1);
+        ship_effect_marker(&effects, &marker_sample);
         for (unsigned i = 0; i < 2; ++i) {
             DebrisRecord *record = &debris.debris.records[i];
             record->position[0] = center.vx + (int32_t)i * 97;

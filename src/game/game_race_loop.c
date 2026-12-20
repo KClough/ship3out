@@ -511,10 +511,10 @@ void ship_game_race_view_droid(ShipGame *game)
         abort();
     }
     for (unsigned i = 0; i < 15; ++i) {
-        ObjectHeader *model = ship_droid_pose(&race_racers[i]);
-        if (model && ship_game_capturing(game))
+        ShipModelPose model;
+        if (ship_droid_pose(&race_racers[i], &model) && ship_game_capturing(game))
             SHIP_EMIT(game, "droid",
-                ship_droid_model(&game->host->game_renderer, &race->visual->model_queue, model, i));
+                ship_droid_model(&game->host->game_renderer, &race->visual->model_queue, &model, i));
     }
 }
 
@@ -895,7 +895,9 @@ static void race_targets_draw(ShipGame *game, const Racer *racer, const Ship *vi
                 .green = *ship_executable_at(&game->executable, 0x8016eae7, 1),
                 .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             };
-            ship_effect_marker(&race->visual->effects, &target, race_ships, viewed->target[0], 0);
+            ShipMarkerSample marker;
+            ship_marker_sample(&marker, &target, race_ships, viewed->target[0], 0);
+            ship_effect_marker(&race->visual->effects, &marker);
         }
     }
 }
@@ -925,9 +927,12 @@ void ship_game_race_view_tail(ShipGame *game, int32_t index)
     frame.frame = race->visibility.frame;
     ShipEventPose pose = {0};
     while (ship_event_scene_next(&race->events, &race->animations, &frame, &pose)) {
-        if (capture)
+        if (capture) {
+            ShipEventModel model;
+            ship_event_sample(&model, &frame, &pose);
             SHIP_EMIT(game, "event model",
-                ship_event_model(&game->host->game_renderer, &race->visual->model_queue, &frame, &pose));
+                ship_event_model(&game->host->game_renderer, &race->visual->model_queue, &model));
+        }
     }
     if (pose.result != SHIP_EVENT_OK) {
         fprintf(stderr, "[G] event divisor BREAK 7 in scene dispatch: 800e7428\n");

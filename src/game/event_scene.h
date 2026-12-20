@@ -56,10 +56,16 @@ typedef struct {
  * fields are otherwise unchanged. */
 bool ship_event_scene_next(ShipEventScene *, const ShipAnimationAssets *,
                            const ShipEventFrame *, ShipEventPose *);
+typedef struct {
+    ShipModelPose pose;
+    ShipModelLater later;
+    uint32_t owner;
+    bool visible;
+} ShipEventModel;
+void ship_event_sample(ShipEventModel *, const ShipEventFrame *, const ShipEventPose *);
 /* Consume each pose before advancing, including hidden interpolation
  * owners and any immediate 64-model flush. */
-void ship_event_model(ShipGameRenderer *, ShipModelQueue *,
-                      const ShipEventFrame *, const ShipEventPose *);
+void ship_event_model(ShipGameRenderer *, ShipModelQueue *, const ShipEventModel *);
 
 /* 800e596c. count is nonnegative, with <=20 eligible sound sources. Emitter
  * storage saturates at 16 rows. Stationary events require a nearest section

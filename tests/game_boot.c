@@ -1004,6 +1004,21 @@ static void detached_actions_check(void)
     ship_frame_wait(&game.host->frame);
 }
 
+/* The first view has a single queue flush. Retail cleared the dirty flag
+ * in the model when resolving its transform. The port resolves into a
+ * separate matrix, so capture validity from that cache instead. */
+static void transform_status(const ShipModelQueue *queue, int flushed, const TransformObject *transform)
+{
+    int16_t dirty = transform->transform_dirty;
+    for (int i = 0; i < flushed; ++i) {
+        if (queue->nodes[i]->transform != transform) continue;
+        const MATRIX *projected = &queue->projected[i];
+        assert(memcmp(projected, &(MATRIX){0}, sizeof *projected) != 0);
+        dirty = 0;
+    }
+    bytes(&dirty, sizeof dirty);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 3 || argc == 5);
@@ -1171,6 +1186,7 @@ int main(int argc, char **argv)
         const ShipFrontendRuntime *front = &game.host->frontend;
         if (menu_until >= 44) {
             uint32_t effect_scratch[3];
+            int flushed = 0;
             if (menu_until >= 45) ship_game_frontend_end(&game);
             if (menu_until >= 46) ship_game_race_resources(&game);
             if (menu_until >= 47) {
@@ -1220,8 +1236,10 @@ int main(int argc, char **argv)
                             if (menu_until >= 67) {
                                 ship_game_race_view_controller(&game, i);
                                 ship_game_race_view_birds(&game);
-                                ship_output_render(&game.race.outputs, &game.race.visual->effects, game.race.active_camera,
-                                                    race_active_racer, game.host->game_renderer.frame, NULL);
+                                ShipOutputSample outputs;
+                                ship_output_sample(&outputs, &game.race.outputs, race_active_racer,
+                                                   game.host->game_renderer.frame, NULL);
+                                ship_output_render(&outputs, &game.race.visual->effects, game.race.active_camera);
                             }
                             if (menu_until >= 68) {
                                 view_effects_rgb_untouched = game.race.visual->model_queue.count <= 49 &&
@@ -1259,6 +1277,7 @@ int main(int argc, char **argv)
                                     game.race.billboards.count <= game.race.billboards.loaded;
                                 if (menu_until >= 72)
                                     view_effects_rgb_untouched &= !game.sound.voice_callbacks_enabled;
+                                flushed = game.race.visual->model_queue.count;
                                 ship_game_race_view_flush(&game);
                             }
                             if (menu_until >= 72) {
@@ -1716,7 +1735,7 @@ int main(int argc, char **argv)
                         if (i >= 73) word(drawn);
                         if (rotated) bytes(transform, 18);
                         if (i < 73 || drawn) bytes(&transform->local_tx, 12);
-                        if (rotated) bytes(&transform->transform_dirty, 2);
+                        if (rotated) transform_status(&race->visual->model_queue, flushed, transform);
                         if (i >= 73) {
                             word(transform->parent == (TransformObject *)(void *)race->camera.object);
                             word((uint32_t)transform->unknown_48); word((uint32_t)transform->unknown_4c);
@@ -1829,7 +1848,7 @@ int main(int argc, char **argv)
                     }
                     const ObjectHeader *droid = game.droid.obj;
                     bytes(droid->transform, 18); bytes(&droid->transform->local_tx, 12);
-                    bytes(&droid->transform->transform_dirty, 2);
+                    transform_status(&race->visual->model_queue, flushed, droid->transform);
                     bytes(menu_until >= 71 ? effect_scratch : race->visual->effects.scratch, sizeof effect_scratch);
                 }
                 if (menu_until >= 69) {

@@ -334,13 +334,17 @@ void ship_game_race_view_notifies(ShipGame *game)
             .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
             .phase_step = !race_countdown_state.halt};
         view = (ShipWeaponView){.game = &game->host->game_renderer, .queue = &r->visual->model_queue,
-            .effects = &r->visual->effects, .markers = &contexts.markers, .billboards = &r->billboards,
+            .effects = &r->visual->effects, .billboards = &r->billboards,
             .entries = game->random_entries};
     }
     unsigned next = 0;
     const CallbackRecord *record;
-    while ((record = ship_weapon_notify_next(&contexts.weapons, &next)))
-        if (capture) SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &contexts.weapons, record, &output));
+    while ((record = ship_weapon_notify_next(&contexts.weapons, &next))) {
+        if (!capture) continue;
+        ShipWeaponSample sample;
+        ship_weapon_sample(&sample, &contexts.weapons, record, &contexts.markers);
+        SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &sample));
+    }
     const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
     if (capture) SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash));
 }

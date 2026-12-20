@@ -46,11 +46,36 @@ typedef struct {
     };
 } ShipWeaponOutput;
 
+/* Consume before the next notify: the circuit assets and interpolation
+ * scratch are expanded into Scene records or native packets in this visit. */
+typedef struct {
+    ShipModelPose pose;
+    uint32_t owner;
+    union {
+        struct {
+            SceneInstance instance;
+            ShipModelLater later;
+            const Circuit *circuit;
+            const Section *section;
+        } detail;
+        int32_t life;
+        bool pulse;
+    };
+} ShipWeaponModel;
+
+typedef struct {
+    unsigned kind;
+    union {
+        ShipWeaponModel model;
+        ShipMarkerSample marker;
+        ShipBurstSample burst;
+    };
+} ShipWeaponSample;
+
 typedef struct {
     ShipGameRenderer *game;
     ShipModelQueue *queue;
     ShipEffects *effects;
-    const ShipMarkerEffects *markers;
     ShipBillboards *billboards;
     const RandomEntry *entries;     /* DAT_801ea880, 32 particle offsets */
 } ShipWeaponView;
@@ -154,10 +179,10 @@ static inline int32_t ship_weapon_flight(ShipMotionStep step, int32_t *velocity,
  * leaving its result in weapons->output. Consume it before advancing.
  * NULL ends the pass; the caller then advances HUD flash 80156d54. */
 const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsigned *next);
-void ship_weapon_emit(const ShipWeaponView *, const ShipWeapons *, const CallbackRecord *,
-                      const ShipWeaponOutput *);
-void ship_effect_burst_billboards(const ShipWeaponView *, const ShipWeapons *, const CallbackRecord *,
-                                  const ShipBurstSample *);
+void ship_weapon_sample(ShipWeaponSample *, const ShipWeapons *, const CallbackRecord *,
+                        const ShipMarkerEffects *);
+void ship_weapon_emit(const ShipWeaponView *, const ShipWeaponSample *);
+void ship_effect_burst_billboards(const ShipWeaponView *, const ShipBurstSample *);
 /* 8015bc90 (installed by 8015bc7c for pickup 12) and its identical twins
  * 8015bc98 (installed by 8014ea88 for pickup 9 with life 600) and 8015b444
  * (the track wave's notify, installed by 80150578): a hook that does

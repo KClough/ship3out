@@ -596,7 +596,9 @@ static void notify_model(const ShipWeaponView *view,const ShipWeapons *weapons,C
 {
  weapons->output->kind=SHIP_WEAPON_NONE;
  notify(record,weapons);
- ship_weapon_emit(view,weapons,record,weapons->output);
+ ShipWeaponSample sample;
+ ship_weapon_sample(&sample,weapons,record,NULL);
+ ship_weapon_emit(view,&sample);
 }
 
 /* The retail dump interleaves local matrices and the last projection of

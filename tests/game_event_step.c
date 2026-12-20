@@ -49,6 +49,16 @@ static Gte *gte_state(void)
 {
     return &native_gte;
 }
+/* Each case can flush once. Keep the slot identities across overwrite;
+ * the projected matrices themselves survive until the next flush. */
+static const ObjectHeader *flushed[64];
+static void before_push(void)
+{
+    if(models.count!=64)return;
+    assert(!flushed[0]);
+    memcpy(flushed,models.nodes,sizeof flushed);
+}
+
 static void setup(int16_t count,int32_t mode,unsigned walk,unsigned preset,unsigned header,
                   int32_t elapsed,unsigned mirrored)
 {
@@ -90,6 +100,7 @@ static void setup(int16_t count,int32_t mode,unsigned walk,unsigned preset,unsig
     memset(&clip,0,sizeof clip);renderer=(ShipRenderer){.gte=g,.clip=&clip,.shared=shared_words};
     game=(ShipGameRenderer){.renderer=&renderer,.frame=0x100,.aspect=256,.screen=256};
     memset(&models,0,sizeof models);models.count=(int32_t)preset;
+    memset(flushed,0,sizeof flushed);
     for(unsigned i=0;i<64;++i){models.nodes[i]=i<preset?&objects[i%COUNT]:NULL;
         models.modes[i]=i<preset?(uint8_t)(i%3):0xcc;models.colors[i]=0x12340000u+i;}
     event_script_timer=elapsed;event_updates_active=0;
@@ -106,7 +117,17 @@ static void capture(void)
         raw(scripts[i].active,sizeof scripts[i].active);raw(scripts[i].pos,sizeof scripts[i].pos);
         raw(scripts[i].counter,sizeof scripts[i].counter);raw(scripts[i].counter_pad,sizeof scripts[i].counter_pad);
         raw(scripts[i].last,sizeof scripts[i].last);raw(scripts[i].pending,sizeof scripts[i].pending);
-        raw(scripts[i].pending_pad,sizeof scripts[i].pending_pad);raw(&transforms[i],68);
+        raw(scripts[i].pending_pad,sizeof scripts[i].pending_pad);
+        TransformObject retail=transforms[i];
+        for(unsigned q=0;q<64;++q)if(flushed[q]==&objects[i]){
+            memcpy(retail.cached_transform,&models.projected[q],sizeof retail.cached_transform);
+            /* Slot zero was placed before the capacity flush. Later
+             * placements can dirty the resident transform again. */
+            retail.transform_dirty=0;
+            for(int j=1;j<models.count;++j)
+                if(models.nodes[j]==&objects[i])retail.transform_dirty=transforms[i].transform_dirty;
+        }
+        raw(&retail,68);
     }
     word(event_updates_active);word((uint32_t)models.count);raw(geometry.positions,sizeof geometry.positions);
     for(unsigned i=0;i<64;++i){word(identity(1,models.nodes[i]));word(models.modes[i]);word(models.colors[i]);}
@@ -116,7 +137,12 @@ static ShipEventResult step(const ShipEventFrame *frame,bool draw)
 {
     ShipEventPose pose={0};
     while(ship_event_scene_next(&scene,&assets,frame,&pose)){
-        if(draw)ship_event_model(&game,&models,frame,&pose);
+        if(draw){
+            ShipEventModel model;
+            ship_event_sample(&model,frame,&pose);
+            if(model.visible)before_push();
+            ship_event_model(&game,&models,&model);
+        }
     }
     return pose.result;
 }
@@ -152,8 +178,11 @@ static void droid_draw_case(unsigned n,unsigned preset)
     ShipEventContext context=dispatch;context.texture_base=base;
     assert(ship_event_dispatch(&context,&scripts[k])==SHIP_EVENT_OK);
     for(unsigned i=0;i<15;++i){
-        ObjectHeader *model=ship_droid_pose(&racers[i]);
-        if(model)ship_droid_model(&game,&models,model,i);
+        ShipModelPose model;
+        if(ship_droid_pose(&racers[i],&model)){
+            before_push();
+            ship_droid_model(&game,&models,&model,i);
+        }
     }
     assert(!memcmp(racers,before,sizeof before));
     word(n);word(base);capture();++cases;++droid_draws;droid_queued+=riding;
@@ -262,11 +291,14 @@ static void emission_before_fault(void)
         .events=&events,.random_state=&random};
     ShipEventPose pose={0};
     assert(ship_event_scene_next(&scene,&assets,&frame,&pose));
-    ship_event_model(&game,&models,&frame,&pose);
+    ShipEventModel model;
+    ship_event_sample(&model,&frame,&pose);
+    ship_event_model(&game,&models,&model);
     assert(events.index==0 && random==0x12345670);
     assert(ship_event_scene_next(&scene,&assets,&frame,&pose));
     assert(events.index==3 && random==0xde581c20);
-    ship_event_model(&game,&models,&frame,&pose);
+    ship_event_sample(&model,&frame,&pose);
+    ship_event_model(&game,&models,&model);
     assert(!ship_event_scene_next(&scene,&assets,&frame,&pose));
     assert(pose.result==SHIP_EVENT_DIVISOR_ZERO && events.index==3 && random==0xde581c20);
 }
@@ -305,6 +337,27 @@ static void split_fountains(bool draw)
         assert(!memcmp(&events.records[j],&full.events.records[j],sizeof(EventRec48)));
     }
 }
+/* The second placement precedes the full-queue flush. A later, unqueued
+ * placement must not move the pose retained in the new batch. */
+static void shared_droid_pose(void)
+{
+    setup(1,0,0,63,0,0,0);
+    Racer racer={.droid_model=&objects[0]};
+    racer.droid.state=2;
+    ShipModelPose pose;
+    racer.droid.pos.vx=100;
+    assert(ship_droid_pose(&racer,&pose));
+    ship_droid_model(&game,&models,&pose,0);
+    racer.droid.pos.vx=300;
+    assert(ship_droid_pose(&racer,&pose));
+    ship_droid_model(&game,&models,&pose,1);
+    assert(models.projected[63].t[0]==300);
+    racer.droid.pos.vx=500;
+    assert(ship_droid_pose(&racer,&pose));
+    ship_game_render_models(&game,&models);
+    assert(models.projected[0].t[0]==300);
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2);output=fopen(argv[1],"wb");assert(output);
@@ -337,6 +390,7 @@ int main(int argc,char **argv)
     assert(droid_queued);
     printf("event scene step: %u real original/native coupled visits, source positions, section walks, full queue/transform/script/GTE state and partial BREAK-7 effects\n",cases);
     assert(fclose(output)==0);
+    shared_droid_pose();
     emission_cases();
     emission_before_fault();
     split_fountains(true);

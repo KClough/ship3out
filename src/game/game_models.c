@@ -84,6 +84,24 @@ void ship_model_queue_push(ShipGameRenderer *game, ShipModelQueue *queue, const 
     ++queue->count;
 }
 
+void ship_model_queue_pose(ShipGameRenderer *game, ShipModelQueue *queue, const ShipModelPose *pose,
+                           u8 mode, uint32_t scene_owner)
+{
+    /* A second notify can reposition a shared node before even the capacity
+     * flush. Update preceding samples of that transform, not independent
+     * pose overrides (ship parts). Material records still resolve at flush. */
+    if (queue->count < 0 || queue->count > 64) abort();
+    for (int i = 0; i < queue->count; ++i) {
+        if (queue->poses[i] == &queue->sampled[i] &&
+            queue->nodes[i]->transform == pose->node->transform)
+            queue->sampled[i] = pose->local;
+    }
+    ship_model_queue_push(game, queue, pose->node, mode, 0, scene_owner);
+    const int slot = queue->count - 1;
+    queue->sampled[slot] = pose->local;
+    queue->poses[slot] = &queue->sampled[slot];
+}
+
 void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later)
 {
     if (queue->count > 0) queue->scene_later[queue->count - 1] = *later;

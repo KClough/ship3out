@@ -168,6 +168,7 @@ typedef struct {
     unsigned fleet_slot;
     ShipShadowFrame shadow_frame[2];
     ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
+    ShipOutputSample outputs;
     ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
     uint32_t text_index;
     /* The playing track's banner: 0 before the fly-by, 1 showing, 2 done.

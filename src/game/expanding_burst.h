@@ -21,6 +21,12 @@ typedef struct {
 typedef struct {
     const TrackFace *face;
     int32_t multiplier, depth, size;
+    const Circuit *circuit;
+    const Section *released_section;
+    uint32_t owner;
+    int32_t origin[3];
+    int16_t angle;
+    uint8_t alternation;
 } ShipBurstSample;
 
 /* 80155e40: the notify hook 801549f8 installs. Nothing happens unless the

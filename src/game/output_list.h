@@ -45,12 +45,24 @@ void ship_output_glow(ShipOutputList *, VECTOR, int32_t mode, uint8_t red,
  * same visit. The user-approved G-only exception defines ONLY the fourth byte
  * of the two local color buffers as zero; all other writes/order are retained. */
 void ship_output_update(ShipOutputList *, const ShipOutputStep *);
+typedef struct {
+    int32_t position[3];
+    uint8_t kind, fade, size, color[3];
+} ShipOutputSprite;
+
+typedef struct {
+    ShipOutputSprite records[127];
+    int32_t count;
+    bool eligible;
+} ShipOutputSample;
+
+void ship_output_sample(ShipOutputSample *, const ShipOutputList *, const Racer *,
+                        uint32_t state, const ShipWatchVisibility *);
 /* 8011f628: actual selected section, indexed racer and global state inputs.
  * Explicit camera projects rows; effects->camera is the separate flare view.
  * Halfword positions wrap; kind 7 accumulates the previous assigned vertex,
  * even when that projection was culled. Approved G-only contracts: abort if
  * eligible kind 7 has no prior vertex, and helper-local color CODE is zero.
  * No camera/GTE far-color or scratch reset. Records and index lists unchanged. */
-void ship_output_render(const ShipOutputList *, ShipEffects *, const ViewCamera *,
-                         const Racer *, uint32_t state, const ShipWatchVisibility *);
+void ship_output_render(const ShipOutputSample *, ShipEffects *, const ViewCamera *);
 #endif

@@ -143,6 +143,13 @@ typedef struct {
     uint8_t green, blue;
     uint8_t phase_step; /* PAL 2X-8X: the phase's advance by the next update */
 } ShipMarkerEffects;
+typedef struct {
+    const QuadTextureResource *const *textures;
+    int32_t position[3], energy, mode;
+    unsigned index;
+    int16_t phase, texture_base;
+    uint8_t green, blue, phase_step;
+} ShipMarkerSample;
 
 typedef struct ShipDebrisWall {
     const TrackPoint *point;
@@ -479,8 +486,9 @@ void ship_effect_ship_trail(ShipEffects *, const Ship *, const RacerResetBlock *
                             int32_t fade, uint32_t *retail_packet_bytes);
 POLY_G4 *ship_effect_gouraud_quad(ShipRenderer *, const int16_t xy[4][2], const CVECTOR colors[4],
                                   bool semi, uint32_t *retail_packet_bytes);
-void ship_effect_marker(ShipEffects *, const ShipMarkerEffects *, const Ship *, unsigned index,
+void ship_marker_sample(ShipMarkerSample *, const ShipMarkerEffects *, const Ship *, unsigned index,
                         int32_t mode);
+void ship_effect_marker(ShipEffects *, const ShipMarkerSample *);
 void ship_effect_texture_quad(ShipRenderer *, const int16_t xy[4][2], int32_t depth, CVECTOR color,
                               bool semi, const QuadTextureResource *);
 void ship_effect_normal(Gte *, VECTOR *out, const VECTOR *first, const VECTOR *origin,

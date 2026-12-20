@@ -135,30 +135,36 @@ static bool ramp_later(const EventScript *script, unsigned index, const ShipEven
 
 /* Consume the pose before the next script can change it or flush the
  * 64-model queue. An emitter's visibility is not a draw result. */
-void ship_event_model(ShipGameRenderer *game, ShipModelQueue *models,
-                      const ShipEventFrame *frame, const ShipEventPose *event)
+void ship_event_sample(ShipEventModel *sample, const ShipEventFrame *frame, const ShipEventPose *event)
 {
     const EventScript *script = event->script;
     const unsigned i = (unsigned)event->index;
     if (i == 0) ramp_used = 0;
     ramp_track(script, i, frame->timer_step);
-    ObjectHeader *object = script->obj;
-    const TransformObject *transform = object->transform;
-    const bool record = ship_scene_on &&
-        ship_scene_in_range(transform->local_tx, transform->local_ty, transform->local_tz);
-    const uint32_t owner = SCENE_OWNER_ANIMATION + i;
-    ShipModelLater later;
-    const bool fades = record && ramp_later(script, i, frame, &later);
-    if (event->visible) {
-        ship_model_queue_push(game, models, object, 2, 0, record ? owner : 0);
-        if (fades) ship_model_queue_later(models, &later);
-    } else if (record && (!ship_scene_classic || ship_scene_classic_full)) {
-        const MATRIX *pose = (const MATRIX *)transform;
-        SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
+    const ObjectHeader *object = script->obj;
+    const MATRIX *pose = (const MATRIX *)object->transform;
+    const bool record = ship_scene_on && ship_scene_in_range(pose->t[0], pose->t[1], pose->t[2]);
+    sample->visible = event->visible;
+    sample->owner = record ? SCENE_OWNER_ANIMATION + i : 0;
+    if (!event->visible && !record) return;
+    sample->pose = (ShipModelPose){object, *pose};
+    sample->later = (ShipModelLater){0};
+    if (record) ramp_later(script, i, frame, &sample->later);
+}
+
+void ship_event_model(ShipGameRenderer *game, ShipModelQueue *models, const ShipEventModel *sample)
+{
+    if (sample->visible) {
+        ship_model_queue_pose(game, models, &sample->pose, 2, sample->owner);
+        if (sample->later.fade) ship_model_queue_later(models, &sample->later);
+    } else if (sample->owner && (!ship_scene_classic || ship_scene_classic_full)) {
+        const ObjectHeader *object = sample->pose.node;
+        const MATRIX *pose = &sample->pose.local;
+        SceneInstance instance = { .owner = sample->owner, .mode = SCENE_MODEL_ORIENTED,
             .translation = { pose->t[0], pose->t[1], pose->t[2] } };
         for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
         if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
-        else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
+        else ship_game_model_detail(&object->list, &instance, NULL, sample->later.fade ? &sample->later : NULL);
     }
 }
 

@@ -43,8 +43,8 @@ void ship_droid_update(ShipDroid *droid, const Ship *ship, const ShipDroidFrame 
 /* 800f0264: after a successful ship_event_dispatch with the droid texture
  * base, pose each racer in slot order. Only riding/returning racers yield
  * a model; queue it in mode 0 before posing the next racer. */
-ObjectHeader *ship_droid_pose(const Racer *);
-void ship_droid_model(ShipGameRenderer *, ShipModelQueue *, ObjectHeader *, unsigned index);
+bool ship_droid_pose(const Racer *, ShipModelPose *);
+void ship_droid_model(ShipGameRenderer *, ShipModelQueue *, const ShipModelPose *, unsigned index);
 
 /* 800f0428: texture_base receives the store count, then `bank` (retail
  * 8003804c) is unpacked and published. The size-prefixed `model` (retail
