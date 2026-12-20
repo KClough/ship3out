@@ -50,12 +50,27 @@ typedef struct {
 } ShipShadow;
 
 typedef struct {
-    ShipShadow *shadows;
+    VECTOR pos;
+    int32_t dir[3], side[3];
+    int32_t section; /* resident circuit index */
+    int16_t intensity, later;
+    uint8_t id;
+    bool classic, record;
+} ShipShadowCaster;
+
+typedef struct {
+    ShipShadowCaster casters[15];
+    unsigned count;
+    int32_t enabled;
+    bool classic_grid;
+} ShipShadowFrame;
+
+typedef struct {
     const Circuit *circuit;
     const Racer *racers, *active;
     const int16_t *order, *phase;
     const uint8_t *spectator_mask;
-    unsigned count, buffer;
+    unsigned count;
     unsigned phase_step; /* PAL 2X-8X: the phase's advance by the next update */
     int32_t enabled;
     bool classic_grid;
@@ -387,7 +402,8 @@ void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Se
                                   uint32_t tick, unsigned substep, unsigned steps);
 ShipShadow *ship_effect_shadow_init(heap_blk *, const Ship ships[15], const QuadTextureResource *,
                                     bool alternate);
-void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, const Ship *ships);
+void ship_shadow_publish(ShipShadowFrame *, const ShipShadowEffects *, const Ship *ships);
+void ship_effect_shadows(ShipEffects *, const ShipShadowFrame *, const Circuit *, ShipShadow *, unsigned buffer);
 void ship_effect_frozen_shadow(const Circuit *, const ShipShadow *, const SceneShadow *, uint32_t dither);
 /* R's projection direction: the floor normal blended between section centers.
  * 4.12 units, not normalized. */

@@ -160,7 +160,9 @@ typedef struct {
     ShipShadow *shadows;
     uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
     int32_t trail_quads;         /* 801e5684 */
-    MATRIX director_poses[14][3];
+    ShipFleetFrame fleet[2]; /* two most recently published local views */
+    unsigned fleet_slot;
+    ShipShadowFrame shadow_frame[2];
     ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
     ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
     uint32_t text_index;

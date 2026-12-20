@@ -821,9 +821,12 @@ static void shadow_cases(FILE *out, heap_blk *heap, unsigned alternate)
             }
             circuit->points = points;
             circuit->faces = face;
-            ShipShadowEffects state = {.shadows = shadows, .circuit = circuit, .racers = racers,
-                .active = &racers[0], .order = order, .phase = phase, .count = 3, .buffer = variant & 1};
-            ship_effect_shadows(&effects, &state, ships);
+            circuit->sections = section;
+            ShipShadowEffects state = {.circuit = circuit, .racers = racers,
+                .active = &racers[0], .order = order, .phase = phase, .count = 3};
+            ShipShadowFrame frame;
+            ship_shadow_publish(&frame, &state, ships);
+            ship_effect_shadows(&effects, &frame, circuit, shadows, variant & 1);
             word(out, shadows[0].intensity);
             snapshot(out);
         }

@@ -43,10 +43,10 @@ void ship_effect_floor_normal(const Circuit *circuit, const Section *from, const
     out[2] = (float)(a->vz + (b->vz - a->vz) * t);
 }
 
-static void scene_shadow(const Circuit *circuit, const Ship *ship, const POLY_FT4 quads[16],
+static void scene_shadow(const Circuit *circuit, const ShipShadowCaster *ship, const POLY_FT4 quads[16],
                          unsigned id, int intensity, int later)
 {
-    const Section *section = ship->section;
+    const Section *section = &circuit->sections[ship->section];
     const Section *receivers[SCENE_SHADOW_SECTIONS] = { section, section->prev, section->next, section->branch };
     float normal[3];
     ship_effect_floor_normal(circuit, section, &ship->pos, normal);
@@ -60,9 +60,8 @@ static void scene_shadow(const Circuit *circuit, const Ship *ship, const POLY_FT
     if (intensity >= 0) shadow.rgb[0] = shadow.rgb[1] = shadow.rgb[2] = intensity;
     memcpy(shadow.next_rgb, shadow.rgb, sizeof shadow.rgb);
     if (later >= 0) shadow.next_rgb[0] = shadow.next_rgb[1] = shadow.next_rgb[2] = later;
-    const int32_t side[3] = {ship->lateral_x, ship->lateral_y, ship->lateral_z};
     for (unsigned a = 0; a < 3; a++) {
-        shadow.across[a] = ((int64_t)side[a] * 25) >> 8;
+        shadow.across[a] = ((int64_t)ship->side[a] * 25) >> 8;
         shadow.aft[a] = -(((int64_t)ship->dir[a] * 25) >> 8);
     }
     for (unsigned i = 0; i < SCENE_SHADOW_SECTIONS; i++) {
@@ -122,9 +121,11 @@ static void check_shadow(const Gte *gte, const ViewObject *camera, const int32_t
     ship_scene_effect_verify(&view, &draw, xy, "shadow");
 }
 
-void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const Ship *ships)
+void ship_shadow_publish(ShipShadowFrame *frame, const ShipShadowEffects *state, const Ship *ships)
 {
-    Gte *g = ctx->renderer->gte;
+    frame->count = 0;
+    frame->enabled = state->enabled;
+    frame->classic_grid = state->classic_grid;
     unsigned mask = state->racers[state->active->ship_index].local_view_slot == 1 ? 2 : 32;
     for (unsigned index = 0; index < state->count; ++index) {
         unsigned id = state->order[index];
@@ -138,20 +139,40 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const
         const bool record = ship_scene_on && ((state->classic_grid && classic) ||
             ship_scene_in_range(ship->pos.vx, ship->pos.vy, ship->pos.vz));
         if (!classic && !record) continue;
-        ShipShadow *shadow = &state->shadows[id];
         const int intensity = id != state->active->ship_index ? -1 :
             flags & 0x10000 ? ((rsin((int32_t)state->phase[id] * 256) >> 7) + 32) & 255 : 128;
         /* PAL 2X-8X: the cloaked player's shadow pulse ramps to the next
          * update's phase (to be validated). */
         const int later = intensity < 0 || !(flags & 0x10000) ? intensity :
             ((rsin((int32_t)(int16_t)(state->phase[id] + state->phase_step) * 256) >> 7) + 32) & 255;
+        ShipShadowCaster *caster = &frame->casters[frame->count++];
+        *caster = (ShipShadowCaster){
+            .id = id, .classic = classic, .record = record, .pos = ship->pos,
+            .section = ship->section - state->circuit->sections,
+            .dir = {ship->dir[0], ship->dir[1], ship->dir[2]},
+            .side = {ship->lateral_x, ship->lateral_y, ship->lateral_z},
+            .intensity = intensity, .later = later,
+        };
+    }
+}
+
+void ship_effect_shadows(ShipEffects *ctx, const ShipShadowFrame *state, const Circuit *circuit,
+                         ShipShadow *shadows, unsigned buffer)
+{
+    Gte *g = ctx->renderer->gte;
+    for (unsigned index = 0; index < state->count; ++index) {
+        const ShipShadowCaster *ship = &state->casters[index];
+        const unsigned id = ship->id;
+        const bool classic = ship->classic;
+        const int intensity = ship->intensity;
+        ShipShadow *shadow = &shadows[id];
         if (classic && intensity >= 0) {
             shadow->intensity = intensity;
             unsigned first = 0, end = 3;
 #ifdef SHIP_PSX
             /* A second presentation can be built while DMA reads the first. */
             if (psx_interpolate && psx_drawing_motion) {
-                first = state->buffer;
+                first = buffer;
                 end = first + 1;
             }
 #endif
@@ -162,18 +183,17 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const
                     packet->code = 0x2e;
                 }
         }
-        POLY_FT4 *quads = shadow->quads[state->buffer];
-        if (record) scene_shadow(state->circuit, ship, quads, id, intensity, later);
+        POLY_FT4 *quads = shadow->quads[buffer];
+        if (SHIP_SCENE_AVAILABLE && ship->record) scene_shadow(circuit, ship, quads, id, intensity, ship->later);
         /* Full adds only the replayable floor grid for missing casters.
          * Do not touch the game's GTE, packet arena or ordering table. */
         if (!classic && !ship_scene_classic_full) continue;
-        const TrackFace *face = floor_face(state->circuit, ship->section);
+        const TrackFace *face = floor_face(circuit, &circuit->sections[ship->section]);
         int32_t corners[4][3];
-        const int32_t side[3] = {ship->lateral_x, ship->lateral_y, ship->lateral_z};
         const int32_t position[3] = {ship->pos.vx, ship->pos.vy, ship->pos.vz};
         for (unsigned a = 0; a < 3; ++a) {
             int32_t forward = (int32_t)((uint32_t)ship->dir[a] * 25) >> 8,
-                    across = (int32_t)((uint32_t)side[a] * 25) >> 8;
+                    across = (int32_t)((uint32_t)ship->side[a] * 25) >> 8;
             corners[0][a] = position[a] + forward - across;
             corners[1][a] = position[a] + forward + across;
             corners[2][a] = position[a] - forward - across;
@@ -186,7 +206,7 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowEffects *state, const
         int32_t magnitude = gte_square_sum(projection, normal[0], normal[1], normal[2], 12);
         if (!magnitude)
             magnitude = 1;
-        const TrackPoint *origin = &state->circuit->points[face->point[0]];
+        const TrackPoint *origin = &circuit->points[face->point[0]];
         const int32_t plane[3] = {origin->vx, origin->vy, origin->vz};
         if (ship_scene_on && (state->classic_grid || !classic))
             record_grid(id, quads, intensity >= 0 ? intensity : quads[0].r0, state->enabled,
