@@ -617,6 +617,8 @@ static void audit_draw(const ShipGame *g, const char *stage, bool entering)
     const ShipGameRace *r = &g->race;
     static const char *active;
     static uint64_t before[8];
+    static int queued;
+    static unsigned lights;
     if (entering ? active != NULL : !active || strcmp(active, stage)) abort();
     active = entering ? stage : NULL;
     const size_t timeline = sizeof *r - offsetof(ShipGameRace, timing);
@@ -676,6 +678,18 @@ static void audit_draw(const ShipGame *g, const char *stage, bool entering)
     CHECK("race state");
     OWNER(g->droid); ROWS(g->assets.weapons, 30); OWNER(r->spawn.records);
     OWNER(*r->event_records); ROWS(r->particles.records, 31);
+    /* Marker and burst producers append to the view's output queue.
+     * They cannot consume, overwrite or reorder any prior submission. */
+    const ShipBillboards *b = &r->billboards;
+    if (entering) {
+        queued = b->count;
+        lights = b->light_count;
+    }
+    if (queued < b->loaded || b->count < queued || (size_t)b->count > b->capacity ||
+        b->light_count < lights || b->light_count > 6) abort();
+    OWNER(b->loaded); ROWS(b->records, queued);
+    ROWS(b->transient_keys, queued - b->loaded);
+    ROWS(b->extra_lights, lights); ROWS(b->light_keys, lights);
     ROWS(r->debris.debris.records, 128);
     if (r->debris.trails_enabled) ROWS(r->debris.trails.records, 64);
     OWNER(r->debris); OWNER(r->weather.state); OWNER(r->backdrop.state);

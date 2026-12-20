@@ -141,6 +141,7 @@ int main(int argc, char **argv)
                     }
                     unsigned emitted; s16 remaining;
                     ShipRenderer renderer = {.gte=gte, .ot=ot, .packets=(u8 *)packets, .width=320, .height=240};
+                    ship_billboards_sample(&scene, 0);
                     ship_billboards_submit(&renderer, &scene, camera);
                     if (!held) ship_billboards_advance(gte, &scene);
                     emitted = (renderer.packets - (u8 *)packets) / sizeof *packets; remaining = scene.count;

@@ -1035,7 +1035,9 @@ void ship_game_race_view_flush(ShipGame *game)
         billboards->aspect = game->host->game_renderer.aspect;
         billboards->screen = game->host->game_renderer.screen;
         billboards->distance = game->host->game_renderer.distance;
+        ship_billboards_sample(billboards, race->visual->current_view);
         SHIP_EMIT(game, "billboards", ship_billboards_submit(&game->host->renderer, billboards, camera));
+        billboards->light_count = 0;
     }
     if (race_countdown_running()) ship_billboards_advance(&game->gte, billboards);
     if (capture) SHIP_EMIT(game, "background", race_background(game, camera));

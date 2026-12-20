@@ -306,6 +306,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         billboards.count = billboards.loaded;
         billboards.stamp = game.frame;
         ship_billboards_insert(&billboards, position, 128, 128, 0, 0, 0, rgb, 0);
+        ship_billboards_sample(&billboards, 0);
         ship_billboards_submit(&renderer, &billboards, &camera);
         ship_billboards_advance(renderer.gte, &billboards);
         if (frame < 2) {

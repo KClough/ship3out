@@ -46,6 +46,8 @@ void ship_billboards_bind(ShipBillboards *scene, ShipCircuitResources *circuit, 
 void ship_billboards_prepare(ShipBillboards *scene);
 void ship_billboards_insert(ShipBillboards *scene, const s32 position[3], u16 width,
     u16 height, u16 flags, s16 angle, u8 texture, const u8 rgb[3], uint32_t motion_key);
+/* Resolve visibility once. The published camera is not a registration key. */
+void ship_billboards_sample(ShipBillboards *scene, unsigned slot);
 void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
                            const ViewCamera *camera);
 void ship_billboards_advance(Gte *gte, ShipBillboards *scene);
