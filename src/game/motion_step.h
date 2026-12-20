@@ -2,6 +2,7 @@
 #define SHIP_GAME_MOTION_STEP_H
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 typedef struct { unsigned count, phase; } ShipMotionStep;
@@ -9,6 +10,18 @@ typedef struct { int16_t left, right; } ShipBrakePressure;
 
 /* One PAL update, divisible by every supported step count (1..8). */
 enum { SHIP_MOTION_UNITS = 840 };
+
+/* The stock console schedules whole PAL updates only. Keep the integer
+ * solver, without linking the fractional solver through runtime inputs. */
+static inline bool ship_motion_split(ShipMotionStep step)
+{
+#ifdef SHIP_PSX_2MB
+    (void)step;
+    return false;
+#else
+    return step.count > 1;
+#endif
+}
 
 static inline int64_t ship_motion_time(int32_t frame, ShipMotionStep step)
 {
@@ -21,7 +34,7 @@ static inline int64_t ship_motion_time(int32_t frame, ShipMotionStep step)
  * count 0/1 is the untouched PAL path; phase is zero-based. */
 static inline int32_t ship_motion_delta(ShipMotionStep step, int32_t delta)
 {
-    if (step.count <= 1) return delta;
+    if (!ship_motion_split(step)) return delta;
     const int32_t count = (int32_t)step.count, phase = (int32_t)step.phase;
     const int32_t remainder = delta % count;
     /* Only a carry across a whole unit changes this phase's share. Keep
@@ -35,7 +48,7 @@ static inline int32_t ship_motion_delta(ShipMotionStep step, int32_t delta)
  * not just its damping term, so its equilibrium is unchanged. */
 static inline double ship_motion_relaxation(ShipMotionStep step, double loss)
 {
-    if (step.count <= 1) return 1;
+    if (!ship_motion_split(step)) return 1;
     if (loss <= 0 || loss > 1) return 1.0 / step.count;
     double retention = 1 - loss;
     if (step.count & (step.count - 1))
@@ -52,7 +65,7 @@ static inline int32_t ship_motion_quantize(ShipMotionStep step, double change)
 
 static inline int32_t ship_motion_damping(ShipMotionStep step, int32_t delta, double loss)
 {
-    return step.count <= 1 ? delta : ship_motion_quantize(step, delta * ship_motion_relaxation(step, loss));
+    return !ship_motion_split(step) ? delta : ship_motion_quantize(step, delta * ship_motion_relaxation(step, loss));
 }
 
 /* A step's undithered change to x under PAL's x' = (x + drive) * (1 - loss),
@@ -70,7 +83,7 @@ static inline double ship_motion_relax(ShipMotionStep step, double x, double dri
  * a small negative error still turns by -1 per update, a positive one stays. */
 static inline int32_t ship_motion_turn(ShipMotionStep step, int32_t pal, double exact, double loss)
 {
-    if (step.count <= 1) return pal;
+    if (!ship_motion_split(step)) return pal;
     const double change = exact * ship_motion_relaxation(step, loss);
     return (int32_t)(floor(change * (step.phase + 1)) - floor(change * step.phase));
 }
@@ -79,7 +92,7 @@ static inline int32_t ship_motion_turn(ShipMotionStep step, int32_t pal, double 
  * At constant acceleration this recovers PAL's semi-implicit displacement. */
 static inline int32_t ship_motion_drift(ShipMotionStep step, int32_t before, int32_t after)
 {
-    if (step.count <= 1) return after;
+    if (!ship_motion_split(step)) return after;
     return (int32_t)((int64_t)after + ((int64_t)after - before) * (step.count - 1) / 2);
 }
 

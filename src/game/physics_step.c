@@ -100,7 +100,7 @@ static void integrate_delta(Ship *ship, const int32_t delta[3], Resistance r, co
     const ShipMotionStep step = in->surface.step;
     int32_t *const vel[3] = {&ship->vel.vx, &ship->vel.vy, &ship->vel.vz};
     int32_t *const pos[3] = {&ship->pos.vx, &ship->pos.vy, &ship->pos.vz};
-    if (step.count > 1 && mode == DRIVE_NORMAL) {
+    if (ship_motion_split(step) && mode == DRIVE_NORMAL) {
         const double normalized = ldexp(scale, -(shift & 31));
         const double align = normalized * (77.0 / 64) / r.response;
         const double friction = normalized / r.drag;
@@ -231,7 +231,7 @@ static void airbrake_yaw(const Ship *ship, int16_t *yaw, ShipBrakePressure press
     *yaw = (int16_t)add(*yaw, ship_motion_delta(step,
         ship_signed_shift(mul(mul(brakes, ship->speed), scale), shift + 15)));
     int32_t steering = ship->rate[0];
-    if (step.count > 1) {
+    if (ship_motion_split(step)) {
         steering = ship_motion_drift(step, in->steering_rate, steering);
         if (steering > ship->yaw_rate_limit) steering = ship->yaw_rate_limit;
         if (steering < -ship->yaw_rate_limit) steering = -ship->yaw_rate_limit;
@@ -247,7 +247,7 @@ static int16_t damped_turn(int16_t rate, int32_t kick, int32_t scale, unsigned s
 {
     const int16_t after_kick = (int16_t)add(rate, kick);
     const int32_t loss = loss_shift(mul(after_kick, scale), (int32_t)shift);
-    if (step.count <= 1) return (int16_t)sub(after_kick, loss);
+    if (!ship_motion_split(step)) return (int16_t)sub(after_kick, loss);
     return (int16_t)add(rate, ship_motion_damping(step, sub(sub(after_kick, loss), rate), ldexp(scale, -(int)(shift & 31))));
 }
 
@@ -311,7 +311,7 @@ static int32_t on_track(Ship *ship, const ShipPhysics *in, const int32_t target[
             add(add(start.vy, ship->dir[1] >> 5), ship_signed_shift(mul(ship->vel.vy, scale), shift + 6)),
             add(add(start.vz, ship->dir[2] >> 5), ship_signed_shift(mul(ship->vel.vz, scale), shift + 6)), 0};
         pitch_dist = ship_effect_plane_distance(in->wall.gte, origin, projected, face->normal);
-    } else if (!impulse && step.count > 1) {
+    } else if (!impulse && ship_motion_split(step)) {
         /* The pitch controller measures a PAL tick's displacement, not a
          * substep's. Keep the actual probe distance for the wreck check. */
         const int32_t n = step.count - 1;
@@ -390,7 +390,7 @@ void ship_physics_step(Ship *ship, ShipDrive drive, const ShipPhysics *in)
     const ShipMotionStep step = in->surface.step;
     const int32_t k = ship->ship_class == 0 ? 1 : ship->ship_class <= 2 ? 3 : 6;
     drive.thrust = mul(drive.thrust, k);
-    double *fraction = step.count > 1 && in->pitch_fractions ? &in->pitch_fractions[ship->ship_index] : NULL;
+    double *fraction = ship_motion_split(step) && in->pitch_fractions ? &in->pitch_fractions[ship->ship_index] : NULL;
     const VECTOR quarter = {ship->vel.vx >> 2, ship->vel.vy >> 2, ship->vel.vz >> 2, 0};
     int32_t length = sll(ship_vector_magnitude(quarter, gte), 2);
     if (ship->autopilot_time_left == 0) ship->speed = (uint16_t)(length >> 1);
@@ -406,12 +406,12 @@ void ship_physics_step(Ship *ship, ShipDrive drive, const ShipPhysics *in)
         if (ship_face_contains(circuit, face, ship->pos, dist, 2, gte) == 0) ship->flags |= 0x10;
     }
     bool fixed_speed = false;
-    ShipTrackMotion *motion = step.count > 1 && in->track_motion ? &in->track_motion[ship->ship_index] : NULL;
-    ShipWallImpact *impact = step.count > 1 && in->wall.impacts ? &in->wall.impacts[ship->ship_index] : NULL;
+    ShipTrackMotion *motion = ship_motion_split(step) && in->track_motion ? &in->track_motion[ship->ship_index] : NULL;
+    ShipWallImpact *impact = ship_motion_split(step) && in->wall.impacts ? &in->wall.impacts[ship->ship_index] : NULL;
     if (impact) impact->touching = false;
     if (!(ship->flags & 0x10)) {
         ground = first_face(circuit, ship->section);
-        if (step.count > 1) {
+        if (ship_motion_split(step)) {
             ShipWallContact contact = in->wall;
             contact.response.substepped = true;
             ship_wall_collision(ship, ground->point, &contact);

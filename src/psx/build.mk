@@ -46,17 +46,19 @@ PSX_CAPPED := psx/main game/frame_vblank game/frame_wait
 PSX_CAPPED_OBJS := $(filter-out $(PSX_CAPPED:%=$(PSX)/%.o),$(PSX_OBJS)) \
     $(PSX_CAPPED:%=$(PSX)/30fps/%.o)
 
-# Stock PAL: size-first except the geometry and model submission loops.
+# Stock PAL: optimize the hot race kernels for speed, the rest for size.
+# Keep speed optimization at LTO so the hot kernels can inline helpers.
 # Keep the fixed 25 Hz clock without the optional interpolation page.
 PSX_STOCK := $(PSX)/2mb
 PSX_STOCK_OBJS := $(PSX_OBJS:$(PSX)/%=$(PSX_STOCK)/%)
-PSX_STOCK_HOT := renderer renderer_clip model_renderer game_world billboards_submit game_models
+PSX_STOCK_HOT := $(PSX_KERNELS) game_models game_race_draw game_race_trails ship_collision \
+    ship_orientation transform_rotation transform_camera_rotation section_projection
 $(PSX_STOCK_OBJS): private PSX_FLAGS += -DSHIP_PSX_2MB
 $(filter-out $(PSX_STOCK_HOT:%=$(PSX_STOCK)/game/%.o),$(PSX_STOCK_OBJS)): private PSX_FLAGS += -Os
 $(PSX_CAPPED:%=$(PSX_STOCK)/%.o): private PSX_FLAGS += -DSHIP_PSX_FIXED
 $(PSX_STOCK)/psx/main.o: private PSX_FLAGS += -fno-jump-tables
 $(PSX_STOCK)/psx/cold.o: private PSX_FLAGS += -fno-lto
-$(PSX_STOCK)/ship3out.elf: private PSX_FLAGS += -Os -Wl,--defsym=__stock_ram=1
+$(PSX_STOCK)/ship3out.elf: private PSX_FLAGS += -Wl,--defsym=__stock_ram=1
 $(PSX_STOCK)/ship3out.elf: $(PSX_STOCK_OBJS)
 
 .PHONY: psx psx-2mb psx-unlocked psx-30fps psx-hold

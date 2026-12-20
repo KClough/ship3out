@@ -41,7 +41,7 @@ static void steer(Ship *ship, const ShipAiMotion *motion, const ShipAiControl *i
     const int32_t scale = in->speed_scale, shift = in->physics_shift, gain = mul(scale, 77);
     const int32_t *const dir = motion->dir;
     int32_t *velocity[3] = {&ship->vel.vx,&ship->vel.vy,&ship->vel.vz};
-    if (step.count > 1)
+    if (ship_motion_split(step))
         for (unsigned a = 0; a < 3; ++a) velocity[a] = &kick[a];
     VECTOR projection = {0};
     ship_section_projection(&projection, ship->pos, motion->toward, motion->at, in->gte);
@@ -87,13 +87,13 @@ static void steer(Ship *ship, const ShipAiMotion *motion, const ShipAiControl *i
     if (yaw > 2048) yaw -= 4096;
     else if (yaw < -2048) yaw += 4096;
     yaw = sra(mul(yaw,gain),add(shift,6));
-    const double fraction = step.count > 1 ? ldexp(gain, -(int)(((uint32_t)shift + 6) & 31)) : 0;
+    const double fraction = ship_motion_split(step) ? ldexp(gain, -(int)(((uint32_t)shift + 6) & 31)) : 0;
     ship->angle[0] += ship_motion_turn(step, yaw >> 3, yaw / 8.0, fraction / 8);
     int16_t pitch = -ratan2(dir[1],horizontal) - ship->angle[1];
     pitch = sra(mul(pitch,gain),add(shift,6));
     ship->angle[1] += ship_motion_turn(step, pitch >> 4, pitch / 16.0, fraction / 16);
     if (!step.phase) { ship->rate[0] = yaw; ship->rate[1] = pitch; }
-    if (step.count <= 1) {
+    if (!ship_motion_split(step)) {
         ship->rate[2] += ship_signed_shift(yaw,2);
         ship->rate[2] -= ship->rate[2] >> 1;
         ship->angle[2] += ship->rate[2];
@@ -115,7 +115,7 @@ static void drift(Ship *ship, int32_t scale, ShipMotionStep step, const int32_t 
     const double loss = scale / 16.0, relaxation = ship_motion_relaxation(step, loss);
     for (unsigned a = 0; a < 3; ++a) {
         const int32_t before = *velocity[a];
-        if (step.count <= 1)
+        if (!ship_motion_split(step))
             *velocity[a] = sub(before,mul(before,scale) >> 4);
         else /* PAL keeps 1 - loss of velocity + kick: relax toward that
               * equilibrium, so the terminal speed doesn't depend on the rate. */
@@ -141,7 +141,7 @@ static void autopilot_floor(Ship *ship, ShipAiMotion *motion, const ShipAiContro
         motion->lift_left = 0;
         return;
     }
-    if (step.count <= 1 || !motion->lift_left) {
+    if (!ship_motion_split(step) || !motion->lift_left) {
         const TrackFace *face = motion->face;
         const TrackPoint *p = &in->avoidance->circuit->points[face->point[0]];
         const VECTOR origin = {p->vx,p->vy,p->vz,0};
@@ -149,7 +149,7 @@ static void autopilot_floor(Ship *ship, ShipAiMotion *motion, const ShipAiContro
         if (d >= 31) return;
         const VECTOR before = d <= 0 ? ship->pos : ship->vel;
         ship_surface_push(ship, face, d, in->speed_scale, in->physics_shift);
-        if (step.count <= 1) return;
+        if (!ship_motion_split(step)) return;
         if (d > 0) {
             ship->vel.vx = add(before.vx, ship_motion_delta(step, sub(ship->vel.vx, before.vx)));
             ship->vel.vy = add(before.vy, ship_motion_delta(step, sub(ship->vel.vy, before.vy)));
@@ -396,7 +396,7 @@ static void decide(Ship *ships, int32_t index, const ShipAiControl *in, ShipAiMo
  * speed in turns. */
 static int16_t held_rate(ShipMotionStep step, int16_t rate, double turn)
 {
-    if (step.count <= 1) return rate;
+    if (!ship_motion_split(step)) return rate;
     return (int16_t)lround(rate * (step.count * ship_motion_relaxation(step, turn)));
 }
 
@@ -420,13 +420,13 @@ void ship_ai_control(Ship *ships, int32_t index, const volatile ControlState *co
                      const ShipAiControl *in)
 {
     ShipAiMotion single;
-    ShipAiMotion *motion = in->step.count > 1 && in->motion ? &in->motion[index] : &single;
+    ShipAiMotion *motion = ship_motion_split(in->step) && in->motion ? &in->motion[index] : &single;
     motion->active = motion != &single;
     motion->handover = false;
     Ship *ship = checked_ship(ships, index);
     /* steer() turns yaw by rate[0] >> 3 grounded (rate[0] already scaled
      * by the gain), by error >> 4 airborne; pitch by rate[1] >> 4. */
-    const double gain = in->step.count > 1
+    const double gain = ship_motion_split(in->step)
         ? ldexp(mul(in->speed_scale, 77), -(int)(((uint32_t)in->physics_shift + 6) & 31)) : 0;
     const bool flying = ship->flags & 0x10;
     motion->rate[0] = held_rate(in->step, ship->rate[0], flying ? 1.0 / 16 : gain / 8);
