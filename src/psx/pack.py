@@ -1,5 +1,6 @@
 """Repack PAL track banks for the PSX loader, preserving the PBP format."""
 import struct
+from collections import Counter
 import sys
 from pathlib import Path
 from functools import lru_cache
@@ -100,6 +101,31 @@ def pack_points(data, size):
     return len(xyz), packed
 
 
+def share_vertex_colors(stream, start, vertices, faces):
+    """Only GT3/GT4 reverse both indices and colours when mirrored."""
+    if len(faces) * 8 <= vertices * 2:
+        return
+    votes = [Counter() for _ in range(vertices)]
+    for offset, ids in faces:
+        for i, color in enumerate(ids):
+            votes[stream[offset + 4 + i]][color] += 1
+    table = [max(v, key=v.get) if v else 0 for v in votes]
+    shared = [offset for offset, ids in faces
+              if all(table[stream[offset + 4 + i]] == color for i, color in enumerate(ids))]
+    if len(shared) * 8 <= vertices * 2:
+        return
+    # The loader consumes this byte before installing the native table pointer.
+    stream[start + 24] = 1
+    cursor = start + 52 + vertices * 6
+    records = bytearray(struct.pack(f'<{vertices}H', *table))
+    for offset in shared:
+        stream[offset + 1] |= 0x80
+        records.extend(stream[cursor:offset + 8])
+        cursor = offset + 16
+    records.extend(stream[cursor:])
+    stream[start + 52 + vertices * 6:] = records
+
+
 @lru_cache(maxsize=None)
 def scenery(data, size):
     """Keep the native object header and paired XYZ layout. Share UVs and
@@ -116,6 +142,8 @@ def scenery(data, size):
         count, radius = struct.unpack_from('>hi', header, 18)
         if count <= 0 or any(header[32:36]):
             raise ValueError('Invalid bare scenery object')
+        start = len(stream)
+        faces = []
         stream.extend(header[:18])
         stream.extend(struct.pack('<hi16xiii', count, radius, *struct.unpack_from('>iii', header, 40)))
         pos += 52
@@ -139,6 +167,8 @@ def scenery(data, size):
                 key = struct.pack('<hBB8s', texture, flags & 4, 4 if quad else 3,
                                   face[uv:uv + (8 if quad else 6)])
                 material = materials.setdefault(key, len(materials))
+            if flags & 0x80:
+                raise ValueError('Scenery flags conflict with shared colour marker')
             stream.extend(struct.pack('<BBH', kind, flags, material))
             stream.extend(face[ix:ix + 4])
             if kind < 5:
@@ -149,7 +179,10 @@ def scenery(data, size):
                 if kind in (6, 8) and len({word[3] for word in words}) != 1:
                     raise ValueError('Inconsistent scenery colour padding')
                 ids = [colors.setdefault(word, len(colors)) for word in words]
+                if kind in (6, 8):
+                    faces.append((len(stream) - 8, ids))
                 stream.extend(struct.pack('<4H', *(ids if quad else ids + [0])))
+        share_vertex_colors(stream, start, vertices, faces)
     if pos != size:
         raise ValueError('Truncated scenery bank')
     raw = (struct.pack('<III', len(owners), len(materials), len(colors)) +

@@ -13,8 +13,10 @@ extern const PsxMaterial *psx_materials;
 extern const u32 *psx_colors;
 ObjectHeader *psx_load_scenery(ShipSceneModels *scene);
 
-static inline unsigned psx_face_bytes(unsigned kind)
+enum { PSX_VERTEX_COLORS = 0x80 };
+
+static inline unsigned psx_face_bytes(unsigned kind, unsigned flags)
 {
-    return kind < 5 ? 12 : 16;
+    return kind < 5 ? 12 : flags & PSX_VERTEX_COLORS ? 8 : 16;
 }
 #endif

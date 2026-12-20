@@ -49,9 +49,11 @@ ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
     for (unsigned i = 0; i < scene->owner_count; ++i) {
         TrackObject *obj = (TrackObject *)p;
         ObjectHeader *node = (ObjectHeader *)p;
+        unsigned vertices = (obj->list.vertex_count + 2) & ~1;
+        unsigned color_bytes = p[offsetof(VariableRecordList, table)] ? vertices * 2 : 0;
         p += sizeof *obj;
         obj->list.table = (VariableRecordTableEntry *)p;
-        p += ((obj->list.vertex_count + 2) & ~1) * 6;
+        p += vertices * 6 + color_bytes;
         obj->list.records = (VariableRecord *)p;
         if (textures->mirror) {
             obj->x = (s32)(0u - (u32)obj->x);
@@ -62,17 +64,19 @@ ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
             if (textures->mirror) {
                 if ((kind - 1) & 2) ship_winding_swap4(p + 4);
                 else ship_winding_swap3(p + 4);
-                /* Retail only reverses the colours on textured Gouraud faces. */
-                u16 *c = (u16 *)(p + 8);
-                if (kind == 6) {
-                    u16 tmp = c[0]; c[0] = c[2]; c[2] = tmp;
-                } else if (kind == 8) {
-                    for (unsigned k = 0; k < 4; k += 2) {
-                        u16 tmp = c[k]; c[k] = c[k+1]; c[k+1] = tmp;
+                /* Shared colours follow the swapped indices automatically. */
+                if (!(p[1] & PSX_VERTEX_COLORS)) {
+                    u16 *c = (u16 *)(p + 8);
+                    if (kind == 6) {
+                        u16 tmp = c[0]; c[0] = c[2]; c[2] = tmp;
+                    } else if (kind == 8) {
+                        for (unsigned k = 0; k < 4; k += 2) {
+                            u16 tmp = c[k]; c[k] = c[k+1]; c[k+1] = tmp;
+                        }
                     }
                 }
             }
-            p += psx_face_bytes(kind);
+            p += psx_face_bytes(kind, p[1]);
         }
         node->next = i + 1 < scene->owner_count ? (ObjectHeader *)p : NULL;
     }

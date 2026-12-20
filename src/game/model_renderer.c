@@ -103,10 +103,18 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
     }
 }
 
+#ifdef SHIP_PSX
+static inline const u16 *scenery_vertex_colors(const ShipModel *model)
+{
+    /* Colour IDs immediately precede the faces, padded like paired XYZ. */
+    return (const u16 *)model->primitives - ((model->vertex_count + 1) & ~1u);
+}
+#endif
+
 static inline __attribute__((always_inline)) void emit_model_packet(
     ShipRenderer *ctx, const ShipModelSettings *settings, const uint8_t *record,
     unsigned kind, unsigned flags, uint32_t xy0, uint32_t xy1, uint32_t xy2,
-    const ShipModelVertex *d, bool packed)
+    const ShipModelVertex *d, const ShipModel *packed)
 {
     static const uint8_t codes[9] = {0,0x20,0x24,0x28,0x2c,0x30,0x34,0x38,0x3c};
     static const uint8_t lengths[9] = {0,4,7,5,9,6,9,8,12};
@@ -122,13 +130,28 @@ static inline __attribute__((always_inline)) void emit_model_packet(
 #ifndef SHIP_PSX
     (void)packed;
 #else
-    const u16 *ids = (const u16 *)record + 4;
     if (packed) {
-        color = gouraud ? psx_colors[ids[0]] : ((const u32 *)record)[2];
-        if (gouraud) {
-            payload[stride].word = psx_colors[ids[1]];
-            payload[2 * stride].word = psx_colors[ids[2]];
-            if (quad) payload[3 * stride].word = psx_colors[ids[3]];
+        if (!gouraud) {
+            color = ((const u32 *)record)[2];
+        } else {
+            unsigned a, b, c, last = 0;
+            if (textured && (flags & PSX_VERTEX_COLORS)) {
+                const u16 *ids = scenery_vertex_colors(packed);
+                a = ids[record[4]];
+                b = ids[record[5]];
+                c = ids[record[6]];
+                if (quad) last = ids[record[7]];
+            } else {
+                const u16 *ids = (const u16 *)(record + 8);
+                a = ids[0];
+                b = ids[1];
+                c = ids[2];
+                if (quad) last = ids[3];
+            }
+            color = psx_colors[a];
+            payload[stride].word = psx_colors[b];
+            payload[2 * stride].word = psx_colors[c];
+            if (quad) payload[3 * stride].word = psx_colors[last];
         }
     } else
 #endif
@@ -243,10 +266,14 @@ static void clip_model_face(ShipRenderer *ctx, const ShipModel *model,
 #ifdef SHIP_PSX
     if (settings->track_space) {
         const u16 *ids = (const u16 *)record;
+        clip->flags &= ~PSX_VERTEX_COLORS;
         memcpy(clip->indices, record + 4, 4);
         if (gouraud) {
-            for (unsigned i = 0; i < corners; ++i)
-                memcpy(&clip->colors[i], &psx_colors[ids[4+i]], 4);
+            const u16 *table = flags & PSX_VERTEX_COLORS ? scenery_vertex_colors(model) : NULL;
+            for (unsigned i = 0; i < corners; ++i) {
+                unsigned id = table ? table[record[4 + i]] : ids[4 + i];
+                memcpy(&clip->colors[i], &psx_colors[id], 4);
+            }
         } else {
             memcpy(clip->colors, record + 8, 4);
         }
@@ -339,7 +366,7 @@ static inline __attribute__((always_inline)) void render_model_face(
             if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
             else gte_execute(g, SHIP_GTE_AVSZ4);
             if (!backface) {
-                emit_model_packet(ctx, settings, record, kind, flags, xy0, xy1, xy2, d, packed);
+                emit_model_packet(ctx, settings, record, kind, flags, xy0, xy1, xy2, d, packed ? model : NULL);
             }
         }
     }
@@ -373,7 +400,7 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
         case k: \
             do { \
                 render_model_face(ctx, model, settings, workspace, record, k, 1700, true); \
-                record += psx_face_bytes(k); \
+                record += psx_face_bytes(k, record[1]); \
                 if (--remaining <= 0) return; \
             } while (record[0] == k); \
             break
@@ -381,7 +408,7 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
         SCENERY_RUN(2); SCENERY_RUN(4); SCENERY_RUN(6); SCENERY_RUN(8);
         default:
             scenery_untextured(ctx, model, settings, workspace, record);
-            record += psx_face_bytes(kind);
+            record += psx_face_bytes(kind, record[1]);
             if (--remaining <= 0) return;
         }
 #undef SCENERY_RUN
