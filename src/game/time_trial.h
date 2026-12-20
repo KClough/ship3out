@@ -21,7 +21,12 @@ typedef struct {
 enum { SHIP_TRIAL_DELETE_CLOSED, SHIP_TRIAL_DELETE_NO, SHIP_TRIAL_DELETE_YES };
 enum { SHIP_TRIAL_JUMP = 5 };
 typedef struct {
-    uint8_t header[256], image[16384];
+    uint8_t header[256];
+#ifdef SHIP_PSX
+    uint8_t *image; /* Selected card ghost, not the racer's local replay. */
+#else
+    uint8_t image[16384];
+#endif
     ShipTrialFile *files;
     size_t count, selected, focus;
     unsigned delete_choice;

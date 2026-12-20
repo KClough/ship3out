@@ -28,7 +28,10 @@ enum { CARD_HEADER = 0x100, RECORD_HEADER = 0xe8, CONTROL_OFFSET = 0x1ec,
        CONTROL_BYTES = 0x3000, MAGIC_OFFSET = 0x31ec, INPUT_MAGIC_OFFSET = 0x31f0 };
 
 _Static_assert(offsetof(Recording, bits) == 0xe8 && sizeof(ShipTrialPose) == LINK_TRIAL_POSE_BYTES &&
-               sizeof ((ShipTrial *)0)->image == LINK_TRIAL_IMAGE_BYTES, "trial disk layout");
+               LINK_TRIAL_IMAGE_BYTES == 16384, "trial disk layout");
+#ifndef SHIP_PSX
+_Static_assert(sizeof ((ShipTrial *)0)->image == LINK_TRIAL_IMAGE_BYTES, "trial image storage");
+#endif
 
 static bool read_header(const uint8_t *image, Recording *r)
 {
@@ -71,6 +74,10 @@ void ship_trial_close(ShipTrial *t)
         }
     }
     free(t->files); free(t->poses);
+#ifdef SHIP_PSX
+    free(t->image);
+    t->image = NULL;
+#endif
     t->files = NULL; t->poses = NULL;
     t->count = t->selected = t->focus = t->pose_count = t->cursor = 0;
     t->delete_choice = SHIP_TRIAL_DELETE_CLOSED;
@@ -282,12 +289,24 @@ bool ship_trial_load(ShipTrial *t)
 {
     if (t->selected >= t->count) return false;
     const ShipTrialFile *row = &t->files[t->selected];
+#ifdef SHIP_PSX
+    if (!t->image) {
+        t->image = malloc(LINK_TRIAL_IMAGE_BYTES);
+        if (!t->image) return false;
+    }
+#endif
     Recording r;
     bool ok = false;
     for (const ShipTrialCopy *copy = row->copies; copy && !ok; copy = copy->next)
         ok = load_trial(t, copy->path, row->detached, copy->poses, &r);
     if (ok) trial_loaded(t, &r, row->detached);
-    else t->loaded = t->detached = t->retail_controls = false;
+    else {
+        t->loaded = t->detached = t->retail_controls = false;
+#ifdef SHIP_PSX
+        free(t->image);
+        t->image = NULL;
+#endif
+    }
     return ok;
 }
 

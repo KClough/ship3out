@@ -70,7 +70,7 @@ void ship_race_demo_line(const ShipGame *game, LinkRaceSetup *setup)
                    (race_roster_ready ? LINK_RACE_MARKERS : 0) |
                    (trial->loaded && trial->detached ? LINK_RACE_DETACHED_GHOST : 0);
     setup->ghost_bytes = trial->loaded && setup->mode == LINK_RACE_TRIAL
-        ? (uint32_t)(sizeof trial->image + trial->pose_count * sizeof *trial->poses) : 0;
+        ? (uint32_t)(LINK_TRIAL_IMAGE_BYTES + trial->pose_count * sizeof *trial->poses) : 0;
     ship_settings_original_read(game, &setup->original);
 }
 
