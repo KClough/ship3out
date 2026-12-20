@@ -31,6 +31,6 @@ typedef struct {
     RProfiler *profile;
 } RWorldTarget;
 bool r_world_draw(RWorld *world, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const DecodedScene *scene, double blend, int width, int height, float horizontal);
+                  const DecodedScene *scene, RSample sample, int width, int height, float horizontal);
 
 #endif

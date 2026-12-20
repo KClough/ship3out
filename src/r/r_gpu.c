@@ -47,8 +47,8 @@ struct RGpu {
     SDL_GPUTransferBuffer *upload;   /* decoded video, allocated on first use */
     RWorld *world;
     uint64_t texture_version, motion_version, video_version;
-    uint32_t serial, hud_clock_ms;
-    double blend;
+    uint32_t serial;
+    RSample sample;
     float horizontal;
     RProfiler profile;
 #ifdef R_VULKAN_BUDGET
@@ -456,7 +456,7 @@ static void resolve_tile(void *context, SDL_GPUCommandBuffer *cmd, SDL_Rect tile
     r_profile_cpu(&r->profile, R_CPU_RESOLVE, started);
 }
 
-SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w, int h, int factor, int texture_limit,
+SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal)
 {
     RProfiler *profile = &r->profile;
@@ -477,7 +477,8 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
     const bool same_world = generation && r->world_generation == generation &&
                             r->resource_epoch == scene->resource_epoch;
     if (same_target && r->serial == serial && r->factor == factor && r->color == color &&
-        r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->remastered.hud_clock_ms &&
+        r->sample.blend == sample.blend && r->horizontal == horizontal &&
+        r->sample.hud_clock_ms == sample.hud_clock_ms && r->sample.road_paced == sample.road_paced &&
         r->texture_version == scene->texture_version && r->motion_version == scene->motion_version) {
         profile->value.cache_reused = true;
         if (profile->value.enabled) {
@@ -554,7 +555,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
                                    .finish_tile = post ? resolve_tile : NULL, .context = &resolve,
                                    .profile = profile };
     r_profile_cpu(profile, R_CPU_ENCODE, encoded);
-    if (!r_world_draw(r->world, cmd, &target, scene, blend, width, height, horizontal)) {
+    if (!r_world_draw(r->world, cmd, &target, scene, sample, width, height, horizontal)) {
         SDL_CancelGPUCommandBuffer(cmd);
         r_profile_gpu_cancel(profile);
         return NULL;
@@ -573,8 +574,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
     r->world_generation = generation;
     r->resource_epoch = scene->resource_epoch;
     memcpy(r->display, scene->field.display, sizeof r->display);
-    r->blend = blend;
-    r->hud_clock_ms = scene->remastered.hud_clock_ms;
+    r->sample = sample;
     r->horizontal = horizontal;
     r->texture_version = scene->texture_version;
     r->motion_version = scene->motion_version;

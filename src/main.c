@@ -1754,7 +1754,7 @@ static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int lim
             if (!ok) break;
             crc = SDL_crc32(0, rgb, bytes);
         } else {
-            ok = r_gpu_draw(gpu, scene, 1, w, h, 1, limit, color, w, h, 1) &&
+            ok = r_gpu_draw(gpu, scene, (RSample){.blend = 1}, w, h, 1, limit, color, w, h, 1) &&
                  r_gpu_check_redraw(gpu, &crc);
             if (!ok) break;
         }
@@ -3036,6 +3036,7 @@ int main(int argc, char **argv)
     unsigned held_n = 0;
     DecodedScene r_scene = { 0 };
     DecodedScene *frozen = NULL, *pending_bank = NULL;
+    RSample r_sample = {0};
     const bool check_classic = classic_cell >= 0 && classic->draw_distance == SCENE_DRAW_ORIGINAL &&
                                picture_on_view(&cfg.view, -1, sim_machine) && !decoupled;
     ClassicComparison classic_stats = {0};
@@ -5333,18 +5334,18 @@ int main(int argc, char **argv)
         for (int c = 0; c < cell_count; c++) shown[c] = focus < 0 || focus == c;
         classic_picture = NULL;
         const bool showing_frozen = frozen && !!(frozen->field.head.flags & SCENE_FIELD_CLASSIC) != use_r;
-        DecodedScene *picture_scene = showing_frozen ? frozen : &r_scene;
+        const DecodedScene *picture_scene = showing_frozen ? frozen : &r_scene;
         double blend = 1;
         if (independent && !showing_frozen) {
-            r_scene.remastered.hud_clock_ms = 0;
+            r_sample.hud_clock_ms = 0;
             const bool paced_blend = paced && r_fps != R_FPS_PAL && r_scene.span_ns;
-            r_scene.remastered.road_paced = paced_blend;
+            r_sample.road_paced = paced_blend;
             if (paced_blend) {
                 /* Non-player state still interpolates between PAL checkpoints. */
                 const uint64_t elapsed = blend_ns > r_scene.sample_ns ? blend_ns - r_scene.sample_ns : 0;
                 if (elapsed < r_scene.span_ns) blend = (double)elapsed / r_scene.span_ns;
                 if (race_steps == 1)
-                    r_scene.remastered.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
+                    r_sample.hud_clock_ms = SDL_min(SCENE_HUD_TICK_MS - 1, (uint32_t)(blend * SCENE_HUD_TICK_MS));
             }
             /* PAL 2X-8X: state captured once per PAL update (cameras without
              * live motion, resolved models, scenery) follows the published
@@ -5481,7 +5482,8 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, picture_scene, blend, w, h, factor, r_texture_limit, r_profile->color,
+            r_sample.blend = blend;
+            SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, picture_scene, r_sample, w, h, factor, r_texture_limit, r_profile->color,
                                                       source_w, source_h, horizontal)
                                          : r_gpu_video(r_gpu, m->video_version, m->video, source_w, source_h, m->video_pitch);
             r_draw_ns += SDL_GetTicksNS() - r_start;

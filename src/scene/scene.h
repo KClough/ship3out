@@ -101,8 +101,14 @@ typedef struct {
     bool screen;
 } ResidentScenery;
 
+/* Supplied by the consumer for each draw, never stored in a decoded tick. */
 typedef struct {
-    uint32_t hud_clock_ms; /* display offset within the current detached 1X tick */
+    double blend;
+    uint32_t hud_clock_ms;
+    bool road_paced;
+} RSample;
+
+typedef struct {
     size_t sky_vertices, world_semis;
     uint8_t *instances;
     size_t instance_bytes, instance_cap, model_faces;
@@ -116,7 +122,6 @@ typedef struct {
     RRoadSample road_samples[2][SCENE_VIEWS_MAX];
     unsigned road_sample;
     bool road_previous; /* the adjacent phase (or PAL update) is available */
-    bool road_paced;    /* interpolate within the substep when presenting on the clock */
     ROverlay *overlays;
     size_t overlay_count, overlay_cap, overlay_quads;
 } RemasteredSceneData;

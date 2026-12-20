@@ -125,6 +125,7 @@ typedef struct {
 } DrawView;
 
 struct RWorld {
+    RSample sample;
     SDL_GPUDevice *device;
     SDL_GPUTexture *vram, *scene_depth; /* current depth sampler binding */
     SDL_GPUTexture *empty_screen, *empty_depth;
@@ -563,11 +564,11 @@ static void add_keyed_contacts(DrawView *draw, const SceneView *view, const floa
     }
 }
 
-static float road_weight(const DecodedScene *scene, float weight)
+static float road_weight(const DecodedScene *scene, float weight, bool paced)
 {
     if (!scene->remastered.road_previous) return 1;
     if (scene->motion.steps <= 1) return weight;
-    if (!scene->remastered.road_paced || scene->step_phase != scene->motion.phase) return 1;
+    if (!paced || scene->step_phase != scene->motion.phase) return 1;
     return SDL_clamp(weight * scene->motion.steps - scene->step_phase, 0, 1);
 }
 
@@ -576,7 +577,6 @@ static void road_lighting(RRoadLighting *road, const DecodedScene *scene, const 
     road->glow_count = 0;
     const RRoadSample *sample = &scene->remastered.road_samples[scene->remastered.road_sample][view->view];
     const RRoadSample *previous = &scene->remastered.road_samples[scene->remastered.road_sample ^ 1u][view->view];
-    weight = road_weight(scene, weight);
     for (unsigned ship = 0; ship < SCENE_SHIP_COUNT; ++ship) {
         const unsigned bit = 1u << ship;
         if (!(sample->glows & bit)) continue;
@@ -655,7 +655,7 @@ static uint32_t emit_road_glints(RWorld *r, const DecodedScene *scene, const Sce
                                  const float rotation[9], Vertex *out, uint32_t count,
                                  size_t *semis, float t, const RRoadGlints *road)
 {
-    const float weight = road_weight(scene, t);
+    const float weight = road_weight(scene, t, r->sample.road_paced);
     for (unsigned id = 0; id < SCENE_SHIP_COUNT * SCENE_ROAD_GLINTS; ++id) {
         const SceneEffect *glint = road->glint[id];
         const float radius = road->core_radius[id / SCENE_ROAD_GLINTS];
@@ -1067,9 +1067,9 @@ static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const S
         uint64_t time_ms = (uint64_t)value * 10;
         if (digits->source == SCENE_HUD_CHECK_CLOCK) {
             if (view->view.hud_flags & SCENE_HUD_CHECK_RUNNING)
-                time_ms -= SDL_min(time_ms, scene->remastered.hud_clock_ms);
+                time_ms -= SDL_min(time_ms, r->sample.hud_clock_ms);
         } else if (view->view.hud_flags & SCENE_HUD_RACE_RUNNING) {
-            time_ms += scene->remastered.hud_clock_ms;
+            time_ms += r->sample.hud_clock_ms;
         }
         value = time_ms / 10;
         milliseconds = time_ms % 10;
@@ -1435,7 +1435,7 @@ static uint32_t emit(RWorld *r, const DecodedScene *scene, Vertex *out, DrawView
         draw->track_gaps = r_track_cull(r->track, v, camera);
         if (draw->track.count) {
             r_track_shadows(draw->road.shadows, view, rv, &scene->previous_views[v], &scene->motion, (float)blend);
-            road_lighting(&draw->road, scene, view, (float)blend);
+            road_lighting(&draw->road, scene, view, road_weight(scene, (float)blend, r->sample.road_paced));
         }
         if (rv->has_sky)
             projection(draw->sky_camera.projection, live_camera ? view->screen : rv->sky.screen,
@@ -1676,8 +1676,10 @@ static void vram_rows(const DecodedScene *scene, uint64_t uploaded, uint32_t *fi
 }
 
 bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const DecodedScene *scene, double blend, int width, int height, float horizontal)
+                  const DecodedScene *scene, RSample sample, int width, int height, float horizontal)
 {
+    r->sample = sample;
+    const double blend = sample.blend;
     RProfiler *profile = target->profile;
     uint64_t started = r_profile_clock(profile);
     const size_t effect_faces = scene->remastered.effect_faces + scene->remastered.step_effect_faces;
