@@ -698,7 +698,9 @@ void ship_game_startup(ShipGame *game)
     /* BIOS srand: the seed is root counter 1 (horizontal blanks). */
     game->bios_random.state = (uint32_t)(uint16_t)GetRCnt(RCntCNT1);
     startup_roster(game);
+#ifndef SHIP_PSX
     ship_game_card_defaults(game);
+#endif
     ship_settings_original_apply(game, &game->port_settings.original);
     ship_settings_original_read(game, &game->port_settings.kept);
 

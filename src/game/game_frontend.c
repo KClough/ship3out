@@ -688,6 +688,7 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
     return bytes >= SAVE_TRANSFER_BYTES ? load_image(game, image) : SHIP_SAVE_ERROR;
 }
 
+#ifndef SHIP_PSX
 /* The card save as last loaded or written. Its settings stay as they were
  * on the card, or as retail defaults in a new save: ship3out.cfg keeps
  * ship3out's. `ready` once the front end has loaded the save or, without
@@ -704,6 +705,7 @@ void ship_game_card_defaults(const ShipGame *game)
     memset(autosave.image, 0, sizeof autosave.image);
     save_payload(game, card, autosave.image + SAVE_HEADER);
 }
+#endif
 
 void ship_game_autoload(ShipGame *game)
 {
@@ -717,17 +719,23 @@ void ship_game_autoload(ShipGame *game)
             fprintf(stderr, "[G] the card's game save is unreadable; it is kept and not saved over\n");
             return;
         }
+#ifndef SHIP_PSX
         memset(image + bytes, 0, sizeof image - bytes);
         memcpy(autosave.image, image, sizeof image);
+#endif
         load_progress(game, image + SAVE_HEADER);
-    } else {
+    }
+#ifndef SHIP_PSX
+    else {
         ship_frontend_save_header(autosave.image, "Game", game->host->frontend.icon, false);
     }
     /* What a save would write now: only later changes reach the card. */
     save_progress(game, autosave.image + SAVE_HEADER);
     autosave.ready = true;
+#endif
 }
 
+#ifndef SHIP_PSX
 bool ship_game_autosave(const ShipGame *game)
 {
     if (!autosave.ready) return true;
@@ -738,3 +746,4 @@ bool ship_game_autosave(const ShipGame *game)
     memcpy(autosave.image, image, sizeof image);
     return ship_psyz_card_replace(game_save, autosave.image, sizeof autosave.image);
 }
+#endif

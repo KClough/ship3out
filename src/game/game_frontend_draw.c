@@ -809,6 +809,7 @@ static void frontend_save_slots(ShipGame *game, ShipExtendedTextRenderer *text, 
     ship_text_extended_string(text, (const uint8_t *)"[EXIT]", 40, 110, 8, selected == count ? 7 : 8, game->text_shade);
 }
 
+#ifndef SHIP_PSX
 static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, LinkMenuAction action,
                                const char *verb, int x, int y)
 {
@@ -831,6 +832,7 @@ static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, L
     else snprintf(line, sizeof line, "[%.19s] %s", labels[0][0] ? labels[0] : pad, verb);
     ship_text_extended_string(text, (const uint8_t *)line, x, y, 8, 7, game->text_shade);
 }
+#endif
 
 static void frontend_player_mode(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
@@ -845,11 +847,13 @@ static void frontend_player_mode(ShipGame *game, ShipFrontendDraw *draw, ShipExt
     }
 }
 
+#ifndef SHIP_PSX
 static void frontend_save_controls(ShipGame *game, ShipExtendedTextRenderer *text)
 {
     frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "SELECT", 40, 226);
     frontend_menu_hint(game, text, LINK_MENU_BACK, "BACK", 40, 239);
 }
+#endif
 
 static void frontend_save_delete(ShipGame *game, ShipExtendedTextRenderer *text, unsigned choice, const char *prompt)
 {
@@ -859,9 +863,12 @@ static void frontend_save_delete(ShipGame *game, ShipExtendedTextRenderer *text,
             choice == SHIP_TRIAL_DELETE_NO ? 7 : 8, game->text_shade);
         ship_text_extended_string(text, (const uint8_t *)"[YES]", 98, 209, 8,
             choice == SHIP_TRIAL_DELETE_YES ? 7 : 8, game->text_shade);
-    } else {
+    }
+#ifndef SHIP_PSX
+    else {
         frontend_menu_hint(game, text, LINK_MENU_DELETE, "TO DELETE", 40, 209);
     }
+#endif
 }
 
 static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
@@ -902,7 +909,9 @@ static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
     }
     const char *notice = browser->notice ? browser->notice : browser->count ? NULL : "NO SAVED RECORDINGS";
     if (notice) ship_text_extended_string(text, (const uint8_t *)notice, 40, 182, 8, 7, game->text_shade);
+#ifndef SHIP_PSX
     frontend_save_controls(game, text);
+#endif
 }
 
 void ship_game_frontend_prepare_input(ShipGame *game)
@@ -998,8 +1007,10 @@ void ship_game_frontend_draw(ShipGame *game)
         ship_text_extended_string(text, game->language.strings[0xcf], 40, 124, 8, yes, game->text_shade);
         ship_menu_target(SHIP_MENU_QUIT, 0, 32, 109, 100, 13);
         ship_menu_target(SHIP_MENU_QUIT, 1, 32, 123, 100, 13);
+#ifndef SHIP_PSX
         frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "CONFIRM", 40, 222);
         frontend_menu_hint(game, text, LINK_MENU_BACK, "CANCEL", 40, 235);
+#endif
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
@@ -1028,8 +1039,10 @@ void ship_game_frontend_draw(ShipGame *game)
         const char *message = front->save_confirm ? "Overwrite saved game?" : status[front->save_status];
         if (message)
             ship_text_extended_string(text, (const uint8_t *)message, 40, 137, 8, 8, game->text_shade);
+#ifndef SHIP_PSX
         if (front->save_confirm)
             frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "TO OVERWRITE", 40, 150);
+#endif
     }
     assert(!race_link_enabled);
     /* Two player game: a figure per player, the one choosing a team (screen
@@ -1090,7 +1103,9 @@ void ship_game_frontend_draw(ShipGame *game)
         }
         const char *notice = trial->notice ? trial->notice : trial->count ? NULL : "NO SAVED TIME TRIALS";
         if (notice) ship_text_extended_string(text, (const uint8_t *)notice, 40, 189, 8, 7, game->text_shade);
+#ifndef SHIP_PSX
         frontend_save_controls(game, text);
+#endif
         break;
     }
     case 0: rows = false; frontend_start(game, &draw, text); break;

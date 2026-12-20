@@ -261,14 +261,16 @@ void ship_port_settings_hint(const ShipGame *, ShipExtendedTextRenderer *, bool 
 
 bool ship_game_save_exists(void);
 ShipSaveStatus ship_game_save(ShipGame *game, bool write);
+void ship_game_autoload(ShipGame *game);
+#ifndef SHIP_PSX
 /* With frontend.card_auto: the card save carries only the player names and
  * progress; its settings stay as they were, or as retail defaults in a new
  * save. ship_game_card_defaults takes those defaults before ship3out.cfg's
  * options apply; the first front end loads the save; ship_game_autosave
  * writes it whenever names or progress change. False when a write failed. */
 void ship_game_card_defaults(const ShipGame *game);
-void ship_game_autoload(ShipGame *game);
 bool ship_game_autosave(const ShipGame *game);
+#endif
 
 /* Opens `assets` (manifest.txt and files/) and applies retail initialized
  * data. The game must stay at this address: frame and controller bind it. */

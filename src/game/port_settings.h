@@ -35,14 +35,18 @@ typedef struct {
     uint32_t adapter_edit;  /* cycling requested this index, or LINK_ADAPTER_NONE */
     LinkKeyLabel key_label;
     unsigned key_button, key_command;
+#ifndef SHIP_PSX
     LinkInputMenu input_menu;
+#endif
     int32_t update;
     LinkInputCommand input_command;
     uint8_t music_source_status;
+#ifndef SHIP_PSX
     LinkMusicPicker music_picker;
     uint8_t music_picker_revision;   /* the list and focus the marquee has run on */
     uint32_t music_picker_selected;
     unsigned music_picker_fields;
+#endif
     unsigned music_scroll_fields;
     unsigned adapter_scroll_fields;
     uint8_t pad_preview, pad_preview_revision;
