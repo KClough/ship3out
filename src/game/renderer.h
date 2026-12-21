@@ -136,6 +136,9 @@ static inline void ship_renderer_link(ShipOrderingTag *bucket, void *packet)
 bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                          const ShipTrackFace *faces, unsigned first,
                          unsigned face_count, unsigned selector,
+#ifdef SHIP_PSX
+                         const ShipTrackFace *previous,
+#endif
                          const uint8_t *texture_table);
 /* Load partial XYZ, colour and UV writes without projecting the triangle. */
 void ship_renderer_triangle_load(ShipRenderer *ctx, const ShipRenderTriangle *triangle);

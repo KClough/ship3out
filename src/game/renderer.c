@@ -198,9 +198,32 @@ static __attribute__((noinline)) void emit_quadrants(
     }
 }
 
+#ifdef SHIP_PSX
+/* A strip appends its subdivision vertices after the base pairs. Until
+ * the next strip in this view, each left vertex is still available for
+ * the matching right edge. Never copy the particle-visible pad halfword. */
+static inline void reuse_left(ShipTrackVertex *v)
+{
+    memcpy(v + 1, v, offsetof(ShipTrackVertex, pad));
+    v[1].sxy = v->sxy;
+    v[1].depth_flags = v->depth_flags;
+}
+
+static bool shares_edge(const ShipTrackFace *strip, const ShipTrackFace *previous, unsigned count)
+{
+    if (!previous || strip->point[2] != previous->point[3]) return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (strip[i].point[1] != previous[i].point[0]) return false;
+    return true;
+}
+#endif
+
 bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
                          const ShipTrackFace *faces, unsigned first,
                          unsigned face_count, unsigned selector,
+#ifdef SHIP_PSX
+                         const ShipTrackFace *previous,
+#endif
                          const uint8_t *texture_table)
 {
     ShipTrackVertex *work = ctx->track_workspace;
@@ -208,29 +231,49 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
     unsigned common = 15;
     ctx->clip->mode = 2;
     ctx->clip->depth_bias = 15;
-    /* 80170254 projects the first face's trailing pair, then every face's
-     * leading pair. Preserve this sequence: the GTE FIFOs are observable. */
+    /* 80170254 starts with the trailing pair, then each leading pair. */
     const uint32_t tx = ctx->translation[0], ty = ctx->translation[1], tz = ctx->translation[2];
     Gte *g = ctx->gte;
     const int width = ctx->width, height = ctx->height;
-    translate_track(work, &points[strip->point[3]], tx, ty, tz);
-    start_track(g, work);
-    translate_track(work + 1, &points[strip->point[2]], tx, ty, tz);
-    finish_track(g, width, height, work, work + 1);
-    common &= work->outside;
-    ShipTrackVertex *last = work + 1;
-    for (unsigned i = 0; i < face_count; ++i, last += 2) {
-        int left, right;
-        track_indices(&strip[i], &left, &right);
-        translate_track(last + 1, &points[left], tx, ty, tz);
-        finish_track(g, width, height, last, last + 1);
+#ifdef SHIP_PSX
+    /* Hardware consumers here read only the newest SXY/SZ; subsequent
+     * face and triangle operations load their own complete FIFOs. */
+    if (shares_edge(strip, previous, face_count)) {
+        reuse_left(work);
+        translate_track(work, &points[strip->point[3]], tx, ty, tz);
+        start_track(g, work);
+        common &= work[1].outside;
+        ShipTrackVertex *v = work;
+        for (unsigned i = 0; i < face_count; ++i, v += 2) {
+            reuse_left(v + 2);
+            translate_track(v + 2, &points[strip[i].point[0]], tx, ty, tz);
+            finish_track(g, width, height, v, v + 2);
+            common &= v->outside & v[3].outside;
+        }
+        finish_track(g, width, height, v, NULL);
+        common &= v->outside;
+    } else
+#endif
+    {
+        translate_track(work, &points[strip->point[3]], tx, ty, tz);
+        start_track(g, work);
+        translate_track(work + 1, &points[strip->point[2]], tx, ty, tz);
+        finish_track(g, width, height, work, work + 1);
+        common &= work->outside;
+        ShipTrackVertex *last = work + 1;
+        for (unsigned i = 0; i < face_count; ++i, last += 2) {
+            int left, right;
+            track_indices(&strip[i], &left, &right);
+            translate_track(last + 1, &points[left], tx, ty, tz);
+            finish_track(g, width, height, last, last + 1);
+            common &= last->outside;
+            translate_track(last + 2, &points[right], tx, ty, tz);
+            finish_track(g, width, height, last + 1, last + 2);
+            common &= last[1].outside;
+        }
+        finish_track(g, width, height, last, NULL);
         common &= last->outside;
-        translate_track(last + 2, &points[right], tx, ty, tz);
-        finish_track(g, width, height, last + 1, last + 2);
-        common &= last[1].outside;
     }
-    finish_track(g, width, height, last, NULL);
-    common &= last->outside;
     if (common) return false;
     if (ctx->scratch_only && face_count >= 3) return true;
     ShipTrackVertex *mid = &work[2 + face_count * 2];

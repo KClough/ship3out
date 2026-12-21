@@ -405,6 +405,9 @@ static void draw_world(void *context, const ShipWorldView *world)
             }
         }
     }
+#ifdef SHIP_PSX
+    const Section *previous = NULL;
+#endif
     for(s16 i=first;i<count;++i){
         u16 word=words[i];unsigned start=word&0x3ff,n=((word>>10)&7)+1,selector=word>>13;
         if(start+n>(u32)c->section_count)abort();
@@ -412,7 +415,15 @@ static void draw_world(void *context, const ShipWorldView *world)
         for(unsigned j=0;j<n;++j){const Section *section=&c->sections[start+j];
             const POLY_FT4 *packet=renderer->quads;
             const bool visible=ship_renderer_track(renderer,(const ShipTrackPoint *)c->points,(const ShipTrackFace *)c->faces,
-                section->face,section->face_count,selector,(const u8 *)game->banks);
+                section->face,section->face_count,selector,
+#ifdef SHIP_PSX
+                previous && previous->face_count >= section->face_count ?
+                    (const ShipTrackFace *)c->faces + previous->face : NULL,
+#endif
+                (const u8 *)game->banks);
+#ifdef SHIP_PSX
+            previous = section;
+#endif
             if (observe) {
                 const uint64_t timer = ship_scene_time();
                 verify_strip(game,c,section,selector,visible,packet);
