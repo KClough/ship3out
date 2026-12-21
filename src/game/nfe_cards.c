@@ -36,6 +36,12 @@ static void card_icon(CardBlock *slot, ShipFrame *frame, const char *path,
 /* 800c19b0. A full-width PS1 filename has no terminator in DIRENTRY. */
 static void card_scan(ShipFrontendCards *cards, ShipFrame *frame, unsigned port)
 {
+    /* A boot-time presence poll has no display yet. Leave directory
+     * lookup to the caller rather than uploading every foreign icon. */
+    if (!frame) {
+        cards->scanned[port] = 1;
+        return;
+    }
     CardBlock *slots = cards->slots[port];
     ship_frontend_card_clear((uint8_t (*)[88])slots, "EMPTY");
     int16_t x = 0, y = port ? 0x180 : 0x100, clut_y = port ? 0x1c0 : 0x140;
@@ -45,14 +51,7 @@ static void card_scan(ShipFrontendCards *cards, ShipFrame *frame, unsigned port)
     struct DIRENTRY *found = firstfile(path, &entry);
     cards->overflow[port] = 0;
     unsigned count = 0;
-    if (!found) {
-#ifdef SHIP_PSX
-        /* The BIOS already reported the card ready. An empty directory
-         * must still count as scanned so the first save can create a file. */
-        cards->scanned[port] = 1;
-#endif
-        return;
-    }
+    if (!found) return;
     do {
         const long blocks = entry.size / 8192;
         if (entry.size % 8192 || blocks < 1 || blocks > (long)(15 - count)) {

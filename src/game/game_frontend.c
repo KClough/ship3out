@@ -15,8 +15,12 @@
 #include "card.h"
 #include "pad_native.h"
 #include "wipe/config.h"
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
 #include "psx.h"
+#include "nfe_state.h"
+#include <kernel.h>
+#include <libapi.h>
+#include <stdlib.h>
 #endif
 #include <romio.h>
 #include <libetc.h>
@@ -278,13 +282,17 @@ void ship_game_frontend_finish(ShipGame *game)
     ship_sound_master_volume(&game->sound, game->entry.sfx_volume, game->entry.sfx_volume);
     ship_heap_report(ship_main_heap, "About to MainFeLoop");
     ship_heap_report(ship_temp_heap, "About to MainFeLoop");
-    /* Ship3out does not prompt for a physical card on the first visit to
-     * the frontend; with card_auto they load its save here. */
+    /* Only the first frontend visit loads the card. Returning from a race
+     * must not replace unsaved settings or progress. */
     if (front->loaded) {
         front->loaded = 0;
+#ifdef SHIP_PSX
+        ship_game_autoload(game);
+#else
         front->cards.flags[0] = 1;
         ship_frontend_card_poll(&front->cards, &game->host->frame, 0, front->card_flags);
         if (front->card_auto) ship_game_autoload(game);
+#endif
     }
     pages[43].selected = game->entry.track_group == 0;
     pages[4].selected = (int8_t)game->entry.speed_class;
@@ -634,8 +642,9 @@ static void save_payload(const ShipGame *game, const uint8_t *card, uint8_t *dat
     data[0x232b] = entry->p2_twist_endpoint;
 }
 
-static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES])
+static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long bytes)
 {
+    if (bytes < SAVE_TRANSFER_BYTES) return SHIP_SAVE_ERROR;
     const uint8_t *data = image + SAVE_HEADER;
     if (image[0] != 'S' || image[1] != 'C' || image[3] != 2 ||
         ship_asset_u16(data) > 100 || ship_asset_u16(data + 2) > 255) return SHIP_SAVE_ERROR;
@@ -677,10 +686,17 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES]
     ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
     ship_sound_cd_volume(&game->sound, (uint8_t)(entry->music_volume * 255 / 100));
     ship_sound_master_volume(&game->sound, entry->sfx_volume, entry->sfx_volume);
+#ifdef SHIP_PSX_DYNAMIC
+    const uint8_t *video = image + SAVE_TRANSFER_BYTES;
+    if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES &&
+        !memcmp(video, video_tag, sizeof video_tag) && video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
+        (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
+        psx_video_apply((PsxFps)video[4], video[5]);
+#endif
     return SHIP_SAVE_LOADED;
 }
 
-/* Screen 20's Load and Save, which only older recordings reach. */
+/* Screen 20's manual Load and Save. */
 ShipSaveStatus ship_game_save(ShipGame *game, bool write)
 {
     if (!ship_psyz_card_present(0)) return SHIP_SAVE_ERROR;
@@ -705,19 +721,56 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
     if (fd < 0) return SHIP_SAVE_MISSING;
     const long bytes = psyz_read(fd, image, sizeof image);
     psyz_close(fd);
-    if (bytes < SAVE_TRANSFER_BYTES) return SHIP_SAVE_ERROR;
-    const ShipSaveStatus status = load_image(game, image);
-#ifdef SHIP_PSX_DYNAMIC
-    const uint8_t *video = image + SAVE_TRANSFER_BYTES;
-    if (status == SHIP_SAVE_LOADED && bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES &&
-        !memcmp(video, video_tag, sizeof video_tag) && video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
-        (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
-        psx_video_apply((PsxFps)video[4], video[5]);
-#endif
-    return status;
+    return load_image(game, image, bytes);
 }
 
-#ifndef SHIP_PSX
+#ifdef SHIP_PSX
+/* BIOS reads whole 128-byte sectors. Stop after the sector containing
+ * the video settings; never reserve a save buffer in the race image. */
+enum { AUTOLOAD_BYTES = SAVE_TRANSFER_BYTES + 128 };
+static uint8_t *autoload_image;
+static int autoload_fd;
+
+void psx_autoload_begin(ShipGame *game)
+{
+    ShipFrontendRuntime *front = &game->host->frontend;
+    if (!front->loaded) return;
+    ShipFrontendCards *cards = &front->cards;
+    InitCARD(0);
+    StartCARD();
+    _bu_init();
+    ship_frontend_card_events_open(cards->software, cards->hardware);
+    cards->flags[0] = 1;
+    ship_frontend_card_poll(cards, NULL, 0, 0);
+    if (!ship_psyz_card_present(0)) return;
+
+    /* Async completion reports status, not length. Check the two-block
+     * directory entry before trusting a successful transfer. */
+    struct DIRENTRY entry;
+    if (!firstfile((char *)game_save, &entry) || entry.size != SAVE_BYTES) return;
+    int fd = psyz_open(game_save, FREAD | FASYNC);
+    if (fd < 0) return;
+    uint8_t *image = malloc(AUTOLOAD_BYTES);
+    ship_frontend_card_events_clear(cards->software);
+    if (!image || psyz_read(fd, image, AUTOLOAD_BYTES) < 0) {
+        psyz_close(fd);
+        free(image);
+        return;
+    }
+    autoload_fd = fd;
+    autoload_image = image;
+}
+
+void ship_game_autoload(ShipGame *game)
+{
+    if (!autoload_image) return;
+    const int status = ship_frontend_card_wait(game->host->frontend.cards.software);
+    psyz_close(autoload_fd);
+    if (status == 0) load_image(game, autoload_image, AUTOLOAD_BYTES);
+    free(autoload_image);
+    autoload_image = NULL;
+}
+#else
 /* The card save as last loaded or written. Its settings stay as they were
  * on the card, or as retail defaults in a new save: ship3out.cfg keeps
  * ship3out's. `ready` once the front end has loaded the save or, without
@@ -734,7 +787,6 @@ void ship_game_card_defaults(const ShipGame *game)
     memset(autosave.image, 0, sizeof autosave.image);
     save_payload(game, card, autosave.image + SAVE_HEADER);
 }
-#endif
 
 void ship_game_autoload(ShipGame *game)
 {
@@ -748,23 +800,17 @@ void ship_game_autoload(ShipGame *game)
             fprintf(stderr, "[G] the card's game save is unreadable; it is kept and not saved over\n");
             return;
         }
-#ifndef SHIP_PSX
         memset(image + bytes, 0, sizeof image - bytes);
         memcpy(autosave.image, image, sizeof image);
-#endif
         load_progress(game, image + SAVE_HEADER);
-    }
-#ifndef SHIP_PSX
-    else {
+    } else {
         ship_frontend_save_header(autosave.image, "Game", game->host->frontend.icon, false);
     }
     /* What a save would write now: only later changes reach the card. */
     save_progress(game, autosave.image + SAVE_HEADER);
     autosave.ready = true;
-#endif
 }
 
-#ifndef SHIP_PSX
 bool ship_game_autosave(const ShipGame *game)
 {
     if (!autosave.ready) return true;

@@ -14,6 +14,7 @@ enum { PSX_BOOT_CODE = 0x3000 };
 enum { PSX_BOOT_BANKS = 0x3a000 };
 typedef enum { PSX_LOGO, PSX_SAMPLES, PSX_BANKS } PsxStartupStage;
 void psx_load_startup(ShipGame *game, PsxStartupStage stage);
+void psx_autoload_begin(ShipGame *game);
 void psx_music_init(ShipGame *game);
 extern bool psx_racing;
 void psx_cold_init(void);

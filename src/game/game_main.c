@@ -422,7 +422,14 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         VSync(0);
     }
 
+    unsigned logo_fields = 0;
 #ifdef SHIP_PSX
+    /* Start SIO before the first pad installation. The logo hold, sample
+     * and model transfers and menu load can all run during the card read. */
+    const unsigned card_start = VSync(-1);
+    psx_autoload_begin(game);
+    /* Count the synchronous BIOS directory setup against the logo hold. */
+    logo_fields = (unsigned)VSync(-1) - card_start;
     /* DrawSync retired the logo DMA; its pixels now live in VRAM. */
     psx_load_startup(game, PSX_SAMPLES);
     bind_samples(game);
@@ -432,7 +439,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
     game_heaps(game);
 #endif
     if (!skip_presents)
-        for (unsigned i = 0; i < 120; ++i) VSync(0);
+        for (; logo_fields < 120; ++logo_fields) VSync(0);
 
 #ifndef SHIP_PSX
     ship_video_hide();
@@ -756,25 +763,18 @@ static void startup_records(ShipGame *game)
 void ship_game_frontend_open(ShipGame *game)
 {
     if (!game->host->frontend.loaded) return;
+#ifndef SHIP_PSX
     /* 800e0220. InitCARD (8015fd9c) and 8015fe2c: ChangeClearPAD and the
      * field wait have no native part, the BIOS patches none, and native has
      * no GS work base, so InitCARD2 gets retail's 0. */
     ship_controller_stop(&game->host->controller);
-#ifdef SHIP_PSX
-    /* PadStopCom gives VBlank acknowledgement back to the BIOS. Let
-     * PSY-Q receive the field InitCARD waits for before starting SIO. */
-    ChangeClearRCnt(3, 0);
-    InitCARD(0);
-    StartCARD();
-#else
     InitCARD2(0);
     StartCARD2();
-#endif
     _bu_init();
     ship_controller_install(&game->host->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
-
-    ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
     ship_frontend_card_events_open(game->host->frontend.cards.software, game->host->frontend.cards.hardware);
+#endif
+    ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
     startup_records(game);
 }
 

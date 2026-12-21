@@ -714,7 +714,8 @@ void ship_game_frontend_input(ShipGame *game)
 #ifdef SHIP_PSX_DYNAMIC
         if (front->screen == 17) {
             if (page->selected == 4) {
-                front->card[0x10e] = front->card[0x10f] = 0;
+                front->card[0x10e] = 1; /* Vertical split */
+                front->card[0x10f] = 0; /* 4:3 */
                 psx_menu_fps = PSX_FPS_PAL;
                 psx_menu_ntsc = psx_boot_ntsc;
                 frontend_sound(game, 7);
