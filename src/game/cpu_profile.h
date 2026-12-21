@@ -14,7 +14,7 @@
  * raster phase, never added a second time as parallel CPU work. */
 typedef enum {
     SHIP_CPU_GAME, SHIP_CPU_PHYSICS, SHIP_CPU_GRAPHICS, SHIP_CPU_RASTER,
-    SHIP_CPU_SCENE, SHIP_CPU_AUDIO, SHIP_CPU_REPLY, SHIP_CPU_PHASES,
+    SHIP_CPU_SCENE, SHIP_CPU_AUDIO, SHIP_CPU_REPLY, SHIP_CPU_VISIT, SHIP_CPU_PHASES,
 } ShipCpuPhase;
 
 typedef struct {
@@ -89,6 +89,7 @@ static inline void ship_cpu_finish(LinkCpuProfile *out)
         .samples = 1,
         .game_ns = values[SHIP_CPU_GAME], .physics_ns = values[SHIP_CPU_PHYSICS],
         .graphics_ns = values[SHIP_CPU_GRAPHICS], .raster_ns = values[SHIP_CPU_RASTER],
+        .visit_ns = values[SHIP_CPU_VISIT],
         .scene_ns = values[SHIP_CPU_SCENE],
         .audio_ns = values[SHIP_CPU_AUDIO], .reply_ns = values[SHIP_CPU_REPLY],
     };

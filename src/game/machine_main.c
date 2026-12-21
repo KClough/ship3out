@@ -1268,7 +1268,10 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     size_t rgb_bytes = 0;
     bool skipped_display = false;
     uint32_t input_words = 0;
-    while (transfer(&ask, sizeof ask, false)) {
+    for (;;) {
+        const uint64_t waiting = (scene_flags & LINK_SCENE_PROFILE) ? ship_cpu_now() : 0;
+        if (!transfer(&ask, sizeof ask, false)) break;
+        const uint64_t wait_ns = waiting ? ship_cpu_now() - waiting : 0;
         if (ask.scene_picture == LINK_PICTURE_FROZEN) {
             SceneReply preview = {0};
             uint32_t bytes = 0;
@@ -1664,6 +1667,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             frame.hash_hi = (uint32_t)(hash >> 32);
         }
         ship_cpu_finish(&frame.cpu_profile);
+        if (frame.cpu_profile.samples)
+            frame.cpu_profile.wait_ns = wait_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)wait_ns;
         gpu_list_profile = NULL;
         if (!transfer(&frame, sizeof frame, true) ||
             !transfer((void *)rgb, frame.picture == LINK_PICTURE_RGB ? rgb_bytes : 0, true) ||

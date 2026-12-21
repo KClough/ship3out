@@ -68,6 +68,18 @@ int main(void)
     ship_cpu_finish(&reply);
     assert(reply.samples == 1 && reply.physics_ns == 123 && reply.reply_ns == 0);
 
+    /* A simulation visit nested in draw preparation may itself record data. */
+    ship_cpu_begin(true);
+    ship_cpu_enter(SHIP_CPU_GRAPHICS);
+    now += 8;
+    ShipCpuPhase outer = ship_cpu_enter(SHIP_CPU_VISIT);
+    now += 30;
+    ship_cpu_record(now, 4);
+    ship_cpu_enter(outer);
+    now += 5;
+    ship_cpu_finish(&reply);
+    assert(reply.graphics_ns == 13 && reply.visit_ns == 26 && reply.scene_ns == 4);
+
     ship_cpu_begin(true);
     ship_cpu_enter(SHIP_CPU_GAME);
     now += (uint64_t)UINT32_MAX + 10;

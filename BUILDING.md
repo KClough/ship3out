@@ -210,6 +210,16 @@ saves the final frame of the focused view (first view when split).
 the window and silences audio; Remastered still needs graphics support.
 Use explicit output paths to keep captures after an isolated session.
 
+For scheduling analysis, capture one view at a time. Each CSV row covers
+one present interval. `g_physics_ms` and `g_visit_ms` measure simulation;
+`g_draw_ms`, `g_raster_ms` and `g_scene_ms` measure worker presentation.
+`g_ask_wait_ms` is time the worker spent receiving its next request, reported
+with that reply. It can overlap the previous present. `reply_header_ms`
+(host waiting for and reading replies) and `scene_transfer_ms` (receiving
+scene-bearing payloads) are **within** `machine_roundtrip_ms`, not additional
+costs. `decode_ms` and `render_ms` cover host decoding and Classic rendering
+or Remastered submission. These are elapsed times, not CPU utilization.
+
 To check presentation independence, run the same `--view c,r --replay FILE
 --fps pal --headless --turbo --no-verify` command with and without
 `SHIP3OUT_SPARSE_REPLAY=1`. With this diagnostic, `--screenshot-at` selects

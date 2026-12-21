@@ -468,10 +468,11 @@ typedef struct {
 
 enum {
     PERF_INPUT, PERF_MACHINE, PERF_DECODE, PERF_ANALYSIS, PERF_RENDER, PERF_COMPOSE, PERF_PRESENT, PERF_PACE,
-    PERF_GAME = 8, PERF_R = 24, PERF_GPU = 40
+    PERF_GAME = 8, PERF_VISIT = PERF_GAME + 7, PERF_ASK_WAIT, PERF_HEADER_WAIT, PERF_SCENE_TRANSFER,
+    PERF_R = 24, PERF_GPU = 40
 };
 
-enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_GAME_COUNT = 7 };
+enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_GAME_COUNT = PERF_SCENE_TRANSFER - PERF_GAME + 1 };
 typedef struct {
     uint64_t elapsed, frame_time, budget, ticks, r_frame, gpu_frame, submitted, gpu_dropped, replies;
     uint32_t field, race_clock;
@@ -564,7 +565,8 @@ static bool perf_capture_close(PerfCapture *capture)
           "input_ms,machine_roundtrip_ms,decode_ms,analysis_ms,render_ms,compose_ms,present_ms,pace_ms,"
           "g_game_ms,g_physics_ms,g_draw_ms,g_raster_ms,g_scene_ms,g_audio_ms,g_reply_ms,"
           "r_prepare_ms,r_track_models_ms,r_effects_ms,r_upload_ms,r_encode_ms,r_resolve_encode_ms,r_submit_ms,r_cpu_ms,"
-          "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms", out);
+          "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms,"
+          "g_visit_ms,g_ask_wait_ms,reply_header_ms,scene_transfer_ms", out);
     /* OPAQUE DIAGNOSTIC BEGIN */
     if (capture->opaque) {
         const char *const group[R_OPAQUE_GROUPS] = {
@@ -591,12 +593,13 @@ static bool perf_capture_close(PerfCapture *capture)
                     (unsigned long long)s->gpu_frame, (unsigned long long)s->gpu_dropped, s->raster_w, s->raster_h,
                     s->output_w, s->output_h, s->tile_w, s->tile_h, s->tiles, s->passes, s->depth_copies);
             for (unsigned n = 0; n < PERF_HOST_COUNT; n++) fprintf(out, ",%.6f", s->host[n] / 1e6);
-            for (unsigned n = 0; n < PERF_GAME_COUNT; n++) fprintf(out, ",%.6f", s->game[n] / 1e6);
+            for (unsigned n = 0; n < PERF_VISIT - PERF_GAME; n++) fprintf(out, ",%.6f", s->game[n] / 1e6);
             for (unsigned n = 0; n <= R_CPU_STAGES; n++) fprintf(out, ",%.6f", s->cpu[n] / 1e6);
             for (unsigned n = 0; n <= R_GPU_STAGES; n++) {
                 if (s->gpu_frame) fprintf(out, ",%.6f", s->gpu[n] / 1e6);
                 else fputc(',', out);
             }
+            for (unsigned n = PERF_VISIT - PERF_GAME; n < PERF_GAME_COUNT; n++) fprintf(out, ",%.6f", s->game[n] / 1e6);
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (capture->opaque) {
                 const ROpaqueProfile *opaque = &batch->opaque[i];
@@ -1215,14 +1218,16 @@ static bool scene_matches(const DecodedScene *scene, const LinkFrame *frame, boo
     return !!(scene->field.head.flags & SCENE_FIELD_CLASSIC) != remastered;
 }
 
-static bool receive(Machine *m, Route route, const Demo *playback, bool display_sync)
+static bool receive(Machine *m, Route route, const Demo *playback, bool display_sync, Osd *profile)
 {
     const uint32_t last_width = m->last.width, last_height = m->last.height;
     const uint32_t previous_frame = m->last.frame;
+    const uint64_t header = profile ? SDL_GetTicksNS() : 0;
     if (!io_full(m, &m->last, sizeof m->last, false)) {
         log_printf(stderr, LOG_DIFFERENCE, "[%c] the machine went away\n", tag_of(m));
         return false;
     }
+    if (profile) osd_split(profile, PERF_HEADER_WAIT, header);
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
     if (m->last.psx_count) {
@@ -1258,7 +1263,9 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
     if (m->last.spu_state_bytes && !m->spu_state && !(m->spu_state = malloc(LINK_MAX_SPU_STATE))) return false;
     if (m->last.spu_state_bytes > LINK_MAX_SPU_STATE || !io_full(m, m->spu_state, m->last.spu_state_bytes, false))
         return false;
+    const uint64_t scene_start = profile && m->last.scene_bytes ? SDL_GetTicksNS() : 0;
     if (!receive_scene(m, &m->last, last_width, last_height)) return false;
+    if (scene_start) osd_split(profile, PERF_SCENE_TRANSFER, scene_start);
     const unsigned count = m->last.menu_glyphs;
     if (count > LINK_MENU_GLYPHS) return false;
     if (count || m->last.menu_view) {
@@ -4518,7 +4525,8 @@ int main(int argc, char **argv)
             }
             for (int i = 0; running && i < count; i++) {
                 if (!(pass ? release[i] || holding[i] : machines[i].asked)) continue;
-                if (!receive(&machines[i], route_for(&cfg.view, focus, i), playback, race_sync && !R_VSYNC_REQUIRED)) {
+                if (!receive(&machines[i], route_for(&cfg.view, focus, i), playback, race_sync && !R_VSYNC_REQUIRED,
+                             perf.file ? &osd : NULL)) {
                     running = false;
                     failed = true;
                     continue;
@@ -4529,7 +4537,7 @@ int main(int argc, char **argv)
                     /* Different camera visibility changes GPU work within a
                      * field. Match the input boundary (field and physics
                      * sample), not the cost of drawing up to that boundary. */
-                    if (!receive(scene_source, ROUTE_MUTE, playback, false) ||
+                    if (!receive(scene_source, ROUTE_MUTE, playback, false, perf.file ? &osd : NULL) ||
                         a->frame != b->frame || a->race_clock != b->race_clock ||
                         a->race_tick != b->race_tick || a->physics_steps != b->physics_steps ||
                         (check_mirror && !semantic_mirror(mirror_samples, machines[i].semantic, a->semantic_bytes,
@@ -4560,6 +4568,8 @@ int main(int argc, char **argv)
                     osd_add(&osd, PERF_GAME + 4, p->scene_ns);
                     osd_add(&osd, PERF_GAME + 5, p->audio_ns);
                     osd_add(&osd, PERF_GAME + 6, p->reply_ns);
+                    osd_add(&osd, PERF_VISIT, p->visit_ns);
+                    osd_add(&osd, PERF_ASK_WAIT, p->wait_ns);
                 }
                 if (settings_available && (machines[i].last.game_flags & LINK_GAME_EXIT)) {
                     running = false;
@@ -4887,12 +4897,14 @@ int main(int argc, char **argv)
         /* Advance the PAL page and glow history even when presentation skips
          * a field. The window reuses this cached picture after verification. */
         if (classic_checkpoints && ref->asked && (classic_scene->field.head.flags & SCENE_FIELD_CLASSIC)) {
+            const uint64_t start = profiling ? SDL_GetTicksNS() : 0;
             if (!render_classic(&classic_cache, ref, classic_scene, 1, true, classic->color,
                                 classic_raster, classic_limit)) {
                 log_printf(stderr, LOG_DIFFERENCE, "cannot render Classic at G frame %u\n", ref->last.frame);
                 failed = true;
                 break;
             }
+            if (profiling) perf_mark += osd_split(&osd, PERF_RENDER, start) - start;
         }
         /* Compare each new Classic picture at its PAL endpoint, not
          * interpolated presents, repeated fields or shared RGB menus. */
@@ -4912,7 +4924,7 @@ int main(int argc, char **argv)
             }
             if (profiling) {
                 const uint64_t elapsed = SDL_GetTicksNS() - start;
-                osd_add(&osd, PERF_COMPOSE, elapsed);
+                osd_add(&osd, PERF_RENDER, elapsed);
                 perf_mark += elapsed;
             }
             compare_pixels(&classic_stats, sim, native, desync_dir);
@@ -5477,12 +5489,14 @@ int main(int argc, char **argv)
                     /* Keep comparison and display on the same PAL glow history,
                      * even when the window interpolates between endpoints. */
                     const bool pal = classic->fps == R_FPS_PAL;
+                    if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
                     if (!render_classic(&classic_cache, m, page_scene, pal ? 1 : blend,
                                         check_classic || pal, classic->color, classic_raster, classic_limit)) {
                         log_printf(stderr, LOG_DIFFERENCE, "[C] cannot present Classic scene %u at frame %u (%ux%u)\n",
                                    page_scene->held,m->last.frame,m->last.width,m->last.height);
                         failed = true; running = false; break;
                     }
+                    if (profiling) perf_mark = osd_split(&osd, PERF_RENDER, perf_mark);
                 } else if (replay) {
                     classic_cache.serial = 0;
                 }
@@ -5681,13 +5695,13 @@ int main(int argc, char **argv)
                     {"Input / events", osd.ms[PERF_INPUT], OSD_CPU, false},
                     {"Scene decode", osd.ms[PERF_DECODE], OSD_CPU, false},
                     {"Checks / recording", osd.ms[PERF_ANALYSIS], OSD_CPU, false},
-                    {"R render submission", osd.ms[PERF_RENDER], OSD_CPU, false},
+                    {"Classic / R render", osd.ms[PERF_RENDER], OSD_CPU, false},
                     {"Window / OSD", osd.ms[PERF_COMPOSE], OSD_CPU, false},
-                    {"CPU game (active elapsed)", osd.ms[PERF_GAME] + osd.ms[PERF_GAME + 1] +
+                    {"CPU game (active elapsed)", osd.ms[PERF_GAME] + osd.ms[PERF_GAME + 1] + osd.ms[PERF_VISIT] +
                         osd.ms[PERF_GAME + 2] + osd.ms[PERF_GAME + 3] +
                         osd.ms[PERF_GAME + 4] + osd.ms[PERF_GAME + 5] + osd.ms[PERF_GAME + 6], OSD_CPU, true},
                     {"Game / SDK", osd.ms[PERF_GAME], OSD_CPU, false},
-                    {"Physics", osd.ms[PERF_GAME + 1], OSD_CPU, false},
+                    {"Simulation", osd.ms[PERF_GAME + 1] + osd.ms[PERF_VISIT], OSD_CPU, false},
                     {"Game draw preparation", osd.ms[PERF_GAME + 2], OSD_CPU, false},
                     {"Classic raster", osd.ms[PERF_GAME + 3], OSD_CPU, false},
                     {"Scene recording", osd.ms[PERF_GAME + 4], OSD_CPU, false},

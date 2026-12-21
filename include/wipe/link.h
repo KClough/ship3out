@@ -502,9 +502,9 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
                   : view ? offsetof(LinkMenu, shapes) : 0;
 }
 
-/* G's exclusive, additive active-service elapsed nanoseconds per ask.
- * These are not CPU utilization or GPU execution times. Transport waits and
- * all time suspended between game-stack resumes are excluded. `samples` is
+/* G's exclusive active-service elapsed nanoseconds per ask, plus a separate
+ * wait_ns for receiving the next request (outside active service). These
+ * are not CPU utilization or GPU execution times. `samples` is
  * 1 for a profiled normal reply, 0 when unrequested, frozen or from E.
  * Each duration saturates at UINT32_MAX rather than wrapping on a slow load.
  * game: other game/SDK work; physics: race simulation/rules/effects;
@@ -516,6 +516,7 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
 typedef struct {
     uint32_t samples;
     uint32_t game_ns, physics_ns, graphics_ns, raster_ns, scene_ns, audio_ns, reply_ns;
+    uint32_t visit_ns, wait_ns; /* per-view simulation; preceding request wait */
 } LinkCpuProfile;
 
 /* E/P diagnostic tap. A field can contain more than one simulation update.
@@ -601,7 +602,7 @@ _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS *
                                LINK_MAP_PAGES * LINK_MAP_ROWS * LINK_MAP_SLOTS * LINK_INPUT_LABEL,
                "byte-only controller snapshot");
 _Static_assert(sizeof(LinkSpuWrite) == 8, "LinkSpuWrite must not pad");
-_Static_assert(sizeof(LinkCpuProfile) == 8 * 4, "LinkCpuProfile must not pad");
+_Static_assert(sizeof(LinkCpuProfile) == 10 * 4, "LinkCpuProfile must not pad");
 
 #define LINK_MAX_W 1024
 #define LINK_MAX_H 512

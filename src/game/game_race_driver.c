@@ -419,8 +419,14 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_menu(game);
         ShipRaceSnapshot snapshot;
         const ShipWorldSink *storage = capture && !race_watch(race->visual) ? &ship_game_world_storage : NULL;
+#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
+        const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_VISIT);
+#endif
         SHIP_EMIT(game, "simulation visit",
             ship_game_race_update_view(game, i, capture ? &snapshot : NULL, storage));
+#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
+        ship_cpu_enter(previous);
+#endif
         if (capture) {
 #ifndef SHIP_NO_DISPLAY
             SHIP_EMIT(game, "completed view",
