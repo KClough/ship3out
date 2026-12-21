@@ -16,7 +16,9 @@ void ship_display_init(ShipDisplay *display)
     if(display->packet_capacity<81920 || !display->packets[0] || !display->packets[1] ||
         !display->ot[0] || !display->ot[1])abort();
     ship_geometry_init();
+#ifndef SHIP_PSX
     SetVideoMode(1);
+#endif
     for(unsigned i=0;i<2;++i){
         SetDefDispEnv(&display->display[i],0,i*256,512,256);
         display->display[i].screen=(RECT){16,18,256,256};

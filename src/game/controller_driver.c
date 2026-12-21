@@ -1,5 +1,8 @@
 /* Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "controller_driver.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include "pad_native.h"
 #include <libapi.h>
 #include <libetc.h>
@@ -68,6 +71,17 @@ void ship_controller_poll(void)
     ShipControllerDriver *driver = current;
     assert(driver);
     if (driver->guard) return;
+#ifdef SHIP_PSX
+    /* Six NTSC fields cover five PAL input/display deadlines. Keep the
+     * 20 ms clock, pad history, menu and race callbacks on the same beat. */
+    if (psx_ntsc) {
+        if (!psx_field_phase) {
+            psx_field_phase = 5;
+            return;
+        }
+        --psx_field_phase;
+    }
+#endif
     driver->guard = 1;
     ship_frame_vblank();
     ShipControllerPoll *poll = driver->poll;

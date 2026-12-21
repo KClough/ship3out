@@ -25,6 +25,10 @@ typedef enum {
     PSX_FPS_PAL, PSX_FPS_30, PSX_FPS_50, PSX_FPS_60, PSX_FPS_UNLIMITED, PSX_FPS_COUNT
 } PsxFps;
 extern PsxFps psx_fps, psx_menu_fps;
+extern bool psx_boot_ntsc, psx_menu_ntsc, psx_ntsc;
+extern uint8_t psx_field_phase;
+void psx_video_setup(ShipDisplay *display, bool ntsc);
+void psx_video_apply(PsxFps fps, bool ntsc);
 extern volatile uint16_t psx_field_line;
 
 extern uint32_t psx_tick_ms;

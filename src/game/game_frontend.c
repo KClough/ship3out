@@ -15,6 +15,9 @@
 #include "card.h"
 #include "pad_native.h"
 #include "wipe/config.h"
+#ifdef SHIP_PSX_DYNAMIC
+#include "psx.h"
+#endif
 #include <romio.h>
 #include <libetc.h>
 #include <stdio.h>
@@ -495,11 +498,20 @@ void ship_game_frontend_end(ShipGame *game)
 }
 
 /* Retail transfers a 0x100-byte header and 0x3000-byte payload in a two-block
- * card file. The payload after +0x232e and the rest of block two are not state. */
+ * card file. Even when overwriting a save, it never transfers the last 0xf00 bytes. */
 enum { SAVE_HEADER = 0x100, SAVE_TRANSFER_BYTES = SAVE_HEADER + 0x3000,
        SAVE_BYTES = CARD_GAME_BYTES, SAVE_PROFILE = 0x24, PROFILE_BYTES = 0x2270, SAVE_CONTROLS = 0x2294 };
 static const char game_save[] = "bu00:" CARD_GAME_FILE;
 _Static_assert(offsetof(PlayerProfile, best[2]) == PROFILE_BYTES, "retail profile payload");
+
+#ifdef SHIP_PSX_DYNAMIC
+/* File offset 0x3100, outside both retail transfers. The tag includes a
+ * format version; the inverted pair rejects damaged settings independently
+ * of the retail profile. FPS codes follow the PsxFps order in version 1. */
+static const uint8_t video_tag[4] = {'S', '3', 'V', 1};
+enum { SAVE_VIDEO_BYTES = 8 };
+_Static_assert(SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES <= SAVE_BYTES, "video settings fit card");
+#endif
 
 bool ship_game_save_exists(void)
 {
@@ -679,13 +691,30 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
         ship_frontend_save_header(image, "Game", front->icon, false);
         ship_frontend_controls_pack(front->card, &game->controls);
         save_payload(game, front->card, image + SAVE_HEADER);
+#ifdef SHIP_PSX_DYNAMIC
+        uint8_t *video = image + SAVE_TRANSFER_BYTES;
+        memcpy(video, video_tag, sizeof video_tag);
+        video[4] = psx_fps;
+        video[5] = psx_ntsc;
+        video[6] = (uint8_t)~video[4];
+        video[7] = (uint8_t)~video[5];
+#endif
         return ship_psyz_card_replace(game_save, image, sizeof image) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
     }
     const int fd = psyz_open(game_save, FREAD);
     if (fd < 0) return SHIP_SAVE_MISSING;
     const long bytes = psyz_read(fd, image, sizeof image);
     psyz_close(fd);
-    return bytes >= SAVE_TRANSFER_BYTES ? load_image(game, image) : SHIP_SAVE_ERROR;
+    if (bytes < SAVE_TRANSFER_BYTES) return SHIP_SAVE_ERROR;
+    const ShipSaveStatus status = load_image(game, image);
+#ifdef SHIP_PSX_DYNAMIC
+    const uint8_t *video = image + SAVE_TRANSFER_BYTES;
+    if (status == SHIP_SAVE_LOADED && bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES &&
+        !memcmp(video, video_tag, sizeof video_tag) && video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
+        (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
+        psx_video_apply((PsxFps)video[4], video[5]);
+#endif
+    return status;
 }
 
 #ifndef SHIP_PSX

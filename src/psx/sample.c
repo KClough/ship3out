@@ -91,7 +91,7 @@ static unsigned remaining_weight(ShipFrame *frame)
     if (elapsed >= 40) return 0;
     const unsigned remaining = elapsed ? 2048 : 4096;
     if (frame->period) return remaining;
-    enum { per_line = ((2048u << 16) + 157) / 314 };
+    const unsigned per_line = psx_ntsc ? ((2048u << 16) + 157) / 315 : ((2048u << 16) + 157) / 314;
     const unsigned fraction = (lines * per_line + 32768u) >> 16;
     return fraction < remaining ? remaining - fraction : 0;
 }

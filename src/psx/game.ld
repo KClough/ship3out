@@ -48,7 +48,8 @@ SECTIONS
             __loader_end = .;
         }
         .frontend {
-            *(.menu_entry .text.ship_game_frontend_* .text.frontend_*)
+            *(.menu_entry .text.ship_game_frontend_* .text.frontend_*
+              .text.ship_game_save .text.ship_game_save.* .text.load_image*)
             /* Switch tables follow their instructions; pooled strings
                may also belong to resident save and autoload paths. */
             INPUT_SECTION_FLAGS (!SHF_MERGE) *(.rodata.ship_game_frontend_* .rodata.frontend_*)

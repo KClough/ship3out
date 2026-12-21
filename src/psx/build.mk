@@ -48,7 +48,7 @@ PSX_IMAGES += $(PSX)/2mb-30fps/ship3out
 $(PSX_IMAGES:=.elf): private PSX_FLAGS += $(PSX_COMPACT)
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
 PSX_TIMING := game/frame_vblank game/frame_wait
-PSX_VIDEO := game/game_frontend_input game/game_frontend_draw
+PSX_VIDEO := game/game_frontend game/game_frontend_input game/game_frontend_draw
 $(PSX_VIDEO:%=$(PSX)/interpolated/%.o): private PSX_FLAGS += -Os
 PSX_DYNAMIC := $(PSX_TIMING) $(PSX_VIDEO)
 PSX_DYNAMIC_OBJS := $(filter-out $(PSX)/psx/main.o $(PSX_DYNAMIC:%=$(PSX)/%.o),$(PSX_OBJS)) \

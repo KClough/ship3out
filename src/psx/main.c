@@ -14,6 +14,46 @@ ShipGame game __attribute__((section(".bss.psx_low")));
 static ShipGameHost game_host __attribute__((section(".bss.psx_low")));
 
 uint32_t psx_tick_ms;
+bool psx_boot_ntsc, psx_menu_ntsc, psx_ntsc;
+uint8_t psx_field_phase;
+
+/* Adjust the resident layout once per change, not the packets every frame.
+ * Positive rows are top anchors, negative rows bottom anchors. In horizontal
+ * split the inner edges (mode 3 bottom and mode 4 top) stay at the divider. */
+static void inset_hud(int inset)
+{
+    extern int32_t hud_layout_modes[106][5];
+    static const int8_t rows[] = {
+        -6,-7,-8,-9,-10,-11, -13,-17, 21,23,25,27,29,31,33,
+        -39,-40,-41,-42,-43, -45,-47,-49,-51,-53, 55,57,61,
+        -63,-65,69,-71,-73,75,77,-79,81,83, -90,-91,-92,-93,-94,
+        -97,99,-101,-103,105,
+    };
+    for (unsigned i = 0; i < sizeof rows; ++i) {
+        int row = rows[i];
+        int32_t *y = hud_layout_modes[row < 0 ? -row : row];
+        for (unsigned mode = 0; mode < 5; ++mode)
+            if (y[mode] && mode != (row < 0 ? 3 : 4))
+                y[mode] += row < 0 ? -inset : inset;
+    }
+}
+
+/* Keep the PAL drawing coordinates and 256-line VRAM page stride. NTSC
+ * scans the middle 240 lines of each page, not part of the next page. */
+void psx_video_setup(ShipDisplay *display, bool ntsc)
+{
+    SetVideoMode(ntsc ? MODE_NTSC : MODE_PAL);
+    if (ntsc != psx_ntsc) inset_hud(ntsc ? 12 : -12);
+    psx_ntsc = ntsc;
+    psx_field_phase = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        DISPENV *env = &display->display[i];
+        env->disp.y = i * 256 + (ntsc ? 8 : 0);
+        env->disp.h = ntsc ? 240 : 256;
+        env->screen.y = ntsc ? 0 : 18;
+        env->screen.h = env->disp.h;
+    }
+}
 
 void psx_publish_pad(ShipGame *source)
 {
@@ -38,6 +78,16 @@ void psx_publish_pad(ShipGame *source)
 #endif
 PsxFps psx_fps = PSX_DEFAULT_FPS;
 PsxFps psx_menu_fps;
+
+void psx_video_apply(PsxFps fps, bool ntsc)
+{
+    psx_fps = fps;
+    if (ntsc == psx_ntsc) return;
+    ship_frame_enter(&game.host->frame);
+    psx_video_setup(&game.host->display, ntsc);
+    ship_frame_leave(&game.host->frame);
+}
+
 const bool psx_interpolate = true;
 #ifndef PSX_LAYERS
 #define PSX_LAYERS PSX_ALL
@@ -261,8 +311,13 @@ static __attribute__((noinline, section(".handoff"))) void run_boot(void)
 
 int main(void)
 {
+    /* GetVideoMode reports the SDK's last request, not the console.
+     * Prefer the ROM territory; a replacement BIOS can omit the string. */
+    const uint8_t region = *(volatile const uint8_t *)0xbfc7ff52;
+    psx_boot_ntsc = region == 'A' || region == 'J' || region == 'I' ||
+        (region != 'E' && !(*(volatile const uint32_t *)0xbf801814 & (1u << 20)));
     ResetCallback();
-    SetVideoMode(1);
+    SetVideoMode(psx_boot_ntsc ? MODE_NTSC : MODE_PAL);
     if (!CdInit()) abort();
     run_boot();
     psx_cold_init();

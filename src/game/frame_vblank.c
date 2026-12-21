@@ -65,10 +65,11 @@ void ship_frame_try_flip(ShipFrame *frame)
     int32_t taken=(frame->tail+1)&7;
     if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
 #if defined(SHIP_PSX_DYNAMIC) || defined(SHIP_PSX_HOLD)
-    /* Counter 1 counts PAL scanlines. Recover at most a quarter field
+    /* Counter 1 counts scanlines. Recover at most a quarter PAL field
      * after a late flip. A long stall starts a fresh timeline. */
 #ifdef SHIP_PSX_DYNAMIC
-    const unsigned interval = psx_fps == PSX_FPS_30 ? 522 : psx_fps == PSX_FPS_60 ? 261 : 0;
+    const unsigned lines60 = psx_ntsc ? 262 : 261;
+    const unsigned interval = psx_fps == PSX_FPS_30 ? 2 * lines60 : psx_fps == PSX_FPS_60 ? lines60 : 0;
 #else
     enum { interval = 522 };
 #endif
@@ -78,7 +79,7 @@ void ship_frame_try_flip(ShipFrame *frame)
         const uint16_t elapsed = now - frame->flip_line;
         if (frame->paced && elapsed < interval) return;
         unsigned credit = 0;
-        if (interval == 522 && frame->paced && frame->recover && elapsed < interval + field) {
+        if (interval > field && frame->paced && frame->recover && elapsed < interval + field) {
             const unsigned late = elapsed - interval;
             credit = late < recovery ? late : recovery;
         }
@@ -94,8 +95,9 @@ void ship_frame_vblank(void)
     ShipFrame *frame=ship_frame_current;assert(frame);
     ship_frame_enter(frame);
 #ifdef SHIP_PSX_DYNAMIC
-    /* Anchor counter 1 to the field that advances the controller clock. */
-    psx_field_line = (uint16_t)GetRCnt(RCntCNT1);
+    /* At 60 Hz the callback can be up to four sixths of a 20 ms
+     * deadline late. Anchor interpolation to the deadline itself. */
+    psx_field_line = (uint16_t)(GetRCnt(RCntCNT1) - psx_field_phase * 52);
 #endif
     if(frame->menu_flipped) frame->menu_flipped=false;
     else {

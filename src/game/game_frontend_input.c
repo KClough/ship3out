@@ -619,11 +619,12 @@ void ship_game_frontend_input(ShipGame *game)
     }
     if (front->screen == 12) frontend_game_setup(game, &input);
 #ifdef SHIP_PSX_DYNAMIC
-    if (front->screen == 17 && page->selected < 3) {
+    if (front->screen == 17 && page->selected < 4) {
         const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
         if (step) {
             if (page->selected == 2)
                 psx_menu_fps = (psx_menu_fps + PSX_FPS_COUNT + step) % PSX_FPS_COUNT;
+            else if (page->selected == 3) psx_menu_ntsc = !psx_menu_ntsc;
             else front->card[0x10e + page->selected] ^= 1;
             frontend_sound(game, 6);
         }
@@ -712,13 +713,14 @@ void ship_game_frontend_input(ShipGame *game)
     if (confirm) {
 #ifdef SHIP_PSX_DYNAMIC
         if (front->screen == 17) {
-            if (page->selected == 3) {
+            if (page->selected == 4) {
                 front->card[0x10e] = front->card[0x10f] = 0;
                 psx_menu_fps = PSX_FPS_PAL;
+                psx_menu_ntsc = psx_boot_ntsc;
                 frontend_sound(game, 7);
                 return;
             }
-            if (page->selected == 4) psx_fps = psx_menu_fps;
+            if (page->selected == 5) psx_video_apply(psx_menu_fps, psx_menu_ntsc);
         }
 #endif
         if (front->screen == 20 && pages[20].selected < 2) {
@@ -815,10 +817,18 @@ void ship_game_frontend_input(ShipGame *game)
 #ifdef SHIP_PSX_DYNAMIC
         if (chosen == 17) {
             psx_menu_fps = psx_fps;
-            /* Use the regular five-row layout above the legend. The FPS
-             * selector replaces the unported screen-position editor. */
-            ship_asset_put16(pages[17].items[0].retained + 0xda, 98);
-            ship_asset_put16(pages[17].items[2].retained + 0xe0, 999);
+            psx_menu_ntsc = psx_ntsc;
+            ShipFrontendMenuPage *video = &pages[17];
+            /* Insert the video standard ahead of Reset and Exit once
+             * per loaded frontend. Both selectors stay on this page. */
+            if (ship_asset_u16(video->title + 0x42) == 5) {
+                video->items[5] = video->items[4];
+                video->items[4] = video->items[3];
+                ship_asset_put16(video->items[2].retained + 0xe0, 999);
+                video->items[3] = video->items[2];
+                ship_asset_put16(video->items[0].retained + 0xda, 98);
+                ship_asset_put16(video->title + 0x42, 6);
+            }
         }
 #endif
         if (chosen == 12 || chosen == 16 || chosen == 31 || (chosen == 17 && front->screen != 18))
@@ -834,7 +844,7 @@ void ship_game_frontend_input(ShipGame *game)
         /* Screens 16/17/18/37 stop at the handler check above, and 36 is
          * handled there, so their confirm branches are unreachable. */
         if ((front->screen == 12 && pages[12].selected == 7) || (front->screen == 16 && pages[16].selected == 4) ||
-            (front->screen == 17 && pages[17].selected == 4) || (front->screen == 31 && pages[31].selected == 2)) {
+            (front->screen == 17 && pages[17].selected == 5) || (front->screen == 31 && pages[31].selected == 2)) {
             frontend_card_sync(game, 1);
             frontend_sound(game, 7);
             changed = true;

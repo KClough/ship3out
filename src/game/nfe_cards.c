@@ -45,7 +45,14 @@ static void card_scan(ShipFrontendCards *cards, ShipFrame *frame, unsigned port)
     struct DIRENTRY *found = firstfile(path, &entry);
     cards->overflow[port] = 0;
     unsigned count = 0;
-    if (!found) return;
+    if (!found) {
+#ifdef SHIP_PSX
+        /* The BIOS already reported the card ready. An empty directory
+         * must still count as scanned so the first save can create a file. */
+        cards->scanned[port] = 1;
+#endif
+        return;
+    }
     do {
         const long blocks = entry.size / 8192;
         if (entry.size % 8192 || blocks < 1 || blocks > (long)(15 - count)) {

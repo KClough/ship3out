@@ -1135,12 +1135,13 @@ void ship_game_frontend_draw(ShipGame *game)
 #ifdef SHIP_PSX_DYNAMIC
     case 17: {
         static const char *const limits[PSX_FPS_COUNT] = {
-            "FPS LIMIT  PAL", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
+            "FPS LIMIT  25", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
         };
         ShipFrontendMenuPage *page = &pages[17];
         strcpy((char *)page->items[0].retained, front->card[0x10e] ? "VERTICAL SPLIT" : "HORIZONTAL SPLIT");
         strcpy((char *)page->items[1].retained, front->card[0x10f] ? "16:9 WIDESCREEN" : "4:3 STANDARD");
         strcpy((char *)page->items[2].retained, limits[psx_menu_fps]);
+        strcpy((char *)page->items[3].retained, psx_menu_ntsc ? "VIDEO  NTSC 60 HZ" : "VIDEO  PAL 50 HZ");
         break;
     }
 #else

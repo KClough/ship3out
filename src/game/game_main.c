@@ -406,6 +406,9 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         display.isrgb24 = 1;
         display.screen.x = 16;
         display.screen.y = 18;
+#ifdef SHIP_PSX
+        if (psx_boot_ntsc) display.screen.y = 0;
+#endif
         display.disp.w = display.disp.w * 2 / 3;
         PutDispEnv(&display);
         for (unsigned i = 0; i < 10; ++i) VSync(4);
@@ -439,6 +442,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #ifdef SHIP_PSX
     /* Leave the 24-bit logo mode before the pad driver enables scanout.
      * Texture uploads use the right half of VRAM during frontend loading. */
+    psx_video_setup(&game->host->display, psx_boot_ntsc);
     PutDispEnv(&game->host->display.display[0]);
 #endif
     ShipSoundStartup startup = {
