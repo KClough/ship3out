@@ -38,12 +38,19 @@ enum {
 extern volatile unsigned psx_layers;
 extern unsigned psx_deferred;
 extern bool psx_drawing_motion, psx_endpoint;
-/* GCC emits R3000 DIV for /6. MULT's high word with ceil(2^32/6)
- * and a sign correction gives the identical truncation toward zero. */
+/* Weight of the previous pose: Q12 for scanline sampling, sixths for
+ * the original fixed cadence. Neither path divides per component. */
 static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
 {
+#ifdef SHIP_PSX_DYNAMIC
+    /* Widen the products before adding: even opposite int32 endpoints
+     * must not overflow their difference. */
+    return (int32_t)(((int64_t)old * phase + (int64_t)now * (4096 - phase)) >> 12);
+#else
+    /* MULT high word and sign correction truncate /6 toward zero. */
     int32_t delta = (old - now) * phase;
     return now + ((int32_t)(((int64_t)delta * 0x2aaaaaab) >> 32) - (delta >> 31));
+#endif
 }
 
 /* When head_only is set, only entries[value] is valid in the result. */

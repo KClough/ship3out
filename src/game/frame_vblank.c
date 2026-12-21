@@ -85,6 +85,10 @@ void ship_frame_vblank(void)
 {
     ShipFrame *frame=ship_frame_current;assert(frame);
     ship_frame_enter(frame);
+#ifdef SHIP_PSX_DYNAMIC
+    /* Anchor counter 1 to the field that advances the controller clock. */
+    frame->flip_line = (uint16_t)GetRCnt(RCntCNT1);
+#endif
     if(frame->menu_flipped) frame->menu_flipped=false;
     else {
         frame->fields=(int32_t)((uint32_t)frame->fields+1);

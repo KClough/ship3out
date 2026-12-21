@@ -54,7 +54,9 @@ void ship_game_race_exit(ShipGame *game, bool reset_session)
 int32_t ship_game_race_clock(ShipGame *game)
 {
 #ifdef SHIP_PSX
-    if (psx_fixed && !game->host->frame.period) return (int32_t)psx_tick_ms;
+    /* Race pages may flip on DMA completion (0) or each VBlank (1).
+     * The ordinary two-field queue still owns setup and menus. */
+    if (psx_fixed && game->host->frame.period < 2) return (int32_t)psx_tick_ms;
 #endif
     return ship_controller_clock(&game->poll, &game->host->frame);
 }

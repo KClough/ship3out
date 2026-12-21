@@ -32,7 +32,7 @@ void psx_publish_pad(ShipGame *source)
     ship_frame_leave(frame);
 }
 
-#ifdef SHIP_PSX_30FPS
+#if defined(SHIP_PSX_30FPS) || defined(SHIP_PSX_DYNAMIC)
 const bool psx_interpolate = true;
 #ifndef PSX_LAYERS
 #define PSX_LAYERS PSX_ALL
@@ -56,14 +56,16 @@ static bool wait_tick(void)
         /* A late tick starts recovery. End it as soon as we have time
          * to wait for input, not just when we reach the current field. */
         if (late != 0) frame->recover = late > 0;
-        if (frame->busy) ship_frame_try_flip(frame);
+        if (frame->busy && !frame->period) ship_frame_try_flip(frame);
         const bool pending = frame->busy;
         ship_frame_leave(frame);
-        /* Six pictures span five PAL updates. A double picture takes
-         * 66.7 ms; its 26.7 ms debt can round up to two fields and takes
-         * several single pictures to repay. Only skip once the measured
-         * debt exceeds a whole update. Never shift the input deadline. */
-        if (late >= 0) return psx_interpolate && !race_split_screen ? late > 40 : late >= 40;
+#ifdef SHIP_PSX_30FPS
+        /* Six pictures span five PAL updates. Allow the double picture
+         * two fields of debt; never shift the input deadline. */
+        if (late >= 0) return !race_split_screen ? late > 40 : late >= 40;
+#else
+        if (late >= 0) return late >= 40;
+#endif
         if (!pending) VSync(0);
     }
 }
@@ -144,7 +146,11 @@ static void race(void)
 #if defined(SHIP_PSX_UNLOCKED) || defined(SHIP_PSX_FIXED)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.
      * Keep the real controller/VBlank clock as the measurement time base. */
+#ifdef SHIP_PSX_VSYNC
+    game_host.frame.period = 1;
+#else
     game_host.frame.period = 0;
+#endif
 #endif
 #ifdef SHIP_PSX_FIXED
     if (psx_interpolate) psx_begin_samples();
@@ -226,7 +232,7 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 static __attribute__((noinline, section(".boot_entry"))) void boot(void)
 {
     /* Only the interpolated build needs a third, independent DMA stream. */
-#ifdef SHIP_PSX_30FPS
+#if defined(SHIP_PSX_30FPS) || defined(SHIP_PSX_DYNAMIC)
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES + sizeof(PsxPacketPage) };
 #else
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES };
