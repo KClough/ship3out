@@ -1403,6 +1403,24 @@ static int flex_top(int oh)
 #endif
 }
 
+/* Height of the game area, easing between full screen and the flex top half
+ * so folding/unfolding slides the picture instead of jumping. */
+static float flex_game_height(int oh, bool *moving)
+{
+    static float height;
+    static uint64_t last_ns;
+    const uint64_t now = SDL_GetTicksNS();
+    const float target = flex_top(oh) ? (float)flex_top(oh) : (float)oh;
+    if (height <= 0 || height > oh) height = target;
+    const float dt = last_ns ? (float)(now - last_ns) / 1e9f : 0;
+    last_ns = now;
+    const float k = 1 - SDL_expf(-SDL_min(dt, 0.1f) * 14.0f); /* ~0.3 s to settle */
+    height += (target - height) * k;
+    if (SDL_fabsf(target - height) < 0.75f) height = target;
+    if (moving) *moving = height != target;
+    return height;
+}
+
 static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
 {
     if (aspect == ASPECT_OFF) return cell;
@@ -5113,7 +5131,9 @@ int main(int argc, char **argv)
             osd_mode != OSD_CURRENT && (!paced || present_period) &&
             (!use_r || (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_UI)));
 #ifdef SHIP_TOUCH_PAD
-        if (!playing || flex_top(oh)) race_window = false;
+        bool flex_moving = false;
+        const float flex_height = flex_game_height(oh, &flex_moving);
+        if (!playing || flex_top(oh) || flex_moving) race_window = false;
 #endif
         const bool defer_clear = race_window && last_race_present && presented_osd == osd_mode &&
             SDL_GetTicksNS() - last_race_present < 100 * SDL_NS_PER_MS;
@@ -5159,7 +5179,7 @@ int main(int argc, char **argv)
             if (!shown[c]) continue;
             SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
                                         : (SDL_FRect){ c * (float)ow / cell_count, 0, (float)ow / cell_count, (float)oh };
-            if ((focus >= 0 || cell_count == 1) && flex_top(oh)) cell.h = (float)flex_top(oh);
+            if ((focus >= 0 || cell_count == 1) && flex_height < oh) cell.h = flex_height;
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {
