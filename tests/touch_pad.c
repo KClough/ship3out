@@ -264,9 +264,34 @@ static void menu_targets(void)
     assert(menu_touch_event(&touch, &event, 960, 640, false) && !touch.pending);
 }
 
+/* A finger that starts on the throttle presses fire when it slides onto it, throttle kept. */
+static void throttle_slide(void)
+{
+    {
+        TouchPad pad = {0};
+        const SDL_Rect safe = {0, 0, 960, 540};
+        touch_pad_configure(&pad, 960, 540, safe, 1, false, false, TOUCH_OVERLAY_ON);
+        const TouchControl *throttle = NULL, *fire = NULL;
+        for (unsigned i = 0; i < pad.count; ++i) {
+            if (pad.controls[i].button == PAD_CROSS) throttle = &pad.controls[i];
+            if (pad.controls[i].button == PAD_CIRCLE) fire = &pad.controls[i];
+        }
+        assert(throttle && fire);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 100);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, fire->center.x, fire->center.y, 150);
+        assert(touch_pad_sample(&pad).buttons == (PAD_CROSS | PAD_CIRCLE));
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, throttle->center.x, throttle->center.y, 200);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, throttle->center.x, throttle->center.y, 250);
+        assert(touch_pad_sample(&pad).buttons == 0);   /* lifting the finger releases the throttle */
+    }
+}
+
 int main(int argc, char **argv)
 {
     steering();
+    throttle_slide();
     visibility();
     compact_controls();
     physical_left_gap();

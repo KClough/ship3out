@@ -19,7 +19,8 @@ typedef struct {
     SDL_FPoint down, at;
     uint64_t since;
     const TouchControl *control;
-    bool active, tap;
+    const TouchControl *extra; /* a button the throttle finger slid onto */
+    bool active, tap, slide;   /* slide: started on the throttle */
 } TouchFinger;
 
 typedef struct {

@@ -201,8 +201,9 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
         }
         if (!free_slot) return;
         if (steering && control == &pad->controls[0]) control = NULL;
+        const bool slide = control && control->icon == THROTTLE && !pad->menu;
         *free_slot = (TouchFinger){.device = event->touchID, .id = event->fingerID, .down = point, .at = point,
-            .since = event->timestamp, .control = control, .active = true, .tap = tap};
+            .since = event->timestamp, .control = control, .active = true, .tap = tap, .slide = slide};
         if (control && control->button) pad->pressed |= control->button;
         else if (control && pad->digital) pad->pressed = (pad->pressed & ~DIRECTIONS) | direction(pad, free_slot);
     } else if (finger) {
@@ -213,6 +214,20 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
                 /* A drag has one current direction, not a queue of crossed directions. */
                 pad->pressed = (pad->pressed & ~DIRECTIONS) | next;
             } else finger->at = point;
+            if (finger->slide) {
+                /* Sliding from the throttle onto fire/boost/etc. presses it too, throttle kept. */
+                const TouchControl *over = NULL;
+                float nearest = FLT_MAX;
+                for (unsigned i = 1; i < pad->count; ++i) {
+                    const TouchControl *c = &pad->controls[i];
+                    if (!c->button || c->icon == THROTTLE) continue;
+                    const float x = point.x - c->center.x, y = point.y - c->center.y, d = x*x + y*y;
+                    const float reach = c->radius * 1.2f;
+                    if (d <= reach * reach && d < nearest) { nearest = d; over = c; }
+                }
+                if (over && over != finger->extra) pad->pressed |= over->button;
+                finger->extra = over;
+            }
             if (finger->tap && !near(point, finger->down, 21 * pad->scale)) {
                 finger->tap = false;
                 pad->taps = 0;
@@ -262,6 +277,7 @@ TouchSample touch_pad_sample(TouchPad *pad)
     if (!pad->menu) sample.buttons |= rear_pad();
     for (unsigned i = 0; i < TOUCH_FINGERS; ++i) {
         const TouchFinger *finger = &pad->fingers[i];
+        if (finger->active && finger->extra) sample.buttons |= finger->extra->button;
         if (!finger->active || !finger->control) continue;
         sample.buttons |= finger->control->button;
         if (finger->control->button) continue;
@@ -347,6 +363,7 @@ void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer)
     uint16_t held = pad->pressed;
     for (unsigned i = 0; i < TOUCH_FINGERS; ++i) {
         const TouchFinger *f = &pad->fingers[i];
+        if (f->active && f->extra) held |= f->extra->button;
         if (!f->active || !f->control) continue;
         held |= f->control->button;
         if (!f->control->button) steer = f;
