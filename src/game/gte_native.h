@@ -26,6 +26,11 @@ enum {
 
 /* Load either native short/long vector scalars, truncating as MTC2 does. Never
  * reinterpret a host pointer, an SVECTOR pad word or serialized bytes as XYZ. */
+#ifdef SHIP_PSX
+/* COP2 encodes the slot in the instruction. Keep constant slots visible
+ * even when optimizing for size, rather than calling the register switch. */
+__attribute__((always_inline))
+#endif
 static inline void ship_gte_vector(Gte *g, unsigned slot, int32_t x, int32_t y, int32_t z)
 {
     gte_write_data(g, slot * 2, (uint16_t)x | ((uint32_t)(uint16_t)y << 16));
@@ -37,6 +42,15 @@ static inline void ship_gte_vector(Gte *g, unsigned slot, int32_t x, int32_t y, 
 static inline void ship_gte_four(Gte *g, const int32_t first[2][3], const int32_t last[2][3],
                                  const uint32_t offset[3], uint32_t xy[4])
 {
+#ifdef SHIP_PSX
+    ship_gte_vector(g, 0, first[0][0] + offset[0], first[0][1] + offset[1], first[0][2] + offset[2]);
+    ship_gte_vector(g, 1, first[1][0] + offset[0], first[1][1] + offset[1], first[1][2] + offset[2]);
+    ship_gte_vector(g, 2, last[0][0] + offset[0], last[0][1] + offset[1], last[0][2] + offset[2]);
+    gte_execute(g, SHIP_GTE_RTPT);
+    xy[0] = gte_read_data(g, 12);
+    xy[1] = gte_read_data(g, 13);
+    xy[2] = gte_read_data(g, 14);
+#else
     for (unsigned i = 0; i < 3; ++i) {
         const int32_t *p = i < 2 ? first[i] : last[0];
         ship_gte_vector(g, i, p[0] + offset[0], p[1] + offset[1], p[2] + offset[2]);
@@ -44,6 +58,7 @@ static inline void ship_gte_four(Gte *g, const int32_t first[2][3], const int32_
     gte_execute(g, SHIP_GTE_RTPT);
     for (unsigned i = 0; i < 3; ++i)
         xy[i] = gte_read_data(g, 12 + i);
+#endif
     ship_gte_vector(g, 0, last[1][0] + offset[0], last[1][1] + offset[1], last[1][2] + offset[2]);
     gte_execute(g, SHIP_GTE_RTPS);
     xy[3] = gte_read_data(g, 14);

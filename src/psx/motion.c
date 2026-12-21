@@ -104,13 +104,12 @@ static void draw_fleet(ShipGameRenderer *render, ShipRaceVisual *visual, ViewCam
             if (weight && j < old->count && old->kind == p->kind && old->model == p->model &&
                 nearby(previous_pose->t[0], pose->t[0]) && nearby(previous_pose->t[1], pose->t[1]) &&
                 nearby(previous_pose->t[2], pose->t[2])) {
-                MATRIX *m = &mixed[i][j];
-                for (unsigned a = 0; a < 3; ++a) {
-                    m->t[a] = psx_blend(previous_pose->t[a], pose->t[a], weight);
-                    for (unsigned b = 0; b < 3; ++b)
-                        m->m[a][b] = psx_blend(previous_pose->m[a][b], pose->m[a][b], weight);
+                if (weight == 4096) {
+                    pose = previous_pose;
+                } else {
+                    psx_blend_pose(&mixed[i][j], previous_pose, pose, weight);
+                    pose = &mixed[i][j];
                 }
-                pose = m;
             }
             if (p->kind == SHIP_LIT_HULL) {
                 const VariableRecordList *list = &node->list;

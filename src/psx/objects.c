@@ -109,16 +109,16 @@ void psx_draw_objects(unsigned weight)
                                          .entries = game.random_entries};
             ship_effect_burst_billboards(&view, &weapons[i].burst);
         } else {
-            ShipModelPose pose = weapons[i].model;
+            const ShipModelPose *pose = &weapons[i].model;
+            ShipModelPose mixed;
             if (weight && (continuous & (1u << i))) {
                 const MATRIX *old = &weapons[i].previous;
-                for (unsigned a = 0; a < 3; ++a) {
-                    pose.local.t[a] = psx_blend(old->t[a], pose.local.t[a], weight);
-                    for (unsigned b = 0; b < 3; ++b)
-                        pose.local.m[a][b] = psx_blend(old->m[a][b], pose.local.m[a][b], weight);
-                }
+                mixed.node = pose->node;
+                if (weight == 4096) mixed.local = *old;
+                else psx_blend_pose(&mixed.local, old, &pose->local, weight);
+                pose = &mixed;
             }
-            ship_model_queue_pose(render, queue, &pose, 0, 0);
+            ship_model_queue_pose(render, queue, pose, 0, 0);
         }
     }
     ship_hud_flash_emit(&visual->hud_packets, &game.hud_flash, flash);

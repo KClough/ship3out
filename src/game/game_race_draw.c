@@ -18,6 +18,22 @@
 #include "psx.h"
 #endif
 
+static void race_brake_rotation(MATRIX *local, int16_t angle)
+{
+#ifdef SHIP_PSX
+    /* Euler(0, angle, 0): skip four SDK calls for the fixed axes.
+     * As in ship_matrix_euler, leave translation and padding alone. */
+    const int sine = rsin(angle), cosine = rcos(angle);
+    local->m[0][0] = local->m[2][2] = cosine;
+    local->m[0][2] = -sine;
+    local->m[2][0] = sine;
+    local->m[1][1] = 4096;
+    local->m[0][1] = local->m[1][0] = local->m[1][2] = local->m[2][1] = 0;
+#else
+    ship_matrix_euler(local, 0, angle, 0);
+#endif
+}
+
 /* The local airbrake rotation has no translation. Preserve the two LLIR
  * products and the hinge position from the first one. */
 static void race_brake_pose(Gte *gte, const MATRIX *parent, const MATRIX *world,
@@ -50,6 +66,13 @@ static void race_model_update(Gte *gte, ShipRaceSlot *slot)
     if (slot->sibling) race_model_update(gte, slot->sibling);
 }
 
+static void race_ship_basis(const ObjectHeader *node, const Ship *ship)
+{
+    ViewObject *view = (ViewObject *)node->transform;
+    ship_view_position(view, ship->pos.vx, ship->pos.vy, ship->pos.vz);
+    ship_effect_rotation((MATRIX *)view, view, ship->angle[0], ship->angle[1], ship->angle[2]);
+}
+
 static void race_ship_point(ShipGame *game, const ObjectHeader *node, const Ship *ship,
                             int16_t x, int16_t y, int16_t z, int32_t out[3])
 {
@@ -59,8 +82,20 @@ static void race_ship_point(ShipGame *game, const ObjectHeader *node, const Ship
     gte_execute(&game->gte, SHIP_GTE_LLV0);
     int16_t corner[3];
     for (unsigned i = 0; i < 3; ++i) corner[i] = (int16_t)gte_read_data(&game->gte, 9 + i);
+#ifdef SHIP_PSX
+    /* LLV0 only reads the basis; neither it nor the corner reads dirty it. */
+    (void)ship;
+#else
     ship_effect_rotation((MATRIX *)view, view, ship->angle[0], ship->angle[1], ship->angle[2]);
+#endif
     out[0] = view->x + corner[0]; out[1] = view->y + corner[1]; out[2] = view->z + corner[2];
+}
+
+static void race_ship_origin(ShipGame *game, const ObjectHeader *node, Ship *ship)
+{
+    int32_t origin[3];
+    race_ship_point(game, node, ship, ship->origin.vx, ship->origin.vy, ship->origin.vz, origin);
+    memcpy(ship->trail_center_bytes, origin, sizeof origin);
 }
 
 static unsigned race_ship_face_index(const ShipGameRace *race, const Ship *ship)
@@ -126,19 +161,16 @@ static unsigned race_ship_visual_index(const ShipGameRace *race, const Ship *shi
 /* Both exterior representations leave trail points and a resident pose.
  * The full representation also articulates the entrant's own brake chain,
  * even when the visible body belongs to a preview slot. */
-static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned selected, bool full)
+static void race_ship_exterior_pose(ShipGame *game, unsigned index, const ObjectHeader *node, bool full)
 {
     ShipGameRace *race = &game->race;
     Ship *ship = &race_ships[index];
-    const ObjectHeader *node = full ? race->models.slots[selected * 3].model : race->models.pulses[index];
-    ViewObject *view = (ViewObject *)node->transform;
-    ship_view_position(view, ship->pos.vx, ship->pos.vy, ship->pos.vz);
-    ship_effect_rotation((MATRIX *)view, view, ship->angle[0], ship->angle[1], ship->angle[2]);
+    race_ship_basis(node, ship);
     if (full) {
         int16_t angles[2];
         ship_airbrake_angles(ship, angles);
-        ship_matrix_euler(&race->models.slots[index * 3 + 1].local, 0, angles[0], 0);
-        ship_matrix_euler(&race->models.slots[index * 3 + 2].local, 0, angles[1], 0);
+        race_brake_rotation(&race->models.slots[index * 3 + 1].local, angles[0]);
+        race_brake_rotation(&race->models.slots[index * 3 + 2].local, angles[1]);
         race_model_update(&game->gte, &race->models.slots[index * 3]);
     }
     if (!full || (!race_split_screen && ship_racer_type_zero_mode_one(race_racers, index))) {
@@ -150,9 +182,7 @@ static void race_ship_exterior_pose(ShipGame *game, unsigned index, unsigned sel
             memcpy(&race->ship_tips[side][index].vx, point, sizeof point);
         }
     }
-    int32_t origin[3];
-    race_ship_point(game, node, ship, ship->origin.vx, ship->origin.vy, ship->origin.vz, origin);
-    memcpy(ship->trail_center_bytes, origin, sizeof origin);
+    race_ship_origin(game, node, ship);
 }
 
 /* The spectator can request an exterior the driver did not pose. Keep it
@@ -173,7 +203,7 @@ static const MATRIX *race_director_pose(const ShipGame *game, unsigned index, un
         ship_airbrake_angles(ship, angles);
         for (unsigned part = 1; part <= 2; ++part) {
             MATRIX local;
-            ship_matrix_euler(&local, 0, angles[part - 1], 0);
+            race_brake_rotation(&local, angles[part - 1]);
             race_brake_pose(game->host->renderer.gte, parent, &slots[part].world, &local, &poses[part]);
         }
     }
@@ -274,7 +304,7 @@ static void scene_ship_full(const ShipGame *game, unsigned index, unsigned selec
             for (unsigned k = 0; k < 9; k++) instance.rotation[k] = parent.m[k / 3][k % 3];
         } else {
             MATRIX local, product;
-            ship_matrix_euler(&local, 0, angles[part - 1], 0);
+            race_brake_rotation(&local, angles[part - 1]);
             for (unsigned a = 0; a < 3; a++) {
                 int64_t offset = 0;
                 for (unsigned k = 0; k < 3; k++) offset += (int64_t)parent.m[a][k] * slot->world.t[k];
@@ -461,6 +491,7 @@ ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
         }
         if (!race_countdown_state.halt)
             race->models.phases[index] = (int16_t)((uint16_t)race->models.phases[index] + 1u);
+        const ObjectHeader *exterior = NULL;
         if (!(ship->flags_ec & 0x10000) || index == view) {
             RaceShipPose pose = RACE_SHIP_OMITTED;
             unsigned selected = (unsigned)index;
@@ -475,18 +506,35 @@ ShipEnginePair ship_game_race_view_ships(ShipGame *game, int32_t view)
                     pose = RACE_SHIP_COCKPIT;
                 }
             }
-            if (pose == RACE_SHIP_FULL || pose == RACE_SHIP_DISTANT)
-                race_ship_exterior_pose(game, index, selected, pose == RACE_SHIP_FULL);
-            else if (pose == RACE_SHIP_COCKPIT)
+            if (pose == RACE_SHIP_FULL || pose == RACE_SHIP_DISTANT) {
+                exterior = pose == RACE_SHIP_FULL ? race->models.slots[selected * 3].model : race->models.pulses[index];
+                race_ship_exterior_pose(game, index, exterior, pose == RACE_SHIP_FULL);
+            } else if (pose == RACE_SHIP_COCKPIT)
                 race_ship_cockpit_pose(game, index);
             if (ship_game_capturing(game))
                 SHIP_EMIT(game, "ship", race_ship_draw(game, view, index, pose, selected));
+#ifndef SHIP_PSX
             /* The cockpit producer places the resident ship once itself,
              * then falls through to the placement shared by every entrant. */
             if (pose == RACE_SHIP_COCKPIT)
                 ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
+#endif
         }
+#ifdef SHIP_PSX
+        /* Publish first: preview brakes still use the previous resident pose.
+         * A flush may have changed the GTE, so always finish with the origin
+         * LLV0, even when the exterior already placed this very model. */
+        const ObjectHeader *resident = race->models.slots[index * 3].model;
+        if (!exterior) {
+            race_ship_basis(resident, ship);
+        } else if (exterior != resident) {
+            ship_matrix_copy((const MATRIX *)exterior->transform, (MATRIX *)resident->transform);
+            resident->transform->transform_dirty = 1;
+        }
+        race_ship_origin(game, resident, ship);
+#else
         ship_model_place(&game->gte, ship, race->models.slots[index * 3].model);
+#endif
     }
     return (ShipEnginePair){first, second};
 }

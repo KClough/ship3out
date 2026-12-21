@@ -139,6 +139,11 @@ static inline void ship_effect_event_reindex(ShipEventStorage *events)
 static inline unsigned ship_effect_event_next(const ShipEventStorage *events, unsigned start)
 {
     unsigned word = start / 32;
+#ifdef SHIP_PSX
+    /* Dense smoke rings usually have no gap. Avoid a software CTZ
+     * for each sprite in both the update and the camera pass. */
+    if (events->live[word] & (1u << (start % 32))) return start;
+#endif
     uint32_t bits = events->live[word] & (UINT32_MAX << (start % 32));
     while (!bits) {
         if (++word > events->mask / 32) return events->mask;

@@ -71,6 +71,18 @@ static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
     return (int32_t)(((int64_t)old * phase + (int64_t)now * (4096 - phase)) >> 12);
 }
 
+static inline void psx_blend_pose(MATRIX *out, const MATRIX *old, const MATRIX *now, int weight)
+{
+    for (unsigned a = 0; a < 3; ++a) {
+        out->t[a] = psx_blend(old->t[a], now->t[a], weight);
+        for (unsigned b = 0; b < 3; ++b) {
+            /* Unlike world positions, a halfword delta times Q12 fits in a word. */
+            int delta = old->m[a][b] - now->m[a][b];
+            out->m[a][b] = now->m[a][b] + ((delta * weight) >> 12);
+        }
+    }
+}
+
 /* When head_only is set, only entries[value] is valid in the result. */
 const RacerResetBlock *psx_sample_trail(const RacerResetBlock *block, bool head_only);
 void psx_draw_motion(ViewCamera *view, unsigned phase, bool endpoint);

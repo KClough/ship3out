@@ -58,6 +58,13 @@ static inline void ship_effect_four(ShipEffects *ctx, const int32_t points[4][3]
 
 static inline void ship_effect_uv(POLY_FT4 *out, const POLY_FT4 *source)
 {
+#ifdef SHIP_PSX
+    /* The DMA packet is word-aligned; its byte members hide that
+     * alignment from the compiler when copying UV and palette words. */
+    _Static_assert(_Alignof(POLY_FT4) >= 4, "sprite DMA alignment");
+    out = __builtin_assume_aligned(out, 4);
+    source = __builtin_assume_aligned(source, 4);
+#endif
     memcpy(&out->u0, &source->u0, 4);
     memcpy(&out->u1, &source->u1, 4);
     memcpy(&out->u2, &source->u2, 4);

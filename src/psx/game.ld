@@ -88,7 +88,14 @@ SECTIONS
     __restart_size = SIZEOF(.restart);
     ASSERT(__pause_size && __results_size && __restart_size, "missing SPU overlay")
     ASSERT(__pause_size + __results_size + __restart_size <= 32768, "SPU overlay budget exceeded")
-    .text : AT(ADDR(.text)) { *(.text .text.*) } > program
+    .text : AT(ADDR(.text)) {
+        /* Keep the hot projection passes and their helpers together
+           instead of letting unrelated code shift their 4 KiB cache slots. */
+        *(.text.draw_world.* .text.psx_render_scenery .text.scenery_untextured)
+        *(.text.ship_effect_four* .text.ship_effect_rtps* .text.ship_effect_screen.*
+          .text.ship_effect_uv.* .text.race_effects_publish*)
+        *(.text .text.*)
+    } > program
     .rodata : { *(.rodata .rodata.* .rdata .rdata.*) } > program
     .data : { *(.data .data.* .sdata .sdata.*) } > program
     /* disc.py zero-fills the executable through the fixed SDK boundary.

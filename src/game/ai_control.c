@@ -8,6 +8,9 @@
 #include <libgte.h>
 #include <stdbool.h>
 #include <stdio.h>
+#ifdef SHIP_PSX
+#include <string.h>
+#endif
 #include "ship_abort.h"
 
 static int32_t mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
@@ -269,7 +272,12 @@ static void decide(Ship *ships, int32_t index, const ShipAiControl *in, ShipAiMo
             ship_avoidance_steer(offset, in->avoidance, ships, (int16_t)index, neighbor);
         else
             ship_wander_edge(offset, in->avoidance, face, index);
+#ifdef SHIP_PSX
+        /* The range bands only gate weapon fire. */
+        if (ship->autopilot_time_left == 0 && ship->pickup) {
+#else
         if (ship->autopilot_time_left == 0) {
+#endif
             const bool wrapped = distance > in->section_count / 2;
             if (wrapped) distance -= in->section_count;
             int16_t rank = 100;
@@ -373,7 +381,14 @@ static void decide(Ship *ships, int32_t index, const ShipAiControl *in, ShipAiMo
         motion->face = next_face;
         /* Pads only add speed, which the direction above has already taken. */
         int16_t lateral, longitudinal;
-        ship_face_offsets(circuit, ships, (int16_t)index, &lateral, &longitudinal);
+#ifdef SHIP_PSX
+        /* Avoidance already stored the unclamped offset. Neither firing
+         * nor choosing a route changes the ship's section or position. */
+        if (path & 16)
+            memcpy(&lateral, ship->track_lateral_offset_bytes, sizeof lateral);
+        else
+#endif
+            ship_face_offsets(circuit, ships, (int16_t)index, &lateral, &longitudinal);
         if (pace && (face->flags & 0x20) && lateral < 0) ship->speed += pad;
         if (pace && (next_face->flags & 0x20) && lateral > 0) ship->speed += pad;
     } else {

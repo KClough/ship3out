@@ -220,16 +220,22 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowFrame *state, const C
         if (ship_scene_on && ship_scene_check_projection()) check_shadow(g, camera, corners, screen);
         shadow_grid(ctx, screen);
         for (unsigned row = 0; row < 4; ++row) {
+#ifndef SHIP_PSX
+            /* Retail links two adjacent mode packets. The second one
+             * sets the final state before any further drawing. */
             DR_MODE *mode = (void *)ctx->renderer->packets;
             ctx->renderer->packets += sizeof *mode;
             setlen(mode, 2);
             mode->code[0] = state->enabled | 0xe1000420u;
             mode->code[1] = 0;
+#endif
             shadow_row(ctx, quads, row);
             int32_t selected = depth[row == 3 ? 2 : row];
             ship_effect_drawmode(ctx->renderer, ctx->dither, 1, selected);
             ShipOrderingTag *head = &ctx->renderer->ot[selected >> 6];
+#ifndef SHIP_PSX
             addPrim(head, mode);
+#endif
             for (unsigned col = 0; col < 4; ++col)
                 addPrim(head, &quads[row * 4 + col]);
         }

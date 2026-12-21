@@ -108,6 +108,10 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
      * the preceding row instead of projecting every corner of every face. */
     uint32_t xy[2][SCENE_SKY_COLUMNS];
 #ifdef SHIP_PSX
+    _Static_assert(_Alignof(GridPrimitiveSet) >= 4, "sky DMA alignment");
+    rec = __builtin_assume_aligned(rec, 4);
+    POLY_G4 *tail = NULL;
+    unsigned previous_side = 0;
     /* RTPT borrows V1/V2. The strip's final RTPS restores every other
      * observable result, including the complete depth FIFO and FLAG. */
     const uint32_t xy1 = gte_read_data(gte, 2), z1 = gte_read_data(gte, 3);
@@ -133,7 +137,26 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
             gte_execute(gte, SHIP_GTE_RTPS);
             bottom[col] = gte_read_data(gte, 14);
         }
+#ifdef SHIP_PSX
+        /* SXY saturates X to [-1024,1023]. All negative, or all
+         * nonnegative with bit 9 set, misses even the full 512-wide
+         * draw area. Only the untextured grid is state-neutral. */
+        uint32_t common = bottom[0], combined = bottom[0];
+        for (unsigned j = 1; j < SCENE_SKY_COLUMNS; ++j) {
+            common &= bottom[j];
+            combined |= bottom[j];
+        }
+        unsigned side = (combined & 0x8000) ? common & 0x8000 : common & 0x200;
+        const bool outside = (previous_side & side) != 0;
+        previous_side = side;
+        /* Keep the first row as the prelinked OT head. Rebuild every
+         * surviving row link because this page may have skipped others. */
+        if (!row || (tail && outside)) continue;
+        if (tail) setaddr(tail, &rec->grid[row - 1][0]);
+        tail = &rec->grid[row - 1][SCENE_SKY_COLUMNS - 2];
+#else
         if (!row) continue;
+#endif
         const uint32_t *top = xy[(row - 1) & 1];
         const uint32_t *upper = scene_sky_colors[(cell + row - 1) & 63];
         const uint32_t *lower = scene_sky_colors[(cell + row) & 63];
@@ -150,6 +173,7 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
         }
     }
 #ifdef SHIP_PSX
+    setaddr(tail, &rec->strip[cell & 63]);
     gte_write_data(gte, 2, xy1);
     gte_write_data(gte, 3, z1);
     gte_write_data(gte, 4, xy2);
@@ -222,7 +246,9 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
     cell = (rotation[0] + scene_grid_azimuth_offset) >> 6;
     i = cell & 0x3f;
     off = (i + 24) % 64;
+#ifndef SHIP_PSX
     setaddr(&rec->grid[24][6], &rec->strip[i]);
+#endif
     rec->strip_last = &rec->strip[off];
     rec->strip_first = (POLY_FT4 *)nextPrim(rec->strip_last);
     const bool observe = ship_scene_on && ship_scene_check_projection();
