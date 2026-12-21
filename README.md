@@ -1,5 +1,9 @@
 # Ship3out: Recovered Edition
 
+> **This fork adds a work-in-progress New Nintendo 3DS port with stereoscopic 3D** (branch `n3ds`): see
+> [src/n3ds/README.md](src/n3ds/README.md) for building and running it. Ship3out is the work of
+> [hueponik](https://codeberg.org/hueponik/ship3out); everything below is their README.
+
 Ship3out is an unofficial reconstruction of **WipEout 3: Special Edition** for modern platforms. It runs game with a choice of Classic PlayStation graphics or high-resolution Remastered visuals.
 
 You must supply your own legally obtained copy of the game. Ship3out includes no original disc data, game assets or game executables.
