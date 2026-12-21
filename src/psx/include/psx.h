@@ -2,6 +2,7 @@
 #define SHIP_PSX_H
 
 #include "game_main.h"
+#include "weapon_dispatch.h"
 
 /* Fixed-address services and the console's one game instance. */
 extern ShipGame game;
@@ -40,18 +41,28 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
 void psx_begin_samples(void);
 void psx_reset_samples(void);
 void psx_present_sample(void);
-#ifdef SHIP_PSX_2MB
-void psx_release_sample(void);
-#endif
 
-enum {
-    PSX_PLAYER = 1, PSX_OPPONENTS = 2, PSX_SHADOWS = 4,
-    PSX_EXHAUST = 8, PSX_TRAILS = 16,
-    PSX_ALL = PSX_PLAYER | PSX_OPPONENTS | PSX_SHADOWS | PSX_EXHAUST | PSX_TRAILS,
-};
-extern volatile unsigned psx_layers;
-extern unsigned psx_deferred;
-extern bool psx_drawing_motion, psx_endpoint;
+extern bool psx_sampling, psx_drawing_motion, psx_endpoint;
+void psx_begin_motion(void);
+void psx_keep_weapon(unsigned slot, const ShipWeaponSample *sample);
+void psx_keep_birds(unsigned projected);
+void psx_keep_droid(unsigned racer);
+void psx_keep_flash(int index);
+void psx_draw_objects(unsigned weight);
+int psx_ship_offset(unsigned index, unsigned axis);
+void psx_offset_marker(ShipMarkerSample *marker);
+void psx_reset_hud(void);
+void psx_keep_overlay(int dim, int fade);
+void psx_draw_overlay(unsigned weight);
+void psx_prepare_hud(int index);
+void psx_draw_hud(unsigned weight);
+void psx_draw_controller(void);
+void psx_keep_pools(const ShipSpawnView *, uint8_t weather_offset);
+void psx_draw_pools(void);
+void psx_publish_pools(const ShipSpawnView *, uint8_t weather_offset);
+void psx_draw_tail(void);
+void psx_keep_scenery(const ObjectHeader *model);
+void psx_queue_scenery(ShipGameRenderer *renderer, ShipModelQueue *queue);
 /* Q12 weight of the previous pose. No division per component. */
 static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
 {

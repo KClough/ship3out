@@ -277,18 +277,20 @@ static void publish_world_view(void *context, const ShipWorldView *selection)
     ShipGame *game = context;
     ShipRaceVisual *visual = game->race.visual;
     ShipGameRenderer *renderer = &game->host->game_renderer;
+#ifdef SHIP_PSX
+    if (psx_interpolate && psx_sampling) {
+        ShipWorldView world;
+        if (selection) world = *selection;
+        psx_sample_world(game, race_active_racer - race_racers, selection ? &world : NULL, !race_countdown_state.halt);
+        return;
+    }
+#endif
     if (!selection) {
         ship_game_render_world.draw(renderer, NULL);
         return;
     }
     ShipWorldView world = *selection;
     world.eye = visual->eye->object;
-#ifdef SHIP_PSX
-    if (psx_interpolate && !race_split_screen) {
-        psx_sample_world(game, race_active_racer - race_racers, &world, !race_countdown_state.halt);
-        return;
-    }
-#endif
     SHIP_EMIT(game, "world", ship_game_render_world.draw(renderer, &world));
 }
 
@@ -368,6 +370,9 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         if (capture) {
             ship_output_sample(&race->visual->outputs, &race->outputs, race_active_racer,
                                game->host->game_renderer.frame, game->host->game_renderer.watch);
+#ifdef SHIP_PSX
+            if (!psx_interpolate || !psx_sampling)
+#endif
             SHIP_EMIT(game, "outputs",
                 ship_output_render(&race->visual->outputs, &race->visual->effects, race->visual->eye));
         }
@@ -377,9 +382,6 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_trails(game);
         ship_game_race_view_tail(game, i);
         ship_game_race_view_flush(game);
-#ifdef SHIP_PSX
-        if (psx_interpolate && capture && psx_deferred) psx_finish_sample();
-#endif
         if (capture) {
 #ifndef SHIP_PSX
             ship_scene_classic_live = false;

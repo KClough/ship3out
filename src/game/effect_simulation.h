@@ -55,7 +55,17 @@ typedef struct {
      * (ship_effect_update_step); the draw then leaves spawns alone. */
     ShipMotionStep step;
     ShipSpawnEffects *spawns;
+#ifdef SHIP_PSX
+    /* Only the 1X simulation runs here. Pit bursts finish writing their
+     * anchors before the view borrows the substep storage. */
+    union {
+        ShipEffectBirths births;
+        ShipPoolSample pool_sample;
+    };
+    _Static_assert(sizeof(ShipPoolSample) <= sizeof(ShipEffectBirths), "PSX pool sample must fit");
+#else
     ShipEffectBirths births;
+#endif
 } ShipEffectUpdate;
 /* 801382b4. One original update: when unsuppressed, clear far color, update
  * mode-4 weather or mode-6 backdrop, then (if enabled) camera debris, section

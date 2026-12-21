@@ -1,6 +1,9 @@
 /* Native race simulation caller. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
 #include "collision_vectors.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include "game_state.h"
 #include "asset.h"
 #include "event_data.h"
@@ -342,9 +345,21 @@ void ship_game_race_view_notifies(ShipGame *game)
         if (!capture) continue;
         ShipWeaponSample sample;
         ship_weapon_sample(&sample, &contexts.weapons, record, &contexts.markers);
+#ifdef SHIP_PSX
+        if (psx_interpolate && psx_sampling) {
+            psx_keep_weapon(next - 1, &sample);
+            continue;
+        }
+#endif
         SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &sample));
     }
     const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
+#ifdef SHIP_PSX
+    if (capture && psx_interpolate && psx_sampling) {
+        psx_keep_flash(flash);
+        return;
+    }
+#endif
     if (capture) SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash));
 }
 

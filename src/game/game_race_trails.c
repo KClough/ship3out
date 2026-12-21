@@ -1000,13 +1000,8 @@ void ship_game_race_view_trails(ShipGame *game)
 void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame *frame)
 {
     const ShipGameRace *race = &game->race;
-    bool mesh = true, exhaust = true;
 #ifdef SHIP_PSX
-    if (psx_interpolate && (psx_deferred & (PSX_TRAILS | PSX_EXHAUST))) {
-        mesh = psx_drawing_motion == !!(psx_deferred & PSX_TRAILS);
-        exhaust = psx_drawing_motion == !!(psx_deferred & PSX_EXHAUST);
-        if (!mesh && !exhaust) return;
-    }
+    if (psx_interpolate && psx_sampling && !psx_drawing_motion) return;
 #endif
     race->visual->gouraud_quad_bytes = 0;
     race->visual->trail_quads = 0;
@@ -1032,7 +1027,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
     }
 #endif
     const RacerResetBlock *blocks = frame->engines;
-    for (unsigned i = 0; mesh && i < 15; ++i) {
+    for (unsigned i = 0; i < 15; ++i) {
         const ShipTrailEmitter *emitter = &frame->emitters[i];
         if (!emitter->eligible) continue;
         if (i != player) {
@@ -1059,9 +1054,9 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
     }
     for (unsigned i = 0; i < 15; ++i) {
         const ShipTrailEmitter *emitter = &frame->emitters[i];
-        if (exhaust && emitter->exhaust)
+        if (emitter->exhaust)
             race_trail_glow(game, &blocks[i], i, emitter->volume, &road_seed);
-        if (mesh && emitter->tips) {
+        if (emitter->tips) {
             Ship tip_ship;
             tip_ship.rate[0] = emitter->rate;
             tip_ship.yaw_rate_limit = emitter->limit;

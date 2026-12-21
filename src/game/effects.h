@@ -115,6 +115,18 @@ typedef struct {
     uint32_t live[SHIP_EVENT_CAPACITY / 32];
 } ShipEventStorage;
 
+#ifdef SHIP_PSX
+/* After the pool pass, up to 16 scene emitters can replace three ring
+ * entries apiece. Particles only fill free slots; sparks can be consumed. */
+typedef struct {
+    EventRec48 previous[16 * 3];
+    unsigned first, count;
+    uint32_t particles;
+    unsigned used;
+    uint16_t *active; /* low byte: event slot; high byte: pending spark */
+} ShipPoolSample;
+#endif
+
 /* Rebuild after changing ring width or importing raw retail records. */
 static inline void ship_effect_event_reindex(ShipEventStorage *events)
 {
@@ -204,6 +216,7 @@ typedef struct {
      * renderers and effects left after their screen pair. */
 #ifdef SHIP_PSX
     uint32_t *scratch;
+    const ShipPoolSample *pool_sample;
 #else
     union {
         uint32_t scratch[SHIP_SCRATCH_WORDS];

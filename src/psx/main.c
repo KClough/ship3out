@@ -89,14 +89,8 @@ void psx_video_apply(PsxFps fps, bool ntsc)
 }
 
 const bool psx_interpolate = true;
-#ifndef PSX_LAYERS
-#define PSX_LAYERS PSX_ALL
-#endif
-/* Debugger-selectable at tick boundaries for layer cost measurements. */
-volatile unsigned psx_layers = PSX_LAYERS;
 #else
 const bool psx_interpolate = false;
-volatile unsigned psx_layers;
 #endif
 
 #ifdef SHIP_PSX_FIXED
@@ -221,9 +215,6 @@ static void race(void)
 #endif
         if (!ship_game_race_frame(&game, &tick)) break;
 #ifdef SHIP_PSX_FIXED
-#ifdef SHIP_PSX_2MB
-        psx_release_sample();
-#endif
         /* Catch up through the same view updates without recording a picture. */
         ShipRaceVisual *visual = game.race.visual;
         if (behind && !race_countdown_state.halt &&

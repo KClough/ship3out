@@ -9,7 +9,6 @@ static MATRIX mixed[15][3];
 static RacerResetBlock ring;
 static unsigned trail_weight;
 
-unsigned psx_deferred;
 bool psx_drawing_motion, psx_endpoint;
 
 static bool nearby(int32_t old, int32_t now)
@@ -96,7 +95,6 @@ static void draw_fleet(ShipGameRenderer *render, ShipRaceVisual *visual, ViewCam
     ShipModelQueue *queue = &visual->model_queue;
     for (unsigned k = 0; k < f->used; ++k) {
         const unsigned i = f->order[k];
-        if (!(psx_deferred & (i == f->player ? PSX_PLAYER : PSX_OPPONENTS))) continue;
         const ShipBodyFrame *p = &f->body[i], *old = &last->body[i];
         for (unsigned part = 1; part <= p->count; ++part) {
             /* PAL queues both brakes before the body. */
@@ -131,6 +129,25 @@ static void draw_fleet(ShipGameRenderer *render, ShipRaceVisual *visual, ViewCam
     }
 }
 
+/* Match the hull's interpolation without moving the authoritative ship. */
+int psx_ship_offset(unsigned index, unsigned axis)
+{
+    const ShipRaceVisual *v = game.race.visual;
+    const ShipBodyFrame *p = &v->fleet[v->fleet_slot].body[index];
+    const ShipBodyFrame *old = &v->fleet[v->fleet_slot ^ 1].body[index];
+    if (!trail_weight || !p->count || !old->count || p->kind != old->kind || p->model != old->model) return 0;
+    const MATRIX *a = &old->pose[0], *b = &p->pose[0];
+    for (unsigned i = 0; i < 3; ++i)
+        if (!nearby(a->t[i], b->t[i])) return 0;
+    return psx_blend(a->t[axis], b->t[axis], trail_weight) - b->t[axis];
+}
+
+void psx_offset_marker(ShipMarkerSample *marker)
+{
+    for (unsigned a = 0; a < 3; ++a)
+        marker->position[a] += psx_ship_offset(marker->index, a);
+}
+
 void psx_draw_motion(ViewCamera *view, unsigned weight, bool endpoint)
 {
     ShipRaceVisual *visual = game.race.visual;
@@ -147,22 +164,25 @@ void psx_draw_motion(ViewCamera *view, unsigned weight, bool endpoint)
     const ShipCameraFrame *frame = &visual->published[0];
     SetGeomOffset(frame->geometry[0], frame->geometry[1]);
     ship_world_projection(renderer->gte, rotation->m, frame->lens.aspect, frame->lens.screen, frame->lens.distance);
-    draw_fleet(render, visual, view, weight);
-    if (psx_deferred & PSX_SHADOWS) draw_shadows(visual, weight, endpoint ? 2 : game.host->frame.index);
-    if (psx_deferred & (PSX_TRAILS | PSX_EXHAUST)) {
-        trail_weight = weight;
-        ship_game_race_view_trails_draw(&game, &visual->trails);
-    }
-    /* The previous page can become due while we build this one. Service
-     * it before the fleet packet walk and before the endpoint splice. */
-    psx_service_display();
+    /* Bind before any push: even a capacity flush needs the sampled eye. */
     ShipModelQueue *queue = &visual->model_queue;
-    if (queue->count) {
-        /* Supply the sampled parent to the ordinary model renderer. */
-        queue->parents[0] = (const TransformObject *)game.race.camera.object;
-        ship_gte_compose_transform(renderer->gte, rotation, (const MATRIX *)view->object, &queue->parent_pose[0]);
-        ship_game_render_models(render, queue);
-    }
+    queue->parents[0] = (const TransformObject *)game.race.camera.object;
+    ship_gte_compose_transform(renderer->gte, rotation, (const MATRIX *)view->object, &queue->parent_pose[0]);
+    queue->parents[1] = (const TransformObject *)view->object;
+    queue->parent_pose[1] = queue->parent_pose[0];
+    trail_weight = weight;
+    psx_draw_hud(weight);
+    psx_draw_controller();
+    psx_draw_objects(weight);
+    psx_service_display();
+    ship_world_projection(renderer->gte, rotation->m, frame->lens.aspect, frame->lens.screen, frame->lens.distance);
+    psx_draw_pools();
+    draw_fleet(render, visual, view, weight);
+    draw_shadows(visual, weight, game.host->frame.index);
+    ship_game_race_view_trails_draw(&game, &visual->trails);
+    psx_service_display();
+    ship_world_projection(renderer->gte, rotation->m, frame->lens.aspect, frame->lens.screen, frame->lens.distance);
+    psx_draw_tail();
     psx_service_display();
     psx_endpoint = psx_drawing_motion = false;
     visual->eye = eye;

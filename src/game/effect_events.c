@@ -58,10 +58,24 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
     if (!pool) ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
-    for (unsigned i = 0; i < *ctx->event_mask; ++i) {
+    unsigned count = *ctx->event_mask;
+#ifdef SHIP_PSX
+    const ShipPoolSample *sample = ctx->pool_sample;
+    if (sample) count = sample->used;
+#endif
+    for (unsigned n = 0; n < count; ++n) {
+        unsigned i = n;
+#ifdef SHIP_PSX
+        if (sample) i = (uint8_t)sample->active[n];
+#endif
         const EventRec48 *record = &ctx->events[i];
-        if (!record->active)
-            continue;
+#ifdef SHIP_PSX
+        if (sample) {
+            unsigned offset = (i - sample->first) & (SHIP_EVENT_CAPACITY - 1);
+            if (offset < sample->count) record = &sample->previous[offset];
+        }
+#endif
+        if (!record->active) continue;
         unsigned id = record->id;
         /* GP0 quantizes each puff before additive blending. At 8x the
          * divided tint is nearly black even on a white texel. Draw one
@@ -150,7 +164,11 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                 }
             }
         }
-        if (record->pad_2c) {
+        bool spark = record->pad_2c;
+#ifdef SHIP_PSX
+        if (sample) spark = sample->active[n] & 0x100;
+#endif
+        if (spark) {
             LINE_F2 *line = (void *)renderer->packets;
             renderer->packets += sizeof *line;
             line_outcome = 1 + ship_effect_project_axis(ctx, record->data);

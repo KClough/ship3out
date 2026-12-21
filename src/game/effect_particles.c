@@ -51,6 +51,9 @@ static void draw_particles(ShipEffects *ctx, uint32_t pool)
         const ParticleRecord *record = &ctx->particles[i].body;
         if (!record->active || record->id > 4)
             continue;
+#ifdef SHIP_PSX
+        if (ctx->pool_sample && !(ctx->pool_sample->particles & (1u << i))) continue;
+#endif
         const POLY_FT4 *source = record->id < 3
                                      ? &templates[record->id == 1]
                                      : &ctx->particle_templates[record->id - 3][record->kind];
