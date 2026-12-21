@@ -16,7 +16,7 @@ typedef struct {
 #ifndef SHIP_PSX_2MB
     PsxPacketPage endpoint;
 #endif
-    ShipOrderingTag seed[BUCKETS];
+    ShipOrderingTag overlay;
     uint32_t seen[];
 } SampleWorkspace;
 
@@ -33,6 +33,8 @@ static struct {
 #ifdef SHIP_PSX_2MB
     ShipFrameBuffer *owner;
     bool clean_start;
+    uint8_t *retained;
+    size_t retained_bytes;
 #endif
 } sample __attribute__((section(".bss.psx_low.sample")));
 
@@ -171,14 +173,20 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
         sample.clean_start = render->renderer->packets == page->packets &&
             render->renderer->quads == page->quads && render->renderer->split == page->triangles;
 #endif
-        memcpy(late_ot, render->renderer->ot, sizeof late_ot);
+        /* Before the world, only bucket zero has received packets
+         * (menu, fade, text and the view's overlay environment). */
+        sample.workspace->overlay = render->renderer->ot[0];
         sample.index = index;
         retain_world(world);
     }
     ship_game_render_world.draw(render, world);
     psx_service_display();
-    if (pair) memcpy(sample.early, render->renderer->ot, sizeof sample.early);
-    else remember_camera(frame);
+    if (pair) {
+        memcpy(sample.early, render->renderer->ot, sizeof sample.early);
+#ifdef SHIP_PSX_2MB
+        sample.retained = render->renderer->packets;
+#endif
+    } else remember_camera(frame);
 }
 
 /* Retain the later layer (HUD, sky, particles) at its original depth. */
@@ -200,7 +208,12 @@ void psx_finish_sample(void)
 {
     /* The endpoint prepends to private heads. Shared packets below
      * them are read-only until the first DMA releases the buffer. */
-    if (sample.index >= 0) memcpy(sample.base, game.host->renderer.ot, sizeof sample.base);
+    if (sample.index >= 0) {
+        memcpy(sample.base, game.host->renderer.ot, sizeof sample.base);
+#ifdef SHIP_PSX_2MB
+        sample.retained_bytes = game.host->renderer.packets - sample.retained;
+#endif
+    }
     psx_service_display();
     psx_draw_motion(&sample.binding.camera, sample.weight, false);
     if (sample.index < 0) psx_deferred = 0;
@@ -221,14 +234,15 @@ static void claim_page(ShipFrame *frame, ShipFrameBuffer *buffer)
 }
 
 #ifdef SHIP_PSX_2MB
-/* Splice in the new world and move retained commands off the first
- * packet page in one walk. OT, text and sky stay pinned by frame index.
- * If we run out of space, finish the splice but keep both pages pinned. */
+/* The retained commands occupy a contiguous slice between world and
+ * motion. Copy it in one transfer; relocate only links into that slice.
+ * If it won't fit, keep both pages pinned through the endpoint DMA. */
 static void detach_endpoint(ShipFrameBuffer *first, ShipFrameBuffer *world, uint8_t *out)
 {
-    const uintptr_t start = (uintptr_t)first->packets;
-    size_t space = SHIP_FRAME_PACKET_BYTES - (out - world->packets);
-    bool shared = false;
+    const uintptr_t start = (uintptr_t)sample.retained;
+    const size_t size = sample.retained_bytes;
+    const bool shared = size > SHIP_FRAME_PACKET_BYTES - (out - world->packets);
+    if (!shared) memcpy(out, sample.retained, size);
     ShipOrderingTag *ot = first->ot;
     const ShipOrderingTag *base = sample.base, *early = sample.early, *late = late_ot;
     for (; base != sample.base + BUCKETS; ++base, ++early, ++late, ++ot) {
@@ -241,20 +255,10 @@ static void detach_endpoint(ShipFrameBuffer *first, ShipFrameBuffer *world, uint
         *link = *base;
         do {
             ShipOrderingTag *packet = nextPrim(link);
-            if (!shared && (uintptr_t)packet - start < sizeof(PsxPacketPage)) {
-                const size_t words = getlen(packet) + 1u;
-                const size_t bytes = words * sizeof(ShipPacketWord);
-                if (bytes <= space) {
-                    /* DMA packets are aligned words. Avoid spilling the
-                     * entire chain walk for a small memcpy per packet. */
-                    ShipPacketWord *target = (ShipPacketWord *)out;
-                    const ShipPacketWord *source = (const ShipPacketWord *)packet;
-                    for (size_t j = 0; j < words; ++j) target[j] = source[j];
-                    setaddr(link, out);
-                    packet = (ShipOrderingTag *)out;
-                    out += bytes;
-                    space -= bytes;
-                } else shared = true;
+            const uintptr_t offset = (uintptr_t)packet - start;
+            if (!shared && offset < size) {
+                setaddr(link, out + offset);
+                packet = (ShipOrderingTag *)(out + offset);
             }
             link = packet;
         } while (link->tag != end);
@@ -308,6 +312,11 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     ShipGameRenderer *render = &host->game_renderer;
     ShipRenderer extra = host->renderer;
     extra.ot = late_ot;
+    /* Only build a second table if we actually draw another picture.
+     * The links must lead back into the driving OT, not into late_ot. */
+    late_ot[0] = sample.workspace->overlay;
+    uint32_t address = (uintptr_t)buffer->ot & 0xffffffu;
+    for (unsigned i = 1; i < BUCKETS; ++i, address += 4) late_ot[i].tag = address;
     extra.packets = world->packets;
     extra.quads = world->quads;
     extra.split = world->triangles;
@@ -378,8 +387,6 @@ void psx_present_sample(void)
             /* The next queued VSync page is at least one field later. */
             if (frame->period && sample.weight == 4096) weight = 2048;
             if (weight >= sample.weight) break;
-            if (reuse) memcpy(late_ot, sample.workspace->seed, sizeof late_ot);
-            else if (!frame->period) memcpy(sample.workspace->seed, late_ot, sizeof late_ot);
             draw_extra(index, weight, reuse);
             reuse = true;
         }
