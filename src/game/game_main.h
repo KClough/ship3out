@@ -92,6 +92,11 @@ typedef struct {
     uint8_t *texture_images[400];
     ShipHudQuads hud_quads;
     ShipRaceVisual race_visual;
+    ShipRaceSignals signals;
+#ifndef SHIP_PSX
+    ShipSceneSignals scene_signals;
+    ShipFullEffects full_storage;
+#endif
     ShipDrawAudit audit;
 } ShipGameHost;
 
@@ -187,8 +192,8 @@ typedef struct ShipGame {
     ShipTextInput text;         /* typed keys an editor has not taken yet */
 } ShipGame;
 
-/* A projection may write its host, never advance an owner. Audit individual
- * producers, not the update that supplies them. Bodies must not exit early. */
+/* Audit both sides of the handoff and individual producers inside draw.
+ * Bodies must not exit early. */
 #if defined(SHIP_NO_DISPLAY) || defined(SHIP_PSX)
 #define SHIP_EMIT(g, label, ...) do { __VA_ARGS__; } while (0)
 #else
@@ -215,7 +220,7 @@ static inline bool ship_game_capturing(const ShipGame *game)
 
 static inline ShipFullEffects *ship_game_full_effects(const ShipGame *game)
 {
-    return ship_game_capturing(game) ? game->race.visual->full_effects : NULL;
+    return game->race.signals ? game->race.signals->full_effects : NULL;
 }
 
 /* One latched logical input per player. Source storage need only survive
@@ -394,16 +399,8 @@ void ship_game_race_frame_world(ShipGame *);
 void ship_game_race_publish_world(ShipGame *);
 ShipRaceExit ship_game_race_frame_feedback(ShipGame *, uint8_t *actuators);
 void ship_game_race_view_begin(const ShipGame *);
-void ship_game_race_view_prepare(ShipGame *, int32_t index);
-bool ship_game_race_hud_update(ShipGame *, int32_t index, ShipHudWidgets *, ShipHudFrame *, ShipHudPlan *);
-void ship_game_race_view_hud(ShipGame *, int32_t index);
 typedef struct { int32_t first, second; } ShipEnginePair;
-ShipEnginePair ship_game_race_view_ships(ShipGame *, int32_t index);
 void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
-void ship_game_race_view_shadows(const ShipGame *);
-void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
-void ship_game_race_view_controller(ShipGame *, int32_t index);
-void ship_game_race_view_birds(ShipGame *);
 void ship_game_race_pause(ShipGame *);
 void ship_game_race_results(ShipGame *);
 /* 8012c100 from 8012ba1c: the countdown's two text lines (0x109, 0xea). */
@@ -411,9 +408,6 @@ void ship_game_race_countdown_text(const ShipGame *);
 /* The playing track's "ARTIST - TITLE" along the bottom edge after the fly-by
  * starts; RUNNING false under the pause menu. */
 void ship_game_race_music_banner(const ShipGame *, bool running);
-void ship_game_race_view_droid(ShipGame *);
-void ship_game_race_view_notifies(ShipGame *);
-void ship_game_race_view_effects(ShipGame *);
 /* PAL 2X-8X: R's effects at substep `phase`, drawn again from copies through
  * each view's PAL pass into the recorder's substep block. Writes no game
  * state. */
@@ -427,10 +421,7 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 /* Wet-track lights at the substep's ship and camera poses. */
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
-void ship_game_race_view_trails(ShipGame *);
 void ship_game_race_view_trails_draw(const ShipGame *, const ShipTrailFrame *);
-void ship_game_race_view_tail(ShipGame *, int32_t index);
-void ship_game_race_view_flush(ShipGame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);
 void ship_game_race_listeners(ShipGame *);
 bool ship_game_race_frame_end(ShipGame *);

@@ -877,8 +877,11 @@ static void missile_lock_cases(void)
         Ship before_ships[15]; memcpy(before_ships, game->ships, sizeof before_ships);
         ShipLockOn before_locks[15]; memcpy(before_locks, game->locks, sizeof before_locks);
         begin(); emit(75); emit((uint32_t)index);
+        uint8_t acquired[2] = {0};
         ship_missile_lock_on_refresh(sound, spatial, game->ships, game->order, count, game->racers,
-                                     game->laps, lap_length, game->locks, index);
+                                     game->laps, lap_length, acquired, index);
+        for (unsigned slot = 0; slot < 2; ++slot)
+            if (acquired[slot]) game->locks[index].weight[slot] = acquired[slot];
         for (unsigned i = 0; i < 15; ++i) {
             for (unsigned slot = 0; slot < 2; ++slot) {
                 emit((uint8_t)game->ships[i].target[slot]);

@@ -2493,9 +2493,7 @@ static unsigned glow_sample_calls, glow_sample_counted, glow_sample_lit;
 static void glow_sample_cases(FILE *out)
 {
     static RacerTrailState trail[15];
-    static Racer racers[15], player_racer;
     static uint32_t pixels[0x1000];
-    Racer *player = &player_racer;
     for (unsigned n = 0; n < 1200; ++n) {
         const unsigned index = corner_random() % 15;
         RacerTrailState *state = &trail[index];
@@ -2543,10 +2541,9 @@ static void glow_sample_cases(FILE *out)
         }
         const RacerTrailState before = *state;
         int32_t result;
-        racers[index].control_type = type;
-        player->destroyed = destroyed;
+        const uint16_t mask = type ? 0 : destroyed ? 0x4210 : 0x7fff;
         RECT read;
-        result = ship_effect_glow_sample(state, racers, (int32_t)index, player, clock, pixels, &read);
+        result = ship_effect_glow_sample(state, mask, clock, pixels, &read);
         if (stamp < 4 && !type && area && area <= 0x1000) {
             assert(read.x == before.glow_box_x && read.y == before.glow_box_y);
             assert(read.w == before.glow_box_width && read.h == before.glow_box_height);

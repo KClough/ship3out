@@ -42,7 +42,7 @@ typedef struct {
     union {
         ObjectHeader *node;
         unsigned target;
-        ShipBurstSample burst;
+        ShipBurstStep burst;
     };
 } ShipWeaponOutput;
 
@@ -175,9 +175,9 @@ static inline int32_t ship_weapon_flight(ShipMotionStep step, int32_t *velocity,
     *velocity = (int32_t)((uint32_t)before + (uint32_t)ship_motion_damping(step, change, 1.0 / (1u << drag)));
     return ship_motion_delta(step, ship_motion_drift(step, before, *velocity));
 }
-/* 8015b338: start next at zero. Run the next positive record's notify,
- * leaving its result in weapons->output. Consume it before advancing.
- * NULL ends the pass; the caller then advances HUD flash 80156d54. */
+/* 8015b338: start next at zero. Place the next positive record's model
+ * or recover its completed plasma step. Consume weapons->output before
+ * advancing, since successive hooks can share a scene entry. */
 const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsigned *next);
 void ship_weapon_sample(ShipWeaponSample *, const ShipWeapons *, const CallbackRecord *,
                         const ShipMarkerEffects *);

@@ -51,7 +51,8 @@ void ship_game_projection(ShipGameRenderer *game,s16 left,s16 right,s32 width,
                           s16 height,s16 horizontal_scale,s16 vertical_scale);
 const MATRIX *ship_game_camera_matrix(const ShipGameRenderer *game, const TransformObject *object);
 void ship_game_world_load(const ShipCircuitResources *resources);
-extern const ShipWorldSink ship_game_render_world;
+extern const ShipWorldSink ship_game_world_storage;
+void ship_game_draw_world(ShipGameRenderer *, const ShipWorldView *);
 void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsigned view,
                             const ViewCamera *camera, bool override, const int32_t eye[3]);
 void ship_game_frozen_world(const ShipGameRenderer *game, const ShipWorldSample *sample);

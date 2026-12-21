@@ -91,21 +91,24 @@ static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord 
         y = add(y, pos->vy);
         z = add(z, pos->vz);
     }
-    view->candidates |= 1u << slot;
-    ShipSpawnProjection *sample = &view->slots[slot];
+    if (view) view->candidates |= 1u << slot;
+    ShipSpawnProjection driving;
+    ShipSpawnProjection *sample = view ? &view->slots[slot] : &driving;
     sample->anchor[0] = x;
     sample->anchor[1] = y;
     sample->anchor[2] = z;
     sample->enabled = record->enabled;
 #ifndef SHIP_NO_DISPLAY
-    sample->count = record->count;
-    sample->life = record->life;
-    sample->size = record->size;
-    if (!record->enabled) {
-        for (unsigned i = 0; i < 3; ++i) sample->tint_rgb[i] = record->tint_rgb[i];
-    } else {
-        sample->tint_rgb[0] = sample->tint_rgb[1] = sample->tint_rgb[2] = (uint8_t)(record->scale >> 12);
-        if (record->enabled == 1) sample->angle = record->angle;
+    if (view) {
+        sample->count = record->count;
+        sample->life = record->life;
+        sample->size = record->size;
+        if (!record->enabled) {
+            for (unsigned i = 0; i < 3; ++i) sample->tint_rgb[i] = record->tint_rgb[i];
+        } else {
+            sample->tint_rgb[0] = sample->tint_rgb[1] = sample->tint_rgb[2] = (uint8_t)(record->scale >> 12);
+            if (record->enabled == 1) sample->angle = record->angle;
+        }
     }
 #endif
     if (!spawn_project(g, sample)) return false;
@@ -120,9 +123,9 @@ static bool ship_effect_spawn_sample(Gte *g, const ViewObject *eye, SpawnRecord 
 void ship_effect_spawns_update(Gte *g, const ViewObject *eye, SpawnRecord records[4], const Ship *ships,
                                 uint32_t *random_state, ShipSpawnView *view)
 {
-    view->candidates = view->visible = 0;
+    if (view) view->candidates = view->visible = 0;
     for (unsigned slot = 0; slot < 4; ++slot)
-        if (ship_effect_spawn_sample(g, eye, &records[slot], ships, random_state, view, slot))
+        if (ship_effect_spawn_sample(g, eye, &records[slot], ships, random_state, view, slot) && view)
             view->visible |= 1u << slot;
 }
 

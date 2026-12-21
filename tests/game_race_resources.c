@@ -295,7 +295,9 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
             ship_scene_enable(SCENE_DRAW_ALL);
             ship_scene_discard();
         }
-        ship_game_visit_world(&circuit, &visibility, &camera, &ship_game_render_world, &game);
+        ShipWorldView world;
+        ship_game_visit_world(&circuit, &visibility, &camera, &ship_game_world_storage, &world);
+        ship_game_draw_world(&game, &world);
         ShipModelQueue models = {.count = 0};
         for (unsigned i = 0; i < ship_count; ++i)
             ship_model_queue_push(&game, &models, ship_nodes[i], (u8)(frame % 3), 0x3f7fbf, 0);

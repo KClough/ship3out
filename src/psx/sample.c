@@ -147,7 +147,7 @@ static void draw_world(ShipWorldView *world, ViewCamera *view)
     psx_draw_overlay(sample.weight);
     ship_renderer_link(host->renderer.ot, &host->display.overlay[host->presentation.page].dr_env);
     if (world) world->eye = view->object;
-    ship_game_render_world.draw(&host->game_renderer, world);
+    ship_game_draw_world(&host->game_renderer, world);
     psx_service_display();
 }
 

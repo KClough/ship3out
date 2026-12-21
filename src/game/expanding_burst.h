@@ -5,6 +5,16 @@
 #include "racer.h"
 #include "track.h"
 #include "wipe/gte.h"
+#include <stdbool.h>
+
+/* The face is chosen before the anchor moves the record. Retain it and
+ * the two scalar results, not the 32 particle positions or billboards. */
+typedef struct {
+    const TrackFace *face;
+    uint16_t depth;
+    uint8_t alternation;
+    bool active;
+} ShipBurstStep;
 
 /* Retail inputs of 80155e40 besides the record, reached through
  * `ShipWeapons.burst` (weapon_dispatch.h). */
@@ -16,6 +26,7 @@ typedef struct {
     uint32_t *random_state;       /* 80104aa0 */
     int32_t start;                /* DAT_801783c4 (DAT_8017839c[10]), retail 10 */
     int32_t length;               /* DAT_801783b8 (DAT_8017839c[7]), retail 15 */
+    const ShipBurstStep *completed; /* draw only, indexed by callback slot */
 } ShipExpandingBurst;
 
 typedef struct {

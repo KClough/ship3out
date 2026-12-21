@@ -6,6 +6,7 @@ GAME_MAIN_UNITS += music_source
 MUSIC_SOURCE_SRCS := src/game/music_source.c
 endif
 GAME_MAIN_HEADERS := src/game/game_main.h src/game/game_state.h src/game/game_race.h src/game/game_race_menu.h src/game/nfe_runtime.h src/game/nfe_cards.h src/game/executable_data.h src/game/cpu_profile.h src/game/race_entry.h src/psyz/card.h $(GAME_LOADING_HEADERS)
+GAME_MAIN_HEADERS += src/game/race_snapshot.h src/game/race_view.h src/game/race_fleet.h src/game/race_notify.h src/game/race_effect_visit.h
 GAME_MAIN_OBJS := $(addprefix $(BUILD)/game/game-main/,$(addsuffix .o,$(GAME_MAIN_UNITS)))
 GAME_MUSIC_OBJS := $(addprefix $(BUILD)/game/game-main/,music_playlist.o music_decode.o music_source.o)
 $(GAME_MUSIC_OBJS): GAME_UNIT_CFLAGS += $(SDL_CFLAGS)

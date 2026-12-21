@@ -377,7 +377,7 @@ void ship_game_race_trails(ShipGame *game)
     memset(race->visual->scene_trail_samples, 0, sizeof race->visual->scene_trail_samples);
 #endif
     for (unsigned i = 0; i < race_racer_count; ++i)
-        race->visual->trail_state[i] = (RacerTrailState){.glow_box_clock = -2};
+        race->visual->glow.history[i] = (RacerTrailState){.glow_box_clock = -2};
     heap_blk *heap = ship_temp_heap;
     race->visual->trail_models = ship_heap_alloc_rear(heap, 15 * sizeof *race->visual->trail_models);
     if (!race->visual->trail_models) abort();

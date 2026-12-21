@@ -63,7 +63,9 @@ bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                          const uint8_t targeted[15], int32_t index);
 
 /* 8014f378, including its 8014f01c path when ship flags bit 3 is clear:
- * refresh both target bytes and their lock-on weights. Stale targets clear on
+ * refresh both target bytes. Report only new assignments; a later
+ * substep with no acquisition leaves the previous signal intact.
+ * Stale targets clear on
  * a track-side change, flags_ec 0x10000, or the path's lap-distance limit.
  * Empty slots search forward with 800e5358 when bit 3 is set and backward with
  * 800e5144 otherwise, then reuse the last found target when necessary. Every
@@ -72,7 +74,7 @@ bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
 bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                                   Ship ships[15], const ShipListEntry *order, int16_t count,
                                   const Racer *racers, const LapSlot *lap_slots, int16_t lap_length,
-                                  ShipLockOn locks[15], int32_t index);
+                                  uint8_t acquired[2], int32_t index);
 
 typedef struct {
     unsigned face;

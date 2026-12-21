@@ -97,12 +97,12 @@ static void visit_object(const void *opaque, unsigned index)
 }
 
 static void visit_world(const ShipCircuitResources *resources, const ShipGameVisibility *visibility,
-                        ShipWatchVisibility *watch, const ViewCamera *camera, const ShipWorldSink *sink, void *context)
+                        ShipWatchVisibility *watch, const ViewCamera *camera, const ShipWorldSink *sink, ShipWorldView *result)
 {
     /* Retail tests both slots; the second wins when cameras alias. */
     const unsigned slot = camera == visibility->cameras[1];
     if (!slot && camera != visibility->cameras[0]) {
-        if (sink) sink->draw(context, NULL);
+        if (result) *result = (ShipWorldView){0};
         return;
     }
     const unsigned direction = visibility->directions[slot];
@@ -114,17 +114,17 @@ static void visit_world(const ShipCircuitResources *resources, const ShipGameVis
     };
     const WorldVisit visit = {.view = &view, .objects = resources->objects, .seen = seen, .sink = sink};
     ship_game_visible_objects(resources, camera->section, direction, visit_object, &visit);
-    if (sink) sink->draw(context, &view);
+    if (result) *result = view;
 }
 
 void ship_game_visit_world(ShipCircuitResources *resources, const ShipGameVisibility *visibility,
-                           const ViewCamera *camera, const ShipWorldSink *sink, void *context)
+                           const ViewCamera *camera, const ShipWorldSink *sink, ShipWorldView *result)
 {
-    visit_world(resources, visibility, NULL, camera, sink, context);
+    visit_world(resources, visibility, NULL, camera, sink, result);
 }
 
 void ship_game_visit_watch_world(const ShipCircuitResources *resources, ShipWatchVisibility *watch,
-                                 const ViewCamera *camera, const ShipWorldSink *sink, void *context)
+                                 const ViewCamera *camera, const ShipWorldSink *sink, ShipWorldView *result)
 {
-    visit_world(resources, &watch->view, watch, camera, sink, context);
+    visit_world(resources, &watch->view, watch, camera, sink, result);
 }

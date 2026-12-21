@@ -133,19 +133,25 @@ typedef struct {
     bool capture, detached;
 } ShipRaceReplay;
 
+/* One native renderer, one shared VRAM transfer bank. A restart resets the
+ * filters, not the bank: a shorter transfer leaves its old tail intact. */
+typedef struct {
+    RacerTrailState history[15];
+    RECT read[15];
+    uint8_t volume[15];
+    uint32_t pixels[SHIP_GLOW_WORDS];
+} ShipGlowFeedback;
+
 /* Retained by the renderer, never allocated by a detached race. */
 typedef struct {
     ShipTrailFrame trails;
-    RacerTrailState trail_state[15];
-    RECT glow_read[15];
-    uint8_t glow_volume[15];
+    ShipGlowFeedback glow;
 #ifndef SHIP_PSX
     RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
     ShipTrailHistory scene_trail_samples[15];
 #endif
     ObjectHeader *trail_models;
     uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
-    uint32_t glow_pixels[SHIP_GLOW_WORDS]; /* 801e57f8, shared StoreImage readback */
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
 #ifndef SHIP_PSX
     ShipRaceStepView step_views[2];
@@ -185,18 +191,25 @@ typedef struct {
     uint8_t music_banner;
     uint64_t music_banner_ns, music_banner_at;
     ShipLockOnOverlay lock_overlays[15][2];
-    uint16_t weapon_scene_lifetimes[30];
-    SceneWallPlane weapon_scene_impacts[15];
     SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
     ShipEffects effects;
-#ifndef SHIP_PSX
-    ShipFullEffects full_storage;
-#endif
-    ShipFullEffects *full_effects;
-    bool record_scene;
+} ShipRaceVisual;
+
+/* Optional observations, never inputs to gameplay. A scene recorder
+ * needs the last substep's pad state and weapon contact provenance.
+ * Native pages need neither. */
+typedef struct {
+    SceneWallPlane impacts[15];
     ShipPickupPulse pad_pulses[64];
     unsigned pulse_count;
-} ShipRaceVisual;
+} ShipSceneSignals;
+
+typedef struct {
+    uint16_t lifetimes[30];
+    uint8_t acquired[15][2]; /* last assignment per slot across substeps */
+    ShipSceneSignals *scene;
+    ShipFullEffects *full_effects;
+} ShipRaceSignals;
 
 typedef struct {
     ShipRaceVisual *visual;
@@ -347,5 +360,6 @@ typedef struct {
     ShipCameraBlend camera_blend;
     uint16_t trackside_cameras;
     float trackside_rotation[SCENE_RACE_PLAYERS][9];
+    ShipRaceSignals *signals;
 } ShipGameRace;
 #endif

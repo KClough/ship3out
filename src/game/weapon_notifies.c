@@ -3,6 +3,7 @@
 #include "animation_assets.h"
 #include "game_renderer_internal.h"
 #include "model_instances.h"
+#include "ship_abort.h"
 
 const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsigned *next)
 {
@@ -10,7 +11,13 @@ const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsign
         CallbackRecord *record = &weapons->records[(*next)++];
         if (record->active <= 0 || !record->notify) continue;
         weapons->output->kind = SHIP_WEAPON_NONE;
-        record->notify(record, weapons);
+        if (record->notify == ship_effect_expanding_burst) {
+            const ShipBurstStep *step = &weapons->burst->completed[*next - 1];
+            if (step->active)
+                *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_BURST, .burst = *step};
+        } else {
+            record->notify(record, weapons);
+        }
         return record;
     }
     return NULL;
@@ -80,6 +87,13 @@ static ShipModelLater reflector_later(const ShipWeapons *weapons, const Callback
     return later;
 }
 
+static int32_t burst_divide(int32_t numerator, int32_t divisor)
+{
+    if (!divisor || (numerator == INT32_MIN && divisor == -1))
+        abort(); /* Retail break 7 / break 6. */
+    return numerator / divisor;
+}
+
 void ship_weapon_sample(ShipWeaponSample *sample, const ShipWeapons *weapons,
                         const CallbackRecord *record, const ShipMarkerEffects *markers)
 {
@@ -91,9 +105,25 @@ void ship_weapon_sample(ShipWeaponSample *sample, const ShipWeapons *weapons,
     case SHIP_WEAPON_DRAIN:
         ship_marker_sample(&sample->marker, markers, weapons->ships, output->target, 1);
         return;
-    case SHIP_WEAPON_BURST:
-        sample->burst = output->burst;
+    case SHIP_WEAPON_BURST: {
+        const ShipExpandingBurst *in = weapons->burst;
+        ShipBurstSample *burst = &sample->burst;
+        *burst = (ShipBurstSample){.face = output->burst.face, .depth = output->burst.depth,
+            .size = 0x200, .circuit = in->circuit, .owner = ship_weapon_scene_owner(weapons, record),
+            .origin = {record->x, record->y, record->z}, .angle = (int16_t)((uint16_t)record->active << 4),
+            .alternation = output->burst.alternation};
+        if (!burst->face) {
+            const int32_t n = (int32_t)((uint32_t)record->active - (uint32_t)in->start * 5u);
+            const int32_t d = (int32_t)(((uint32_t)in->length - (uint32_t)in->start) * 5u);
+            burst->multiplier = burst_divide((int32_t)((uint32_t)n << 4), d);
+            burst->depth = burst_divide((int32_t)((uint32_t)n << 12), d);
+            burst->size = burst_divide((int32_t)((uint32_t)n << 9), d);
+        }
+        /* Launch clears this byte; the projectile update sets it on release. */
+        if (burst->owner && record->active > 0 && record->kind_data[0])
+            burst->released_section = record->section;
         return;
+    }
     default:
         break;
     }

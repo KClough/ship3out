@@ -46,11 +46,13 @@ void psx_draw_overlay(unsigned weight)
     ship_screen_fade(&host->renderer, &(ShipScreenOverlay){.value = fade}, fade, host->display.dither_bits);
 }
 
-void psx_prepare_hud(int index)
+void psx_prepare_hud(int index, const ShipHudVisit *visit)
 {
-    ShipHudFrame frame;
-    ShipHudWidgets *widgets = &hud.widgets;
-    hud.visible = ship_game_race_hud_update(&game, index, widgets, &frame, &hud.plan) && !game.race_menu.hide_hud;
+    hud.visible = visit->visible;
+    if (hud.visible) {
+        hud.widgets = visit->widgets;
+        hud.plan = visit->plan;
+    }
     const Racer *racer = &race_racers[index];
     const int ship = hud.visible && hud.plan.racing ? racer->ship_index : -1;
     hud.pair = ship >= 0 && ship == hud.ship;
@@ -58,8 +60,8 @@ void psx_prepare_hud(int index)
     if (ship >= 0) {
         hud.slot ^= 1;
         hud.previous_phase = hud.phase;
-        hud.phase = widgets->phase;
-        ship_hud_sample(&hud.views[hud.slot], widgets, &frame, race_ships, race_racers, racer);
+        hud.phase = hud.widgets.phase;
+        ship_hud_sample(&hud.views[hud.slot], &hud.widgets, &visit->frame, race_ships, race_racers, racer);
     }
 }
 

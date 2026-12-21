@@ -383,10 +383,9 @@ static void world_objects(ShipGameRenderer *game, const ShipWorldView *world, co
     }
 }
 
-static void draw_world(void *context, const ShipWorldView *world)
+void ship_game_draw_world(ShipGameRenderer *game, const ShipWorldView *world)
 {
-    ShipGameRenderer *game = context;
-    if (!world) {
+    if (!world || !world->eye) {
         game->renderer->scratch_only = false;
         return;
     }
@@ -483,9 +482,8 @@ static void draw_world(void *context, const ShipWorldView *world)
 /* One synchronous renderer, not a per-camera stack allocation. The PSX
  * only submits fresh models; scene capture also needs repeated indices. */
 static ShipWorldObject selection[SHIP_SCENE_AVAILABLE ? INT16_MAX + 1 : 1024];
-const ShipWorldSink ship_game_render_world = {
+const ShipWorldSink ship_game_world_storage = {
     .storage = selection,
     .capacity = sizeof selection / sizeof *selection,
     .repeats = SHIP_SCENE_AVAILABLE,
-    .draw = draw_world,
 };

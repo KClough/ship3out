@@ -16,14 +16,15 @@ static bool bird_detail(ShipGameRenderer *game, const BirdEntry *bird, unsigned 
 void ship_bird_observe(ShipBirds *birds, int32_t link_mode, const ViewObject *view, Gte *gte,
                        ShipBirdSamples *samples)
 {
-    samples->projected = 0;
+    unsigned projected = 0;
+    if (samples) samples->projected = 0;
     if (link_mode != 0 || birds->count <= 0)
         return;
     if (birds->count > SHIP_BIRD_SLOTS) abort();
     for (int32_t i = 0; i < birds->count; ++i) {
         BirdEntry *bird = &birds->entries[i];
         if (!bird->active || !bird->shown) continue;
-        samples->projected |= 1u << i;
+        projected |= 1u << i;
         ship_gte_vector(gte, 0, (int32_t)((uint32_t)bird->x + (uint32_t)view->x),
                         (int32_t)((uint32_t)bird->y + (uint32_t)view->y),
                         (int32_t)((uint32_t)bird->z + (uint32_t)view->z));
@@ -38,14 +39,15 @@ void ship_bird_observe(ShipBirds *birds, int32_t link_mode, const ViewObject *vi
             else
                 bird->shown = 0;
         }
-        if (bird->depth_class == 1) {
+        if (samples && bird->depth_class == 1) {
             samples->point[i].xy = gte_read_data(gte, 14);
             samples->point[i].depth = depth;
         }
     }
+    if (samples) samples->projected = projected;
     for (int32_t i = 0; i < birds->count; ++i) {
         BirdEntry *bird = &birds->entries[i];
-        if ((samples->projected & (1u << i)) && bird->depth_class == 2)
+        if ((projected & (1u << i)) && bird->depth_class == 2)
             ship_bird_turn(birds, bird);
     }
 }

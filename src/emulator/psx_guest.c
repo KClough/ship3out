@@ -98,7 +98,7 @@ static bool symbols(PsxGuest *p, Image elf, Image disc)
         unsigned size; /* zero for code; object sizes guard the member offsets below */
     } bindings[] = {
         {"__stock_ram", &stock, 0}, {"psx_fps", &fps, 4},
-        {"game", &game, 66488}, {"game_host", &host, 83408},
+        {"game", &game, 66496}, {"game_host", &host, 82560},
         {"psx_racing", &p->racing, 1}, {"race_phase", &p->phase, 4},
         {"race_ships", &p->ships, 4}, {"race_racers", &p->racers, 16 * 768},
         {"race_racer_count", &p->racer_count, 2}, {"race_countdown_state", &p->countdown, 14},

@@ -91,7 +91,7 @@ SECTIONS
     .text : AT(ADDR(.text)) {
         /* Keep the hot projection passes and their helpers together
            instead of letting unrelated code shift their 4 KiB cache slots. */
-        *(.text.draw_world.* .text.psx_render_scenery .text.scenery_untextured)
+        *(.text.draw_world.* .text.ship_game_draw_world* .text.psx_render_scenery .text.scenery_untextured)
         *(.text.ship_effect_four* .text.ship_effect_rtps* .text.ship_effect_screen.*
           .text.ship_effect_uv.* .text.race_effects_publish*)
         *(.text .text.*)

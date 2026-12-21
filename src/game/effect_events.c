@@ -2,10 +2,9 @@
 #include "effect_scene_sprite.h"
 #include "effect_simulation.h"
 
-static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const POLY_FT4 *texture,
-                        uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
+static void scene_event(const ShipEffects *ctx, unsigned i, unsigned id, uint16_t lifetime, const int32_t anchor[3],
+                        const POLY_FT4 *texture, uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
 {
-    const unsigned id = ctx->events[i].id;
     const Gte *g = ctx->renderer->gte;
     SceneEffect draw;
     if (!xy && id == 4) {
@@ -19,8 +18,7 @@ static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor
     }
     if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
     if (ctx->event_lifetimes || !xy)
-        draw.motion_key = SCENE_EFFECT_KEY_EVENT | pool | (i << 16) |
-                          (ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0);
+        draw.motion_key = SCENE_EFFECT_KEY_EVENT | pool | (i << 16) | lifetime;
     if (texture) {
         ship_effect_sprite_material(&draw, texture, color);
     } else {
@@ -59,8 +57,8 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
     unsigned count = *ctx->event_mask;
-#ifdef SHIP_PSX
     const ShipPoolSample *sample = ctx->pool_sample;
+#ifdef SHIP_PSX
     if (sample) count = sample->used;
 #endif
     for (unsigned n = 0; n < count; ++n) {
@@ -69,20 +67,27 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
         if (sample) i = (uint8_t)sample->active[n];
 #endif
         const EventRec48 *record = &ctx->events[i];
-#ifdef SHIP_PSX
-        if (sample) {
-            unsigned offset = (i - sample->first) & (SHIP_EVENT_CAPACITY - 1);
-            if (offset < sample->count) record = &sample->previous[offset];
-        }
-#endif
+        const unsigned offset = sample ? (i - sample->first) & *ctx->event_mask : 0;
+        const bool replaced = sample && offset < sample->count;
+        if (replaced) record = &sample->previous[offset];
         if (!record->active) continue;
+        uint16_t lifetime = ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0;
+#ifndef SHIP_PSX
+        if (replaced) lifetime = sample->lifetimes[offset];
+#endif
         unsigned id = record->id;
+        bool spark = record->pad_2c;
+#ifdef SHIP_PSX
+        if (sample) spark = sample->active[n] & 0x100;
+#else
+        if (sample && !pool) spark = sample->sparks[i / 32] & (1u << (i % 32));
+#endif
         /* GP0 quantizes each puff before additive blending. At 8x the
          * divided tint is nearly black even on a white texel. Draw one
          * retail-strength sample per PAL update, keeping all samples in R.
          * A new slot not yet counted by the first substep was born at PAL. */
         const bool smoke = id == 4 && births;
-        const bool extra = smoke && births->event_seen[i] == ctx->event_lifetimes[i] &&
+        const bool extra = smoke && births->event_seen[i] == lifetime &&
                            (births->event[i] & SHIP_EFFECT_PHASE);
         const bool remastered = ship_scene_on && !ship_scene_classic;
         if (extra && !remastered)
@@ -95,9 +100,10 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
             if (id < 6) {
                 const uint32_t color = ship_effect_fade(&fade_gte, remastered ? record->src_word : tint,
                                                         record->word_24);
-                scene_event(ctx, i, anchor, id < 2 ? NULL : &templates[id == 4], color, record->stack_arg2, NULL, pool);
+                scene_event(ctx, i, id, lifetime, anchor, id < 2 ? NULL : &templates[id == 4], color,
+                            record->stack_arg2, NULL, pool);
             }
-            if (record->pad_2c) scene_spark(ctx, i, anchor, NULL, pool);
+            if (spark) scene_spark(ctx, i, anchor, NULL, pool);
         }
         if (pool) continue;
         /* Retail outcomes: 0-2 axis out of range, 3 culled, 4 drawn. */
@@ -158,16 +164,13 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     if (smoke && !extra && remastered)
                         color = ship_effect_fade(g, record->src_word, record->word_24);
                     if (observe && !full)
-                        scene_event(ctx, i, anchor, textured ? &templates[id == 4] : NULL, color, size, ctx->scratch + 3, 0);
+                        scene_event(ctx, i, id, lifetime, anchor, textured ? &templates[id == 4] : NULL,
+                                    color, size, ctx->scratch + 3, 0);
                     else if (verify)
                         ship_effect_sprite_check(ctx, anchor, "event sprite");
                 }
             }
         }
-        bool spark = record->pad_2c;
-#ifdef SHIP_PSX
-        if (sample) spark = sample->active[n] & 0x100;
-#endif
         if (spark) {
             LINE_F2 *line = (void *)renderer->packets;
             renderer->packets += sizeof *line;

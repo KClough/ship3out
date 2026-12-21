@@ -2,6 +2,7 @@
 #define SHIP_PSX_H
 
 #include "game_main.h"
+#include "race_view.h"
 #include "weapon_dispatch.h"
 
 /* Fixed-address services and the console's one game instance. */
@@ -54,7 +55,7 @@ void psx_offset_marker(ShipMarkerSample *marker);
 void psx_reset_hud(void);
 void psx_keep_overlay(int dim, int fade);
 void psx_draw_overlay(unsigned weight);
-void psx_prepare_hud(int index);
+void psx_prepare_hud(int index, const ShipHudVisit *);
 void psx_draw_hud(unsigned weight);
 void psx_draw_controller(void);
 void psx_keep_pools(const ShipSpawnView *, uint8_t weather_offset);

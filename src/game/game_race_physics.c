@@ -1,5 +1,6 @@
 /* Native race simulation caller. Game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "game_main.h"
+#include "race_notify.h"
+#include "gte_state.h"
 #include "collision_vectors.h"
 #ifdef SHIP_PSX
 #include "psx.h"
@@ -34,8 +35,6 @@
 typedef struct {
     ShipDamage damage;
     ShipPhysics physics;
-    ShipMarkerEffects markers;
-    ShipExpandingBurst burst;
     ShipMine mine;
     ShipDrain drain;
     ShipMissile missile;
@@ -210,11 +209,6 @@ static void race_weapons_bind(RaceWeapons *x, ShipGame *game)
     uint32_t *random = &cosmetic_random;
     race_contact_bind(game, &x->damage, &x->physics);
     const ViewCamera *first = x->physics.wall.response.first, *second = x->physics.wall.response.second;
-    r->billboards.block_insertion = race_countdown_state.halt == 1;
-    x->burst = (ShipExpandingBurst){.gte = gte, .circuit = circuit,
-        .racers = race_racers,
-        .alternation = &r->burst_alternation, .random_state = random,
-        .start = r->durations[10], .length = r->durations[7]};
     x->mine = (ShipMine){.damage = &x->damage, .scores = game->challenge_scores,
         .tallies = game->challenge_tallies, .league = game->league, .entries = entries,
         .gte = gte, .first = first, .second = second, .speed_scale = r->speed_scale};
@@ -250,15 +244,12 @@ static void race_weapons_bind(RaceWeapons *x, ShipGame *game)
         .physics_shift = r->physics_shift, .type8_taken = &r->type8, .four_reserved = &r->four_reserved,
         .step = game->motion_step, .moving = game->motion_players | game->motion_ai};
     x->weapons = (ShipWeapons){.records = game->assets.weapons, .ships = ships, .racers = race_racers,
-        .scene_lifetimes = ship_game_capturing(game) ? r->visual->weapon_scene_lifetimes : NULL,
-        .scene_impacts = ship_game_capturing(game) && r->visual->record_scene ? r->visual->weapon_scene_impacts : NULL,
+        .scene_lifetimes = r->signals ? r->signals->lifetimes : NULL,
+        .scene_impacts = r->signals && r->signals->scene ? r->signals->scene->impacts : NULL,
         .entries = entries, .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
         .viewed = race_primary_racer_index, .countdown = ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase),
-        .sound = &game->sound, .spatial = &game->spatial, .control = r->timing.ticks,
-        .stamp_base = r->assets.alternate_texture_base, .animate_base = r->assets.model_texture_base,
-        .textures = (const QuadTextureResource *const *)game->texture_table, .texture_count = game->textures.count,
-        .viewed_ship = race_active_racer->ship_index, .mine = &x->mine, .wave = &x->wave,
-        .durations = r->durations, .projectile = &x->projectile, .burst = &x->burst, .speed_flag = race_force_class_one,
+        .sound = &game->sound, .spatial = &game->spatial, .mine = &x->mine, .wave = &x->wave,
+        .durations = r->durations, .projectile = &x->projectile, .speed_flag = race_force_class_one,
         .homing = &x->homing, .drain = &x->drain, .missile = &x->missile, .gate_hazard = &x->gate,
         .step = game->motion_step.count > 1 ? game->motion_step : (ShipMotionStep){0},
         .flies = race_weapon_flies, .flying = game->motion_step.count > 1 ? &game->motion_weapons : NULL};
@@ -320,31 +311,55 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
 #endif
 }
 
-void ship_game_race_view_notifies(ShipGame *game)
+void ship_game_race_update_notifies(ShipGame *game, ShipNotifyVisit *visit)
 {
-    const bool capture = ship_game_capturing(game);
     ShipGameRace *r = &game->race;
-    RaceWeapons contexts;
-    race_weapons_bind(&contexts, game);
+    const ShipExpandingBurst burst = {.gte = &game->sim_gte, .circuit = &r->circuit.circuit,
+        .racers = race_racers, .alternation = &r->burst_alternation, .random_state = &cosmetic_random,
+        .start = r->durations[10]};
     ShipWeaponOutput output;
-    contexts.weapons.output = &output;
-    ShipWeaponView view;
-    if (capture) {
-        contexts.markers = (ShipMarkerEffects){.textures = (const QuadTextureResource *const *)game->texture_table,
-            .phase = r->models.phases, .energy = r->energy, .texture_base = game->models.pickup_base,
-            .green = *ship_executable_at(&game->executable, 0x8016eae7, 1),
-            .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
-            .phase_step = !race_countdown_state.halt};
-        view = (ShipWeaponView){.game = &game->host->game_renderer, .queue = &r->visual->model_queue,
-            .effects = &r->visual->effects, .billboards = &r->billboards,
-            .entries = game->random_entries};
+    const ShipWeapons weapons = {.burst = &burst, .output = visit ? &output : NULL};
+    /* Only the plasma hook moves the record, spends RNG and toggles
+     * alternation. The other hooks place models or select markers. */
+    for (unsigned i = 0; i < 30; ++i) {
+        CallbackRecord *record = &game->assets.weapons[i];
+        if (record->active <= 0 || record->notify != ship_effect_expanding_burst) continue;
+        ship_effect_expanding_burst(record, &weapons);
+        if (visit) visit->bursts[i] = output.burst;
     }
+    const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
+    if (visit) visit->flash = flash;
+}
+
+void ship_game_race_draw_notifies(ShipGame *game, const ShipNotifyVisit *visit)
+{
+    ShipGameRace *r = &game->race;
+    const Circuit *circuit = &r->circuit.circuit;
+    const ShipExpandingBurst burst = {.circuit = circuit, .completed = visit->bursts,
+        .start = r->durations[10], .length = r->durations[7]};
+    const ShipGateHazard gate = {.gate = &r->gate};
+    const ShipMissile missile = {.circuit = circuit};
+    ShipWeaponOutput output;
+    const ShipWeapons weapons = {.records = game->assets.weapons, .ships = race_ships,
+        .scene_lifetimes = r->signals ? r->signals->lifetimes : NULL, .entries = game->assets.entries,
+        .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
+        .output = &output, .control = r->timing.ticks, .stamp_base = r->assets.alternate_texture_base,
+        .animate_base = r->assets.model_texture_base,
+        .textures = (const QuadTextureResource *const *)game->texture_table, .texture_count = game->textures.count,
+        .viewed_ship = race_active_racer->ship_index, .burst = &burst, .missile = &missile,
+        .gate_hazard = &gate, .step = game->motion_step};
+    const uint8_t tint = *ship_executable_at(&game->executable, 0x8016eae7, 1);
+    const ShipMarkerEffects markers = {.textures = weapons.textures, .phase = r->models.phases,
+        .energy = r->energy, .texture_base = game->models.pickup_base, .green = tint, .blue = tint,
+        .phase_step = !race_countdown_state.halt};
+    r->billboards.block_insertion = race_countdown_state.halt == 1;
+    const ShipWeaponView view = {.game = &game->host->game_renderer, .queue = &r->visual->model_queue,
+        .effects = &r->visual->effects, .billboards = &r->billboards, .entries = game->random_entries};
     unsigned next = 0;
     const CallbackRecord *record;
-    while ((record = ship_weapon_notify_next(&contexts.weapons, &next))) {
-        if (!capture) continue;
+    while ((record = ship_weapon_notify_next(&weapons, &next))) {
         ShipWeaponSample sample;
-        ship_weapon_sample(&sample, &contexts.weapons, record, &contexts.markers);
+        ship_weapon_sample(&sample, &weapons, record, &markers);
 #ifdef SHIP_PSX
         if (psx_interpolate && psx_sampling) {
             psx_keep_weapon(next - 1, &sample);
@@ -353,14 +368,13 @@ void ship_game_race_view_notifies(ShipGame *game)
 #endif
         SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &sample));
     }
-    const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
 #ifdef SHIP_PSX
-    if (capture && psx_interpolate && psx_sampling) {
-        psx_keep_flash(flash);
+    if (psx_interpolate && psx_sampling) {
+        psx_keep_flash(visit->flash);
         return;
     }
 #endif
-    if (capture) SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, flash));
+    SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, visit->flash));
 }
 
 
@@ -931,13 +945,14 @@ static void race_pickup_pads(ShipGame *game, ShipMotionStep step)
                 sizeof race->pad_phases);
         abort();
     }
+    ShipSceneSignals *scene = race->signals ? race->signals->scene : NULL;
     const ShipPickupPads pads = {.sound = &game->sound, .spatial = &game->spatial, .gte = &game->sim_gte,
         .faces = race->circuit.circuit.faces, .racers = race_racers, .roll = &roll, .phase = race_phase,
         .speed_scale = race->speed_scale, .speed_class = race->speed_class, .challenge_kind = game->challenge.kind,
         .step = step, .collected = race->pad_phases,
-        .pulses = ship_game_capturing(game) && race->visual->record_scene ? race->visual->pad_pulses : NULL};
+        .pulses = scene ? scene->pad_pulses : NULL};
     const unsigned written = ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
-    if (written) race->visual->pulse_count = written;
+    if (written) scene->pulse_count = written;
 }
 
 static void race_targets(ShipGame *game, unsigned i)
@@ -951,13 +966,13 @@ static void race_targets(ShipGame *game, unsigned i)
     const bool assigned = ship->pickup == 7
         ? ship_missile_lock_on_refresh(sound, &game->spatial, race_ships, race->active,
             race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
-            ship_game_capturing(game) ? race->visual->locks : NULL, index)
+            race->signals ? race->signals->acquired[index] : NULL, index)
         : ship_target_acquire(sound, &game->spatial, race_ships, race->active,
             race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->targeted, index);
     if (assigned) race->lock_notified |= 1u << i;
 }
 
-bool ship_game_race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *input)
+static bool race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *input)
 {
     ShipGameRace *race = &game->race;
     const unsigned steps = game->motion_step.count;
@@ -1129,6 +1144,14 @@ bool ship_game_race_integrate(ShipGame *game, unsigned phase, const ShipRaceInpu
         if (race_countdown_state.halt == 1) race_countdown_state.run_on = 0;
     }
     game->physics_steps += advanced;
+    return advanced;
+}
+
+bool ship_game_race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *input)
+{
+    Gte *previous = ship_psyz_gte_bind(&game->sim_gte);
+    const bool advanced = race_integrate(game, phase, input);
+    ship_psyz_gte_bind(previous);
     return advanced;
 }
 
@@ -1449,7 +1472,7 @@ void ship_game_race_motion(const ShipGame *game, SceneRaceMotion *out, SceneRace
             const unsigned slot = (unsigned)__builtin_ctz(m);
             const CallbackRecord *record = &game->assets.weapons[slot];
             out->weapon[slot] = (SceneRaceWeapon){
-                ship_weapon_slot_owner(game->race.visual->weapon_scene_lifetimes[slot], slot),
+                ship_weapon_slot_owner(race->signals->lifetimes[slot], slot),
                 {record->x, record->y, record->z}};
         }
 }
@@ -1673,7 +1696,7 @@ void ship_game_race_frame_world(ShipGame *game)
     ship_output_update(&race->outputs, &output);
     race_pit_lane(game, &physics.damage);
     ship_weapon_record_bursts(game->assets.weapons, &race->particles, &cosmetic_random,
-        ship_game_capturing(game) ? race->visual->weapon_scene_impacts : NULL);
+        race->signals && race->signals->scene ? race->signals->scene->impacts : NULL);
     ship_bird_update(&race->birds, race_split_screen, race_ships, race_racers,
         race_active_racer->ship_index, race->active_camera->object, race_ships[race_primary_racer_index].section);
     ship_weapon_callbacks(&physics.weapons);

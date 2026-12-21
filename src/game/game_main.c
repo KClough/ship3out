@@ -260,6 +260,7 @@ bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *asset
 #endif
     game->host = host;
     game->race.visual = &host->race_visual;
+    game->race.signals = &host->signals;
     game->hud.quads = &host->hud_quads;
     host->frame.count = 2;
     host->frame.enabled = 1;

@@ -615,18 +615,43 @@ static void draw_protect(const void *data, size_t bytes, bool entering)
 static void audit_draw(const ShipGame *g, const char *stage, bool entering)
 {
     const ShipGameRace *r = &g->race;
-    static const char *active;
-    static uint64_t before[8];
-    static int queued;
-    static unsigned lights;
-    if (entering ? active != NULL : !active || strcmp(active, stage)) abort();
-    active = entering ? stage : NULL;
+    if (!strcmp(stage, "simulation visit")) {
+        /* The inverse barrier: updates may write observation buffers but
+         * cannot advance renderer history or depend on its scratch GTE. */
+        static uint64_t prior;
+#ifdef __linux__
+        draw_protect(r->visual, sizeof *r->visual, entering);
+#endif
+        uint64_t hash = draw_hash(0, r->visual, sizeof *r->visual);
+        hash = draw_hash(hash, &g->gte, sizeof g->gte);
+        hash = draw_hash(hash, &g->host->renderer, sizeof g->host->renderer);
+        if (entering) prior = hash;
+        else if (prior != hash) {
+            fprintf(stderr, "draw-audit: frame %d: update changed presentation\n", r->frame_clock);
+            abort();
+        }
+        return;
+    }
+    static struct {
+        const char *stage;
+        uint64_t hash[8];
+        int queued;
+        unsigned lights;
+    } checks[2];
+    static unsigned depth;
+    if (entering ? depth == 2 : !depth) abort();
+    const unsigned level = entering ? depth++ : --depth;
+    if (entering) checks[level].stage = stage;
+    else if (strcmp(checks[level].stage, stage)) abort();
+    uint64_t *before = checks[level].hash;
     const size_t timeline = sizeof *r - offsetof(ShipGameRace, timing);
 #ifdef __linux__
-    draw_protect(&r->timing, timeline, entering);
-    draw_protect(race_racers, sizeof race_racers, entering);
-    draw_protect(race_ships, 15 * sizeof *race_ships, entering);
-    draw_protect(r->event_records, sizeof *r->event_records, entering);
+    if (!level) {
+        draw_protect(&r->timing, timeline, entering);
+        draw_protect(race_racers, sizeof race_racers, entering);
+        draw_protect(race_ships, 15 * sizeof *race_ships, entering);
+        draw_protect(r->event_records, sizeof *r->event_records, entering);
+    }
 #endif
     unsigned group = 0;
     uint64_t hash = 0;
@@ -682,9 +707,13 @@ static void audit_draw(const ShipGame *g, const char *stage, bool entering)
      * They cannot consume, overwrite or reorder any prior submission. */
     const ShipBillboards *b = &r->billboards;
     if (entering) {
-        queued = b->count;
-        lights = b->light_count;
+        /* Only the full visit includes retirement of transient packets. */
+        const bool flush = !strcmp(stage, "completed view");
+        checks[level].queued = flush ? b->loaded : b->count;
+        checks[level].lights = flush ? 0 : b->light_count;
     }
+    const int queued = checks[level].queued;
+    const unsigned lights = checks[level].lights;
     if (queued < b->loaded || b->count < queued || (size_t)b->count > b->capacity ||
         b->light_count < lights || b->light_count > 6) abort();
     OWNER(b->loaded); ROWS(b->records, queued);
@@ -1336,7 +1365,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             ship_scene_enable(scene_distance);
             /* A field boundary can fall between two race substeps. Never
              * carry supplemental births into an Original scene. */
-            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.visual->full_effects = NULL;
+            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.signals->full_effects = NULL;
             if (ship_scene_on != was_on) {
                 gpu_texture_hook = ship_scene_on ? ship_scene_texture : NULL;
                 if (ship_scene_on) {

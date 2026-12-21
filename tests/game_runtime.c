@@ -470,9 +470,8 @@ typedef struct {
     u32 stamp;
 } WatchVisit;
 
-static void watch_draw(void *context, const ShipWorldView *view)
+static void watch_draw(WatchVisit *visit, const ShipWorldView *view)
 {
-    WatchVisit *visit = context;
     const TrackObject *source = visit->source;
     assert(ship_track_object_stamp(source) == 0xfeed);
     assert(source->view->x == 0 && source->view->y == 0 && source->view->z == 0);
@@ -489,9 +488,8 @@ static void watch_draw(void *context, const ShipWorldView *view)
     }
 }
 
-static void driving_draw(void *context, const ShipWorldView *view)
+static void driving_draw(TrackObject **objects, const ShipWorldView *view)
 {
-    TrackObject **objects = context;
     assert(!view->seen && view->object_count == 3);
     /* The last pose and tag are already installed at draw entry. */
     for (unsigned i = 0; i < 2; ++i) {
@@ -537,22 +535,28 @@ static void watch_visibility_case(void)
     assert(ship_game_watch_stamp(&watch, &track[3]) == (watch.view.frame | 2));
     assert(ship_game_watch_stamp(NULL, &track[2]) == 0x7892);
     ShipWorldObject selected[2];
-    const ShipWorldSink sink = {.storage = selected, .capacity = 2, .repeats = true, .draw = watch_draw};
+    ShipWorldView world;
+    const ShipWorldSink sink = {.storage = selected, .capacity = 2, .repeats = true};
     WatchVisit visit = {.source = &object};
-    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
     assert(visit.stamp == watch.view.frame && visit.fresh == 1 && visit.repeated == 1);
-    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
     assert(visit.fresh == 0 && visit.repeated == 2);
-    ship_game_visit_watch_world(&resources, &watch, &second, &sink, &visit);
+    ship_game_visit_watch_world(&resources, &watch, &second, &sink, &world);
+    watch_draw(&visit, &world);
     assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 0);
 
     /* A new spectator pass forgets the previous views, even at the same
      * driving frame. Aliased cameras both use the second slot. */
     ship_game_watch_visibility(&watch, &circuit, &players, &first, &first);
     assert(ship_game_watch_stamp(&watch, &track[3]) == 0);
-    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
     assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 1);
-    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &visit);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
     assert(visit.fresh == 0 && visit.repeated == 2);
     assert(ship_track_object_stamp(&object) == 0xfeed && object.x == 17 && object.y == -5 && object.z == 29);
     assert(pose.x == 0 && pose.y == 0 && pose.z == 0);
@@ -582,9 +586,10 @@ static void watch_visibility_case(void)
     resources.objects = both;
     resources.object_count = 2;
     ShipWorldObject entries[3];
-    const ShipWorldSink driving_sink = {.storage = entries, .capacity = 3, .repeats = true, .draw = driving_draw};
+    const ShipWorldSink driving_sink = {.storage = entries, .capacity = 3, .repeats = true};
     ship_game_visibility(&players, &circuit, 1, &player, 0, &player);
-    ship_game_visit_world(&resources, &players, &player, &driving_sink, both);
+    ship_game_visit_world(&resources, &players, &player, &driving_sink, &world);
+    driving_draw(both, &world);
     assert(ship_track_object_stamp(&other) == (players.frame | 1));
 }
 
@@ -670,8 +675,11 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  ship_game_visibility(&views_visible,c,0,&cameras[0],1,&cameras[alias?0:1]);
  game.frame=views_visible.frame;
  word(out,game.frame);word(out,views_visible.directions[0]);word(out,views_visible.directions[1]);
- ship_game_visit_world(&resources,&views_visible,&cameras[0],&ship_game_render_world,&game);
- ship_game_visit_world(&resources,&views_visible,&cameras[alias?0:1],&ship_game_render_world,&game);
+ ShipWorldView world;
+ ship_game_visit_world(&resources,&views_visible,&cameras[0],&ship_game_world_storage,&world);
+ ship_game_draw_world(&game,&world);
+ ship_game_visit_world(&resources,&views_visible,&cameras[alias?0:1],&ship_game_world_storage,&world);
+ ship_game_draw_world(&game,&world);
  word(out,game.frame);
  word(out,ship_track_object_stamp(object));word(out,sections[0].visibility_stamp);word(out,sections[1].visibility_stamp);assert(fwrite(&views[2].x,4,3,out)==3);
  for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}

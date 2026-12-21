@@ -3,14 +3,6 @@
 #include "effects_internal.h"
 #include "expanding_burst.h"
 #include "racer_effects.h"
-#include "ship_abort.h"
-
-static int32_t burst_divide(int32_t numerator, int32_t divisor)
-{
-    if (!divisor || (numerator == INT32_MIN && divisor == -1))
-        abort(); /* Retail break 7 / break 6. */
-    return numerator / divisor;
-}
 
 /* SetFarColor(far << 4), ldrgb, lddp, DPCS, strgb. */
 static CVECTOR depth_cue(Gte *g, CVECTOR color, const int32_t far[3], int32_t depth)
@@ -28,38 +20,25 @@ static CVECTOR depth_cue(Gte *g, CVECTOR color, const int32_t far[3], int32_t de
 void ship_effect_expanding_burst(CallbackRecord *record, const ShipWeapons *weapons)
 {
     const ShipExpandingBurst *in = weapons->burst;
-    if (!ship_racer_type_zero(in->racers, record->ship_index))
+    if (!ship_racer_type_zero(in->racers, record->ship_index)) {
+        if (weapons->output) *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_NONE, .burst = {0}};
         return;
-    ShipBurstSample sample = {0};
-    const int32_t first = (int32_t)((uint32_t)in->start * 5u);
-    if (first < record->active) {
-        const int32_t n = (int32_t)((uint32_t)record->active - (uint32_t)first);
-        const int32_t d = (int32_t)(((uint32_t)in->length - (uint32_t)in->start) * 5u);
-        sample.multiplier = burst_divide((int32_t)((uint32_t)n << 4), d);
-        sample.depth = burst_divide((int32_t)((uint32_t)n << 12), d);
-        sample.size = burst_divide((int32_t)((uint32_t)n << 9), d);
-    } else {
-        sample.depth = ship_effect_random(in->random_state) & 0x7ff;
+    }
+    ShipBurstStep step = {.active = true};
+    if (record->active <= (int32_t)((uint32_t)in->start * 5u)) {
+        step.depth = ship_effect_random(in->random_state) & 0x7ff;
         VECTOR position = {record->x, record->y, record->z, 0};
-        sample.face = ship_effect_surface_anchor(in->gte, in->circuit, record->section, &position);
+        step.face = ship_effect_surface_anchor(in->gte, in->circuit, record->section, &position);
         record->x = position.vx;
         record->y = position.vy;
         record->z = position.vz;
-        sample.size = 0x200;
     }
     /* The 32 particle toggles cancel. Only the core pair changes parity. */
     *in->alternation ^= 1;
-    sample.circuit = in->circuit;
-    sample.owner = ship_weapon_scene_owner(weapons, record);
-    sample.origin[0] = record->x;
-    sample.origin[1] = record->y;
-    sample.origin[2] = record->z;
-    sample.angle = (int16_t)((uint16_t)record->active << 4);
-    sample.alternation = *in->alternation;
-    /* Launch clears this byte; the projectile update sets it on release. */
-    if (sample.owner && record->active > 0 && record->kind_data[0])
-        sample.released_section = record->section;
-    *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_BURST, .burst = sample};
+    if (weapons->output) {
+        step.alternation = *in->alternation;
+        *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_BURST, .burst = step};
+    }
 }
 
 void ship_effect_burst_billboards(const ShipWeaponView *view, const ShipBurstSample *sample)

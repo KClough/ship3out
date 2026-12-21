@@ -33,6 +33,18 @@ typedef struct {
     bool last_view;
 } ShipEventFrame;
 
+/* Script targets and their authored stamps are stable through submission.
+ * A spectator's independent visibility never participates in this test. */
+static inline bool ship_event_visible(const ShipEventRenderState *state, uint32_t frame, int32_t mode)
+{
+    if (state->flags & 2) {
+        const uint32_t expected = frame | (mode == 1 ? 1u : 2u);
+        const uint32_t actual = state->target.section->visibility_stamp & ~(mode == 1 ? 2u : 1u);
+        return actual == expected;
+    }
+    return ship_track_object_stamp(state->target.object) == (frame | (mode == 1 ? 0u : 1u));
+}
+
 /* Zero-initialize once per view. A true return exposes one live pose until
  * the next call. Visibility comes from PAL stamps, never model submission. */
 typedef struct {
@@ -63,8 +75,8 @@ typedef struct {
     bool visible;
 } ShipEventModel;
 void ship_event_sample(ShipEventModel *, const ShipEventFrame *, const ShipEventPose *);
-/* Consume each pose before advancing, including hidden interpolation
- * owners and any immediate 64-model flush. */
+/* Queue in script order, including hidden interpolation owners and any
+ * immediate 64-model flush. */
 void ship_event_model(ShipGameRenderer *, ShipModelQueue *, const ShipEventModel *);
 
 /* 800e596c. count is nonnegative, with <=20 eligible sound sources. Emitter

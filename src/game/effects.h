@@ -115,17 +115,20 @@ typedef struct {
     uint32_t live[SHIP_EVENT_CAPACITY / 32];
 } ShipEventStorage;
 
-#ifdef SHIP_PSX
 /* After the pool pass, up to 16 scene emitters can replace three ring
  * entries apiece. Particles only fill free slots; sparks can be consumed. */
 typedef struct {
     EventRec48 previous[16 * 3];
     unsigned first, count;
     uint32_t particles;
+#ifdef SHIP_PSX
     unsigned used;
     uint16_t *active; /* low byte: event slot; high byte: pending spark */
-} ShipPoolSample;
+#else
+    uint16_t lifetimes[16 * 3];
+    uint32_t sparks[SHIP_EVENT_CAPACITY / 32];
 #endif
+} ShipPoolSample;
 
 /* Rebuild after changing ring width or importing raw retail records. */
 static inline void ship_effect_event_reindex(ShipEventStorage *events)
@@ -221,13 +224,13 @@ typedef struct {
      * renderers and effects left after their screen pair. */
 #ifdef SHIP_PSX
     uint32_t *scratch;
-    const ShipPoolSample *pool_sample;
 #else
     union {
         uint32_t scratch[SHIP_SCRATCH_WORDS];
         ShipTriangleWorkspace triangle_workspace;
     };
 #endif
+    const ShipPoolSample *pool_sample;
     const QuadTextureResource *particle_texture, *event_texture, *event_texture_two;
     const POLY_FT4 *particle_templates[2];
     const ParticlePoolRecord *particles; /* 31 slots */
@@ -566,8 +569,8 @@ enum { SHIP_GLOW_WORDS = 0x1000 };
 #endif
 /* 80145544: glow visibility 0..255 from the previous readback. Returns 0
  * unless state->glow_box_clock is clock or clock - 1 and the signed box area
- * width * height is nonzero and at most 0x1000. A type-zero racer
- * (8013491c on racers/index) then counts, over the first area >> 1 words of
+ * width * height is nonzero and at most 0x1000. A nonzero mask enables
+ * counting over the first area >> 1 words of
  * pixels, the halfwords with every mask bit set (0x4210 while the player
  * racer is destroyed, else 0x7fff), smooths lit * 255 / area into
  * glow_brightness (halfway from it, floored at 0), returns that times 8 clamped
@@ -576,9 +579,8 @@ enum { SHIP_GLOW_WORDS = 0x1000 };
  * runs at once stores LIBGPU's clamped width (0..1024) and height back into
  * the state; a queued read clamps only its copy. Boxes outside VRAM are
  * reachable (a failing box sampled under the previous clock's stamp) and
- * are transferred as LIBGPU does. Other racers return 0. `read` receives
+ * are transferred as LIBGPU does. A zero mask disables the probe. `read` receives
  * the original unclamped request for Classic, or an empty RECT if idle. */
-int32_t ship_effect_glow_sample(RacerTrailState *, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[SHIP_GLOW_WORDS],
-                                RECT *read);
+int32_t ship_effect_glow_sample(RacerTrailState *, uint16_t mask, int32_t clock,
+                                uint32_t pixels[SHIP_GLOW_WORDS], RECT *read);
 #endif

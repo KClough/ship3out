@@ -36,18 +36,16 @@ typedef struct {
     size_t object_count;
 } ShipWorldView;
 
-/* The sink lends scratch for one synchronous visit. Draw sees the completed
- * poses and stamps, never the mutable objects. A repeated index retains its
- * authored position in the list if repeats is set. NULL means unregistered. */
+/* Optional storage for the ordered result, valid until the next visit
+ * using that storage. An unregistered camera returns a null eye. */
 typedef struct {
     ShipWorldObject *storage;
     size_t capacity;
     bool repeats;
-    void (*draw)(void *, const ShipWorldView *);
 } ShipWorldSink;
 
 void ship_game_visit_world(ShipCircuitResources *, const ShipGameVisibility *, const ViewCamera *,
-                           const ShipWorldSink *sink, void *context);
+                           const ShipWorldSink *sink, ShipWorldView *result);
 
 s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera);
 void ship_game_visibility(ShipGameVisibility *visibility, Circuit *circuit,
@@ -66,7 +64,7 @@ typedef struct ShipWatchVisibility {
 void ship_game_watch_visibility(ShipWatchVisibility *watch, const Circuit *circuit,
                                 const ShipGameVisibility *players, const ViewCamera *first, const ViewCamera *second);
 void ship_game_visit_watch_world(const ShipCircuitResources *, ShipWatchVisibility *, const ViewCamera *,
-                                 const ShipWorldSink *sink, void *context);
+                                 const ShipWorldSink *sink, ShipWorldView *result);
 
 static inline u32 ship_game_watch_stamp(const ShipWatchVisibility *watch, const Section *section)
 {

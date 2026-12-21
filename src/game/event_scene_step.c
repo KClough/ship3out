@@ -133,8 +133,8 @@ static bool ramp_later(const EventScript *script, unsigned index, const ShipEven
     return false;
 }
 
-/* Consume the pose before the next script can change it or flush the
- * 64-model queue. An emitter's visibility is not a draw result. */
+/* Each script owns its model until the next visit. The ordered queue
+ * may flush at 64 models, but never decides emitter visibility. */
 void ship_event_sample(ShipEventModel *sample, const ShipEventFrame *frame, const ShipEventPose *event)
 {
     const EventScript *script = event->script;
@@ -264,12 +264,7 @@ bool ship_event_scene_next(ShipEventScene *scene, const ShipAnimationAssets *ass
         }
         state->target.section = ship_effect_walk_section(state->target.section,
                                                          position, frame->walk_mode);
-        const uint32_t expected = frame->frame | (frame->mode == 1 ? 1u : 2u);
-        const uint32_t actual = state->target.section->visibility_stamp & ~(frame->mode == 1 ? 2u : 1u);
-        pose->visible = actual == expected;
-    } else {
-        const uint32_t expected = frame->frame | (frame->mode == 1 ? 0u : 1u);
-        pose->visible = ship_track_object_stamp(state->target.object) == expected;
     }
+    pose->visible = ship_event_visible(state, frame->frame, frame->mode);
     return true;
 }
