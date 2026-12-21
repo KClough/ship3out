@@ -175,6 +175,9 @@ typedef struct {
     bool track_space, override_color;
     bool verify_projection;
     bool reject_depth_wrap; /* extended world: reject instead of wrapping into the near plane */
+#ifdef SHIP_PSX
+    bool above_near;
+#endif
     void (*observe)(const struct SceneModelFace *face, const uint32_t *classic_xy);
 } ShipModelSettings;
 typedef struct { uint32_t sxy[4]; uint16_t index, depth; } ShipBillboardProjection;

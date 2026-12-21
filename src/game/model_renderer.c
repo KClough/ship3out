@@ -376,7 +376,10 @@ static inline __attribute__((always_inline)) void render_model_face(
     unsigned distances = (z0 - near_limit) | (z1 - near_limit) | (z2 - near_limit);
     const unsigned z3 = (uint16_t)zd;
     if (quad) distances |= z3 - near_limit;
-    load_face_depth(g, quad, z0, z1, z2, z3);
+    /* The zero-limit specialization is hardware-only. SZ0..3 latch
+     * the low halfwords, so it can also omit the four explicit masks. */
+    if (near_limit) load_face_depth(g, quad, z0, z1, z2, z3);
+    else load_face_depth(g, quad, za, zb, zc, zd);
     const bool near = distances >> 31;
     if (near) {
         clip_model_face(ctx, model, settings, record);
@@ -406,15 +409,12 @@ static __attribute__((noinline)) void scenery_untextured(ShipRenderer *ctx, cons
     render_model_face(ctx, model, settings, workspace, record, record[0], record[1], 1700, &tables);
 }
 
-__attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipModel *model,
-    const ShipModelSettings *settings, ShipModelVertex *workspace)
+/* Specialize once per model. Branching per face costs almost as much
+ * as the depth tests and can leave GCC speculating every comparison. */
+static inline __attribute__((always_inline)) void scenery_faces(ShipRenderer *ctx, const ShipModel *model,
+    const ShipModelSettings *settings, ShipModelVertex *workspace, unsigned limit)
 {
     const uint8_t *record = model->primitives;
-    const unsigned count = (model->vertex_count + 1) & ~1u;
-    ctx->clip->mode = 0;
-    ctx->clip->depth_bias = settings->depth_bias;
-    memcpy(ctx->clip->offset, settings->translation, sizeof ctx->clip->offset);
-    if (project_pairs(ctx, workspace, model->vertices, count, settings, true)) return;
     /* Keep the bank pointers and biased OT invariant across packet writes. */
     const SceneryTables tables = {model, psx_materials, psx_colors, ctx->ot + settings->depth_bias};
     int32_t remaining = model->primitive_count;
@@ -427,7 +427,7 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
         case k: \
             do { \
                 const unsigned attributes = header >> 8; \
-                render_model_face(ctx, model, settings, workspace, record, k, attributes, 1700, &tables); \
+                render_model_face(ctx, model, settings, workspace, record, k, attributes, limit, &tables); \
                 record += psx_face_bytes(k, attributes); \
                 if (--remaining <= 0) return; \
                 header = *(const uint32_t *)record; \
@@ -442,6 +442,18 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
         }
 #undef SCENERY_RUN
     } while (true);
+}
+
+__attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipModel *model,
+    const ShipModelSettings *settings, ShipModelVertex *workspace)
+{
+    const unsigned count = (model->vertex_count + 1) & ~1u;
+    ctx->clip->mode = 0;
+    ctx->clip->depth_bias = settings->depth_bias;
+    memcpy(ctx->clip->offset, settings->translation, sizeof ctx->clip->offset);
+    if (project_pairs(ctx, workspace, model->vertices, count, settings, true)) return;
+    if (settings->above_near) scenery_faces(ctx, model, settings, workspace, 0);
+    else scenery_faces(ctx, model, settings, workspace, 1700);
 }
 #endif
 

@@ -24,8 +24,9 @@ PsxSceneryView psx_scenery_view(const ShipRenderer *renderer, const MATRIX *rota
     return (PsxSceneryView){screen, (center > right ? center : right) + 4};
 }
 
-bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, const int32_t offset[3], unsigned units)
+bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, ShipModelSettings *settings, unsigned units)
 {
+    const int32_t *offset = settings->translation;
     /* Half-scale and narrow exactly like the real vertex pipeline. If
      * any vertex could cross an input wrap, the sphere is not valid. */
     const int x = (s16)(offset[0] >> 1), y = (s16)(offset[1] >> 1), z = (s16)(offset[2] >> 1);
@@ -39,6 +40,9 @@ bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, const int32_t off
     const int radius = units * 72 + 3;
     const int cx = (s32)gte_read_data(gte, 25);
     const int far = (s32)gte_read_data(gte, 27) + radius;
+    /* Stored scenery depths are doubled and truncated to a halfword.
+     * A sphere crossing 32768 can be near again after that truncation. */
+    settings->above_near = far - 2 * radius >= 850 && far < 32768;
     int side = (cx < 0 ? -cx : cx) - radius;
     if (side > 32767) side = 32767;
     /* Saturated SZ uses 0..65535. The reciprocal can undershoot by

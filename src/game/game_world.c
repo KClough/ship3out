@@ -375,7 +375,7 @@ static void world_objects(ShipGameRenderer *game, const ShipWorldView *world, co
             (u32)eye->x + (u32)p[0], (u32)eye->y + (u32)p[1], (u32)eye->z + (u32)p[2]}};
 #ifdef SHIP_PSX
         if (i < protect && list->vertex_count >= 15 &&
-            psx_scenery_outside(game->renderer->gte, &view, settings.translation, list->unknown_11)) continue;
+            psx_scenery_outside(game->renderer->gte, &view, &settings, list->unknown_11)) continue;
 #endif
         const bool record = ship_scene_on && recording.observe && ship_scene_in_range(p[0], p[1], p[2]);
         ship_game_model(game, list, NULL, &settings,

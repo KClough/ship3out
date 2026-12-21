@@ -18,7 +18,7 @@ typedef struct {
     int screen, limit;
 } PsxSceneryView;
 PsxSceneryView psx_scenery_view(const ShipRenderer *renderer, const MATRIX *rotation);
-bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, const int32_t offset[3], unsigned units);
+bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, ShipModelSettings *settings, unsigned units);
 
 enum { PSX_VERTEX_COLORS = 0x80 };
 
