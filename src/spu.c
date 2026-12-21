@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define SPU_VOICES    24
+#define ALL_VOICES    ((1u << SPU_VOICES) - 1u)
 #define SPU_RAM_SIZE  (512u * 1024u)
 #define SPU_BASE   0x1F801C00u
 #define SPU_END    0x1F801E00u
@@ -95,6 +96,10 @@ typedef struct {
 } Voice;
 
 static Voice voice[SPU_VOICES];
+/* Mixer work list, not device state. A voice stays listed through its first
+ * silent PH_OFF sample so capture and pitch modulation see the last sample
+ * until then. With RAM IRQ enabled even off voices keep decoding. */
+static uint32_t mix_voices;
 static uint8_t ram[SPU_RAM_SIZE];
 
 static uint16_t spucnt;
@@ -129,6 +134,7 @@ static int32_t clamp16(int32_t x)
 void spu_reset(void)
 {
     memset(voice, 0, sizeof voice);
+    mix_voices = 0;
     memset(ram, 0, sizeof ram);
     spucnt = 0;
     irq9_flag = false;
@@ -167,6 +173,7 @@ void spu_state_save(uint8_t *out) { SPU_STATE(STATE_SAVE) }
 void spu_state_load(const uint8_t *in)
 {
     SPU_STATE(STATE_LOAD)
+    mix_voices = ALL_VOICES; /* Let the first sample retire idle voices. */
     ring_head = ring_tail = 0;
 }
 
@@ -405,13 +412,11 @@ static int32_t voice_interpolate(const Voice *v)
     return out >> 1;
 }
 
-static bool voice_noise(unsigned n)  { return (non >> n) & 1u; }
-
-static void sample_voice(unsigned n, int32_t *out_l, int32_t *out_r)
+static void sample_voice(Voice *v, uint32_t bit, int32_t *out_l, int32_t *out_r)
 {
-    Voice *v = &voice[n];
     if (v->phase == PH_OFF && !(spucnt & 0x40)) {
         v->last_volume = 0;
+        mix_voices &= ~bit;
         *out_l = *out_r = 0;
         return;
     }
@@ -419,7 +424,7 @@ static void sample_voice(unsigned n, int32_t *out_l, int32_t *out_r)
     if (!v->has_samples) {
         if (v->key_on_delay) {
             /* ENDX clears on the delay's first sample. */
-            if (v->key_on_delay == 4) endx &= ~(1u << n);
+            if (v->key_on_delay == 4) endx &= ~bit;
             v->key_on_delay--;
             v->last_volume = 0;
             *out_l = *out_r = 0;
@@ -435,8 +440,8 @@ static void sample_voice(unsigned n, int32_t *out_l, int32_t *out_r)
 
     int32_t volume = 0;
     if (v->regs[VR_ENVX] != 0) {
-        int32_t sample = voice_noise(n) ? (int16_t)(uint16_t)noise_level
-                                        : voice_interpolate(v);
+        int32_t sample = (non & bit) ? (int16_t)(uint16_t)noise_level
+                                     : voice_interpolate(v);
         volume = (sample * (int16_t)v->regs[VR_ENVX]) >> 15;
     }
     v->last_volume = volume;
@@ -444,7 +449,7 @@ static void sample_voice(unsigned n, int32_t *out_l, int32_t *out_r)
     if (v->phase != PH_OFF) voice_tick_adsr(v);
 
     uint16_t step = v->regs[VR_PITCH];
-    if (n > 0 && (pmon >> n) & 1u) {
+    if (bit != 1u && (pmon & bit)) {
         int32_t factor = (v[-1].last_volume < -0x8000 ? -0x8000
                           : v[-1].last_volume > 0x7FFF ? 0x7FFF
                           : v[-1].last_volume) + 0x8000;
@@ -458,9 +463,9 @@ static void sample_voice(unsigned n, int32_t *out_l, int32_t *out_r)
         v->has_samples = false;
         v->current_address += 2;
         if (v->block_flags & 0x01) {
-            endx |= 1u << n;
+            endx |= bit;
             v->current_address = v->regs[VR_REPEAT] & ~1u;
-            if (!(v->block_flags & 0x02) && !voice_noise(n))
+            if (!(v->block_flags & 0x02) && !(non & bit))
                 voice_force_off(v);
         }
     }
@@ -637,15 +642,20 @@ static void write_capture(unsigned index, int16_t value)
 static void mix_frame(int16_t *out, int16_t cd_left, int16_t cd_right)
 {
     int32_t left_sum = 0, right_sum = 0, rev_in_l = 0, rev_in_r = 0;
-    uint32_t ron = eon;
 
-    for (unsigned n = 0; n < SPU_VOICES; n++) {
+    /* Pitch modulation needs ascending order. Skip gaps relative to v:
+     * bits is the remaining work, bit the absolute voice register mask. */
+    uint32_t bits = mix_voices, bit = 1u;
+    for (Voice *v = voice; bits; ++v, bit <<= 1) {
+        unsigned skip = (unsigned)__builtin_ctz(bits);
+        v += skip;
+        bit <<= skip;
+        bits >>= skip + 1;
         int32_t l, r;
-        sample_voice(n, &l, &r);
+        sample_voice(v, bit, &l, &r);
         left_sum += l;
         right_sum += r;
-        if (ron & 1u) { rev_in_l += l; rev_in_r += r; }
-        ron >>= 1;
+        if (eon & bit) { rev_in_l += l; rev_in_r += r; }
     }
 
     if (!(spucnt & 0x4000)) {
@@ -686,11 +696,11 @@ static void apply_keys(void)
 {
     uint32_t off = koff, on = kon;
     koff = kon = 0;
-    for (unsigned n = 0; n < SPU_VOICES; n++) {
-        if (off & 1u) voice_key_off(&voice[n]);
-        off >>= 1;
-        if (on & 1u) voice_key_on(&voice[n]);
-        on >>= 1;
+    mix_voices |= on & ALL_VOICES;
+    for (uint32_t bits = (on | off) & ALL_VOICES; bits; bits &= bits - 1) {
+        unsigned n = (unsigned)__builtin_ctz(bits);
+        if ((off >> n) & 1u) voice_key_off(&voice[n]);
+        if ((on >> n) & 1u) voice_key_on(&voice[n]);
     }
 }
 
@@ -904,7 +914,8 @@ void spu_write_reg(uint32_t phys, uint16_t value)
         if (!(value & 0x8000) && (was & 0x8000))
             for (unsigned n = 0; n < SPU_VOICES; n++) voice_force_off(&voice[n]);
         spucnt = value;
-        if (!(value & 0x40)) irq9_flag = false;
+        if (value & 0x40) mix_voices = ALL_VOICES;
+        else irq9_flag = false;
         return;
     }
     case R_XCTRL: xfer_ctrl = value; return;
