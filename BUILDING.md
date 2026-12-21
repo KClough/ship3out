@@ -159,16 +159,35 @@ List each view once in any order. `--compare auto` checks compatible views:
   and a difference mask under `screenshots/desync` (override with `--desync-dir`).
 - `--view e,l,c` also compares game state between E and G. E sets the clock
   whenever E and Classic are both present, regardless of pane order.
+- `--view e,p` boots the retail game and the PSX port in separate instances
+  of the same GooseStation debug core. Build with `make machines psx-2mb`;
+  P defaults to `psx/2mb/ship3out.iso` beside the desktop executable.
+  `--psx-disc FILE` selects another image with its matching `.elf` alongside.
+  Both card slots are disconnected in runs with P. Use PAL timing for both.
+  `--view e,p,c,r` adds Classic and Remastered to the same comparison.
 - `--view c,r` shows both renderers. Their scene formats differ, so this
   combination requires desktop process support and a second G worker.
   On replay it compares native gameplay samples at matching updates, not
   pixels. The reported CRC32 identifies the matched stream across runs.
 
+```sh
+build/ship3out --view e,p --replay tests/demos/race1.dmo
+build/ship3out --view e,p,c,r --replay tests/demos/race1.dmo
+```
+
+E/P checks ship positions, velocities, rotations, speed, progress, laps and
+pickup RNG by race, restart and simulation update. Missing or differing
+updates fail replay verification. Scanout hashes compare pictures separately;
+the first same-size mismatch also produces a pixel mask. Frame timings use
+emulated cycles between display changes, not host wall time. GP0 words
+measure command traffic, not GPU busy time. Nonzero bytes in sampled RAM
+and VRAM are content measurements, not allocator usage or free space.
+
 Use `--compare off` to show multiple panes without comparing them. F7 cycles
 focus. Replay verification is separate: `--no-verify` skips picture checks
 against the recording, not comparisons between panes.
 
-In live comparisons, all views start with the same two memory cards. Only
+In live comparisons without P, all views start with the same two memory cards. Only
 the first view saves changes to disk: `--view e,c` keeps Emulator saves,
 while `--view c,e` keeps Classic saves. Changing focus does not switch writers.
 After a successful memory card load, E defaults to Wipeout 3 in Single Race,

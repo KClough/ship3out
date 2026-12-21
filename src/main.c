@@ -1,7 +1,6 @@
 /* Ship3out runs the game (G) in a thread or, with --g-process or beside
- * the emulator (E), in a separate process. E always runs in its own process.
- * The reference machine sets the clock. The other waits for it at the menu
- * and at the line, then runs frame for frame for comparison.
+ * a PSX guest, in a separate process. E (retail) and P (the PSX port)
+ * each own a core. Compare their gameplay at matching simulation updates.
  * Legacy (L), Classic (C) and Remastered (R) are views of G. When a replay
  * uses separate C and R workers, their gameplay must stay identical. */
 
@@ -26,6 +25,7 @@
 #include "wipe/pad.h"
 #include "wipe/pal.h"
 #include "wipe/platform.h"
+#include "psx_compare.h"
 #include "wipe/semantic.h"
 #include "r/r_gpu.h"
 #include "r/r_profile.h"
@@ -412,7 +412,8 @@ typedef struct {
     uint32_t    race_k;        /* race frames since the line */
     bool        asked;
     uint32_t    sent;          /* port 0 low half, port 1 high half */
-    uint32_t    input_delay;   /* non-E pad from the previous field */
+    uint32_t    input_delay;   /* controller sample from the previous field */
+    bool        late_poll;     /* P's first pair of updates straddled an extra blank */
     LinkControllers controllers, delayed_controllers;
     bool        sent_race_actions, delayed_race_actions;
     LinkPhase   sent_phase;    /* where it was when `sent` was read */
@@ -450,6 +451,7 @@ typedef struct {
     ClassicCache *classic_rgb; /* Rendered RGB; LinkFrame dimensions stay native. */
     RateRing    frames, physics;
     uint8_t    *semantic;      /* the frame's semantic samples, last.semantic_bytes long */
+    LinkPsxTick *psx;          /* optional guest probes, last.psx_count entries */
     int16_t    *pcm[SRC_COUNT]; /* the frame's sound per source, as the link sent it */
     LinkSpuWrite *spu_writes;  /* the frame's SPU writes, last.spu_writes long */
     uint8_t    *spu_state;     /* last.spu_state_bytes long */
@@ -877,7 +879,7 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
                           bool thread)
 {
     char path[1024];
-    int n = snprintf(path, sizeof path, "%s-%s", exe, m->name);
+    int n = snprintf(path, sizeof path, "%s-%s", exe, m->kind == MACHINE_P ? "e" : m->name);
     if (n < 0 || (size_t)n >= sizeof path) return false;
     exe = path;
     char dither[8];
@@ -902,7 +904,7 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
         return false;
     }
     if (got && byte == LINK_EMULATOR_HELLO) return true;
-    log_printf(stderr, LOG_DIFFERENCE, "[E] emulator machine did not start\n");
+    log_printf(stderr, LOG_DIFFERENCE, "[%c] emulator machine did not start\n", tag_of(m));
     return false;
 }
 
@@ -1223,6 +1225,13 @@ static bool receive(Machine *m, Route route, const Demo *playback, bool display_
     }
     if (m->last.width > LINK_MAX_W || m->last.height > LINK_MAX_H ||
         m->last.picture > LINK_PICTURE_NONE) return false;
+    if (m->last.psx_count) {
+        if (m->last.psx_count > LINK_PSX_TICKS) return false;
+        if (!m->psx && !(m->psx = malloc(LINK_PSX_TICKS * sizeof *m->psx))) return false;
+        if (!io_full(m, m->psx, m->last.psx_count * sizeof *m->psx, false)) return false;
+        for (unsigned i = 0; i < m->last.psx_count; i++)
+            if (!m->psx[i].count || m->psx[i].count > 15) return false;
+    }
     m->hash_valid = false;
     if (m->last.frame != previous_frame || m->last.physics_steps) {
         const uint64_t now = SDL_GetTicksNS();
@@ -1382,7 +1391,7 @@ static const Machine *slowest_other(const Machine *machines, int count, int self
 
 static const char *scanout_name(const Machine *machine)
 {
-    return machine->kind == MACHINE_E ? "e" : "l";
+    return machine->kind == MACHINE_G ? "l" : machine->name;
 }
 
 static const char *cell_name(const ViewList *view, const Machine *machines, int cell)
@@ -1801,7 +1810,7 @@ typedef struct {
     uint64_t pixels;
 } ClassicComparison;
 
-static void compare_classic(ClassicComparison *stats, const Machine *m, const uint8_t *replay, const char *dir)
+static void compare_pixels(ClassicComparison *stats, const Machine *m, const uint8_t *replay, const char *dir)
 {
     const unsigned w = m->last.width, h = m->last.height;
     const size_t bytes = (size_t)w * h * 3;
@@ -1817,13 +1826,14 @@ static void compare_classic(ClassicComparison *stats, const Machine *m, const ui
     }
     stats->pixels += pixels;
     if (!first) return;
-    log_printf(stderr, LOG_DIFFERENCE, "L vs C: first difference at G frame %u, differing pixels: %u\n",
-               m->last.frame, pixels);
-    const char *names[] = {"l", "c", "diff"};
+    const bool psx = m->kind == MACHINE_E;
+    log_printf(stderr, LOG_DIFFERENCE, "%s: first difference at %c frame %u, differing pixels: %u\n",
+               psx ? "E vs P" : "L vs C", tag_of(m), m->last.frame, pixels);
+    const char *names[] = {psx ? "e" : "l", psx ? "p" : "c", "diff"};
     const uint8_t *images[] = {m->rgb, replay, diff};
     for (unsigned i = 0; i < 3; i++) {
         char path[1024];
-        if (snprintf(path, sizeof path, "%s/l-c-%u-%s.png", dir, m->last.frame, names[i]) >= (int)sizeof path ||
+        if (snprintf(path, sizeof path, "%s/%s-%s-%u-%s.png", dir, names[0], names[1], m->last.frame, names[i]) >= (int)sizeof path ||
             !images[i] || !ship_shot_png(path, w, h, 3, images[i]))
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
         else printf("wrote %s\n", path);
@@ -1955,6 +1965,7 @@ static void dev_restore_machine(Machine *m, const Machine *saved)
     m->physics = now.physics;
     m->tex_display = 0;
     m->semantic = now.semantic;
+    m->psx = now.psx;
     memcpy(m->pcm, now.pcm, sizeof m->pcm);
     m->spu_writes = now.spu_writes;
     m->spu_state = now.spu_state;
@@ -2985,11 +2996,12 @@ int main(int argc, char **argv)
     /* The parser maps each display cell to its machine. Machine 0 leads. */
     Machine machines[MAX_MACHINES + 1] = { 0 };
     int count = (int)cfg.view.count;
-    int e_machine = -1;
+    int e_machine = -1, p_machine = -1;
     for (int i = 0; i < count; i++) {
         machines[i].kind = cfg.view.machines[i];
         machines[i].name = machine_name(machines[i].kind);
         if (machines[i].kind == MACHINE_E) e_machine = i;
+        if (machines[i].kind == MACHINE_P) p_machine = i;
     }
     bool starts_bad = false;
     const bool pair = count > 1;
@@ -3038,9 +3050,9 @@ int main(int argc, char **argv)
 #else
     const bool mirror_r = false;
 #endif
-    /* E/G keeps its own comparison policy. For a G-only C/R replay the
-     * workers take the very same requests, so compare every native sample. */
-    const bool check_mirror = game_only && dual_scene && play_path && !decoupled;
+    /* Both native workers receive the same requests, even with the
+     * emulators present. Their samples are independent of E/G checks. */
+    const bool check_mirror = dual_scene && play_path && !decoupled;
     /* A single-machine trace observes its ordinary requests. In particular,
      * no peer parks the machine, repeats its pad or supplies its clock. */
     const char *audit_path = getenv("SHIP3OUT_RACE_AUDIT");
@@ -3055,7 +3067,8 @@ int main(int argc, char **argv)
         audit = fopen(audit_path, "wb");
         if (!audit) { perror(audit_path); return 1; }
     }
-    const char *comparison = (pair && !decoupled) || (audit && !game_only) ? "semantic" :
+    const bool compare_psx = p_machine >= 0 && e_machine >= 0 && !decoupled;
+    const char *comparison = (pair && sim_machine >= 0 && !decoupled) || (audit && e_machine >= 0) ? "semantic" :
                              check_mirror || audit ? "mirror" : "none";
     uint32_t mirror_samples[SEM_AT_COUNT] = {0};
     uint32_t mirror_crc = 0, mirror_presents = 0;
@@ -3084,7 +3097,7 @@ int main(int argc, char **argv)
     /* Replay diagnostic: keep the two presentation policies in G, but
      * attach the consumers only on requested fields. No screenshots means
      * no renderer at all, not even an offscreen SDL GPU device. */
-    const bool sparse_mirror = check_mirror && !check_classic && cli.headless && turbo && no_checkpoints &&
+    const bool sparse_mirror = game_only && check_mirror && !check_classic && cli.headless && turbo && no_checkpoints &&
         !dev.on && !record_path && !perf_path && !r_diagnostic && !shot && getenv("SHIP3OUT_SPARSE_REPLAY");
     const bool no_renderer = sparse_mirror && !shot_frame_n;
     /* Consumer stress diagnostic: cycle draws per new race picture. The
@@ -3134,7 +3147,7 @@ int main(int argc, char **argv)
         if (SDL_CreateDirectory(directory)) setenv("SHIP3OUT_TRIALS", directory, 1);
         else log_printf(stderr, LOG_WARNING, "%s: %s\n", directory, SDL_GetError());
     }
-    if (!play_path && !record_path) {
+    if (!play_path && !record_path && p_machine < 0) {
         config_local_directory(card_dir, sizeof card_dir, "memcard");
         const bool e_writes = cfg.view.machines[cfg.view.cells[0].machine] == MACHINE_E;
         const bool mirror_writes = mirror_r && cfg.view.cells[0].r;
@@ -3210,7 +3223,7 @@ int main(int argc, char **argv)
     if (race_demo)
         for (int i = 0; i < count; i++) machines[i].cursor.settings = demo_settings(played);
     /* Only solo E uses the requested aspect; comparison cells stay 4:3. */
-    if (count == 1 && machines[REF].kind == MACHINE_E && classic->aspect == ASPECT_16_9)
+    if (count == 1 && machines[REF].kind != MACHINE_G && classic->aspect == ASPECT_16_9)
         setenv("goosestation_display_force_4_3_for_24bit", "zoom_16_9", 0);
     /* Core options keep the core's own names.  E's option lookup reads them
      * back from the environment, so the config controls the core directly. */
@@ -3224,7 +3237,7 @@ int main(int argc, char **argv)
      * G would share as a thread. */
     bool g_thread = !cli.g_process;
     for (int i = 0; i < count; i++)
-        if (machines[i].kind == MACHINE_E) g_thread = false;
+        if (machines[i].kind != MACHINE_G) g_thread = false;
 #endif
 #ifndef __EMSCRIPTEN__
     bool has_game = false;
@@ -3243,10 +3256,32 @@ int main(int argc, char **argv)
         return 1;
     }
 #endif
-    if (e_machine >= 0 && !played) setenv("SHIP3OUT_E_DUALSHOCK", "1", 1);
+#ifdef SHIP_PROCESSES
+    unsetenv("SHIP3OUT_PSX_DISC");
+    if (p_machine >= 0) {
+        char image[PATH_MAX];
+        const char *path = cli.psx_disc;
+        if (!path) {
+            const char *base = SDL_GetBasePath();
+            if (!base || snprintf(image, sizeof image, "%spsx/2mb/ship3out.iso", base) >= (int)sizeof image)
+                return 1;
+            path = image;
+        }
+        char resolved[PATH_MAX];
+        if (!realpath(path, resolved) || access(resolved, R_OK) != 0) {
+            log_printf(stderr, LOG_DIFFERENCE, "[P] cannot read %s; run 'make psx-2mb' or pass --psx-disc FILE\n", path);
+            return 1;
+        }
+        if (setenv("SHIP3OUT_PSX_DISC", resolved, 1)) return 1;
+        setenv("goosestation_memory_card_1_type", "None", 1);
+        setenv("goosestation_memory_card_2_type", "None", 1);
+    }
+#endif
+    if ((e_machine >= 0 || p_machine >= 0) && !played) setenv("SHIP3OUT_E_DUALSHOCK", "1", 1);
     /* The two print the same lines, so only the first is let speak. */
     for (int i = 0; i < count; i++)
-        if (!start_machine(&machines[i], exe, &cfg, i > 0, comparison, g_thread && machines[i].kind == MACHINE_G))
+        if (!start_machine(&machines[i], exe, &cfg, i > 0, i == p_machine ? "none" : comparison,
+                           g_thread && machines[i].kind == MACHINE_G))
             return 1;
     classic_output->name = machine_name(MACHINE_G);
     classic_output->kind = MACHINE_G;
@@ -3507,7 +3542,7 @@ int main(int argc, char **argv)
     Semantic *semantic[MAX_MACHINES] = { NULL };
     bool semantic_any = false;
     for (int c = 1; c < count; c++) {
-        if (decoupled) continue;
+        if (decoupled || c == p_machine) continue;
         static const SemMachine as_semantic[MACHINE_COUNT] = {
             [MACHINE_E] = SEM_MACHINE_E, [MACHINE_G] = SEM_MACHINE_G,
         };
@@ -3526,7 +3561,10 @@ int main(int argc, char **argv)
     phase_on = phases && *phases && strcmp(phases, "0");
 
     char default_desync_dir[1024];
-    if (semantic_any || check_classic) {
+    PsxComparison *psx = compare_psx ? calloc(1, sizeof *psx) : NULL;
+    if (compare_psx && !psx) return 1;
+    ClassicComparison psx_pixels = {0};
+    if (semantic_any || check_classic || compare_psx) {
         if (!desync_dir) {
             if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
                 (int)sizeof default_desync_dir - 32) {
@@ -3535,7 +3573,7 @@ int main(int argc, char **argv)
             }
             desync_dir = default_desync_dir;
         }
-        if (semantic_any) wipe_shots(desync_dir);
+        if (semantic_any || compare_psx) wipe_shots(desync_dir);
         if (!SDL_CreateDirectory(desync_dir))
             log_printf(stderr, LOG_DIFFERENCE, "cannot create %s: %s\n", desync_dir, SDL_GetError());
     }
@@ -4214,6 +4252,9 @@ int main(int argc, char **argv)
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             m->asked = m->seam <= met;
+            /* P boots from its disc, not E's extracted executable. Don't
+             * spend E's race input while the second drive is still loading. */
+            if (compare_psx && m->seam > machines[p_machine].seam) m->asked = false;
             /* A machine whose race update came a field early is a race frame
              * ahead; it waits once for the others. */
             if (lockstep && m->race_k > lowest_k) m->asked = false;
@@ -4296,7 +4337,7 @@ int main(int argc, char **argv)
              * Original race input, but not for live solo R's menus. Native
              * recordings store the actual fields sent to G, replayed undelayed. */
             if (!held_back && !replay_rate && !m->catch_up &&
-                ((!play_path && !record_legacy) || m->part != DEMO_BOOT) && m->kind != MACHINE_E) {
+                ((!play_path && !record_legacy) || m->part != DEMO_BOOT) && (m->kind == MACHINE_G || m->late_poll)) {
                 uint32_t delayed = m->input_delay;
                 const LinkControllers old_devices = m->delayed_controllers;
                 const bool delayed_race_actions = m->delayed_race_actions;
@@ -4418,7 +4459,7 @@ int main(int argc, char **argv)
                                     (DEV_AUTOPILOT | DEV_RESCUE | DEV_WARP_BITS(15) | DEV_PICKUP_BITS(15) | DEV_UNPLUG_MASK)
                                     : m->sent_dev | dev.ask[i], /* dev: */
                                 .hold = pass && holding[i] && !release[i],
-                                .e_digital = i == e_machine ? e_digital : 0,
+                                .e_digital = m->kind != MACHINE_G ? e_digital : 0,
                                 .scene_distance = scene_capture && i == scene_machine ?
                                     (capture_classic ? classic_distance : mirror_r ? 0 : r_profile->draw_distance) : 0,
                                 .scene_picture = scene_picture,
@@ -4771,7 +4812,7 @@ int main(int argc, char **argv)
             uint32_t n = m->starts++;
             /* G reports only the count: it has no retail start words,
              * and takes the recorded page parity at race entry. */
-            if (m->kind == MACHINE_G) continue;
+            if (m->kind != MACHINE_E) continue;
             LinkStart got = m->last.start, want = play_path ? demo_race_start(played, n) : got;
             char text[DEMO_START_TEXT];
             demo_start_text(text, &got);
@@ -4804,6 +4845,11 @@ int main(int argc, char **argv)
                 demo_start_text(text, &want);
                 log_printf(stdout, LOG_DIFFERENCE, "[%c] demo: race %u was not entered as recorded: start %s\n", tag_of(m), n, text);
             }
+        }
+        if (psx) {
+            if (ref->asked) psx_compare_feed(psx, 0, &ref->last, ref->psx);
+            const Machine *port = &machines[p_machine];
+            if (port->asked) psx_compare_feed(psx, 1, &port->last, port->psx);
         }
         for (int c = 1; c < count; c++) {
             Semantic *sem = semantic[c];
@@ -4869,7 +4915,7 @@ int main(int argc, char **argv)
                 osd_add(&osd, PERF_COMPOSE, elapsed);
                 perf_mark += elapsed;
             }
-            compare_classic(&classic_stats, sim, native, desync_dir);
+            compare_pixels(&classic_stats, sim, native, desync_dir);
         }
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
@@ -4879,6 +4925,17 @@ int main(int argc, char **argv)
                 m->start_clock = m->last.race_clock;
                 m->start_sounds = m->last.sound_updates;
                 m->start_updates = m->last.updates;
+                /* P waits for the full PAL interval after setup. If the
+                 * second poll hasn't run when the recording expects it,
+                 * delay the controller by a field, not the display. Pairs
+                 * and standalone runs must consume the same tape. */
+                if (i == p_machine && !m->start_updates && m->start_clock == m->line_clock &&
+                    (!played || demo_race_second(played, m->starts - 1) == LINK_SECOND_NONE)) {
+                    m->late_poll = true;
+                    m->input_delay = m->sent;
+                    m->delayed_controllers = m->controllers;
+                    m->unplug_delay = m->sent_dev & DEV_UNPLUG_MASK;
+                }
                 if (record_legacy && i == REF && !m->line_clock)
                     demo_record_first(recording, m->start_clock);
             }
@@ -4904,6 +4961,9 @@ int main(int argc, char **argv)
                 if (second_update_late(m->resume_clock[0], m->resume_clock[1], m->last.race_clock))
                     race_second(m, early_out, early_in, m->restarts, m->resume_updates);
             }
+            /* A real console keeps scanning out while its CPU works.
+             * Compare guest state by update ordinal, pictures by PAL field. */
+            if (i == p_machine) continue;
             /* The game updates every second field. When its first race update
              * comes one field after race frame 0 rather than two, this frame is
              * race frame 2 and the recording's word for it is never given. */
@@ -4999,6 +5059,9 @@ int main(int argc, char **argv)
                     break;
                 }
                 same = same && ref->hash == cand->hash;
+                if (c == p_machine && !same && ref->last.width == cand->last.width &&
+                    ref->last.height == cand->last.height)
+                    compare_pixels(&psx_pixels, ref, cand->rgb, desync_dir);
                 compared[c]++;
                 if (semantic[c]) semantic_picture(semantic[c], (uint32_t)ref->seam, ref_k, same, stdout);
                 if (!same) {
@@ -5012,7 +5075,11 @@ int main(int argc, char **argv)
                         picture_diverged[c] = true;
                         desync_from[c] = ref_k;
                         desyncs[c]++;
-                        desync_shoot(desync_dir, ++desync_episodes, ref, cand, ref_k);
+                        /* Pixel masks capture the first equal-size E/P mismatch.
+                         * A different presentation cadence can disagree every
+                         * other field; don't write gigabytes of duplicate pairs. */
+                        if (c != p_machine || desyncs[c] == 1)
+                            desync_shoot(desync_dir, ++desync_episodes, ref, cand, ref_k);
                     }
                 } else if (picture_diverged[c]) {
                     picture_diverged[c] = false;
@@ -5152,6 +5219,7 @@ int main(int argc, char **argv)
             m->part = part;
             m->race_k = 0;
             m->resuming = false;
+            m->late_poll = false;
             if (to_race) {
                 m->line_frame = m->last.frame;
                 m->line_clock = m->last.race_clock;
@@ -5180,10 +5248,15 @@ int main(int argc, char **argv)
         if (pair && seam_now > met) {
             const Machine *odd = NULL;
             for (int i = 1; i < count; i++)
-                if (machines[i].part != ref->part) { odd = &machines[i]; break; }
+                if ((!compare_psx || machines[i].seam == seam_now) && machines[i].part != ref->part) {
+                    odd = &machines[i];
+                    break;
+                }
             if (odd)
                 log_printf(stdout, LOG_DIFFERENCE, "%s and %s went different ways at seam %d\n",
                            ref->name, odd->name, ref->seam);
+            else if (compare_psx && machines[p_machine].seam < seam_now)
+                printf("waiting for P at seam %d\n", seam_now);
             else if (ref->part == DEMO_RACE)
                 printf(decoupled ? "at the line; side by side, not compared\n"
                        : count == 2 ? "both at the line; comparing every frame\n"
@@ -5561,6 +5634,9 @@ int main(int argc, char **argv)
                  picture_line[MAX_MACHINES][48] = { { 0 } };
             for (int c = 1; c < count; c++) {
                 if (semantic[c]) semantic_note(semantic[c], state_line[c], sizeof state_line[c]);
+                if (psx && c == p_machine)
+                    snprintf(state_line[c], sizeof state_line[c], "%u TICKS - %u DIFFERENT",
+                             psx->matched, psx->different);
                 if (!compared[c]) snprintf(picture_line[c], sizeof picture_line[c], "PICTURES NOT COMPARED");
                 else if (picture_diverged[c])
                     snprintf(picture_line[c], sizeof picture_line[c], "DESYNC AT RACE %u - %u DESYNC%s",
@@ -5865,15 +5941,23 @@ int main(int argc, char **argv)
         else log_printf(stdout, LOG_NEUTRAL, "L vs C: no Classic pictures to compare\n");
     }
     bool semantic_ok = true;
+    if (psx) {
+        semantic_ok = psx_compare_report(psx, play_path && machines[REF].starts);
+        if (psx_pixels.different)
+            printf("E vs P: %llu differing pixels over %u equal-size mismatching pictures\n",
+                   (unsigned long long)psx_pixels.pixels, psx_pixels.different);
+        free(psx);
+    }
     if (pattern) log_printf(stdout, LOG_NEUTRAL, "Presentation schedule: %u skipped, %u repeated, %u recreated\n",
                             dropped, repeated, (unsigned)recreated);
     if (check_mirror) {
-        semantic_ok = !failed && mirror_samples[SEM_AT_SESSION_ENTER] && mirror_samples[SEM_AT_START] &&
-                      mirror_samples[SEM_AT_UPDATE];
-        log_printf(stdout, semantic_ok ? LOG_MATCH : LOG_DIFFERENCE,
+        const bool mirror_ok = !failed && mirror_samples[SEM_AT_SESSION_ENTER] && mirror_samples[SEM_AT_START] &&
+                               mirror_samples[SEM_AT_UPDATE];
+        semantic_ok = semantic_ok && mirror_ok;
+        log_printf(stdout, mirror_ok ? LOG_MATCH : LOG_DIFFERENCE,
                    "C vs R: %u semantic starts and %u gameplay updates compared, %s\n",
                    mirror_samples[SEM_AT_START], mirror_samples[SEM_AT_UPDATE],
-                   semantic_ok ? "identical throughout" : "FAILED");
+                   mirror_ok ? "identical throughout" : "FAILED");
         log_printf(stdout, LOG_NEUTRAL, "C vs R: semantic CRC32 %08x, %u presents\n", mirror_crc, mirror_presents);
     }
     for (int c = 1; c < count; c++)
@@ -5948,6 +6032,7 @@ int main(int argc, char **argv)
         free(machines[i].rgb);
         free(machines[i].video);
         free(machines[i].semantic);
+        free(machines[i].psx);
         free(machines[i].spu_writes);
         free(machines[i].spu_state);
         free(machines[i].scene);

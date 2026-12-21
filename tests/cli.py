@@ -115,6 +115,22 @@ class CliTests(unittest.TestCase):
                 cfg = self.settings('--view', view, '--director-camera', 'on', '--hud', 'off')
                 self.assertEqual((cfg['director-camera'], cfg['hud']), ('on', 'off'))
 
+    def test_psx_views(self):
+        for view, expected in [('p', 'psx'), ('e,p', 'emulator,psx'), (' PSX , E ', 'psx,emulator'),
+                               ('e,p,c,r', 'emulator,psx,classic,remastered'),
+                               ('l,r,p,c,e', 'legacy,remastered,psx,classic,emulator')]:
+            with self.subTest(view=view):
+                cfg = self.settings('--psx-disc', 'my build.iso', '--view', view)
+                self.assertEqual((cfg['view'], cfg['psx-disc']), (expected, 'my build.iso'))
+        self.assertEqual(self.settings('--view=p,e')['view'], 'psx,emulator')
+
+    def test_psx_constraints(self):
+        for args in [('--view=p,psx',), ('--view=l,p',), ('--view=p,c',), ('--view=r,p',),
+                     ('--view=e', '--psx-disc=wrong.iso'), ('--psx-disc=wrong.iso',),
+                     ('--view=p,e', '--compare=off', '--sim-rate=2x')]:
+            with self.subTest(args=args):
+                self.launch('--print-config', *args, status=2)
+
     def test_view_constraints_before_activation(self):
         for args in [('--sim-rate', '2x'),
                      ('--compare', 'off', '--record', 'out.dmo', '--sim-rate', '2x')]:

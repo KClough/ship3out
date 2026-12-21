@@ -1,10 +1,10 @@
-/* The E machine: GooseStation's libretro core, driven a frame at a time by the
+/* The E and P machines: GooseStation's libretro core, driven a frame at a time by the
  * window over LINK_FD.
  *
- *   ship3out-machine-e ASSETS DITHER e semantic|none
+ *   ship3out-machine-e ASSETS DITHER e|p semantic|none
  *
- * The content is the user's disc (SHIP3OUT_DISC) and BIOS directory
- * (SHIP3OUT_BIOS); the core is SHIP3OUT_CORE. Music off mutes CD audio in the
+ * E loads the user's disc (SHIP3OUT_DISC); P boots SHIP3OUT_PSX_DISC with
+ * its own probes. Both use SHIP3OUT_BIOS and SHIP3OUT_CORE. Music off mutes CD audio in the
  * core, exactly as G mutes its CD mixer. The core's own SPU stream is sent as
  * the frame's SPU sound. For semantic runs the core's RAM and BIOS RNG are
  * read at the guest extractor's lifecycle PCs, and the frame's SPU
@@ -13,6 +13,8 @@
 #define _GNU_SOURCE
 #include "libretro_min.h"
 #include "e_card.h"
+#include "psx_guest.h"
+#include "psx_stats.h"
 #include "wipe/dev.h"
 #include "wipe/gpu.h"
 #include "wipe/link.h"
@@ -44,6 +46,13 @@
 #define RACE_MODE   0x801973ccu /* 1: live play, not a recorded one */
 #define RACERS      0x801910e0u /* Racer[15], 0x3a4 bytes each */
 #define RACER_COUNT 0x80198628u /* u16 */
+#define PICKUP_RANDOM 0x80173a98u
+
+static bool port_guest, compare_psx;
+static PsxGuest p;
+static bool menu_overlay, menu_ready;
+static LinkPsxTick psx[LINK_PSX_TICKS];
+static uint32_t psx_count, ordinal;
 
 /* The retail controller poll copies the two live port records into its
  * history ring.  The core's serial pad transfer updates those records a field
@@ -165,6 +174,7 @@ static bool copy_file(const char *from, const char *to)
 static const char *option_value(const char *key)
 {
     /* E forwards its physical mode shortcut using otherwise unmapped L3/R3. */
+    if (compare_psx && !strcmp(key, "goosestation_cpu_execution_mode")) return "Interpreter";
     if (live_dualshock && !strcmp(key, "goosestation_analog_toggle_combo")) return "l3+r3";
     if (live_dualshock && !strcmp(key, "goosestation_analog_force_on_reset")) return "false";
     /* The window exports configured goosestation_* options under these exact
@@ -429,6 +439,11 @@ static bool racing;
 
 static LinkPhase phase_of(void)
 {
+    if (port_guest) {
+        if (menu_ready && !peek(p.quit)) return PHASE_MENU;
+        if (racing && (peek(p.racing) & 0xff) && peek(p.clock) != UINT32_MAX) return PHASE_RACE;
+        return PHASE_ELSEWHERE;
+    }
     uint32_t clock = peek(RACE_CLOCK);
     /* Challenge publish (800ce1c8) sets phase 8 inside the menu; screen 10
      * keeps taking input until X sets the exit flag. */
@@ -480,8 +495,13 @@ static void at_start(uint32_t pc)
     if (pc == SEM_PC_SESSION_ENTER) { start_armed = true; restart_setup = start_pending = false; return; }
     /* A restart returns to the start setup within the session; its race
      * begins at the first 8012324c after it. */
-    if (pc == SEM_PC_START && restart_setup) { restart_setup = false; restarts++; return; }
-    if (pc == SEM_PC_START && start_pending) { start_pending = false; start_frame = served_frames + 1; return; }
+    if (pc == SEM_PC_START && restart_setup) { restart_setup = false; restarts++; ordinal = 0; return; }
+    if (pc == SEM_PC_START && start_pending) {
+        start_pending = false;
+        start_frame = served_frames + 1;
+        ordinal = 0;
+        return;
+    }
     if (pc != SEM_PC_START_SETUP) return;
     if (!start_armed) { restart_setup = true; return; }
     start_armed = false;
@@ -500,7 +520,7 @@ static void bridge_controller_record(void)
 {
     for (unsigned port = 0; port < (second_pad ? 2u : 1u); port++) {
         uint16_t pressed = (uint16_t)~(port ? bridge_pad >> 16 : bridge_pad);
-        uint32_t at = (port ? CONTROLLER_PORT1 : CONTROLLER_PORT0) - 0x80000000u;
+        uint32_t at = (port_guest ? p.ports + port * 40 : port ? CONTROLLER_PORT1 : CONTROLLER_PORT0) - 0x80000000u;
         const uint32_t axes = bridge_axes[port];
         if (!ram || at + (axes ? 8u : 4u) > ram_size) return;
         if (bridge_unplugged & DEV_UNPLUG(port)) continue;
@@ -520,15 +540,16 @@ static uint32_t finishes;
 static void count_finish(void)
 {
     static bool counted;
-    if (ram[COUNTDOWN + 1 - 0x80000000u] != 2) {
+    if ((peek(port_guest ? p.countdown : COUNTDOWN) >> 8 & 0xff) != 2) {
         counted = false;
         return;
     }
-    if (counted || peek(RACE_MODE) != 1) return;
+    if (counted || peek(port_guest ? p.playback : RACE_MODE) != 1) return;
     bool any = false, active = false;
-    const unsigned count = peek(RACER_COUNT) & 0xffff;
+    const unsigned count = peek(port_guest ? p.racer_count : RACER_COUNT) & 0xffff;
     for (unsigned i = 0; i < count && i < 15; i++) {
-        const uint8_t *racer = ram + RACERS - 0x80000000u + i * 0x3a4u;
+        const uint32_t address = port_guest ? p.racers + i * 768u : RACERS + i * SEM_GUEST_RACER_BYTES;
+        const uint8_t *racer = ram + (address - 0x80000000u);
         if (racer[0]) continue;
         active |= racer[0x58] == 0;
         any |= racer[0x58] == 1 || racer[0x58] == 2 || racer[0x58] == 5;
@@ -636,6 +657,8 @@ typedef struct {
     struct RaceView view;
     size_t    size;
     uint32_t  bridge_pad, bridge_unplugged, served_frames, starts, restarts, start_frame, menu_clock;
+    uint32_t ordinal;
+    bool menu_overlay, menu_ready;
     uint32_t  bridge_axes[2];
     uint16_t  motors[2];
     uint32_t  digital, toggle;
@@ -668,6 +691,9 @@ static void dev_save(unsigned slot)
     s->starts = starts;
     s->restarts = restarts;
     s->start_frame = start_frame;
+    s->ordinal = ordinal;
+    s->menu_overlay = menu_overlay;
+    s->menu_ready = menu_ready;
     s->menu_clock = menu_clock;
     s->bridge_phase = bridge_phase;
     s->last_start = last_start;
@@ -700,6 +726,9 @@ static void dev_load(unsigned slot)
     starts = s->starts;
     restarts = s->restarts;
     start_frame = s->start_frame;
+    ordinal = s->ordinal;
+    menu_overlay = s->menu_overlay;
+    menu_ready = s->menu_ready;
     menu_clock = s->menu_clock;
     bridge_phase = s->bridge_phase;
     last_start = s->last_start;
@@ -712,13 +741,94 @@ static void dev_load(unsigned slot)
 }
 /* --- end dev ------------------------------------------------------------- */
 
+/* Both programs use the same 364-byte Ship ABI (semantic_fields.h).
+ * Count entries to the update loop, including updates with a stopped clock. */
+static void sample_update(void)
+{
+    uint32_t ships = peek(port_guest ? p.ships : SHIP_ARRAY);
+    uint32_t count = peek(port_guest ? p.racer_count : RACER_COUNT) & 0xffff;
+    if (psx_count == LINK_PSX_TICKS || !count || count > SEM_GUEST_SHIP_COUNT ||
+        ships - 0x80000000u > ram_size - SHIP_BYTES) {
+        fprintf(stderr, "[%c] invalid PSX sample: updates=%u ships=%08x count=%u\n",
+                port_guest ? 'P' : 'E', psx_count + 1, ships, count);
+        abort();
+    }
+    LinkPsxTick *sample = &psx[psx_count++];
+    sample->session = starts;
+    sample->restart = restarts;
+    sample->tick = ordinal++;
+    sample->count = count;
+    sample->random = peek(port_guest ? p.random : PICKUP_RANDOM);
+    for (unsigned i = 0; i < count; ++i) {
+        const uint32_t at = ships + i * SEM_GUEST_SHIP_BYTES;
+        LinkPsxShip *ship = &sample->ship[i];
+        for (unsigned axis = 0; axis < 3; ++axis) {
+            ship->position[axis] = (int32_t)peek(at + 0x58 + axis * 4);
+            ship->velocity[axis] = (int32_t)peek(at + 0x68 + axis * 4);
+            ship->rotation[axis] = (int16_t)peek(at + 0x11e + axis * 2);
+        }
+        ship->speed = (uint16_t)peek(at + 0x132);
+        ship->progress = (int32_t)peek(at + 0xf0);
+        ship->lap = (int8_t)peek(at + 0x165);
+        const uint32_t racer = port_guest ? p.racers + i * 768u : RACERS + i * SEM_GUEST_RACER_BYTES;
+        ship->buttons = (uint16_t)peek(racer + 0x2a);
+        ship->controls = peek(racer + 0x0c);
+    }
+}
+
+/* Never dispatch an address in the rebuilt program through a retail probe.
+ * Boot, menu and course loaders share the same overlay address range. */
+static void at_port_pc(uint32_t pc, void *context)
+{
+    (void)context;
+    if (pc == p.frontend) {
+        menu_overlay = true;
+        racing = false;
+    } else if (pc == p.menu_input && menu_overlay) {
+        menu_ready = true;
+    } else if (pc == p.load_course) {
+        menu_overlay = menu_ready = racing = false;
+        start_armed = true;
+    } else if (pc == p.restart) {
+        if (start_armed) {
+            ++starts;
+            start_armed = false;
+            start_pending = true;
+        } else {
+            ++restarts;
+        }
+        ordinal = 0;
+    } else if (pc == p.update) {
+        if (start_pending) {
+            start_pending = false;
+            start_frame = served_frames + 1;
+        }
+        racing = true;
+        ++updates;
+        sample_update();
+    } else if (pc == p.poll && bridge_phase == PHASE_RACE) {
+        bridge_controller_record();
+    } else if (pc == p.flip) {
+        ++display_serial;
+        psx_stats_flip();
+    } else if (pc == p.sound) {
+        ++sound_updates;
+    }
+}
+
 static void at_pc(uint32_t pc, void *context)
 {
     (void)context;
     at_start(pc);
     if (pc == SOUND_UPDATE_PC) sound_updates++;
-    if (pc == PUT_DISP_ENV_PC) display_serial++;
-    if (pc == SEM_PC_UPDATE) updates++;
+    if (pc == PUT_DISP_ENV_PC) {
+        ++display_serial;
+        if (compare_psx) psx_stats_flip();
+    }
+    if (pc == SEM_PC_UPDATE) {
+        ++updates;
+        if (compare_psx) sample_update();
+    }
     if (pc == CONTROLLER_POLL_PC && bridge_phase == PHASE_RACE)
         bridge_controller_record();
     if (pc == QUEUE_PC) queued_loading[peek(QUEUE_HEAD) & 7] = peek(LOADING) != 0;
@@ -806,9 +916,10 @@ static void build_spu_state(void)
 
 int main(int argc, char **argv)
 {
-    if (argc != 5 || strcmp(argv[3], "e") ||
-        (strcmp(argv[4], "none") && strcmp(argv[4], "semantic"))) {
-        fprintf(stderr, "usage: ship3out-machine-e ASSETS DITHER e none|semantic (started by ship3out)\n");
+    port_guest = argc == 5 && !strcmp(argv[3], "p");
+    if (argc != 5 || (!port_guest && strcmp(argv[3], "e")) ||
+        (strcmp(argv[4], "none") && (port_guest || strcmp(argv[4], "semantic")))) {
+        fprintf(stderr, "usage: ship3out-machine-e ASSETS DITHER e none|semantic or p none (started by ship3out)\n");
         return 2;
     }
     const bool semantic = strcmp(argv[4], "semantic") == 0;
@@ -819,10 +930,12 @@ int main(int argc, char **argv)
         log_level = !strcmp(requested_log, "debug") ? "Dev" : "Info";
         log_level_given = true;
     }
-    log_name("e");
+    log_name(argv[3]);
     log_install();
 
-    const char *disc = getenv("SHIP3OUT_DISC");
+    const char *psx_disc = getenv("SHIP3OUT_PSX_DISC");
+    compare_psx = psx_disc && *psx_disc;
+    const char *disc = port_guest ? psx_disc : getenv("SHIP3OUT_DISC");
     const char *bios = getenv("SHIP3OUT_BIOS");
     const char *core_path = getenv("SHIP3OUT_CORE");
     music_on = !getenv("SHIP3OUT_MUSIC") || strcmp(getenv("SHIP3OUT_MUSIC"), "off") != 0;
@@ -845,6 +958,14 @@ int main(int argc, char **argv)
         }
         system_dir = bios_dir;
     }
+    if (port_guest) {
+        unsetenv("GOOSE_EXE_OVERRIDE");
+        if (!compare_psx) {
+            fprintf(stderr, "[P] missing SHIP3OUT_PSX_DISC\n");
+            return 1;
+        }
+        if (!psx_guest_load(&p, disc)) return 1;
+    }
     if (!disc || !*disc) {
         fprintf(stderr, "[E] no disc: set `disc` in the config or pass --disc\n");
         return 1;
@@ -866,7 +987,7 @@ int main(int argc, char **argv)
     int exe_len = requested_exe && *requested_exe
                       ? snprintf(exe_path, sizeof exe_path, "%s", requested_exe)
                       : *argv[1] ? snprintf(exe_path, sizeof exe_path, "%s/files/SCES_028.45", argv[1]) : 0;
-    if (exe_len > 0 && (size_t)exe_len < sizeof exe_path && access(exe_path, R_OK) == 0) {
+    if (!port_guest && exe_len > 0 && (size_t)exe_len < sizeof exe_path && access(exe_path, R_OK) == 0) {
         int link_len = snprintf(override_link, sizeof override_link,
                                 "/tmp/ship3out-e-%ld.exe", (long)getpid());
         if (link_len > 0 && (size_t)link_len < sizeof override_link &&
@@ -902,7 +1023,7 @@ int main(int argc, char **argv)
     if (get_info) get_info(&info);
     struct retro_game_info game = { .path = disc };
     if (!core_load_game(&game)) {
-        fprintf(stderr, "[E] the core could not load %s (BIOS %s)\n", disc, system_dir);
+        fprintf(stderr, "[%c] the core could not load %s (BIOS %s)\n", port_guest ? 'P' : 'E', disc, system_dir);
         return 1;
     }
     core_get_system_av_info(&av_info);
@@ -911,6 +1032,13 @@ int main(int argc, char **argv)
     if (!ram || ram_size < LINK_RAM_BYTES) {
         fprintf(stderr, "[E] the core exposed no 2 MB system RAM\n");
         return 1;
+    }
+    if (compare_psx) {
+        if (!core_set_pc_probe) {
+            fprintf(stderr, "PSX comparison requires a GooseStation core with PC probes\n");
+            return 1;
+        }
+        if (!psx_stats_init(core, ram, ram_size)) return 1;
     }
     if (semantic) {
         if (!core_spu_take || !core_audio_ticks || !core_spu_registers || !core_spu_ram || !core_set_pc_probe) {
@@ -928,7 +1056,10 @@ int main(int argc, char **argv)
         };
         semantic_guest_use(&source);
     }
-    if (core_set_pc_probe) {
+    if (port_guest) {
+        const uint32_t pcs[] = {p.frontend, p.menu_input, p.load_course, p.restart, p.update, p.poll, p.flip, p.sound};
+        core_set_pc_probe(at_port_pc, NULL, pcs, sizeof pcs / sizeof *pcs);
+    } else if (core_set_pc_probe) {
         /* The input bridge, race timing and view controls also need these
          * probes outside semantic runs. GooseStation uses the interpreter. */
         static const uint32_t pcs[] = {
@@ -980,7 +1111,7 @@ int main(int argc, char **argv)
         core_unplugged = ask.dev & DEV_UNPLUG_MASK;
         core_toggle = toggle;
         pcm_frames = 0;
-        sound_updates = updates = 0;
+        sound_updates = updates = psx_count = 0;
         spu_write_n = 0;
         spu_writes_lost = false;
         uint32_t state_bytes = 0;
@@ -989,10 +1120,12 @@ int main(int argc, char **argv)
             state_bytes = (uint32_t)spu_state_size();
         }
 
-        const bool loading_card = bridge_phase == PHASE_MENU && peek(FE_SCREEN) == 42;
+        const bool loading_card = !port_guest && bridge_phase == PHASE_MENU && peek(FE_SCREEN) == 42;
         core_run();
 
         const LinkPhase phase = phase_of();
+        const uint32_t screen = peek(port_guest ? p.screen : FE_SCREEN);
+        const uint32_t clock = peek(port_guest ? p.clock : RACE_CLOCK);
         /* Successful boot load goes straight to the title, skipping the
          * language menu rebuild that normally selects Wipeout 3 over Classic. */
         if (loading_card && phase == PHASE_MENU && peek(FE_SCREEN) == 0) {
@@ -1010,13 +1143,17 @@ int main(int argc, char **argv)
         if (trace_seams) {
             static LinkPhase last_phase = PHASE_ELSEWHERE;
             static uint32_t last_screen, last_pad;
-            uint32_t screen = peek(FE_SCREEN);
+            const uint32_t state = peek(port_guest ? p.phase : GAME_STATE);
+            if (compare_psx && phase == PHASE_RACE)
+                fprintf(stderr, "[%c] display frame=%u clock=%u updates=%u serial=%u halt=%u pad=%04x\n",
+                        port_guest ? 'P' : 'E', served_frames + 1, clock, ordinal, display_serial,
+                        peek(port_guest ? p.countdown : COUNTDOWN) >> 16 & 0xff, held);
             if (phase != last_phase || screen != last_screen || held != last_pad)
                 fprintf(stderr,
-                        "[E] seam frame=%u phase=%u screen=%08x state=%08x pbp=%08x "
+                        "[%c] seam frame=%u phase=%u screen=%08x state=%08x pbp=%08x "
                         "clock=%08x ships=%08x pad=%04x\n",
-                        served_frames + 1, phase, screen, peek(GAME_STATE), peek(PBP_INDEX),
-                        peek(RACE_CLOCK), peek(SHIP_ARRAY), held);
+                        port_guest ? 'P' : 'E', served_frames + 1, phase, screen, state,
+                        port_guest ? menu_ready : peek(PBP_INDEX), clock, peek(port_guest ? p.ships : SHIP_ARRAY), held);
             last_phase = phase;
             last_screen = screen;
             last_pad = held;
@@ -1026,8 +1163,8 @@ int main(int argc, char **argv)
             .frame = ++served_frames,
             .display_serial = core_set_pc_probe ? display_serial : UINT32_MAX,
             .phase = phase,
-            .screen = peek(FE_SCREEN),
-            .race_clock = peek(RACE_CLOCK),
+            .screen = screen,
+            .race_clock = clock,
             .width = video_width,
             .height = video_height,
             .spu_frames = pcm_frames,
@@ -1037,12 +1174,13 @@ int main(int argc, char **argv)
             .start = last_start,
             .start_frame = start_frame,
             .restarts = restarts,
-            .halt = peek(COUNTDOWN) >> 16 & 0xff,
+            .halt = peek(port_guest ? p.countdown : COUNTDOWN) >> 16 & 0xff,
             .finishes = finishes,
             .motors = {core_motors[0], core_motors[1]},
             .loading = shown_loading,
             .sound_updates = sound_updates,
             .updates = updates,
+            .psx_count = psx_count,
             .spu_uploads = 0,
             .spu_state_bytes = state_bytes,
             .adapter_edit = LINK_ADAPTER_NONE,
@@ -1072,7 +1210,9 @@ int main(int argc, char **argv)
                          "more than %u SPU register writes in a frame", LINK_MAX_SPU_WRITES);
             }
         }
+        if (compare_psx) psx_stats_read(&frame.psx_stats);
         if (!transfer(&frame, sizeof frame, true)) break;
+        if (frame.psx_count && !transfer(psx, frame.psx_count * sizeof *psx, true)) break;
         if (frame.width && frame.height && !transfer(rgb, (size_t)frame.width * frame.height * 3, true)) break;
         if (frame.spu_frames && !transfer(pcm, (size_t)frame.spu_frames * 4, true)) break;
         if (sem_n && !transfer(sem, sem_n, true)) break;

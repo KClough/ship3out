@@ -77,6 +77,7 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
 WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
+WINDOW_SRCS += src/psx_compare.c
 $(BUILD)/cli.o $(BUILD)/video-cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
@@ -411,6 +412,14 @@ check-log: $(BUILD)/check-log tests/log.py
 	python3 tests/log.py $(BUILD)/check-log
 game-checks: check-log
 .PHONY: check-log
+
+$(BUILD)/game/check-psx-compare: tests/psx_compare.c src/psx_compare.c src/psx_compare.h src/log.c include/wipe/link.h include/wipe/log.h include/wipe/pal.h Makefile | $(BUILD)/game
+	$(CC) $(WARN) $(CPPFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: check-psx-compare
+check-psx-compare: $(BUILD)/game/check-psx-compare
+	$<
+game-checks: check-psx-compare
 
 # Check guest registry coverage and the semantic comparator.
 # Generate the catalogue from the live registry; the storage audit is optional.
@@ -922,6 +931,8 @@ $(BUILD)/check-r-scene: tests/r_scene.c $(BUILD)/scene/scene.o Makefile
 # semantic extractor and SPU renderer as the window.
 E_MACHINE := $(BUILD)/ship3out-machine-e
 E_MACHINE_SRCS := src/emulator/e_machine.c src/emulator/e_card.c src/semantic_guest.c src/semantic_registry.c src/spu.c src/log.c
+E_MACHINE_SRCS += src/emulator/psx_guest.c src/emulator/psx_stats.c
+$(E_MACHINE): src/emulator/psx_guest.h src/emulator/psx_stats.h
 $(E_MACHINE): $(E_MACHINE_SRCS) src/emulator/libretro_min.h src/emulator/e_card.h include/wipe/card_image.h include/wipe/file_replace.h include/wipe/link.h include/wipe/log.h include/wipe/spu.h include/wipe/dev.h $(SEMANTIC_HEADERS) | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -o $@ $(filter %.c,$^) -ldl -lm
 all: $(E_MACHINE)

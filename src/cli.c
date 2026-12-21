@@ -19,7 +19,7 @@ typedef enum {
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
     RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
     REPLAY, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
-    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, DEV, VIDEO_SIZE
+    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, DEV, VIDEO_SIZE
 } Kind;
 
 typedef struct {
@@ -124,9 +124,10 @@ static const Option options[] = {
     OPT(DEBUG, HEADLESS, "headless", NULL, "Run without a visible window or audio output"),
 #endif
 #ifdef SHIP_PROCESSES
-    OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, legacy, classic, remastered (e,l,c,r)"),
+    OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, psx, legacy, classic, remastered (e,p,l,c,r); p with l/c/r requires e"),
     OPT(DEBUG, PROCESS, "g-process", NULL, "Run G separately for harness save/load"),
-    SET(DEBUG, "disc", "FILE", "Emulator disc image"),
+    SET(DEBUG, "disc", "FILE", "Retail disc image for e"),
+    OPT(DEBUG, PSX_DISC, "psx-disc", "PATH", "ship3out ISO for p (default: psx/2mb/ship3out.iso beside launcher)"),
     SET(DEBUG, "bios", "PATH", "Emulator BIOS file or directory"),
     SET(DEBUG, "core", "FILE", "GooseStation debug core"),
     SET(DEBUG, "exe", "FILE", "Emulator boot executable"),
@@ -453,6 +454,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             break;
         case DESYNC: cli->desync_dir = v; break;
         case PROCESS: cli->g_process = true; break;
+        case PSX_DISC: cli->psx_disc = v; break;
         case DEV: cli->dev_fifo = v; break;
         default: count++; break;
         }
@@ -495,6 +497,9 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         view_from_text(renderer, &view);
     }
     if (view.cell_count) cfg->view = view;
+    bool machines[MACHINE_COUNT] = {false};
+    for (unsigned i = 0; i < cfg->view.count; i++) machines[cfg->view.machines[i]] = true;
+    if (cli->psx_disc && !machines[MACHINE_P]) return error("--psx-disc requires p in --view");
     bool shown[2] = {false};
     bool classic_shown = false;
     for (unsigned i = 0; i < cfg->view.cell_count; i++) {
@@ -502,7 +507,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         classic_shown |= cfg->view.cells[i].classic;
     }
     if (cli->decoupled && cfg->view.cell_count < 2) return error("--compare off requires multiple views");
-    const bool solo_game = cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_G;
+    const bool solo_game = cfg->view.cell_count == 1 && machines[MACHINE_G];
     bool detached_request = false;
     for (size_t i = 0; i < count; ++i) {
         const Argument *a = &settings[i];
@@ -559,8 +564,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     if (detached_request && !cli->legacy) {
         if (cli->record && !solo_game)
             return error("--sim-rate with --record needs a solo game view (--view l, c or r)");
-        /* Every valid multi-view list includes G: only E is not a game view. */
-        if (!solo_game && !cli->decoupled)
+        if (!solo_game && !(cli->decoupled && machines[MACHINE_G]))
             return error("--sim-rate needs a solo game view (--view l, c or r), or --compare off with G");
     }
 #ifdef __EMSCRIPTEN__
@@ -591,14 +595,16 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
                temporary ? "(temporary)" : data, cfg->assets, cli->no_save ? "off" : "on");
         for (unsigned i = 0; i < cfg->view.cell_count; i++) {
             const ViewCell *cell = &cfg->view.cells[i];
+            const MachineKind kind = cfg->view.machines[cell->machine];
             printf("%s%s", i ? "," : "", cell->classic ? "classic" : cell->r ? "remastered" :
-                   cfg->view.machines[cell->machine] == MACHINE_E ? "emulator" : "legacy");
+                   kind == MACHINE_E ? "emulator" : kind == MACHINE_P ? "psx" : "legacy");
         }
         printf("\nscreenshot-dir = %s\nrecordings-dir = %s\ncompare = %s\nhud = %s\ndirector-camera = %s\n",
                cli->shot_dir ? cli->shot_dir : temporary ? "(temporary)/screenshots" : shots,
                cli->recordings_dir ? cli->recordings_dir : temporary ? "(temporary)/recordings" : recordings,
                cli->decoupled ? "off" : "auto", cli->race_view & LINK_RACE_HIDE_HUD ? "off" : "on",
                cli->race_view & LINK_RACE_DIRECTOR ? "on" : "off");
+        if (cli->psx_disc) printf("psx-disc = %s\n", cli->psx_disc);
         config_print(cfg, stdout);
         return 0;
     }

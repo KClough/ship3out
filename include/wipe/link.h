@@ -518,6 +518,23 @@ typedef struct {
     uint32_t game_ns, physics_ns, graphics_ns, raster_ns, scene_ns, audio_ns, reply_ns;
 } LinkCpuProfile;
 
+/* E/P diagnostic tap. A field can contain more than one simulation update.
+ * Send only populated ticks immediately after LinkFrame, before scanout. */
+#define LINK_PSX_TICKS 4
+typedef struct {
+    int32_t position[3], velocity[3], rotation[3], speed, progress, lap;
+    uint32_t buttons, controls;
+} LinkPsxShip;
+
+typedef struct {
+    uint32_t session, restart, tick, count, random;
+    LinkPsxShip ship[15];
+} LinkPsxTick;
+
+typedef struct {
+    uint32_t flips, cycles_lo, cycles_hi, gpu_words, ram, vram;
+} LinkPsxStats;
+
 typedef struct {
     uint32_t ok;              /* 0: the machine stopped, `detail` says why */
     uint32_t frame;           /* frames run so far, this one included */
@@ -567,6 +584,8 @@ typedef struct {
     uint32_t key_binding;    /* selected binding and optional LINK_KEY_* command */
     LinkInputCommand input_command;
     LinkCpuProfile cpu_profile;
+    uint32_t psx_count;
+    LinkPsxStats psx_stats;
     char     detail[160];
 } LinkFrame;
 
@@ -574,7 +593,7 @@ _Static_assert(sizeof(LinkAsk) == (28 + LINK_START_WORDS) * 4 + sizeof(LinkSetti
                sizeof(LinkOriginal) + sizeof(LinkAdapters) + sizeof(LinkInputMenu) + sizeof(LinkRaceResume) +
                sizeof(LinkMusicPicker),
                "LinkAsk must not pad");
-_Static_assert(sizeof(LinkFrame) == (51 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
+_Static_assert(sizeof(LinkFrame) == (58 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
                sizeof(LinkInputCommand) + sizeof(LinkCpuProfile) + sizeof(LinkRaceResume) + 160, "LinkFrame must not pad");
 _Static_assert(sizeof(LinkOriginal) == 76, "LinkOriginal must not pad");
 _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS * LINK_PAD_LABEL +

@@ -108,10 +108,10 @@ typedef struct {
     char id[CONFIG_DEVICE_ID];
     char label[LINK_PAD_LABEL];
 } MapDevice;
-/* E is the GooseStation emulator (the reference); G is the game machine. */
-typedef enum { MACHINE_E, MACHINE_G, MACHINE_COUNT } MachineKind;
+/* GooseStation runs retail (E) and the ship3out PSX build (P) separately. */
+typedef enum { MACHINE_E, MACHINE_G, MACHINE_P, MACHINE_COUNT } MachineKind;
 /* Legacy, Classic and Remastered share G. Machine 0 is the oracle;
- * Classic comparisons with E always use E, independent of display order. */
+ * Classic and PSX comparisons with E use E regardless of display order. */
 #define VIEW_MACHINES_MAX MACHINE_COUNT
 #define VIEW_CELLS_MAX (MACHINE_COUNT + 2)
 typedef struct {

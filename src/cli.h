@@ -11,7 +11,7 @@ extern int video_width, video_height;
 
 typedef struct {
     const char *config, *data_dir, *recordings_dir;
-    const char *import_image, *play_image, *record, *replay;
+    const char *import_image, *play_image, *psx_disc, *record, *replay;
     const char *shot, *shot_dir, *desync_dir, *perf_csv, *dev_fifo;
     FrameRange *ranges;
     size_t range_count;

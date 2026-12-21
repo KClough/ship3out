@@ -567,6 +567,7 @@ const char *machine_name(MachineKind kind)
     switch (kind) {
     case MACHINE_E:     return "e";
     case MACHINE_G:     return "g";
+    case MACHINE_P:     return "p";
     case MACHINE_COUNT: break;
     }
     return "unknown";
@@ -584,6 +585,8 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 #ifdef SHIP_PROCESSES
     else if (!strcmp(name, "e") || !strcmp(name, "emulator"))
         *out = MACHINE_E;
+    else if (!strcmp(name, "p") || !strcmp(name, "psx"))
+        *out = MACHINE_P;
 #endif
     else if (!strcmp(name, "r") || !strcmp(name, "remastered")) cell->r = true;
     else if (!strcmp(name, "c") || !strcmp(name, "classic")) cell->classic = true;
@@ -596,25 +599,27 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 bool view_from_text(const char *value, ViewList *out)
 {
     ViewList list = { 0 };
+    MachineKind source[VIEW_CELLS_MAX];
+    bool direct[MACHINE_COUNT] = {false};
+    bool legacy_first = false;
     bool has_r = false, has_classic = false;
     const char *p = value;
     for (;;) {
         const char *comma = strchr(p, ',');
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
         if (list.cell_count == VIEW_CELLS_MAX) return false;
-        ViewCell *cell = &list.cells[list.cell_count++];
+        ViewCell *cell = &list.cells[list.cell_count];
         MachineKind kind = MACHINE_G;
         if (!view_name(p, len, &kind, cell)) return false;
+        source[list.cell_count++] = kind;
         if (cell->r || cell->classic) {
             if ((cell->r && has_r) || (cell->classic && has_classic)) return false;
             has_r |= cell->r;
             has_classic |= cell->classic;
         } else {
-            for (unsigned i = 0; i < list.count; i++)
-                if (list.machines[i] == kind) return false;
-            if (list.count == VIEW_MACHINES_MAX) return false;
-            cell->machine = list.count;
-            list.machines[list.count++] = kind;
+            if (direct[kind]) return false;
+            if (kind == MACHINE_G) legacy_first = !direct[MACHINE_E];
+            direct[kind] = true;
         }
         if (!comma) break;
         p = comma + 1;
@@ -622,23 +627,23 @@ bool view_from_text(const char *value, ViewList *out)
 #ifndef SHIP_PROCESSES
     if (has_r && has_classic) return false;
 #endif
-    /* Only G can be parked at the start line. For Classic comparisons, keep
-     * E as the clock reference regardless of where its pane is drawn. */
-    if (has_classic && list.count == 2 && list.machines[0] == MACHINE_G) {
-        list.machines[0] = MACHINE_E;
-        list.machines[1] = MACHINE_G;
-        for (unsigned c = 0; c < list.cell_count; c++)
-            list.cells[c].machine = 1 - list.cells[c].machine;
+    const bool game = direct[MACHINE_G] || has_r || has_classic;
+    if (direct[MACHINE_P] && game && !direct[MACHINE_E]) return false;
+
+    /* Preserve Legacy's lead when explicitly listed before E, except for
+     * Classic and PSX comparisons, where E must drive the clock. */
+    if (direct[MACHINE_E]) list.machines[list.count++] = MACHINE_E;
+    if (direct[MACHINE_P]) list.machines[list.count++] = MACHINE_P;
+    if (game) list.machines[list.count++] = MACHINE_G;
+    if (legacy_first && direct[MACHINE_E] && !has_classic && !direct[MACHINE_P]) {
+        list.machines[0] = MACHINE_G;
+        list.machines[1] = MACHINE_E;
     }
-    if (has_r || has_classic) {
-        unsigned game = 0;
-        while (game < list.count && list.machines[game] != MACHINE_G) game++;
-        if (game == list.count) list.machines[list.count++] = MACHINE_G;
+    for (unsigned i = 0; i < list.count; i++)
         for (unsigned c = 0; c < list.cell_count; c++)
-            if (list.cells[c].r || list.cells[c].classic) list.cells[c].machine = game;
-    }
+            if (source[c] == list.machines[i]) list.cells[c].machine = i;
     *out = list;
-    return list.count != 0;
+    return true;
 }
 
 static bool parse_bool(const char *word, bool *out)
