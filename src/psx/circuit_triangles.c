@@ -84,9 +84,7 @@ void ship_circuit_draw_batches(const ShipCircuitResources *resources, unsigned f
         /* Preserve untouched colour and UV bytes for subdivision. */
         for (unsigned k = 0; k < 3; ++k) {
             const ShipTrackPoint *point = points + t->point[k];
-            v[k].x = (s32)(point->x + x) >> 1;
-            v[k].y = (s32)(point->y + y) >> 1;
-            v[k].z = (s32)(point->z + z) >> 1;
+            psx_translate_point(point, x, y, z, &v[k].x, &v[k].y, &v[k].z);
         }
         /* LWL/LWR gather the three packed channels; the unused fourth
          * byte belongs to the persistent workspace, not the bank. */

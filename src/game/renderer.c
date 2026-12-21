@@ -155,10 +155,14 @@ static inline __attribute__((always_inline)) void emit_track(
 static inline void translate_track(ShipTrackVertex *v, const ShipTrackPoint *p,
                                    uint32_t tx, uint32_t ty, uint32_t tz)
 {
+#ifdef SHIP_PSX
+    psx_translate_point(p, tx, ty, tz, &v->x, &v->y, &v->z);
+#else
     const uint32_t x = p->x, y = p->y, z = p->z;
     v->x = (int32_t)(x + tx) >> 1;
     v->y = (int32_t)(y + ty) >> 1;
     v->z = (int32_t)(z + tz) >> 1;
+#endif
 }
 
 /* Emit the four leaves in raster order. Level two uses a four-tile
