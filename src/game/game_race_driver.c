@@ -360,6 +360,11 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         ship_game_race_view_trails_update(game, i, first);
         ship_game_race_view_controller(game, i);
         ship_game_race_view_birds(game);
+#ifdef SHIP_PSX
+        /* The displayed page can become due between the world and
+         * the late effect pass. Only service the previous submission. */
+        if (psx_interpolate && capture) psx_service_display();
+#endif
         if (capture) {
             ship_output_sample(&race->visual->outputs, &race->outputs, race_active_racer,
                                game->host->game_renderer.frame, game->host->game_renderer.watch);
