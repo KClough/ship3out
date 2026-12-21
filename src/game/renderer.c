@@ -48,10 +48,17 @@ static ShipOrderingTag *track_bucket(ShipRenderer *ctx, unsigned index)
 }
 
 static inline __attribute__((always_inline)) void track_triangle(
-    POLY_FT3 *p, const uint8_t *color, uint32_t texture,
+    POLY_FT3 *p, unsigned i, const uint8_t *color, uint32_t texture,
     uint32_t a, uint16_t ua, uint32_t b, uint16_t ub, uint32_t c, uint16_t uc)
 {
+#ifdef SHIP_PSX
+    /* Three insertions into the same bucket draw in reverse. Store
+     * that GPU order directly under one 21-word DMA tag. */
+    ShipPacketWord *w = (ShipPacketWord *)p + 1 + (2 - i) * 7;
+#else
+    p += i;
     ShipPacketWord *w = (ShipPacketWord *)((uint8_t *)p + offsetof(POLY_FT3, r0));
+#endif
     track_color(w, color, 0x24);
     w[1].word = a;
     w[2].uv = ua; w[2].texture = texture >> 16;
@@ -67,7 +74,13 @@ static __attribute__((noinline)) void emit_track_special(
     bool near, ShipOrderingTag *bucket)
 {
     uint16_t uv[6];
+#ifdef SHIP_PSX
+    const uint16_t *tile = RENDERER_ALIGNED(material);
+    uv[0] = tile[3]; uv[1] = tile[1];
+    uv[2] = tile[0]; uv[3] = tile[2]; uv[4] = tile[4]; uv[5] = tile[5];
+#else
     for (unsigned i = 0; i < 6; ++i) uv[i] = ship_asset_u16(material + i * 2);
+#endif
     if (near) {
         /* 80170b5c: the C clipper consumes model coordinates, not the
          * projected corners. It also retains its own depth calculation. */
@@ -101,18 +114,22 @@ static __attribute__((noinline)) void emit_track_special(
     POLY_FT3 *p = ctx->split;
     ctx->split += 3;
     if (fragment == 1) {
-        track_triangle(p, color, texture, p2, uv[4], p0, uv[2], m, um);
-        track_triangle(p + 1, color, texture, m, um, p0, uv[2], p1, uv[3]);
-        track_triangle(p + 2, color, texture, m, um, p1, uv[3], p3, uv[5]);
+        track_triangle(p, 0, color, texture, p2, uv[4], p0, uv[2], m, um);
+        track_triangle(p, 1, color, texture, m, um, p0, uv[2], p1, uv[3]);
+        track_triangle(p, 2, color, texture, m, um, p1, uv[3], p3, uv[5]);
     } else {
-        track_triangle(p, color, texture, p0, uv[2], m, um, p2, uv[4]);
-        track_triangle(p + 1, color, texture, m, um, p1, uv[3], p3, uv[5]);
-        track_triangle(p + 2, color, texture, p2, uv[4], m, um, p3, uv[5]);
+        track_triangle(p, 0, color, texture, p0, uv[2], m, um, p2, uv[4]);
+        track_triangle(p, 1, color, texture, m, um, p1, uv[3], p3, uv[5]);
+        track_triangle(p, 2, color, texture, p2, uv[4], m, um, p3, uv[5]);
     }
     if (bucket) {
+#ifdef SHIP_PSX
+        link_packet(bucket, p, 21, false);
+#else
         link_packet(bucket, p, 7, true);
         link_packet(bucket, p + 1, 7, true);
         link_packet(bucket, p + 2, 7, true);
+#endif
     }
 }
 
@@ -133,18 +150,29 @@ static inline __attribute__((always_inline)) void emit_track(
     }
 
     material = RENDERER_ALIGNED(material);
+#ifdef SHIP_PSX
+    const ShipPacketWord *tile = (const ShipPacketWord *)material;
+    const uint32_t uv23 = tile[2].word;
+#else
     const uint32_t texture = ship_asset_u32(material);
     const uint32_t uv01 = ship_asset_u32(material + 4);
     const uint32_t uv23 = ship_asset_u32(material + 8);
+#endif
     POLY_FT4 *p = ctx->quads++;
     ShipPacketWord *payload = (ShipPacketWord *)((uint8_t *)p + offsetof(POLY_FT4, r0));
     track_color(payload, face->color, 0x2c);
     payload[1].word = a->sxy;
+#ifdef SHIP_PSX
+    payload[2].word = tile[0].word;
+    payload[3].word = b->sxy;
+    payload[4].word = tile[1].word;
+#else
     payload[2].uv = uv01;
     payload[2].texture = texture >> 16;
     payload[3].word = b->sxy;
     payload[4].uv = uv01 >> 16;
     payload[4].texture = texture;
+#endif
     payload[5].word = c->sxy;
     payload[6].uv = uv23;
     payload[7].word = d->sxy;
@@ -304,17 +332,13 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
     return true;
 }
 
-static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3],
-                          ShipOrderingTag *bucket, unsigned flags, uint32_t texture)
+static inline __attribute__((always_inline)) void emit_triangle(
+    ShipRenderer *ctx, const ShipTriangleVertex *const v[3],
+    ShipPacketWord *p, unsigned flags, uint32_t texture, unsigned material)
 {
-    uint8_t *packet = ctx->packets;
-    static const uint8_t lengths[] = {4, 7, 6, 9};
-    static const uint8_t sizes[] = {sizeof(POLY_F3), sizeof(POLY_FT3), sizeof(POLY_G3), sizeof(POLY_GT3)};
-    const unsigned material = flags >> 6;
     const bool gouraud = material & 2, textured = material & 1;
     const unsigned stride = 1 + gouraud + textured;
     const unsigned code = 0x20 | (gouraud << 4) | (textured << 2) | ((flags & 4) >> 1);
-    ShipPacketWord *p = (ShipPacketWord *)(packet + offsetof(POLY_F3, r0));
     const ShipTriangleVertex *first = gouraud ? v[0] : ctx->triangle_workspace->vertex;
     uint32_t color;
     memcpy(&color, RENDERER_ALIGNED(&first->color), 4);
@@ -331,9 +355,6 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         p[2 + stride].word = v[1]->uv | (texture << 16);
         p[2 + 2 * stride].uv = v[2]->uv;
     }
-    setlen((ShipOrderingTag *)packet, lengths[material]);
-    ctx->packets += sizes[material];
-    if (bucket) ship_renderer_link(bucket, packet);
 }
 
 /* Floor each byte independently. Mask the low bits before shifting so
@@ -371,42 +392,34 @@ void ship_renderer_triangle_project(ShipRenderer *ctx, unsigned flags, uint32_t 
     ShipTriangleVertex *v = work->vertex;
     Gte *g = ctx->gte;
     unsigned material = flags >> 6;
-#ifdef SHIP_PSX
-    load_triangle_vectors(v);
-#else
-    /* COP2 register indices must be literal to avoid per-transfer dispatch. */
-    ship_gte_vector(g, 0, v[0].x, v[0].y, v[0].z);
-    ship_gte_vector(g, 1, v[1].x, v[1].y, v[1].z);
-    ship_gte_vector(g, 2, v[2].x, v[2].y, v[2].z);
-#endif
+    load_triangle_vectors(g, v);
     gte_execute(g, 0x4a280030u);
     int x = (v[0].x + v[1].x) >> 1;
     int y = (v[0].y + v[1].y) >> 1;
     int z = (v[0].z + v[1].z) >> 1;
     v[3].x = x; v[3].y = y; v[3].z = z;
+    /* Cover AVSZ3 with the remaining midpoint work. */
+    gte_execute(g, 0x4b58002du);
     v[4].x = (v[0].x + x) >> 1; v[4].y = (v[0].y + y) >> 1; v[4].z = (v[0].z + z) >> 1;
     v[5].x = (v[1].x + x) >> 1; v[5].y = (v[1].y + y) >> 1; v[5].z = (v[1].z + z) >> 1;
-    gte_execute(g, 0x4b58002du);
     unsigned depth = gte_read_data(g, 7) >> 5;
-    v[0].sxy = gte_read_data(g, 12); v[1].sxy = gte_read_data(g, 13);
+    store_triangle_screen(g, v);
     gte_execute(g, 0x4b400006u);
-    v[2].sxy = gte_read_data(g, 14);
     if (!depth) return;
     bool direct = depth >= 26;
     if (direct && (flags & 1) && (int32_t)gte_read_data(g, 24) < 0) return;
     unsigned level = work->subdivision[(selector << 2) | ((flags >> 4) & 3)];
     /* Even the non-subdivided path loads V0 with the midpoint. */
-    gte_write_data(g, 0, (uint16_t)v[3].x | ((uint32_t)(uint16_t)v[3].y << 16));
-    gte_write_data(g, 1, (uint16_t)v[3].z);
-    if (level) {
-        ship_gte_vector(g, 1, v[4].x, v[4].y, v[4].z);
-        ship_gte_vector(g, 2, v[5].x, v[5].y, v[5].z);
+    if (!level) {
+        ship_gte_vector(g, 0, x, y, z);
+    } else {
+        load_triangle_vectors(g, v + 3);
         gte_execute(g, 0x4a280030u);
         /* The assembly interpolates stale colour/UV fields too, including
          * untextured/flat materials. Keep those workspace writes exact. */
         uint32_t a, b;
-        memcpy(&a, &v[0].color, 4);
-        memcpy(&b, &v[1].color, 4);
+        memcpy(&a, RENDERER_ALIGNED(&v[0].color), 4);
+        memcpy(&b, RENDERER_ALIGNED(&v[1].color), 4);
         uint32_t mid = triangle_average(a, b);
         uint32_t left = triangle_average(a, mid), right = triangle_average(b, mid);
         memcpy(&v[3].color, &mid, 3);
@@ -415,17 +428,36 @@ void ship_renderer_triangle_project(ShipRenderer *ctx, unsigned flags, uint32_t 
         v[3].uv = triangle_average(v[0].uv, v[1].uv);
         v[4].uv = triangle_average(v[0].uv, v[3].uv);
         v[5].uv = triangle_average(v[1].uv, v[3].uv);
-        v[3].sxy = gte_read_data(g, 12);
-        v[4].sxy = gte_read_data(g, 13);
-        v[5].sxy = gte_read_data(g, 14);
+        store_triangle_screen(g, v + 3);
     }
     if (ctx->scratch_only) return;
     const uint8_t *indices = work->indices + level * 12;
     ShipOrderingTag *bucket = track_bucket(ctx, depth + 20);
+#ifdef SHIP_PSX
+    if (direct && material == 3 && bucket) {
+        /* All children share a depth. Reverse the payloads, not the
+         * commands within them, to match repeated head insertion. */
+        const unsigned count = 1u << level;
+        ShipPacketWord *packet = (ShipPacketWord *)ctx->packets;
+        link_packet(bucket, packet, 9 * count, false);
+        for (unsigned i = count; i; --i, indices += 3) {
+            const ShipTriangleVertex *vertices[] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
+            emit_triangle(ctx, vertices, packet + 1 + 9 * (i - 1), flags, texture, 3);
+        }
+        ctx->packets = (uint8_t *)(packet + 1 + 9 * count);
+        return;
+    }
+#endif
     for (unsigned i = 0; i < (1u << level); ++i, indices += 3) {
         const ShipTriangleVertex *vertices[3] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
         if (direct) {
-            emit_triangle(ctx, vertices, bucket, flags, texture);
+            static const uint8_t lengths[] = {4, 7, 6, 9};
+            static const uint8_t sizes[] = {sizeof(POLY_F3), sizeof(POLY_FT3), sizeof(POLY_G3), sizeof(POLY_GT3)};
+            uint8_t *packet = ctx->packets;
+            emit_triangle(ctx, vertices, (ShipPacketWord *)(packet + offsetof(POLY_F3, r0)), flags, texture, material);
+            if (bucket) link_packet(bucket, packet, lengths[material], false);
+            else setlen((ShipOrderingTag *)packet, lengths[material]);
+            ctx->packets += sizes[material];
         } else {
             ShipClipInput *c = ctx->clip;
             c->flags = flags;

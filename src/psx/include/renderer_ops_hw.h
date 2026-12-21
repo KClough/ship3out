@@ -25,14 +25,24 @@ static inline void track_indices(const ShipTrackFace *face, int *left, int *righ
     *right = (int32_t)pair >> 16;
 }
 
-static inline void load_triangle_vectors(const ShipTriangleVertex *v)
+static inline void load_triangle_vectors(Gte *g, const ShipTriangleVertex *v)
 {
+    (void)g;
     /* The 20-byte workspace vertices start with SXY, then packed XYZ. */
     _Static_assert(offsetof(ShipTriangleVertex, x) == 4, "triangle vector offset");
     __asm__ volatile ("lwc2 $0,4(%0)\n\tlwc2 $1,8(%0)\n\t"
                       "lwc2 $2,24(%0)\n\tlwc2 $3,28(%0)\n\t"
                       "lwc2 $4,44(%0)\n\tlwc2 $5,48(%0)"
                       : : "r"(v), "m"(v[0]), "m"(v[1]), "m"(v[2]));
+}
+
+/* Store the screen FIFO straight to scratch, without an MFC2 and
+ * load-delay slot per vertex. Neither AVSZ3 nor NCLIP changes SXY. */
+static inline void store_triangle_screen(Gte *g, ShipTriangleVertex *v)
+{
+    (void)g;
+    __asm__ volatile ("swc2 $12,0(%3)\n\tswc2 $13,20(%3)\n\tswc2 $14,40(%3)"
+                      : "=m"(v[0].sxy), "=m"(v[1].sxy), "=m"(v[2].sxy) : "r"(v));
 }
 
 static inline void start_track(Gte *g, const ShipTrackVertex *v)

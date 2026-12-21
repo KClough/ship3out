@@ -25,6 +25,20 @@ static inline void track_indices(const ShipTrackFace *face, int *left, int *righ
     *right = face->point[1];
 }
 
+static inline void load_triangle_vectors(Gte *g, const ShipTriangleVertex *v)
+{
+    ship_gte_vector(g, 0, v[0].x, v[0].y, v[0].z);
+    ship_gte_vector(g, 1, v[1].x, v[1].y, v[1].z);
+    ship_gte_vector(g, 2, v[2].x, v[2].y, v[2].z);
+}
+
+static inline void store_triangle_screen(Gte *g, ShipTriangleVertex *v)
+{
+    v[0].sxy = gte_read_data(g, 12);
+    v[1].sxy = gte_read_data(g, 13);
+    v[2].sxy = gte_read_data(g, 14);
+}
+
 static inline void start_track(Gte *g, const ShipTrackVertex *v)
 {
     ship_gte_vector(g, 0, v->x, v->y, v->z);

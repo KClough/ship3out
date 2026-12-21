@@ -2,6 +2,7 @@
 #include "circuit_resources.h"
 #include "asset.h"
 #include "ship_abort.h"
+#include <string.h>
 
 /* The PSX archive replaces the section headers with a halfword offset
  * table and a final end offset. All four record kinds stay halfword aligned.
@@ -89,9 +90,10 @@ void ship_circuit_draw_batches(const ShipCircuitResources *resources, unsigned f
         /* LWL/LWR gather the three packed channels; the unused fourth
          * byte belongs to the persistent workspace, not the bank. */
         for (unsigned k = 0; k < ((kind & 2) ? 3u : 1u); ++k) {
-            u32 rgb = ship_asset_u32((const u8 *)t + offsetof(Triangle, flags) + 3*k) >> 8;
-            u32 *word = (u32 *)(void *)&v[k].color;
-            *word = (*word & 0xff000000u) | rgb;
+            u32 packed;
+            memcpy(&packed, (const u8 *)t + offsetof(Triangle, flags) + 3*k, sizeof packed);
+            ShipPacketWord *word = (ShipPacketWord *)(void *)&v[k].color;
+            word->word = (word->word & 0xff000000u) | (packed >> 8);
         }
         u32 texture = UINT32_MAX;
         if (kind & 1) {
