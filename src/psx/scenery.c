@@ -7,6 +7,46 @@
 const PsxMaterial *psx_materials;
 const u32 *psx_colors;
 
+PsxSceneryView psx_scenery_view(const ShipRenderer *renderer, const MATRIX *rotation)
+{
+    /* The unscaled X and Z rows must each stretch a sphere by at most
+     * 9/8. Interpolated cameras need not be orthonormal. */
+    for (unsigned i = 0; i <= 2; i += 2) {
+        const s16 *r = rotation->m[i];
+        if ((u32)(r[0]*r[0]) + r[1]*r[1] + r[2]*r[2] > 4608u*4608)
+            return (PsxSceneryView){0};
+    }
+    const int center = (s32)gte_read_ctrl(renderer->gte, 24) >> 16;
+    const int right = renderer->width - center;
+    const int screen = (u16)gte_read_ctrl(renderer->gte, 26);
+    if (screen > 4096 || center < 0 || right < 0 || renderer->width > 1023)
+        return (PsxSceneryView){0};
+    return (PsxSceneryView){screen, (center > right ? center : right) + 4};
+}
+
+bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, const int32_t offset[3], unsigned units)
+{
+    /* Half-scale and narrow exactly like the real vertex pipeline. If
+     * any vertex could cross an input wrap, the sphere is not valid. */
+    const int x = (s16)(offset[0] >> 1), y = (s16)(offset[1] >> 1), z = (s16)(offset[2] >> 1);
+    const int extent = units * 64;
+    if (!units || x < -32768 + extent || x > 32767 - extent ||
+        y < -32768 + extent || y > 32767 - extent ||
+        z < -32768 + extent || z > 32767 - extent) return false;
+    ship_gte_vector(gte, 0, x, y, z);
+    gte_execute(gte, SHIP_GTE_RTV0TR);
+    /* Cover input halving and MAC rounding as well as the row norm. */
+    const int radius = units * 72 + 3;
+    const int cx = (s32)gte_read_data(gte, 25);
+    const int far = (s32)gte_read_data(gte, 27) + radius;
+    int side = (cx < 0 ? -cx : cx) - radius;
+    if (side > 32767) side = 32767;
+    /* Saturated SZ uses 0..65535. The reciprocal can undershoot by
+     * < 2 pixels at full IR range; allow for pixel/offset rounding too. */
+    const int depth = far < 0 ? 0 : far > 65535 ? 65535 : far;
+    return side > view->limit && side * view->screen > depth * view->limit;
+}
+
 ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
 {
     _Static_assert(sizeof(TrackObject) == 52 && sizeof(PsxMaterial) == 12, "PSX scenery layout");

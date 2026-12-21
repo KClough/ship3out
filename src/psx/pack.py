@@ -4,6 +4,7 @@ from collections import Counter
 import sys
 from pathlib import Path
 from functools import lru_cache
+from math import isqrt
 
 
 # Same MSB-first stream as game/resource_lzss.c. The ring starts at 1;
@@ -156,7 +157,13 @@ def scenery(data, size):
         stream.extend(struct.pack('<hi16xiii', count, radius, *struct.unpack_from('>iii', header, 40)))
         pos += 52
         xyz = wire[pos:pos + 6 * vertices]
-        stream.extend(struct.pack(f'<{3 * vertices}h', *struct.unpack(f'>{3 * vertices}h', xyz)))
+        coords = struct.unpack(f'>{3 * vertices}h', xyz)
+        stream.extend(struct.pack(f'<{3 * vertices}h', *coords))
+        # Each pair stores XYZ, ZXY. Include the padding vertex used by
+        # whole-model rejection. Byte 17 is spare in static scenery only.
+        squared = max(x*x + y*y + z*z for x, y, z in struct.iter_unpack('>hhh', xyz))
+        units = 1 + isqrt(squared) // 128
+        stream[start + 17] = units if units <= 255 else 0
         pos += len(xyz)
         for _ in range(count):
             kind, flags = wire[pos:pos + 2]

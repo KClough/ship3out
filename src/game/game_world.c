@@ -4,6 +4,9 @@
 #include "scene_record.h"
 #include <string.h>
 #include <stdlib.h>
+#ifdef SHIP_PSX
+#include "scenery.h"
+#endif
 extern const u8 triangle_subdivision_levels[32], triangle_subdivision_vertex_indices[36];
 /* Record the same root and geometry offset used for the projected strips. */
 static void scene_camera(const ShipGameRenderer *game, const ViewObject *eye, const MATRIX *rotation)
@@ -336,9 +339,24 @@ void ship_game_sample_world(const ShipGameRenderer *game, uint32_t serial, unsig
     ship_scene_world_replace(view, &sample, record_sample, game);
 }
 
-static void world_objects(ShipGameRenderer *game, const ShipWorldView *world)
+static void world_objects(ShipGameRenderer *game, const ShipWorldView *world, const MATRIX *rotation)
 {
     const ViewObject *eye = world->eye;
+#ifdef SHIP_PSX
+    /* Protect the final writer of all particle-readable scratch words,
+     * and the entire suffix after it, even when they emit no packets. */
+    const PsxSceneryView view = psx_scenery_view(game->renderer, rotation);
+    size_t protect = view.screen ? world->object_count : 0;
+    while (protect) {
+        const ShipWorldObject *object = &world->objects[--protect];
+        const VariableRecordList *list = &game->circuit->objects[object->index]->list;
+        unsigned count = (list->vertex_count + 2u) & ~1u;
+        if (object->fresh && count <= 128 &&
+            count * sizeof(ShipModelVertex) >= (3 + SCENE_PARTICLE_COUNT) * sizeof(u32)) break;
+    }
+#else
+    (void)rotation;
+#endif
     for (size_t i = 0; i < world->object_count; ++i) {
         const ShipWorldObject *object = &world->objects[i];
         const unsigned index = object->index;
@@ -355,6 +373,10 @@ static void world_objects(ShipGameRenderer *game, const ShipWorldView *world)
         if (!object->fresh) continue;
         ShipModelSettings settings = {.depth_bias = 20, .track_space = true, .translation = {
             (u32)eye->x + (u32)p[0], (u32)eye->y + (u32)p[1], (u32)eye->z + (u32)p[2]}};
+#ifdef SHIP_PSX
+        if (i < protect && list->vertex_count >= 15 &&
+            psx_scenery_outside(game->renderer->gte, &view, settings.translation, list->unknown_11)) continue;
+#endif
         const bool record = ship_scene_on && recording.observe && ship_scene_in_range(p[0], p[1], p[2]);
         ship_game_model(game, list, NULL, &settings,
                         record ? SCENE_OWNER_TRACK + index : SHIP_MODEL_QUEUE_ONLY, p, NULL);
@@ -431,7 +453,7 @@ static void draw_world(void *context, const ShipWorldView *world)
             }
         }
     }
-    world_objects(game, world);
+    world_objects(game, world, rotation);
     memcpy(renderer->triangle_workspace->subdivision, triangle_subdivision_levels, 32);
     memcpy(renderer->triangle_workspace->indices, triangle_subdivision_vertex_indices, 36);
     renderer->clip->mode=2;renderer->clip->depth_bias=20;renderer->clip->count=3;

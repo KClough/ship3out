@@ -1,6 +1,7 @@
 #ifndef SHIP_PSX_SCENERY_H
 #define SHIP_PSX_SCENERY_H
 #include "scene_models.h"
+#include "renderer.h"
 #include <string.h>
 
 /* pack.py: the loader replaces each texture selector with GPU addresses.
@@ -12,6 +13,12 @@ typedef union {
 extern const PsxMaterial *psx_materials;
 extern const u32 *psx_colors;
 ObjectHeader *psx_load_scenery(ShipSceneModels *scene);
+
+typedef struct {
+    int screen, limit;
+} PsxSceneryView;
+PsxSceneryView psx_scenery_view(const ShipRenderer *renderer, const MATRIX *rotation);
+bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, const int32_t offset[3], unsigned units);
 
 enum { PSX_VERTEX_COLORS = 0x80 };
 

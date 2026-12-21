@@ -94,7 +94,7 @@ SECTIONS
        The BIOS therefore initializes these objects without a second clear. */
     /* Separate input sections let --gc-sections discard sampling storage
        even if LTO emits it in the same object as the resident game. */
-    .low_bss (NOLOAD) : { *(.bss.psx_low .bss.psx_low.*) } > program
+    .low_bss (NOLOAD) : { *(.bss.psx_*) } > program
     /* Retail's game globals, below the fixed SDK work area near 801ea000.
        Keep the separate course arena out of this range. */
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } > globals

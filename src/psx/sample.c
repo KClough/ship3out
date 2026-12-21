@@ -29,12 +29,16 @@ static struct {
     ShipWorldView world;
     SampleWorkspace *workspace;
     size_t seen_bytes;
-    ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
+    ShipOrderingTag base[BUCKETS], early[BUCKETS];
 #ifdef SHIP_PSX_2MB
     ShipFrameBuffer *owner;
     bool clean_start;
 #endif
 } sample __attribute__((section(".bss.psx_low.sample")));
+
+/* Keep one table in the globals bank, freeing its resident image space
+ * without taking any memory from the course or the race heap. */
+static ShipOrderingTag late_ot[BUCKETS];
 
 void psx_reset_samples(void)
 {
@@ -167,7 +171,7 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
         sample.clean_start = render->renderer->packets == page->packets &&
             render->renderer->quads == page->quads && render->renderer->split == page->triangles;
 #endif
-        memcpy(sample.late, render->renderer->ot, sizeof sample.late);
+        memcpy(late_ot, render->renderer->ot, sizeof late_ot);
         sample.index = index;
         retain_world(world);
     }
@@ -226,7 +230,7 @@ static void detach_endpoint(ShipFrameBuffer *first, ShipFrameBuffer *world, uint
     size_t space = SHIP_FRAME_PACKET_BYTES - (out - world->packets);
     bool shared = false;
     ShipOrderingTag *ot = first->ot;
-    const ShipOrderingTag *base = sample.base, *early = sample.early, *late = sample.late;
+    const ShipOrderingTag *base = sample.base, *early = sample.early, *late = late_ot;
     for (; base != sample.base + BUCKETS; ++base, ++early, ++late, ++ot) {
         const unsigned end = early->tag;
         if (base->tag == end) {
@@ -303,7 +307,7 @@ static void draw_extra(int index, unsigned weight, bool reuse)
 #endif
     ShipGameRenderer *render = &host->game_renderer;
     ShipRenderer extra = host->renderer;
-    extra.ot = sample.late;
+    extra.ot = late_ot;
     extra.packets = world->packets;
     extra.quads = world->quads;
     extra.split = world->triangles;
@@ -335,10 +339,10 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     } else
 #endif
     {
-        replace_world(buffer->ot, sample.base, sample.early, sample.late);
+        replace_world(buffer->ot, sample.base, sample.early, late_ot);
         if (weight && !frame->period) {
             memcpy(sample.base, buffer->ot, sizeof sample.base);
-            memcpy(sample.early, sample.late, sizeof sample.early);
+            memcpy(sample.early, late_ot, sizeof sample.early);
         }
         extra.ot = buffer->ot;
         if (psx_deferred) psx_draw_motion(view, weight, true);
@@ -374,8 +378,8 @@ void psx_present_sample(void)
             /* The next queued VSync page is at least one field later. */
             if (frame->period && sample.weight == 4096) weight = 2048;
             if (weight >= sample.weight) break;
-            if (reuse) memcpy(sample.late, sample.workspace->seed, sizeof sample.late);
-            else if (!frame->period) memcpy(sample.workspace->seed, sample.late, sizeof sample.late);
+            if (reuse) memcpy(late_ot, sample.workspace->seed, sizeof late_ot);
+            else if (!frame->period) memcpy(sample.workspace->seed, late_ot, sizeof late_ot);
             draw_extra(index, weight, reuse);
             reuse = true;
         }
