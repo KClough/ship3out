@@ -60,7 +60,9 @@ PSX_DYNAMIC_OBJS := $(filter-out $(PSX)/psx/main.o $(PSX_DYNAMIC:%=$(PSX)/%.o),$
 PSX_STOCK := $(PSX)/2mb
 PSX_STOCK_OBJS := $(PSX_OBJS:$(PSX)/%=$(PSX_STOCK)/%)
 PSX_STOCK_HOT := $(PSX_KERNELS) game_models game_race_draw game_race_trails ship_collision \
-    ship_orientation transform_rotation transform_camera_rotation section_projection
+    ship_orientation transform_rotation transform_camera_rotation section_projection \
+    scene_submit effect_rotation effect_trail_points effect_oriented_points effect_walk_section \
+    events event_operation effect_flare
 $(PSX_STOCK_OBJS): private PSX_FLAGS += -DSHIP_PSX_2MB
 $(filter-out $(PSX_STOCK_HOT:%=$(PSX_STOCK)/game/%.o),$(PSX_STOCK_OBJS)): private PSX_FLAGS += -Os
 $(PSX_DYNAMIC:%=$(PSX_STOCK)/%.o): private PSX_FLAGS += -DSHIP_PSX_DYNAMIC
