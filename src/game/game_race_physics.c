@@ -1253,6 +1253,8 @@ static void race_motion_pose(SceneRacePose *motion, SceneRacePose *reference, co
             motion->rotation[a * 3 + k] = (a == k ? 4096 : 0) + dot * (1.0f / 4096);
         }
 }
+#endif
+
 static ShipWatchCamera *watch_camera(const ShipGame *game, const Racer *racer, ShipMotionStep step)
 {
     const ShipGameRace *race = &game->race;
@@ -1283,19 +1285,24 @@ static ShipWatchCamera *watch_camera(const ShipGame *game, const Racer *racer, S
     w->blend.timer_delta = race_ships[race_primary_racer_index].handler == ship_start_control ? race->speed_scale : 0;
     w->blend.replay = race_countdown_state.started;
     ShipCameraUpdate update = {.blend = &w->blend, .circuit = &race->circuit, .tracking = w->tracking,
-        .route_modes = race->camera_modes, .route_count = CIRCUIT_ROUTE_MODE_COUNT, .rotation = w->basis,
+        .route_modes = race->camera_modes, .route_count = CIRCUIT_ROUTE_MODE_COUNT,
         .section_mode = game->frontend_result,
         .enabled = (int32_t)ship_asset_u32(race->config + offsetof(CircuitConfigWire, route_camera_gate))};
+#ifndef SHIP_PSX
+    update.rotation = w->basis;
     if (race->visual->director_clearance) update.boom = &w->boom;
     else w->boom = (ShipDirectorBoom){0};
+#endif
     w->tracking[port].changed = 0;
     w->left = route.class_width;
     w->right = route.class_height;
     route.lens_left = &w->left;
     route.lens_right = &w->right;
     ship_camera_update(&update, &w->camera, racer, &race->visual->watch_gte);
+#ifndef SHIP_PSX
     if (update.boom && w->boom.lens_scale < 1.0)
         w->right = (int16_t)(w->left + lround((w->right - w->left) * w->boom.lens_scale));
+#endif
     w->blend.route = NULL;
     return w;
 }
@@ -1308,23 +1315,24 @@ void ship_game_watch_prepare(const ShipGame *game)
     const unsigned views = race_split_screen ? 2 : 1;
     for (unsigned p = 0; p < views; ++p)
         watch_camera(game, &race_racers[ports[p]], (ShipMotionStep){game->presentation_steps, 0});
-    ship_game_watch_visibility(&visual->watch_visibility, &race->circuit.circuit, &race->visibility,
+    ShipWatchVisibility *watch = ship_race_watch(visual);
+    ship_game_watch_visibility(watch, &race->circuit.circuit, &race->visibility,
                                &visual->watch[0].camera, views == 2 ? &visual->watch[1].camera : NULL);
     memset(visual->watch_mask, 0, sizeof visual->watch_mask);
     for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
         const int id = race->grid_order[i];
         const Ship *ship = &race_ships[id];
         if ((ship->flags_ec & 0x8000) && !ship_racer_type_zero(race_racers, id)) continue;
-        const uint32_t stamp = ship_game_watch_stamp(&visual->watch_visibility, ship->section);
+        const uint32_t stamp = ship_game_watch_stamp(watch, ship->section);
         for (unsigned p = 0; p < views; ++p) {
-            if ((stamp & ~(2u >> p)) != (visual->watch_visibility.view.frame | (1u << p))) continue;
+            if ((stamp & ~(2u >> p)) != (watch->view.frame | (1u << p))) continue;
             const int32_t d = ship_view_distance(ship, visual->watch[p].camera.object, &visual->watch_gte);
             if (d <= 0x80538f) visual->watch_mask[id] |= (d <= 0x15f8ff ? 3u : 1u) << (p * 4);
         }
     }
 }
 
-
+#ifndef SHIP_PSX
 void ship_game_race_motion(const ShipGame *game, SceneRaceMotion *out, SceneRaceMotion *anchor, unsigned phase,
                            unsigned steps)
 {

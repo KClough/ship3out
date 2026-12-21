@@ -27,9 +27,7 @@ void ship_event_scene_build(ShipEventScene *scene, const ShipAnimationAssets *as
         if (state->flags & 2) state->target.section = section;
         else {
             state->target.object = ship_circuit_nearest_object(circuit, position, section);
-#ifndef SHIP_PSX
             state->owner_index = ship_circuit_object_index(circuit, state->target.object);
-#endif
         }
         if (state->flags & 4) {
             int32_t value = ship_event_sound_slot(script);

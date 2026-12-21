@@ -165,10 +165,12 @@ typedef struct {
     ShipWatchCamera watch[SCENE_RACE_PLAYERS];
     bool director, director_clearance;
     ShipWatchVisibility watch_visibility;
-    Gte watch_gte;
 #else
+    ShipWatchCamera *watch;
+    ShipWatchVisibility *watch_visibility;
     bool director;
 #endif
+    Gte watch_gte;
     uint8_t watch_mask[15];
     ShipHudPackets hud_packets;
     ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
@@ -194,6 +196,16 @@ typedef struct {
     SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
     ShipEffects effects;
 } ShipRaceVisual;
+
+static inline ShipWatchVisibility *ship_race_watch(ShipRaceVisual *visual)
+{
+    if (!visual->director) return NULL;
+#ifdef SHIP_PSX
+    return visual->watch_visibility;
+#else
+    return &visual->watch_visibility;
+#endif
+}
 
 /* Optional observations, never inputs to gameplay. A scene recorder
  * needs the last substep's pad state and weapon contact provenance.

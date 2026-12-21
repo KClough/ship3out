@@ -20,20 +20,13 @@
 #include "psx.h"
 #endif
 
-static ShipWatchVisibility *race_watch(ShipRaceVisual *visual)
-{
-#ifdef SHIP_PSX
-    (void)visual;
-    return NULL;
-#else
-    return visual->director ? &visual->watch_visibility : NULL;
-#endif
-}
-
 #ifndef SHIP_NO_DISPLAY
 void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock)
 {
     ship_game_race_reset(game, mode, poll_clock);
+#ifdef SHIP_PSX
+    memset(game->race.visual->watch, 0, SCENE_RACE_PLAYERS * sizeof(ShipWatchCamera));
+#endif
     game->race.event_page = game->host->presentation.page;
     ship_heap_report(ship_main_heap, "About to Start Race");
     ship_heap_report(ship_temp_heap, "About to Start Race");
@@ -191,7 +184,7 @@ bool ship_game_race_frame(ShipGame *game, ShipRaceTick *tick)
 void ship_game_race_view_begin(const ShipGame *game)
 {
     const ShipGameRace *race = &game->race;
-    ShipWatchVisibility *watch = race_watch(race->visual);
+    ShipWatchVisibility *watch = ship_race_watch(race->visual);
     game->host->game_renderer.frame = watch ? watch->view.frame : race->visibility.frame;
     game->host->game_renderer.watch = watch;
     ship_frame_claim(&game->host->frame);
@@ -349,7 +342,7 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
                               race->effects_update.step.count > 1;
 #endif
     ShipWorldView world;
-    ShipWatchVisibility *watch = race_watch(race->visual);
+    ShipWatchVisibility *watch = ship_race_watch(race->visual);
     if (watch) {
         const unsigned slot = race->visual->current_view;
         ship_game_visit_watch_world(&race->circuit, watch, watch->view.cameras[slot],
@@ -408,17 +401,19 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
                                 race_countdown_state.countdown_phase == 0;
         game->host->frame.fast_menu = game->host->frame.pause_menu &&
                                (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
-        race->visual->director = SHIP_SCENE_AVAILABLE && game->race_menu.director;
-        if (SHIP_SCENE_AVAILABLE && race->visual->director)
+#ifndef SHIP_NO_DISPLAY
+        race->visual->director = game->race_menu.director;
+        if (race->visual->director)
             SHIP_EMIT(game, "spectator",
                 ship_game_watch_prepare(game));
+#endif
     }
     for (int32_t i = 0; i < race_racer_count; ++i) {
         if (race_racers[i].local_view_slot == 0) continue;
         if (capture) SHIP_EMIT(game, "begin view", ship_game_race_view_begin(game));
         ship_game_race_view_menu(game);
         ShipRaceSnapshot snapshot;
-        const ShipWorldSink *storage = capture && !race_watch(race->visual) ? &ship_game_world_storage : NULL;
+        const ShipWorldSink *storage = capture && !ship_race_watch(race->visual) ? &ship_game_world_storage : NULL;
 #if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
         const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_VISIT);
 #endif

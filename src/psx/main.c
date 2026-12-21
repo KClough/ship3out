@@ -14,6 +14,8 @@ ShipGame game __attribute__((section(".bss.psx_low")));
 static ShipGameHost game_host __attribute__((section(".bss.psx_low")));
 
 uint32_t psx_tick_ms;
+/* Written by P's input probe; a standalone disc leaves both controls off. */
+volatile uint32_t psx_race_view;
 bool psx_boot_ntsc, psx_menu_ntsc, psx_ntsc;
 uint8_t psx_field_phase;
 
@@ -174,7 +176,7 @@ static __attribute__((noinline, section(".handoff"))) void load_course(void)
     ship_heap_free(ship_temp_heap, (uintptr_t)(ship_temp_heap + 1));
 }
 
-static void race(void)
+static __attribute__((noinline)) void race(void)
 {
     load_course();
     psx_racing = true;
@@ -184,6 +186,12 @@ static void race(void)
     ship_game_race_begin(&game);
     ship_game_race_scene(&game);
     ship_game_race_setup(&game);
+    /* Race-lifetime output storage, outside both the course and malloc
+     * arenas. No camera or visibility data survives a course unload. */
+    ShipWatchCamera cameras[SCENE_RACE_PLAYERS];
+    ShipWatchVisibility visibility;
+    game_host.race_visual.watch = cameras;
+    game_host.race_visual.watch_visibility = &visibility;
     psx_restart(game.frontend_result, ship_game_race_clock(&game));
 #ifdef SHIP_PSX_FIXED
     /* Keep retail input recording. The host fixed_race flag additionally
@@ -214,6 +222,9 @@ static void race(void)
         const bool behind = wait_tick();
 #endif
         if (!ship_game_race_frame(&game, &tick)) break;
+        const uint32_t view = psx_race_view;
+        game.race_menu.director = (view & LINK_RACE_DIRECTOR) != 0;
+        game.race_menu.hide_hud = (view & LINK_RACE_HIDE_HUD) != 0;
 #ifdef SHIP_PSX_FIXED
         /* Catch up through the same view updates without recording a picture. */
         ShipRaceVisual *visual = game.race.visual;
@@ -249,6 +260,8 @@ static void race(void)
 #endif
     }
     ship_game_race_unload(&game);
+    game_host.race_visual.watch = NULL;
+    game_host.race_visual.watch_visibility = NULL;
     psx_racing = false;
 }
 

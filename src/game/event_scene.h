@@ -11,11 +11,7 @@
 typedef struct {
     int16_t index, slot;
     union { Section *section; TrackObject *object; } target;
-#ifdef SHIP_PSX
-    uint32_t flags;
-#else
     uint16_t flags, owner_index; /* static target's bit in spectator visibility */
-#endif
 } ShipEventRenderState;
 typedef struct {
     ShipEventRenderState *states;

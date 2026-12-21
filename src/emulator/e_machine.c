@@ -799,6 +799,8 @@ static void at_port_pc(uint32_t pc, void *context)
         }
         ordinal = 0;
     } else if (pc == p.update) {
+        /* P consumes presentation flags, never the retail instruction patches. */
+        poke(p.race_view, requested_view);
         if (start_pending) {
             start_pending = false;
             start_frame = served_frames + 1;

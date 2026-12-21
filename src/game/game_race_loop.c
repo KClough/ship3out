@@ -371,9 +371,7 @@ void ship_game_race_project_view(ShipGame *game, int32_t index)
     ShipGameRace *race = &game->race;
     const Racer *racer = &race_racers[index];
     ShipWatchCamera *watch = NULL;
-#ifndef SHIP_PSX
     if (race->visual->director) watch = &race->visual->watch[index != race_primary_racer_index];
-#endif
     SHIP_EMIT(game, "projection",
         ShipRaceVisual *visual = race->visual;
         visual->current_view = index != race_primary_racer_index;
@@ -1145,6 +1143,18 @@ void ship_game_race_update_tail(ShipGame *game, int32_t index, ShipEffectVisit *
     }
 }
 
+/* Emitters ran with the driver's stamps. Only the model follows the
+ * spectator's section or static scenery owner, including sampled pictures. */
+static bool event_model_visible(const ShipGame *game, const Racer *racer, const ShipEventRenderState *state)
+{
+    const ShipWatchVisibility *watch = game->host->game_renderer.watch;
+    if (!watch) return ship_event_visible(state, game->race.visibility.frame, racer->local_view_slot);
+    if (state->flags & 2)
+        return ship_route_marker_visible(racer->local_view_slot, watch->view.frame,
+                                         ship_game_watch_stamp(watch, state->target.section));
+    return ship_circuit_object_seen(watch->seen[game->race.visual->current_view], state->owner_index);
+}
+
 void ship_game_race_draw_tail(ShipGame *game, int32_t index, const ShipEffectVisit *visit)
 {
     ShipGameRace *race = &game->race;
@@ -1153,7 +1163,7 @@ void ship_game_race_draw_tail(ShipGame *game, int32_t index, const ShipEffectVis
 #ifdef SHIP_PSX
     if (psx_interpolate && psx_sampling) {
         for (int i = 0; i < visit->scripts; ++i)
-            if (ship_event_visible(&race->events.states[i], race->visibility.frame, racer->local_view_slot))
+            if (event_model_visible(game, racer, &race->events.states[i]))
                 psx_keep_scenery(race->animations.scripts[i].obj);
         if (race->effects_update.lightning) memcpy(sampled_lightning, visit->lightning, sizeof sampled_lightning);
         return;
@@ -1163,24 +1173,9 @@ void ship_game_race_draw_tail(ShipGame *game, int32_t index, const ShipEffectVis
     const ShipEventContext dispatch = race_event_context(game, (uint16_t)race->animations.texture_base);
     const ShipEventFrame frame = {.dispatch = &dispatch, .timer_step = race->speed_scale * 20};
     for (int i = 0; i < visit->scripts; ++i) {
-        const ShipEventRenderState *state = &race->events.states[i];
-        /* Emitters already ran with the driver's stamps. Only the model
-         * follows the spectator's section or static scenery owner. */
-        bool visible;
-#ifndef SHIP_PSX
-        const ShipWatchVisibility *watch = game->host->game_renderer.watch;
-        if (watch) {
-            if (state->flags & 2)
-                visible = ship_route_marker_visible(racer->local_view_slot, watch->view.frame,
-                                                    ship_game_watch_stamp(watch, state->target.section));
-            else
-                visible = ship_circuit_object_seen(watch->seen[race->visual->current_view], state->owner_index);
-        } else
-#endif
-            visible = ship_event_visible(state, race->visibility.frame, racer->local_view_slot);
         const ShipEventPose pose = {
             .index = i, .script = &race->animations.scripts[i],
-            .visible = visible,
+            .visible = event_model_visible(game, racer, &race->events.states[i]),
         };
         ShipEventModel model;
         ship_event_sample(&model, &frame, &pose);

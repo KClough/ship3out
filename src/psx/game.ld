@@ -49,6 +49,8 @@ SECTIONS
         }
         .frontend {
             *(.menu_entry .text.ship_game_frontend_* .text.frontend_*
+              .text.ship_frontend_texture_stretch* .text.ship_frontend_record_pages*
+              .text.ship_frontend_challenge_page* .text.ship_frontend_class_page*
               .text.ship_game_save .text.ship_game_save.* .text.load_image*)
             /* Switch tables follow their instructions; pooled strings
                may also belong to resident save and autoload paths. */

@@ -8,6 +8,7 @@
 typedef struct {
     uint32_t frontend, menu_input, load_course, restart, update, poll, flip, sound;
     uint32_t racing, ships, racers, racer_count, countdown, phase;
+    uint32_t race_view;
     uint32_t screen, quit, ports, clock, random, playback;
 } PsxGuest;
 
