@@ -153,6 +153,9 @@ void psx_draw_motion(ViewCamera *view, unsigned weight, bool endpoint)
         trail_weight = weight;
         ship_game_race_view_trails_draw(&game, &visual->trails);
     }
+    /* The previous page can become due while we build this one. Service
+     * it before the fleet packet walk and before the endpoint splice. */
+    psx_service_display();
     ShipModelQueue *queue = &visual->model_queue;
     if (queue->count) {
         /* Supply the sampled parent to the ordinary model renderer. */
@@ -160,6 +163,7 @@ void psx_draw_motion(ViewCamera *view, unsigned weight, bool endpoint)
         ship_gte_compose_transform(renderer->gte, rotation, (const MATRIX *)view->object, &queue->parent_pose[0]);
         ship_game_render_models(render, queue);
     }
+    psx_service_display();
     psx_endpoint = psx_drawing_motion = false;
     visual->eye = eye;
     effects->camera = camera;

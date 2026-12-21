@@ -129,7 +129,7 @@ static void remember_camera(const ShipCameraFrame *frame)
 
 /* DMA can retire between VBlanks, before a paced flip is due. Service
  * the display while recording the next page, not just at submission. */
-static void service_display(void)
+void psx_service_display(void)
 {
     ShipFrame *frame = &game.host->frame;
     if (psx_fps != PSX_FPS_30 || frame->period || !frame->busy) return;
@@ -176,7 +176,7 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
         retain_world(world);
     }
     ship_game_render_world.draw(render, world);
-    service_display();
+    psx_service_display();
     if (pair) memcpy(sample.early, render->renderer->ot, sizeof sample.early);
     else remember_camera(frame);
 }
@@ -201,7 +201,7 @@ void psx_finish_sample(void)
     /* The endpoint prepends to private heads. Shared packets below
      * them are read-only until the first DMA releases the buffer. */
     if (sample.index >= 0) memcpy(sample.base, game.host->renderer.ot, sizeof sample.base);
-    service_display();
+    psx_service_display();
     psx_draw_motion(&sample.binding.camera, sample.weight, false);
     if (sample.index < 0) psx_deferred = 0;
 }
@@ -326,7 +326,7 @@ static void draw_extra(int index, unsigned weight, bool reuse)
         memcpy(sample.base, buffer->ot, sizeof sample.base);
         sample.base[BUCKETS - 1].tag = getaddr(&frame->masks[frame->index]);
     }
-    service_display();
+    psx_service_display();
 #ifdef SHIP_PSX_2MB
     /* A fixed endpoint or an expired tick cannot need another sample.
      * Retire the spare page now instead of blocking the next world on

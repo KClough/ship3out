@@ -58,6 +58,7 @@ static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
 /* When head_only is set, only entries[value] is valid in the result. */
 const RacerResetBlock *psx_sample_trail(const RacerResetBlock *block, bool head_only);
 void psx_draw_motion(ViewCamera *view, unsigned phase, bool endpoint);
+void psx_service_display(void);
 void psx_finish_sample(void);
 
 #endif
