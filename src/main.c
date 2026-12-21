@@ -475,6 +475,8 @@ enum {
 enum { PERF_BATCH_FRAMES = 256, PERF_HOST_COUNT = PERF_PACE + 1, PERF_GAME_COUNT = PERF_SCENE_TRANSFER - PERF_GAME + 1 };
 typedef struct {
     uint64_t elapsed, frame_time, budget, ticks, r_frame, gpu_frame, submitted, gpu_dropped, replies;
+    uint64_t request_age;
+    bool overlap;
     uint32_t field, race_clock;
     unsigned steps, tiles, passes, depth_copies;
     int raster_w, raster_h, output_w, output_h, tile_w, tile_h;
@@ -496,6 +498,8 @@ typedef struct {
     FILE *file;
     PerfBatch *first, *last;
     uint64_t origin, gpu_frame;
+    uint64_t request_ns;
+    bool overlap;
     /* OPAQUE DIAGNOSTIC BEGIN */
     bool opaque;
     /* OPAQUE DIAGNOSTIC END */
@@ -528,6 +532,7 @@ static bool perf_capture_sample(PerfCapture *capture, const Osd *osd, uint64_t n
         .elapsed = now - capture->origin, .frame_time = now - osd->last_present, .budget = budget,
         .ticks = ((uint64_t)f->instructions_hi << 32) | f->instructions_lo,
         .field = f->frame, .race_clock = f->race_clock, .replies = replies,
+        .request_age = capture->request_ns ? now - capture->request_ns : 0, .overlap = capture->overlap,
         .steps = steps, .turbo = turbo, .vsync = vsync,
         .racing = f->phase == PHASE_RACE && f->race_clock && !f->halt && !f->loading,
     };
@@ -566,7 +571,7 @@ static bool perf_capture_close(PerfCapture *capture)
           "g_game_ms,g_physics_ms,g_draw_ms,g_raster_ms,g_scene_ms,g_audio_ms,g_reply_ms,"
           "r_prepare_ms,r_track_models_ms,r_effects_ms,r_upload_ms,r_encode_ms,r_resolve_encode_ms,r_submit_ms,r_cpu_ms,"
           "gpu_upload_ms,gpu_opaque_ms,gpu_depth_ms,gpu_transparency_ms,gpu_resolve_ms,gpu_other_ms,gpu_total_ms,"
-          "g_visit_ms,g_ask_wait_ms,reply_header_ms,scene_transfer_ms", out);
+          "g_visit_ms,g_ask_wait_ms,reply_header_ms,scene_transfer_ms,request_to_present_ms,overlap", out);
     /* OPAQUE DIAGNOSTIC BEGIN */
     if (capture->opaque) {
         const char *const group[R_OPAQUE_GROUPS] = {
@@ -600,6 +605,7 @@ static bool perf_capture_close(PerfCapture *capture)
                 else fputc(',', out);
             }
             for (unsigned n = PERF_VISIT - PERF_GAME; n < PERF_GAME_COUNT; n++) fprintf(out, ",%.6f", s->game[n] / 1e6);
+            fprintf(out, ",%.6f,%d", s->request_age / 1e6, s->overlap);
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (capture->opaque) {
                 const ROpaqueProfile *opaque = &batch->opaque[i];
@@ -698,9 +704,19 @@ struct MachineThread {
     LinkPipe *pipe;
     char *argv[7];
     char exe[1024], dither[8];
-    bool quiet;
+    bool quiet, profile_overlap;
     int status;
     SDL_AtomicInt finished;
+    /* Published before writing the request, consumed after reading it.
+     * The pipe lock orders both accesses; only the profiler polls started. */
+    uint64_t not_before_ns;
+    SDL_AtomicInt started;
+    /* Only the gamepad part of a live Reduced sample can be taken off
+     * the window thread. The route and open devices live through reply. */
+    HostInputs gamepads;
+    unsigned ports;
+    uint32_t pad;
+    LinkControllers controllers;
 };
 
 static bool io_full(Machine *m, void *buf, size_t len, bool writing)
@@ -721,9 +737,35 @@ static bool io_full(Machine *m, void *buf, size_t len, bool writing)
 #endif
 }
 
-static bool thread_transfer(void *pipe, void *data, size_t bytes, bool writing)
+static bool thread_transfer(void *context, void *data, size_t bytes, bool writing)
 {
-    return link_pipe_transfer(pipe, true, data, bytes, writing);
+    MachineThread *t = context;
+    if (!link_pipe_transfer(t->pipe, true, data, bytes, writing)) return false;
+    if (!writing && t->not_before_ns) {
+        /* Wait outside the pipe lock. No simulation, audio or recording
+         * state can advance until this request's actual clock boundary. */
+        const uint64_t due = t->not_before_ns;
+        t->not_before_ns = 0;
+        uint64_t now;
+        while ((now = SDL_GetTicksNS()) < due) SDL_DelayNS(due - now);
+        if (t->ports) {
+            /* This is the next LinkAsk, never a setup or ghost payload.
+             * Keep keyboard buttons and rumble capabilities from the host. */
+            LinkAsk *ask = data;
+            SDL_UpdateJoysticks();
+            for (unsigned p = 0; p < t->ports; ++p) {
+                uint16_t brakes;
+                const uint16_t buttons = host_player_buttons(&t->gamepads, p, true,
+                    t->gamepads.cfg->analog_airbrakes[p], &ask->controllers.axes[p], &brakes);
+                ask->pad |= (uint32_t)buttons << (16 * p);
+                ask->controllers.airbrakes |= (uint32_t)brakes << (16 * p);
+            }
+            t->pad = ask->pad;
+            t->controllers = ask->controllers;
+        }
+        if (t->profile_overlap) SDL_SetAtomicInt(&t->started, 1);
+    }
+    return true;
 }
 
 static int machine_thread(void *data)
@@ -737,7 +779,7 @@ static int machine_thread(void *data)
 #ifdef __ANDROID__
     ship_hint_join();
 #endif
-    const MachineLink link = { t->pipe, thread_transfer };
+    const MachineLink link = { t, thread_transfer };
     t->status = machine_g_main(6, t->argv, &link);
 #ifdef __ANDROID__
     ship_hint_leave();
@@ -3521,6 +3563,7 @@ int main(int argc, char **argv)
     RFpsMode r_fps = R_FPS_COUNT;
     bool r_paced = false, r_sync_requested = R_VSYNC_REQUIRED, r_vsync = R_VSYNC_REQUIRED, r_menu_pacing = false;
     unsigned r_catchup_fields = 0;
+    uint64_t draw_cost_ns = 0;
     unsigned long frames = 0;
     unsigned long race_samples = 0, player_substeps = 0;
     unsigned keyboard_steps = 0;
@@ -3591,10 +3634,19 @@ int main(int argc, char **argv)
     TypedKeys typed = {0};
     PerfCapture perf = {0};
     uint64_t perf_replies = 0;
+    /* A ticket reserves the current decoded bank, not a second copy. The
+     * worker may fill the reply pipe, but only receive() can replace it. */
+    struct {
+        bool ready;
+        uint64_t blend_ns, period, due_ns;
+    } ticket = {0};
+    const bool pipeline = solo_game && !dev.on && !pattern && !getenv("SHIP3OUT_SERIAL_PRESENT");
     if (perf_path && !(perf.file = fopen(perf_path, "w"))) {
         log_printf(stderr, LOG_DIFFERENCE, "cannot open %s for performance capture: %s\n", perf_path, strerror(errno));
         return 1;
     }
+    if (pipeline && perf.file && machines[REF].thread)
+        machines[REF].thread->profile_overlap = true;
     /* OPAQUE DIAGNOSTIC BEGIN */
     perf.opaque = perf.file && r_profile_opaque_mode() != R_OPAQUE_OFF;
     /* OPAQUE DIAGNOSTIC END */
@@ -3616,7 +3668,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef __SWITCH__
         int present_ready = 1;
-        if (r_paced) {
+        if (r_paced && !ticket.ready) {
             /* Wait before sampling input, not after encoding a picture with old input.
              * If G is due first, run it and feed audio without queueing another draw. */
             const uint64_t now = SDL_GetTicksNS();
@@ -3881,6 +3933,7 @@ int main(int argc, char **argv)
                 next_present_ns = event_ns = 0;
                 r_scene.sample_ns = r_scene.span_ns = 0;
                 last_race_present = 0;
+                draw_cost_ns = 0;
                 r_drawn_frame = 0;
                 m->frames.n = 0;
                 pictures[0].n = 0;
@@ -4077,6 +4130,8 @@ int main(int argc, char **argv)
         if (paced != r_paced || r_fps != profile->fps) {
             /* Changes to the presentation clock never rebase the PAL clock. */
             next_present_ns = 0;
+            ticket.ready = false;
+            draw_cost_ns = 0;
             r_fps = profile->fps;
         }
         if (paced != r_paced) {
@@ -4085,14 +4140,20 @@ int main(int argc, char **argv)
             next_frame_ns = SDL_GetTicksNS();
             event_ns = 0;
         }
-        const uint64_t turn_ns = paced ? SDL_GetTicksNS() : 0;
+        uint64_t turn_ns = paced ? SDL_GetTicksNS() : 0;
         if (!paused) keyboard_steps = 0;
         const bool keyboard_step = keyboard_steps != 0;
         const bool force_present = step || keyboard_step;
         const bool hiding = demo_frame_hidden(playback, replay_host->entered, last);
-        bool advance = force_present || (!paused && (!paced || hiding || turn_ns >= next_frame_ns));
+        if (paused || force_present || hiding || changing_bank || announce_switch || frozen)
+            ticket.ready = false;
+        bool advance = force_present || (!paused && (!paced || hiding || ticket.ready || turn_ns >= next_frame_ns));
         bool race_sample = false;
         bool capture_frame = false, final_frame = false, demo_finished = false;
+        bool overlapping = false;
+        bool display_paced;
+        uint64_t present_period, blend_ns;
+        unsigned draws = 1;
         /* Sparse captures still need native draws for page feedback and glow
          * history. Only rasterize extra samples for pictures we actually save. */
         const bool sparse_classic = cli.headless && !dev.on && !perf.file && (shot_frame_n || shot);
@@ -4107,7 +4168,7 @@ int main(int argc, char **argv)
                 r_scene.sample_ns = r_scene.span_ns = 0;
                 event_ns = 0;
             } else if (advance) {
-                if (turn_ns - next_frame_ns > 4 * field_period) {
+                if (turn_ns > next_frame_ns && turn_ns - next_frame_ns > 4 * field_period) {
                     next_frame_ns = turn_ns;
                     r_scene.sample_ns = r_scene.span_ns = 0;
                     event_ns = 0;
@@ -4124,12 +4185,28 @@ int main(int argc, char **argv)
         bool menu_picture = was_menu, menu_changed = false;
         const uint32_t previous_scene = r_scene.field.serial;
         const int16_t previous_offset[2] = {ref->last.screen_offset[0], ref->last.screen_offset[1]};
+        /* Both a render-only turn and a dispatched turn can enter redraw.
+         * Keep the state carried across that join in the enclosing scope. */
+        const bool reduce_lag = (live_solo || live_decoupled) && !profile->input_lag_original;
+        bool poll_gamepads = ticket.ready && ticket.due_ns && live_solo && reduce_lag &&
+                             !in_menu && !ref->catch_up && (route.pads[0] || route.pads[1]);
+        const uint32_t finishes = ref->last.finishes;
+        uint64_t request_ns = 0;
+        uint32_t e_digital = 0, menu_tap = 0, recorded_word = 0;
+        uint32_t legacy_pad = 0, legacy_dev = 0;
+        LinkControllers legacy_controllers = {0};
+        const int met = ref->seam;
+        bool lockstep = pair && !live_decoupled;
+        bool blind_idle = false, scene_publish = false;
+        bool classic_checkpoints = false, legacy_checkpoints = false;
+        uint32_t scene_picture = LINK_PICTURE_NONE;
+        const bool capture_classic = switchable && !announce_switch ? !requested_r : use_classic;
+        int pass = 0;
         phase_begin(); /* SHIP3OUT_PHASES: the pad is the first phase of the turn */
         if (!advance) {
             if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
             goto present;
         }
-        const bool reduce_lag = (live_solo || live_decoupled) && !profile->input_lag_original;
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
             const unsigned box_limit = use_r
@@ -4154,9 +4231,9 @@ int main(int argc, char **argv)
             typed.count -= n;
             memmove(typed.key, typed.key + n, typed.count);
         }
-        const uint32_t finishes = ref->last.finishes;
         LinkControllers controllers = {0};
-        uint32_t live = 0, e_digital = 0;
+        uint32_t live = 0;
+        if (perf.file) request_ns = SDL_GetTicksNS();
         if (!playing) {
             const bool game_pad = game_only && !record_legacy;
             if (e_machine >= 0) {
@@ -4206,13 +4283,20 @@ int main(int argc, char **argv)
                 menu_held_repeat = (MenuRepeat){0};
             }
             inputs.blocked = blocked_key;
+#ifdef SHIP_TOUCH_PAD
+            if (touch.axes || touch.steering) poll_gamepads = false;
+#endif
+            /* Leave the mapped digital keys in the request. Do not OR an
+             * early gamepad sample with a late one: releases matter too. */
+            HostInputs player_inputs = inputs;
+            if (poll_gamepads) player_inputs.count = 0;
             for (unsigned p = 0; p < pad_count; p++) {
                 const size_t primary = route.primary[p];
                 const HostGamepad *pad = primary != HOST_NO_PAD ? &gamepads[primary] : NULL;
                 uint16_t brakes;
                 const bool analog = e_machine >= 0 ? !(pad && pad->e_digital) : game_pad || !in_menu;
                 if (pad && pad->e_digital) e_digital |= 1u << p;
-                const uint16_t game = host_player_buttons(&inputs, p, analog,
+                const uint16_t game = host_player_buttons(&player_inputs, p, analog,
                     settings_available && cfg.analog_airbrakes[p], &controllers.axes[p], &brakes);
                 if (!in_menu) {
                     live |= (uint32_t)(game | (!p ? back : 0)) << (p * 16);
@@ -4237,7 +4321,7 @@ int main(int argc, char **argv)
         if (dev.on && !playing) live |= dev_live_pad(&dev, ref); /* dev: */
         /* A pad action on this field wins; never replace an existing selection. */
         const bool can_tap = last->phase == PHASE_MENU || (last->phase == PHASE_RACE && last->halt == 1);
-        const uint32_t menu_tap = !live && !capturing && !playing && can_tap ? menu_touch.pending : 0;
+        if (!live && !capturing && !playing && can_tap) menu_tap = menu_touch.pending;
         menu_touch.pending = 0;
 
         phase_split(PHASE_DBG_INPUT);
@@ -4246,8 +4330,6 @@ int main(int argc, char **argv)
          * that seam or behind it, but never ahead: G waits at each seam until
          * E has reached it.  (The previous minimum let either machine hold the
          * other back, which made E look as if its input had stopped.) */
-        int met = ref->seam;
-        bool lockstep = pair && !live_decoupled;
         for (int i = 0; i < count; i++)
             if (machines[i].seam != met || machines[i].part != DEMO_RACE) lockstep = false;
         uint32_t lowest_k = UINT32_MAX;
@@ -4255,9 +4337,6 @@ int main(int argc, char **argv)
             if (machines[i].race_k < lowest_k) lowest_k = machines[i].race_k;
         bool parked[MAX_MACHINES] = { false };
         bool holding[MAX_MACHINES] = { false }; /* parked at its line: asked after the reference */
-        uint32_t legacy_pad = 0, legacy_dev = 0;
-        LinkControllers legacy_controllers = {0};
-        uint32_t recorded_word = 0;
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             m->asked = m->seam <= met;
@@ -4388,19 +4467,16 @@ int main(int argc, char **argv)
         /* Only a resume word can leave a race tape's blind pause. Keep the
          * worker clock and pad history exact, but don't send those scenes or
          * rasterize Classic for them. Resume requests get the normal picture. */
-        const bool blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
-            ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
-        const bool scene_publish = r_diagnostic || (independent && !blind_idle && !no_renderer);
+        blind_idle = solo_game && !paused && !watch_stopping && (watched || (playing && race_demo)) &&
+                     ref->last.phase == PHASE_RACE && ref->last.halt == 1 && !ref->cursor.resume;
+        scene_publish = r_diagnostic || (independent && !blind_idle && !no_renderer);
         /* Acknowledge a hotkey on the existing picture before changing banks. */
-        const bool capture_classic = switchable && !announce_switch ? !requested_r : use_classic;
         if (switchable && capture_classic != use_classic) changing_bank = true;
         const bool need_hash = record_path || demo_checks || audit;
-        const bool classic_checkpoints = solo_game && capture_classic && scene_publish && need_hash &&
-                                         classic_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL;
-        const bool legacy_checkpoints = need_hash && !classic_checkpoints;
-        const uint32_t scene_picture = !scene_publish && scene_capture ? LINK_PICTURE_NONE :
-            !solo_game || !independent ? LINK_PICTURE_RGB :
-            LINK_PICTURE_NONE;
+        classic_checkpoints = solo_game && capture_classic && scene_publish && need_hash &&
+                              classic_distance == SCENE_DRAW_CLASSIC && classic->fps == R_FPS_PAL;
+        legacy_checkpoints = need_hash && !classic_checkpoints;
+        if ((scene_publish || !scene_capture) && (!solo_game || !independent)) scene_picture = LINK_PICTURE_RGB;
         /* Decoupled: the others take a field only on the turn after G's
          * crossed one, so its detached race samples run between their fields. */
         if (live_decoupled && machines[sim_machine].asked && machines[sim_machine].last.race_tick)
@@ -4411,7 +4487,7 @@ int main(int argc, char **argv)
          * the reference's first update reads. A machine holding at its line
          * is asked then too, holding on unless released. */
         bool release[MAX_MACHINES] = { false };
-        for (int pass = 0; running && pass < 2; pass++) {
+        for (; running && pass < 2; pass++) {
             if (pass) {
                 /* E's start (8012324c) runs in its line turn, or in the turn
                  * before for a recorded `begun` start: G then takes its start
@@ -4515,6 +4591,15 @@ int main(int argc, char **argv)
                         ask.race_demo |= LINK_RACE_DIRECTOR_CLEARANCE;
                     if (ask.scene_distance == classic_distance && classic->fps == R_FPS_PAL)
                         ask.scene_flags |= LINK_SCENE_CLASSIC_PAL;
+                    if (ticket.ready && ticket.due_ns) {
+                        MachineThread *worker = target->thread;
+                        worker->ports = poll_gamepads ? pad_count : 0;
+                        if (poll_gamepads)
+                            worker->gamepads = (HostInputs){.cfg = &cfg, .pads = gamepads,
+                                .count = gamepad_slots, .route = &route};
+                        if (worker->profile_overlap) SDL_SetAtomicInt(&worker->started, 0);
+                        worker->not_before_ns = ticket.due_ns;
+                    }
                     if (!io_full(target, &ask, sizeof ask, true) ||
                         (enter && (!io_full(target, (void *)setup, sizeof *setup, true) ||
                          !io_full(target, (void *)demo_race_ghost(watched ? watched : played), setup->ghost_bytes, true)))) {
@@ -4525,13 +4610,35 @@ int main(int argc, char **argv)
                     }
                 }
             }
+            /* The worker owns one input sample. Keep the completed bank
+             * immutable until the draw finishes, even if the reply is ready. */
+            if (running && ticket.ready) {
+                ticket.ready = false;
+                overlapping = true;
+                blend_ns = ticket.blend_ns;
+                present_period = ticket.period;
+                if (profiling) perf_mark = osd_split(&osd, PERF_MACHINE, perf_mark);
+                goto redraw;
+            }
+        receive_replies:
             for (int i = 0; running && i < count; i++) {
                 if (!(pass ? release[i] || holding[i] : machines[i].asked)) continue;
+                const bool latch_delay = !machines[i].last.race_tick;
                 if (!receive(&machines[i], route_for(&cfg.view, focus, i), playback, race_sync && !R_VSYNC_REQUIRED,
                              perf.file ? &osd : NULL)) {
                     running = false;
                     failed = true;
                     continue;
+                }
+                if (poll_gamepads) {
+                    /* Record exactly the sample G consumed. Preserve the
+                     * field history if the player later switches to Original. */
+                    ref->sent = ref->thread->pad;
+                    ref->controllers = ref->thread->controllers;
+                    if (latch_delay) {
+                        ref->input_delay = ref->sent;
+                        ref->delayed_controllers = ref->controllers;
+                    }
                 }
                 if (mirror_r && i == sim_machine) {
                     const LinkFrame *a = &machines[i].last, *b = &scene_source->last;
@@ -4560,7 +4667,10 @@ int main(int argc, char **argv)
                         mirror_crc = SDL_crc32(mirror_crc, machines[i].semantic, a->semantic_bytes);
                 }
                 if ((race_demo || watched) && machines[i].last.phase == PHASE_LINE) machines[i].entered = true;
-                if (perf.file && &machines[i] == sim) perf_replies++;
+                if (perf.file && &machines[i] == sim) {
+                    perf.request_ns = request_ns;
+                    perf_replies++;
+                }
                 if (profiling && machines[i].last.cpu_profile.samples) {
                     const LinkCpuProfile *p = &machines[i].last.cpu_profile;
                     osd_add(&osd, PERF_GAME, p->game_ns);
@@ -5323,6 +5433,9 @@ int main(int argc, char **argv)
         }
 
     present:;
+        present_period = 0;
+        display_paced = false;
+        blend_ns = turn_ns;
         if (sparse_mirror && !capture_frame) goto next_turn;
         if (profiling) perf_mark = osd_split(&osd, PERF_ANALYSIS, perf_mark);
         r_catchup_fields = 0;
@@ -5337,9 +5450,6 @@ int main(int argc, char **argv)
                 r_vsync = SDL_SetRenderVSync(renderer, sync ? 1 : 0) && sync;
             }
         }
-        uint64_t present_period = 0;
-        bool display_paced = false;
-        uint64_t blend_ns = turn_ns;
 #ifdef __ANDROID__
         float target_rate = 0;
         if (paced && independent && !menu_picture) {
@@ -5398,7 +5508,6 @@ int main(int argc, char **argv)
 #ifdef __EMSCRIPTEN__
         web_frame_seen = web_frame;
 #endif
-        unsigned draws = 1;
         if (pattern && sim->last.phase == PHASE_RACE && !sim->last.loading && r_scene.field.serial &&
             !(r_scene.field.head.flags & SCENE_FIELD_UI)) {
             if (sampled_scene == r_scene.held) goto next_turn;
@@ -5410,7 +5519,29 @@ int main(int argc, char **argv)
                 goto next_turn;
             }
         }
+        /* Sample the next pad only when the next deadline falls within
+         * one expected draw. This estimate controls input lead, never the
+         * simulation clock. A process worker can only take already-due work. */
+        if (pipeline && independent && running && !paused && !force_present &&
+            !final_frame && !capture_frame && !demo_finished && !changing_bank && !announce_switch &&
+            !frozen && !menu_picture && sim->last.phase == PHASE_RACE && !sim->last.halt &&
+            !sim->last.loading && r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_UI)) {
+            const uint64_t now = SDL_GetTicksNS();
+            /* SDL pumps keys and touch only on the window thread. Don't
+             * reserve a slow draw's entire duration on those inputs. */
+            uint64_t lead = sim->thread ? draw_cost_ns : 0;
+            if (!route.pads[0] && !route.pads[1]) lead = SDL_min(lead, SDL_NS_PER_MS);
+            if (fast || next_frame_ns <= now ||
+                (next_frame_ns - now <= lead && (!present_period || next_frame_ns <= next_present_ns))) {
+                ticket.ready = true;
+                ticket.period = present_period;
+                ticket.blend_ns = blend_ns;
+                ticket.due_ns = !fast && sim->thread ? next_frame_ns : 0;
+                goto next_turn;
+            }
+        }
     redraw:;
+        const uint64_t draw_start = pipeline && paced ? SDL_GetTicksNS() : 0;
         int ow, oh;
         SDL_GetRenderOutputSize(renderer, &ow, &oh);
         if (changing_bank) {
@@ -5640,7 +5771,8 @@ int main(int argc, char **argv)
                 if (solo_game && !playing && !record_legacy)
                     menu_touch_picture(&menu_touch.picture, cells[c], layout, &m->last, m->menu);
             }
-            if (advance && !race_sample && machines[r_machine].asked && m->last.frame != r_shot_frame && in_frames(shot_frames, shot_frame_n, m->last.frame)) {
+            if (!overlapping && advance && !race_sample && machines[r_machine].asked &&
+                m->last.frame != r_shot_frame && in_frames(shot_frames, shot_frame_n, m->last.frame)) {
                 r_shot_frame = m->last.frame;
                 if (!write_r_shot(r_gpu, shot_dir, m->last.frame)) shot_failed = true;
             }
@@ -5797,11 +5929,19 @@ int main(int argc, char **argv)
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
         if (presented) {
             const uint64_t now = SDL_GetTicksNS();
+            if (draw_start && !menu_picture) {
+                /* Smooth isolated stalls and never take input more than
+                 * one field early, even after a blocked swapchain. */
+                const uint64_t cost = SDL_min(now - draw_start, field_period);
+                draw_cost_ns = draw_cost_ns ? (3 * draw_cost_ns + cost) / 4 : cost;
+            }
             if (race_window) last_race_present = now;
             presented_osd = osd_mode;
             if (check_mirror) ++mirror_presents;
             for (int c = 0; c < cell_count; ++c)
                 if (fresh[c]) rate_push(&pictures[c], now);
+            if (perf.file)
+                perf.overlap = overlapping && (!ticket.due_ns || SDL_GetAtomicInt(&sim->thread->started));
             if (perf.file && !perf_capture_sample(&perf, &osd, now, present_period, &sim->last,
                                                   perf_replies, race_steps, fast, r_vsync,
                                                   r_drawn ? r_gpu_profile(r_gpu) : NULL)) {
@@ -5810,6 +5950,13 @@ int main(int argc, char **argv)
                 failed = true;
             }
             osd_present(&osd, now);
+            /* If a draw finished sooner than expected, interpolate again
+             * instead of parking an uncapped renderer until the deadline. */
+            if (overlapping && running && now < sample_ns && r_fps == R_FPS_UNCAPPED &&
+                !present_period && !r_vsync && (!use_r || !r_gpu_profile(r_gpu)->cache_reused)) {
+                blend_ns = now;
+                goto redraw;
+            }
         }
         if (draws > 1 && presented && running) {
             /* Repeat from the same decoded scene, once with a cold consumer.
@@ -5841,9 +5988,26 @@ int main(int argc, char **argv)
 #endif
 
     next_turn:
+        if (overlapping) {
+            if (!running) break;
+            if (paced) turn_ns = SDL_max(SDL_GetTicksNS(), sample_ns);
+            overlapping = false;
+#ifdef __SWITCH__
+            /* The retained picture consumed this swapchain opportunity. */
+            present_ready = 0;
+#endif
+            if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
+            goto receive_replies;
+        }
         if (advance && !race_sample && ++frames == frames_wanted) running = false;
         if (demo_finished) running = false;
         if (profiling) perf_mark = osd_split(&osd, PERF_COMPOSE, perf_mark);
+        if (ticket.ready) {
+            /* Re-poll input immediately, before this presentation, rather
+             * than sleeping until the following presentation deadline. */
+            phase_split(PHASE_DBG_PRESENT);
+            continue;
+        }
 
 #ifdef __ANDROID__
         /* Work since the last pacing wait, catch-up turns included, less
