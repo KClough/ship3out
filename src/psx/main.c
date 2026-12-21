@@ -151,9 +151,9 @@ static void race(void)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.
      * Keep the real controller/VBlank clock as the measurement time base. */
 #ifdef SHIP_PSX_DYNAMIC
-    /* PAL presents one picture per tick; 50 can use both fields. Split
-     * screen has no second view packet page, so stays on PAL cadence. */
-    game_host.frame.period = race_split_screen || psx_fps == PSX_FPS_PAL || psx_fps == PSX_FPS_50;
+    /* A PAL picture owns two fields. Flipping on the first ready field
+     * would turn small changes in draw time into a 20/60 ms pair. */
+    game_host.frame.period = race_split_screen || psx_fps == PSX_FPS_PAL ? 2 : psx_fps == PSX_FPS_50;
 #else
     game_host.frame.period = 0;
 #endif

@@ -226,20 +226,26 @@ static void detach_endpoint(ShipFrameBuffer *first, ShipFrameBuffer *world, uint
     size_t space = SHIP_FRAME_PACKET_BYTES - (out - world->packets);
     bool shared = false;
     ShipOrderingTag *ot = first->ot;
-    for (unsigned i = 0; i < BUCKETS; ++i) {
-        const unsigned end = sample.early[i].tag;
-        if (sample.base[i].tag == end) {
-            ot[i] = sample.late[i];
+    const ShipOrderingTag *base = sample.base, *early = sample.early, *late = sample.late;
+    for (; base != sample.base + BUCKETS; ++base, ++early, ++late, ++ot) {
+        const unsigned end = early->tag;
+        if (base->tag == end) {
+            *ot = *late;
             continue;
         }
-        ShipOrderingTag *link = &ot[i];
-        *link = sample.base[i];
+        ShipOrderingTag *link = ot;
+        *link = *base;
         do {
             ShipOrderingTag *packet = nextPrim(link);
             if (!shared && (uintptr_t)packet - start < sizeof(PsxPacketPage)) {
-                const size_t bytes = (getlen(packet) + 1u) * 4;
+                const size_t words = getlen(packet) + 1u;
+                const size_t bytes = words * sizeof(ShipPacketWord);
                 if (bytes <= space) {
-                    memcpy(out, packet, bytes);
+                    /* DMA packets are aligned words. Avoid spilling the
+                     * entire chain walk for a small memcpy per packet. */
+                    ShipPacketWord *target = (ShipPacketWord *)out;
+                    const ShipPacketWord *source = (const ShipPacketWord *)packet;
+                    for (size_t j = 0; j < words; ++j) target[j] = source[j];
                     setaddr(link, out);
                     packet = (ShipOrderingTag *)out;
                     out += bytes;
@@ -248,7 +254,7 @@ static void detach_endpoint(ShipFrameBuffer *first, ShipFrameBuffer *world, uint
             }
             link = packet;
         } while (link->tag != end);
-        link->tag = sample.late[i].tag;
+        link->tag = late->tag;
     }
     if (shared) return;
     PsxPacketPage *old = (PsxPacketPage *)first->packets;
@@ -318,11 +324,13 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     }
     service_display();
 #ifdef SHIP_PSX_2MB
-    if (!weight && sample.clean_start && psx_deferred) {
-        /* The 30 Hz endpoint is the last picture for this tick, so its
-         * moving layers can prepend directly to the saved HUD heads. */
+    /* A fixed endpoint or an expired tick cannot need another sample.
+     * Retire the spare page now instead of blocking the next world on
+     * both pages. Repeated samples still share the earlier OT chains. */
+    const bool last = !weight || (uint32_t)game.poll.clock - psx_tick_ms >= 40;
+    if (!reuse && last && sample.clean_start && psx_deferred) {
         extra.ot = sample.base;
-        psx_draw_motion(view, 0, true);
+        psx_draw_motion(view, weight, true);
         detach_endpoint(buffer, world, extra.packets);
     } else
 #endif
