@@ -362,11 +362,11 @@ static inline __attribute__((always_inline)) void render_model_face(
     const ShipModelVertex *c = &workspace[(indices >> 16) & 255];
     const ShipModelVertex *d = quad ? &workspace[indices >> 24] : NULL;
     const uint32_t xy0 = a->sxy, xy1 = b->sxy, xy2 = c->sxy;
-    load_face_xy(g, xy0, xy1, xy2);
-    gte_execute(g, SHIP_GTE_NCLIP);
     /* Load depth and clip bits together, including on large models
      * whose transformed vertices live outside the scratchpad. */
-    const uint32_t za = a->depth_flags, zb = b->depth_flags, zc = c->depth_flags;
+    uint32_t za, zb;
+    start_face(g, xy0, xy1, xy2, a, b, &za, &zb);
+    const uint32_t zc = c->depth_flags;
     const uint32_t zd = quad ? d->depth_flags : UINT32_MAX;
     if ((za & zb & zc & zd) >> 16) return;
     const uint8_t *before = RENDERER_OBSERVE && settings->verify_projection ? ctx->packets : NULL;

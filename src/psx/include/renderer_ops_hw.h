@@ -81,14 +81,19 @@ static inline uint32_t next_projection(Gte *g, uint32_t next_xy, uint32_t next_z
     return xy;
 }
 
-/* Suppress GAS padding between independent writes. gte_execute still
- * supplies the two slots required before the command. */
-static inline void load_face_xy(Gte *g, uint32_t a, uint32_t b, uint32_t c)
+/* Fill the two COP2 input delay slots with unrelated vertex loads. */
+static inline void start_face(Gte *g, uint32_t x, uint32_t y, uint32_t z,
+                              const ShipModelVertex *a, const ShipModelVertex *b,
+                              uint32_t *za, uint32_t *zb)
 {
     (void)g;
+    _Static_assert(offsetof(ShipModelVertex, depth_flags) == 4, "projected depth offset");
     __asm__ volatile (".set push\n\t.set noreorder\n\t"
-                      "mtc2 %0,$12\n\tmtc2 %1,$13\n\tmtc2 %2,$14\n\t.set pop"
-                      : : "r"(a), "r"(b), "r"(c));
+                      "mtc2 %2,$12\n\tmtc2 %3,$13\n\tmtc2 %4,$14\n\t"
+                      "lw %0,4(%5)\n\tlw %1,4(%6)\n\t.word %7\n\t.set pop"
+                      : "=&r"(*za), "=r"(*zb)
+                      : "r"(x), "r"(y), "r"(z), "r"(a), "r"(b), "i"(SHIP_GTE_NCLIP),
+                        "m"(a->depth_flags), "m"(b->depth_flags));
 }
 
 static inline void load_face_depth(Gte *g, bool quad, unsigned a, unsigned b, unsigned c, unsigned d)
@@ -107,7 +112,7 @@ static inline void load_face_depth(Gte *g, bool quad, unsigned a, unsigned b, un
 
 static inline void track_color(ShipPacketWord *word, const uint8_t *color, unsigned code)
 {
-    word->word = (ship_asset_u32(color) & 0xffffffu) | (code << 24);
+    word->word = (ship_asset_u32(RENDERER_ALIGNED(color)) & 0xffffffu) | (code << 24);
 }
 
 static inline void link_packet(ShipOrderingTag *bucket, void *packet, unsigned length, bool preset)
@@ -115,8 +120,9 @@ static inline void link_packet(ShipOrderingTag *bucket, void *packet, unsigned l
     (void)preset;
     _Static_assert(sizeof *bucket == sizeof(uint32_t), "PSX DMA tag");
     ShipPacketWord *head = (ShipPacketWord *)bucket;
-    const uint32_t prev = head->word;
-    ((ShipPacketWord *)packet)->word = (prev & 0xffffffu) | (length << 24);
-    head->word = (prev & 0xff000000u) | ((uintptr_t)packet & 0xffffffu);
+    /* These are ClearOTagR buckets, never primitive tails. Their DMA
+     * length is always zero, including in copied interpolation tables. */
+    ((ShipPacketWord *)packet)->word = head->word | (length << 24);
+    head->word = (uintptr_t)packet & 0xffffffu;
 }
 #endif

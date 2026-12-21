@@ -55,11 +55,16 @@ static inline uint32_t next_projection(Gte *g, uint32_t next_xy, uint32_t next_z
     return xy;
 }
 
-static inline void load_face_xy(Gte *g, uint32_t a, uint32_t b, uint32_t c)
+static inline void start_face(Gte *g, uint32_t x, uint32_t y, uint32_t z,
+                              const ShipModelVertex *a, const ShipModelVertex *b,
+                              uint32_t *za, uint32_t *zb)
 {
-    gte_write_data(g, 12, a);
-    gte_write_data(g, 13, b);
-    gte_write_data(g, 14, c);
+    gte_write_data(g, 12, x);
+    gte_write_data(g, 13, y);
+    gte_write_data(g, 14, z);
+    gte_execute(g, SHIP_GTE_NCLIP);
+    *za = a->depth_flags;
+    *zb = b->depth_flags;
 }
 
 static inline void load_face_depth(Gte *g, bool quad, unsigned a, unsigned b, unsigned c, unsigned d)

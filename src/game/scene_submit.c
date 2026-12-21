@@ -107,9 +107,28 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
     /* The seven coloured quads share eight vertices across each row. Keep
      * the preceding row instead of projecting every corner of every face. */
     uint32_t xy[2][SCENE_SKY_COLUMNS];
+#ifdef SHIP_PSX
+    /* RTPT borrows V1/V2. The strip's final RTPS restores every other
+     * observable result, including the complete depth FIFO and FLAG. */
+    const uint32_t xy1 = gte_read_data(gte, 2), z1 = gte_read_data(gte, 3);
+    const uint32_t xy2 = gte_read_data(gte, 4), z2 = gte_read_data(gte, 5);
+#endif
     for (unsigned row = 0; row <= SCENE_SKY_ROWS; ++row) {
         uint32_t *bottom = xy[row & 1];
-        for (unsigned col = 0; col < SCENE_SKY_COLUMNS; ++col) {
+        unsigned col = 0;
+#ifdef SHIP_PSX
+        for (; col + 3 <= SCENE_SKY_COLUMNS; col += 3) {
+            for (unsigned i = 0; i < 3; ++i) {
+                const SVECTOR *v = &scene_sky_vertices[row][col + i];
+                ship_gte_vector(gte, i, v->vx, v->vy, v->vz);
+            }
+            gte_execute(gte, SHIP_GTE_RTPT);
+            bottom[col] = gte_read_data(gte, 12);
+            bottom[col + 1] = gte_read_data(gte, 13);
+            bottom[col + 2] = gte_read_data(gte, 14);
+        }
+#endif
+        for (; col < SCENE_SKY_COLUMNS; ++col) {
             scene_vertex(gte, &scene_sky_vertices[row][col]);
             gte_execute(gte, SHIP_GTE_RTPS);
             bottom[col] = gte_read_data(gte, 14);
@@ -130,6 +149,12 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
             memcpy(&q->x3, &bottom[col + 1], 4);
         }
     }
+#ifdef SHIP_PSX
+    gte_write_data(gte, 2, xy1);
+    gte_write_data(gte, 3, z1);
+    gte_write_data(gte, 4, xy2);
+    gte_write_data(gte, 5, z2);
+#endif
 
     /* Project the textured strip last. Its final two pairs replace all four
      * depth FIFO entries in retail order, just like the deferred path. */

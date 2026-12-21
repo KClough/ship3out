@@ -13,6 +13,7 @@ void ship_frame_wait(ShipFrame *frame)
 #endif
         int32_t ready=frame->enabled;
 #ifdef SHIP_PSX_DYNAMIC
+        const int32_t tail = frame->tail;
         if (frame->period == 1) {
             /* A late field can coalesce two flips into one enabled bit.
              * Wait only for the previous display, not the one we just
@@ -31,6 +32,15 @@ void ship_frame_wait(ShipFrame *frame)
 #ifdef SHIP_PSX
         /* The unlocked queue signals readiness on DMA completion. */
         if(!frame->period)continue;
+#ifdef SHIP_PSX_DYNAMIC
+        if (frame->period == 1) {
+            /* A VBlank can retire the older flip between leaving the
+             * critical section and entering VSync(0). Wait for actual
+             * queue progress with interrupts open, not another field. */
+            while (((volatile ShipFrame *)frame)->tail == tail) {}
+            continue;
+        }
+#endif
 #endif
         ship_psyz_advance_atomic(2);
         VSync(0);
