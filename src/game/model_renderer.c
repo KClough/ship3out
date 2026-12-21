@@ -247,17 +247,19 @@ static inline __attribute__((always_inline)) unsigned project_pairs(
         const int16_t x1 = second, y1 = second >> 16, z1 = zz >> 16;
         const uint32_t xy0 = track ? (uint16_t)((int32_t)(x0 + tx) >> 1) |
             ((uint32_t)((int32_t)(y0 + ty) >> 1) << 16) : first;
-        const uint32_t vz0 = (uint16_t)((int32_t)(z0 + tz) >> track);
+        /* VZ0 consumes only the low halfword. next_projection narrows
+         * for the software GTE; hardware does it on the register write. */
+        const uint32_t vz0 = track ? (uint32_t)((int32_t)(z0 + tz) >> 1) : zz;
         if (out == first_out) {
             gte_write_data(g, 0, xy0);
-            gte_write_data(g, 1, vz0);
+            gte_write_data(g, 1, (uint16_t)vz0);
             gte_execute(g, SHIP_GTE_RTPS);
         } else {
             common &= advance_projection(g, out - 1, xy0, vz0, track, width, height);
         }
         const uint32_t xy = (uint16_t)((int32_t)(x1 + tx) >> track) |
                             ((uint32_t)((int32_t)(y1 + ty) >> track) << 16);
-        const uint32_t z = (uint16_t)((int32_t)(z1 + tz) >> track);
+        const uint32_t z = (int32_t)(z1 + tz) >> track;
         common &= advance_projection(g, out, xy, z, track, width, height);
     }
     /* Drain the last odd vertex without projecting another pair. */
