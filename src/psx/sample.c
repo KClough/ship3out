@@ -366,6 +366,16 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     if (!isendprim(link)) {
         setaddr(next, getaddr(old));
         setaddr(link, next);
+        /* Another unlimited sample can replace the world again. The page
+         * swap above updates the live chain, but any saved bucket-zero
+         * head pointing directly at the environment is a separate copy.
+         * Keep the splice boundary reachable even when this world had
+         * no packets in bucket zero and the next one does. */
+        if (weight && !frame->period) {
+            if (nextPrim(&sample.workspace->overlay) == old) setaddr(&sample.workspace->overlay, next);
+            if (nextPrim(sample.early) == old) setaddr(sample.early, next);
+            if (nextPrim(sample.base) == old) setaddr(sample.base, next);
+        }
     }
     ship_frame_draw(&host->presentation, index);
     ship_frame_flip(&host->presentation, &host->resources.loading, true);
