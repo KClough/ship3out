@@ -103,7 +103,15 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
     }
 }
 
+typedef struct SceneryTables SceneryTables;
 #ifdef SHIP_PSX
+struct SceneryTables {
+    const ShipModel *model;
+    const PsxMaterial *materials;
+    const u32 *colors;
+    ShipOrderingTag *buckets;
+};
+
 static inline const u16 *scenery_vertex_colors(const ShipModel *model)
 {
     /* Colour IDs immediately precede the faces, padded like paired XYZ. */
@@ -113,9 +121,10 @@ static inline const u16 *scenery_vertex_colors(const ShipModel *model)
 
 static inline __attribute__((always_inline)) void emit_model_packet(
     ShipRenderer *ctx, const ShipModelSettings *settings, const uint8_t *record,
-    unsigned kind, unsigned flags, uint32_t xy0, uint32_t xy1, uint32_t xy2,
-    const ShipModelVertex *d, const ShipModel *packed, uint32_t indices)
+    unsigned kind, unsigned attributes, uint32_t xy0, uint32_t xy1, uint32_t xy2,
+    const ShipModelVertex *d, const SceneryTables *packed, uint32_t indices)
 {
+    const unsigned flags = (uint8_t)attributes;
     static const uint8_t codes[9] = {0,0x20,0x24,0x28,0x2c,0x30,0x34,0x38,0x3c};
     static const uint8_t lengths[9] = {0,4,7,5,9,6,9,8,12};
     static const size_t sizes[9] = {0,sizeof(POLY_F3),sizeof(POLY_FT3),sizeof(POLY_F4),
@@ -137,22 +146,23 @@ static inline __attribute__((always_inline)) void emit_model_packet(
         } else {
             unsigned a, b, c, last = 0;
             if (textured && (flags & PSX_VERTEX_COLORS)) {
-                const u16 *ids = scenery_vertex_colors(packed);
+                const u16 *ids = scenery_vertex_colors(packed->model);
                 a = ids[indices & 255];
                 b = ids[(indices >> 8) & 255];
                 c = ids[(indices >> 16) & 255];
                 if (quad) last = ids[indices >> 24];
             } else {
-                const u16 *ids = (const u16 *)(record + 8);
-                a = ids[0];
-                b = ids[1];
-                c = ids[2];
-                if (quad) last = ids[3];
+                const u32 *pairs = (const u32 *)(record + 8);
+                const u32 ab = pairs[0], cd = pairs[1];
+                a = (u16)ab;
+                b = ab >> 16;
+                c = (u16)cd;
+                if (quad) last = cd >> 16;
             }
-            color = psx_colors[a];
-            payload[stride].word = psx_colors[b];
-            payload[2 * stride].word = psx_colors[c];
-            if (quad) payload[3 * stride].word = psx_colors[last];
+            color = packed->colors[a];
+            payload[stride].word = packed->colors[b];
+            payload[2 * stride].word = packed->colors[c];
+            if (quad) payload[3 * stride].word = packed->colors[last];
         }
     } else
 #endif
@@ -173,11 +183,12 @@ static inline __attribute__((always_inline)) void emit_model_packet(
     if (textured) {
 #ifdef SHIP_PSX
         if (packed) {
-            const PsxMaterial *m = &psx_materials[((const u16 *)record)[1]];
-            payload[2].word = m->packet[0];
-            payload[stride + 2].word = m->packet[1];
-            payload[2 * stride + 2].uv = m->uv[2];
-            if (quad) payload[3 * stride + 2].uv = m->uv[3];
+            const PsxMaterial *m = &packed->materials[attributes >> 8];
+            const uint32_t uv0 = m->packet[0], uv1 = m->packet[1], uv23 = m->packet[2];
+            payload[2].word = uv0;
+            payload[stride + 2].word = uv1;
+            payload[2 * stride + 2].uv = uv23;
+            if (quad) payload[3 * stride + 2].uv = uv23 >> 16;
         } else
 #endif
         {
@@ -193,7 +204,13 @@ static inline __attribute__((always_inline)) void emit_model_packet(
             if (quad) payload[3 * stride + 2].uv = uv23 >> 16;
         }
     }
-    ShipOrderingTag *bucket = &ctx->ot[settings->depth_bias + (gte_read_data(ctx->gte, 7) >> 6)];
+    const unsigned depth = gte_read_data(ctx->gte, 7) >> 6;
+    ShipOrderingTag *bucket;
+#ifdef SHIP_PSX
+    if (packed) bucket = &packed->buckets[depth];
+    else
+#endif
+        bucket = &ctx->ot[settings->depth_bias + depth];
     link_packet(bucket, packet, lengths[kind], false);
     ctx->packets = (uint8_t *)packet + sizes[kind];
 }
@@ -330,10 +347,10 @@ static void observe_model_face(const ShipModelSettings *settings, const uint8_t 
 /* Specialize the whole direct path, not just the final packet stores. */
 static inline __attribute__((always_inline)) void render_model_face(
     ShipRenderer *ctx, const ShipModel *model, const ShipModelSettings *settings,
-    const ShipModelVertex *workspace, const uint8_t *record, unsigned kind, unsigned near_limit, bool packed)
+    const ShipModelVertex *workspace, const uint8_t *record, unsigned kind, unsigned attributes,
+    unsigned near_limit, const SceneryTables *packed)
 {
     Gte *g = ctx->gte;
-    unsigned flags = record[1];
     const bool textured = !(kind & 1);
     const bool quad = (kind - 1) & 2;
     const unsigned corners = quad ? 4 : 3;
@@ -362,13 +379,13 @@ static inline __attribute__((always_inline)) void render_model_face(
     if (near) {
         clip_model_face(ctx, model, settings, record);
     } else {
-        bool backface = (flags & 1) && (int32_t)gte_read_data(g, 24) < 0;
+        bool backface = (attributes & 1) && (int32_t)gte_read_data(g, 24) < 0;
         if (!textured || !backface) {
             if (corners == 3) gte_execute(g, SHIP_GTE_AVSZ3);
             else gte_execute(g, SHIP_GTE_AVSZ4);
             if (!backface) {
-                emit_model_packet(ctx, settings, record, kind, flags, xy0, xy1, xy2, d,
-                                  packed ? model : NULL, indices);
+                emit_model_packet(ctx, settings, record, kind, attributes, xy0, xy1, xy2, d,
+                                  packed, indices);
             }
         }
     }
@@ -382,7 +399,9 @@ static inline __attribute__((always_inline)) void render_model_face(
 static __attribute__((noinline)) void scenery_untextured(ShipRenderer *ctx, const ShipModel *model,
     const ShipModelSettings *settings, const ShipModelVertex *workspace, const uint8_t *record)
 {
-    render_model_face(ctx, model, settings, workspace, record, record[0], 1700, true);
+    /* Do not spill the textured loop's cached pointers across this call. */
+    const SceneryTables tables = {model, psx_materials, psx_colors, ctx->ot + settings->depth_bias};
+    render_model_face(ctx, model, settings, workspace, record, record[0], record[1], 1700, &tables);
 }
 
 __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipModel *model,
@@ -394,18 +413,23 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
     ctx->clip->depth_bias = settings->depth_bias;
     memcpy(ctx->clip->offset, settings->translation, sizeof ctx->clip->offset);
     if (project_pairs(ctx, workspace, model->vertices, count, settings, true)) return;
+    /* Keep the bank pointers and biased OT invariant across packet writes. */
+    const SceneryTables tables = {model, psx_materials, psx_colors, ctx->ot + settings->depth_bias};
     int32_t remaining = model->primitive_count;
     do {
         record = RENDERER_ALIGNED(record);
-        unsigned kind = record[0];
+        /* Fetch kind, flags and material together for each textured run. */
+        uint32_t header = *(const uint32_t *)record;
+        unsigned kind = (uint8_t)header;
 #define SCENERY_RUN(k) \
         case k: \
             do { \
-                const unsigned size = psx_face_bytes(k, record[1]); \
-                render_model_face(ctx, model, settings, workspace, record, k, 1700, true); \
-                record += size; \
+                const unsigned attributes = header >> 8; \
+                render_model_face(ctx, model, settings, workspace, record, k, attributes, 1700, &tables); \
+                record += psx_face_bytes(k, attributes); \
                 if (--remaining <= 0) return; \
-            } while (record[0] == k); \
+                header = *(const uint32_t *)record; \
+            } while ((uint8_t)header == k); \
             break
         switch (kind) {
         SCENERY_RUN(2); SCENERY_RUN(4); SCENERY_RUN(6); SCENERY_RUN(8);
@@ -498,7 +522,7 @@ int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
 #define FACE_RUN(k) \
         case k: \
             do { \
-                render_model_face(ctx, model, settings, workspace, record, k, near_limit, false); \
+                render_model_face(ctx, model, settings, workspace, record, k, record[1], near_limit, NULL); \
                 record += ship_model_stride[k]; \
                 if (--remaining <= 0) return 0; \
             } while (record[0] == k); \
