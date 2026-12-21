@@ -3098,7 +3098,9 @@ int main(int argc, char **argv)
     uint64_t renderer_notice = 0;
     const bool r_traced = solo_game && r_trace_open(); /* dev: scenes are read without R presenting */
     const bool r_diagnostic = r_traced || getenv("SHIP3OUT_R_CHECK_PROJECTION") != NULL;
-    if (solo_game) r_machine = REF; /* reserve a single G for either presentation */
+    /* Only Classic needs a standby Remastered device for F7. Legacy
+     * presents G's framebuffer directly, without a scene consumer. */
+    if (solo_game && classic_cell >= 0) r_machine = REF;
     /* Even with verification off, refresh checks at their original requests. */
     const uint32_t demo_checks = played && (!no_checkpoints || rerecord) ? demo_check_count(played) : 0;
     /* Replay diagnostic: keep the two presentation policies in G, but

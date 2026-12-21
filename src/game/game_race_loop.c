@@ -387,6 +387,14 @@ void ship_game_race_project_view(ShipGame *game, int32_t index)
                             (ShipViewProjection){render->screen, render->aspect, render->distance},
                             racer->geom_offset_x, racer->geom_offset_y);
         visual->eye = ship_camera_bind(&visual->binding, frame, &race->circuit.circuit);
+        if (watch) {
+            /* Queued models share the resident driving root. Resolve that
+             * key to this view's eye, without reparenting simulation assets.
+             * The queue keeps this binding through capacity flushes. */
+            ShipModelQueue *queue = &visual->model_queue;
+            queue->parents[0] = (const TransformObject *)race->camera.object;
+            ship_gte_compose_transform(&game->gte, &frame->basis, &frame->local, &queue->parent_pose[0]);
+        }
         visual->effects.camera = visual->eye;
         visual->effects.dither = game->host->display.dither_enabled;
         SetGeomOffset(frame->geometry[0], frame->geometry[1]);
@@ -1155,9 +1163,24 @@ void ship_game_race_draw_tail(ShipGame *game, int32_t index, const ShipEffectVis
     const ShipEventContext dispatch = race_event_context(game, (uint16_t)race->animations.texture_base);
     const ShipEventFrame frame = {.dispatch = &dispatch, .timer_step = race->speed_scale * 20};
     for (int i = 0; i < visit->scripts; ++i) {
+        const ShipEventRenderState *state = &race->events.states[i];
+        /* Emitters already ran with the driver's stamps. Only the model
+         * follows the spectator's section or static scenery owner. */
+        bool visible;
+#ifndef SHIP_PSX
+        const ShipWatchVisibility *watch = game->host->game_renderer.watch;
+        if (watch) {
+            if (state->flags & 2)
+                visible = ship_route_marker_visible(racer->local_view_slot, watch->view.frame,
+                                                    ship_game_watch_stamp(watch, state->target.section));
+            else
+                visible = ship_circuit_object_seen(watch->seen[race->visual->current_view], state->owner_index);
+        } else
+#endif
+            visible = ship_event_visible(state, race->visibility.frame, racer->local_view_slot);
         const ShipEventPose pose = {
             .index = i, .script = &race->animations.scripts[i],
-            .visible = ship_event_visible(&race->events.states[i], race->visibility.frame, racer->local_view_slot),
+            .visible = visible,
         };
         ShipEventModel model;
         ship_event_sample(&model, &frame, &pose);
