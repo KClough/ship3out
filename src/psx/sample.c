@@ -8,6 +8,7 @@
 /* Only the first picture visits the game. Additional pictures retain
  * the PAL layers and replace the world and moving objects beneath them. */
 enum { BUCKETS = 1074 };
+volatile uint16_t psx_field_line;
 static struct {
     unsigned phase;
     int index;
@@ -17,9 +18,7 @@ static struct {
     ShipWorldView world;
     uint32_t seen[(INT16_MAX + 1) / 32];
     ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
-#ifdef SHIP_PSX_DYNAMIC
     ShipOrderingTag seed[BUCKETS];
-#endif
     PsxPacketPage *endpoint;
 } sample __attribute__((section(".bss.psx_low.sample")));
 
@@ -35,7 +34,7 @@ void psx_begin_samples(void)
     psx_reset_samples();
     /* The next PAL tick can start before endpoint DMA retires. Keep its
      * page independent, in the loading window released after course setup. */
-    if (!race_split_screen) {
+    if (!race_split_screen && psx_fps != PSX_FPS_PAL) {
         sample.endpoint = ship_heap_alloc_front(ship_temp_heap, sizeof *sample.endpoint);
         if (!sample.endpoint) abort();
     }
@@ -58,7 +57,6 @@ static void retain_world(ShipGameRenderer *render, const ShipWorldView *world)
     sample.world.seen = sample.seen;
 }
 
-#ifdef SHIP_PSX_DYNAMIC
 /* The controller clock owns whole fields, counter 1 only the fraction
  * since the last VBlank. A 16-bit subtraction survives counter wrap.
  * Sample one simulation interval behind, never extrapolate a late tick. */
@@ -66,7 +64,7 @@ static unsigned remaining_weight(ShipFrame *frame)
 {
     ship_frame_enter(frame);
     const uint32_t elapsed = (uint32_t)game.poll.clock - psx_tick_ms;
-    const uint16_t lines = (uint16_t)GetRCnt(RCntCNT1) - frame->flip_line;
+    const uint16_t lines = (uint16_t)GetRCnt(RCntCNT1) - psx_field_line;
     ship_frame_leave(frame);
     if (elapsed >= 40) return 0;
     const unsigned remaining = elapsed ? 2048 : 4096;
@@ -75,7 +73,6 @@ static unsigned remaining_weight(ShipFrame *frame)
     const unsigned fraction = (lines * per_line + 32768u) >> 16;
     return fraction < remaining ? remaining - fraction : 0;
 }
-#endif
 
 static ViewCamera *sample_camera(const ShipCameraFrame *frame, unsigned phase)
 {
@@ -114,20 +111,27 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
 {
     ShipGameRenderer *render = &source->host->game_renderer;
     const ShipCameraFrame *frame = &source->race.visual->published[0];
-#ifdef SHIP_PSX_DYNAMIC
-    unsigned phase = running && sample.phase ? remaining_weight(&source->host->frame) : 0;
-    sample.phase = running;
-#else
-    unsigned phase = running ? sample.phase : 0;
-    sample.phase = sample.phase == 5 ? 1 : sample.phase + 1;
-#endif
+    if (psx_fps == PSX_FPS_PAL) {
+        ship_game_render_world.draw(render, world);
+        return;
+    }
+    unsigned phase;
+    bool pair;
+    if (psx_fps == PSX_FPS_30) {
+        /* Six pictures across five PAL ticks. The last tick also draws
+         * its exact endpoint. Convert sixths to Q12 once per picture. */
+        static const uint16_t sixths[] = {0, 683, 1365, 2048, 2731, 3413};
+        phase = running ? sixths[sample.phase] : 0;
+        pair = sample.phase == 5;
+        sample.phase = pair ? 1 : sample.phase + 1;
+    } else {
+        phase = running && sample.phase ? remaining_weight(&source->host->frame) : 0;
+        sample.phase = running;
+        pair = true;
+    }
     world->eye = sample_camera(frame, phase)->object;
     psx_deferred = psx_layers & PSX_ALL;
-#ifdef SHIP_PSX_DYNAMIC
-    const bool pair = sample.weight != 0;
-#else
-    const bool pair = phase == 5 && sample.weight;
-#endif
+    pair = pair && sample.weight;
     if (pair) {
         /* Both sets of world chains end at the same original OT links. */
         memcpy(sample.late, render->renderer->ot, sizeof sample.late);
@@ -197,7 +201,6 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     SetGeomOffset(camera->geometry[0], camera->geometry[1]);
     render->renderer = &extra;
     ship_game_render_world.draw(render, &sample.world);
-#ifdef SHIP_PSX_DYNAMIC
     if (!reuse) claim_page(frame, buffer);
     /* Splice the new world under retained HUD/effect chains. Save these
      * heads before prepending the new moving layers: none of the latter
@@ -212,18 +215,6 @@ static void draw_extra(int index, unsigned weight, bool reuse)
     memcpy(sample.early, sample.late, sizeof sample.early);
     extra.ot = buffer->ot;
     if (psx_deferred) psx_draw_motion(view, weight, true);
-#else
-    if (psx_deferred) {
-        extra.ot = sample.base;
-        psx_draw_motion(view, 0, true);
-    }
-    claim_page(frame, buffer);
-    ShipOrderingTag *target = buffer->ot;
-    /* Drop the previous draw environment and mask. Each bucket now has
-     * zero or more dynamic packets followed by its recorded world head. */
-    if (!psx_deferred) target[BUCKETS - 1].tag = getaddr(&frame->masks[frame->index]);
-    replace_world(target, psx_deferred ? sample.base : target, sample.early, sample.late);
-#endif
     render->renderer = &host->renderer;
     ShipOrderingTag *ot = buffer->ot;
     const unsigned page = host->presentation.page;
@@ -244,23 +235,23 @@ void psx_present_sample(void)
     if (sample.index < 0) return;
     const int index = sample.index;
     sample.index = -1;
-#ifdef SHIP_PSX_DYNAMIC
-    ShipFrame *frame = &game.host->frame;
-    bool reuse = false;
-    for (;;) {
-        unsigned weight = remaining_weight(frame);
-        if (!weight) break;
-        /* The next queued VSync page is at least one field later. */
-        if (frame->period && sample.weight == 4096) weight = 2048;
-        if (weight >= sample.weight) break;
-        if (reuse) memcpy(sample.late, sample.seed, sizeof sample.late);
-        else memcpy(sample.seed, sample.late, sizeof sample.seed);
-        draw_extra(index, weight, reuse);
-        reuse = true;
+    if (psx_fps == PSX_FPS_30) {
+        draw_extra(index, 0, false);
+    } else {
+        ShipFrame *frame = &game.host->frame;
+        bool reuse = false;
+        for (;;) {
+            unsigned weight = remaining_weight(frame);
+            if (!weight) break;
+            /* The next queued VSync page is at least one field later. */
+            if (frame->period && sample.weight == 4096) weight = 2048;
+            if (weight >= sample.weight) break;
+            if (reuse) memcpy(sample.late, sample.seed, sizeof sample.late);
+            else memcpy(sample.seed, sample.late, sizeof sample.seed);
+            draw_extra(index, weight, reuse);
+            reuse = true;
+        }
     }
-#else
-    draw_extra(index, 0, false);
-#endif
     remember_camera(&game.race.visual->published[0]);
     psx_deferred = 0;
 }

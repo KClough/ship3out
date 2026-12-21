@@ -36,7 +36,9 @@ $(PSX_SMALL_OBJS): private PSX_FLAGS += -Os
 # A jump table in shared rodata cannot refer into an overlay.
 $(PSX)/psx/main.o $(PSX)/unlocked/main.o $(PSX)/hold/main.o $(PSX)/30fps/psx/main.o: private PSX_FLAGS += -Os -fno-jump-tables
 $(PSX)/interpolated/psx/main.o $(PSX)/vsync/psx/main.o: private PSX_FLAGS += -Os -fno-jump-tables
-$(PSX)/vsync/psx/main.o: private PSX_FLAGS += -DSHIP_PSX_VSYNC
+$(PSX)/psx/main.o: private PSX_FLAGS += -DSHIP_PSX_FIXED -DSHIP_PSX_DYNAMIC -DPSX_DEFAULT_FPS=PSX_FPS_PAL
+$(PSX)/vsync/psx/main.o: private PSX_FLAGS += -DPSX_DEFAULT_FPS=PSX_FPS_50
+$(PSX)/30fps/psx/main.o: private PSX_FLAGS += -DPSX_DEFAULT_FPS=PSX_FPS_30
 # Never inline an overlay into the resident DMA handoff.
 $(PSX)/psx/cold.o: private PSX_FLAGS += -Os -fno-lto
 PSX_LD := $(wildcard src/psx/*.ld)
@@ -44,11 +46,11 @@ PSX_IMAGES := $(PSX)/ship3out $(PSX)/unlocked/ship3out $(PSX)/30fps/ship3out $(P
 PSX_IMAGES += $(PSX)/2mb/ship3out $(PSX)/interpolated/ship3out $(PSX)/vsync/ship3out
 $(PSX_IMAGES:=.elf): private PSX_FLAGS += $(PSX_COMPACT)
 PSX_UNLOCKED_OBJS := $(subst $(PSX)/psx/main.o,$(PSX)/unlocked/main.o,$(PSX_OBJS))
-PSX_CAPPED := psx/main game/frame_vblank game/frame_wait
-PSX_CAPPED_OBJS := $(filter-out $(PSX_CAPPED:%=$(PSX)/%.o),$(PSX_OBJS)) \
-    $(PSX_CAPPED:%=$(PSX)/30fps/%.o)
-PSX_DYNAMIC := psx/main psx/sample psx/motion game/frame_vblank
-PSX_DYNAMIC_OBJS := $(filter-out $(PSX_DYNAMIC:%=$(PSX)/%.o),$(PSX_OBJS)) \
+PSX_TIMING := game/frame_vblank game/frame_wait
+PSX_VIDEO := game/game_frontend_input game/game_frontend_draw
+$(PSX_VIDEO:%=$(PSX)/interpolated/%.o): private PSX_FLAGS += -Os
+PSX_DYNAMIC := $(PSX_TIMING) $(PSX_VIDEO)
+PSX_DYNAMIC_OBJS := $(filter-out $(PSX)/psx/main.o $(PSX_DYNAMIC:%=$(PSX)/%.o),$(PSX_OBJS)) \
     $(PSX_DYNAMIC:%=$(PSX)/interpolated/%.o)
 
 # Stock PAL: optimize the hot race kernels for speed, the rest for size.
@@ -60,7 +62,7 @@ PSX_STOCK_HOT := $(PSX_KERNELS) game_models game_race_draw game_race_trails ship
     ship_orientation transform_rotation transform_camera_rotation section_projection
 $(PSX_STOCK_OBJS): private PSX_FLAGS += -DSHIP_PSX_2MB
 $(filter-out $(PSX_STOCK_HOT:%=$(PSX_STOCK)/game/%.o),$(PSX_STOCK_OBJS)): private PSX_FLAGS += -Os
-$(PSX_CAPPED:%=$(PSX_STOCK)/%.o): private PSX_FLAGS += -DSHIP_PSX_FIXED
+$(PSX_STOCK)/psx/main.o: private PSX_FLAGS += -DSHIP_PSX_FIXED
 $(PSX_STOCK)/psx/main.o: private PSX_FLAGS += -fno-jump-tables
 $(PSX_STOCK)/psx/cold.o: private PSX_FLAGS += -fno-lto
 $(PSX_STOCK)/ship3out.elf: private PSX_FLAGS += -Wl,--defsym=__stock_ram=1
@@ -71,7 +73,7 @@ psx-2mb: $(PSX_STOCK)/ship3out.iso
 psx: $(PSX)/ship3out.iso
 # Benchmark only: race display flips on DMA completion, not every two fields.
 psx-unlocked: $(PSX)/unlocked/ship3out.iso
-# Both use fixed PAL gameplay. Hold leaves the previous page on scanout.
+# The 4 MiB playable images share Video Setup and differ only in its default.
 psx-30fps: $(PSX)/30fps/ship3out.iso
 psx-hold: $(PSX)/hold/ship3out.iso
 # Fixed PAL input and simulation; sample motion until the next tick.
@@ -110,24 +112,26 @@ $(PSX)/unlocked/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 $(PSX)/hold/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -MMD -MP -c $< -o $@
-$(PSX)/30fps/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+$(PSX)/30fps/psx/main.o $(PSX)/vsync/psx/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
-	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_30FPS -MMD -MP -c $< -o $@
+	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_DYNAMIC -MMD -MP -c $< -o $@
 $(PSX)/interpolated/%.o: src/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_DYNAMIC -MMD -MP -c $< -o $@
-$(PSX)/vsync/psx/main.o: src/psx/main.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
+# Hold is the original no-interpolation control, with a 30 FPS flip ceiling.
+$(PSX)/hold/game/%.o: src/game/%.c src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
-	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_FIXED -DSHIP_PSX_DYNAMIC -MMD -MP -c $< -o $@
+	@$(PSX_CC) $(PSX_FLAGS) -DSHIP_PSX_HOLD -MMD -MP -c $< -o $@
 $(PSX)/psx/entry.o $(PSX_STOCK)/psx/entry.o: src/psx/entry.S src/psx/build.mk | $(PSX_LIBC)/lib/libc.a
 	@mkdir -p $(@D)
 	$(PSX_CC) $(PSX_FLAGS) -c $< -o $@
-$(PSX)/ship3out.elf: $(PSX_OBJS)
+$(PSX)/ship3out.elf: $(PSX_DYNAMIC_OBJS) $(PSX)/psx/main.o
 $(PSX)/unlocked/ship3out.elf: $(PSX_UNLOCKED_OBJS)
-$(PSX)/30fps/ship3out.elf: $(PSX_CAPPED_OBJS)
-$(PSX)/interpolated/ship3out.elf: $(PSX_DYNAMIC_OBJS)
-$(PSX)/vsync/ship3out.elf: $(subst $(PSX)/interpolated/psx/main.o,$(PSX)/vsync/psx/main.o,$(PSX_DYNAMIC_OBJS))
-$(PSX)/hold/ship3out.elf: $(subst $(PSX)/30fps/psx/main.o,$(PSX)/hold/main.o,$(PSX_CAPPED_OBJS))
+$(PSX)/30fps/ship3out.elf: $(PSX_DYNAMIC_OBJS) $(PSX)/30fps/psx/main.o
+$(PSX)/interpolated/ship3out.elf: $(PSX_DYNAMIC_OBJS) $(PSX)/interpolated/psx/main.o
+$(PSX)/vsync/ship3out.elf: $(PSX_DYNAMIC_OBJS) $(PSX)/vsync/psx/main.o
+$(PSX)/hold/ship3out.elf: $(filter-out $(PSX)/psx/main.o $(PSX_TIMING:%=$(PSX)/%.o),$(PSX_OBJS)) \
+    $(PSX)/hold/main.o $(PSX_TIMING:%=$(PSX)/hold/%.o)
 # Console UI and TTY diagnostics use strings and integers. Keep 64-bit
 # formatting, but don't pull picolibc's floating-point conversions into RAM.
 $(PSX_IMAGES:=.elf): $(PSX_LD) $(PSX_LIBC)/lib/libc.a
@@ -151,6 +155,6 @@ $(PSX)/tracks.stamp: src/psx/pack.py $(PSX_TRACKS)
 $(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader %.cold src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks
--include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_CAPPED:%=$(PSX)/30fps/%.d)
+-include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_TIMING:%=$(PSX)/hold/%.d)
 -include $(PSX_STOCK_OBJS:.o=.d)
--include $(PSX_DYNAMIC:%=$(PSX)/interpolated/%.d) $(PSX)/vsync/psx/main.d
+-include $(PSX_DYNAMIC:%=$(PSX)/interpolated/%.d) $(PSX)/interpolated/psx/main.d $(PSX)/vsync/psx/main.d $(PSX)/30fps/psx/main.d

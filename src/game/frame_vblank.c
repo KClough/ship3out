@@ -1,5 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "frame_internal.h"
+#ifdef SHIP_PSX_DYNAMIC
+#include "psx.h"
+#endif
 #include <string.h>
 
 static void flip(ShipFrame *frame, int32_t taken)
@@ -61,16 +64,21 @@ void ship_frame_try_flip(ShipFrame *frame)
 {
     int32_t taken=(frame->tail+1)&7;
     if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
-#ifdef SHIP_PSX_30FPS
+#if defined(SHIP_PSX_DYNAMIC) || defined(SHIP_PSX_HOLD)
     /* Counter 1 counts PAL scanlines. Recover at most a quarter field
      * after a late flip. A long stall starts a fresh timeline. */
-    if (!frame->period) {
-        enum { interval = 522, field = 314, recovery = field / 4 };
+#ifdef SHIP_PSX_DYNAMIC
+    const unsigned interval = psx_fps == PSX_FPS_30 ? 522 : psx_fps == PSX_FPS_60 ? 261 : 0;
+#else
+    enum { interval = 522 };
+#endif
+    if (!frame->period && interval) {
+        enum { field = 314, recovery = field / 4 };
         const uint16_t now = (uint16_t)GetRCnt(RCntCNT1);
         const uint16_t elapsed = now - frame->flip_line;
         if (frame->paced && elapsed < interval) return;
         unsigned credit = 0;
-        if (frame->paced && frame->recover && elapsed < interval + field) {
+        if (interval == 522 && frame->paced && frame->recover && elapsed < interval + field) {
             const unsigned late = elapsed - interval;
             credit = late < recovery ? late : recovery;
         }
@@ -87,7 +95,7 @@ void ship_frame_vblank(void)
     ship_frame_enter(frame);
 #ifdef SHIP_PSX_DYNAMIC
     /* Anchor counter 1 to the field that advances the controller clock. */
-    frame->flip_line = (uint16_t)GetRCnt(RCntCNT1);
+    psx_field_line = (uint16_t)GetRCnt(RCntCNT1);
 #endif
     if(frame->menu_flipped) frame->menu_flipped=false;
     else {

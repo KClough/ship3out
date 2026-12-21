@@ -1,5 +1,8 @@
 /* Retail NFE drawing. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#ifdef SHIP_PSX_DYNAMIC
+#include "psx.h"
+#endif
 #include "game_state.h"
 #include "game_scalars.h"
 #include "asset.h"
@@ -1127,7 +1130,21 @@ void ship_game_frontend_draw(ShipGame *game)
     case 12: rows = false; frontend_game_setup(game, text); break;
     case 2: rows = false; frontend_player_count(game, &draw, text); break;
     case 26: rows = false; frontend_eliminator(game, text); break;
-    case 16: case 17: case 18: case 19:
+#ifdef SHIP_PSX_DYNAMIC
+    case 17: {
+        static const char *const limits[PSX_FPS_COUNT] = {
+            "FPS LIMIT  PAL", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
+        };
+        ShipFrontendMenuPage *page = &pages[17];
+        strcpy((char *)page->items[0].retained, front->card[0x10e] ? "VERTICAL SPLIT" : "HORIZONTAL SPLIT");
+        strcpy((char *)page->items[1].retained, front->card[0x10f] ? "16:9 WIDESCREEN" : "4:3 STANDARD");
+        strcpy((char *)page->items[2].retained, limits[psx_menu_fps]);
+        break;
+    }
+#else
+    case 17:
+#endif
+    case 16: case 18: case 19:
         frontend_undrawn("drawer", screen);
     case 24: case 25: frontend_undrawn("replay drawer", screen);
     case 13: ship_asset_put16(pages[14].title + 0x42, 10); break;

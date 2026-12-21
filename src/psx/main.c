@@ -32,7 +32,12 @@ void psx_publish_pad(ShipGame *source)
     ship_frame_leave(frame);
 }
 
-#if defined(SHIP_PSX_30FPS) || defined(SHIP_PSX_DYNAMIC)
+#ifdef SHIP_PSX_DYNAMIC
+#ifndef PSX_DEFAULT_FPS
+#define PSX_DEFAULT_FPS PSX_FPS_UNLIMITED
+#endif
+PsxFps psx_fps = PSX_DEFAULT_FPS;
+PsxFps psx_menu_fps;
 const bool psx_interpolate = true;
 #ifndef PSX_LAYERS
 #define PSX_LAYERS PSX_ALL
@@ -59,13 +64,12 @@ static bool wait_tick(void)
         if (frame->busy && !frame->period) ship_frame_try_flip(frame);
         const bool pending = frame->busy;
         ship_frame_leave(frame);
-#ifdef SHIP_PSX_30FPS
+#ifdef SHIP_PSX_DYNAMIC
         /* Six pictures span five PAL updates. Allow the double picture
          * two fields of debt; never shift the input deadline. */
-        if (late >= 0) return !race_split_screen ? late > 40 : late >= 40;
-#else
-        if (late >= 0) return late >= 40;
+        if (late >= 0 && psx_fps == PSX_FPS_30 && !race_split_screen) return late > 40;
 #endif
+        if (late >= 0) return late >= 40;
         if (!pending) VSync(0);
     }
 }
@@ -146,8 +150,10 @@ static void race(void)
 #if defined(SHIP_PSX_UNLOCKED) || defined(SHIP_PSX_FIXED)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.
      * Keep the real controller/VBlank clock as the measurement time base. */
-#ifdef SHIP_PSX_VSYNC
-    game_host.frame.period = 1;
+#ifdef SHIP_PSX_DYNAMIC
+    /* PAL presents one picture per tick; 50 can use both fields. Split
+     * screen has no second view packet page, so stays on PAL cadence. */
+    game_host.frame.period = race_split_screen || psx_fps == PSX_FPS_PAL || psx_fps == PSX_FPS_50;
 #else
     game_host.frame.period = 0;
 #endif
@@ -232,7 +238,7 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 static __attribute__((noinline, section(".boot_entry"))) void boot(void)
 {
     /* Only the interpolated build needs a third, independent DMA stream. */
-#if defined(SHIP_PSX_30FPS) || defined(SHIP_PSX_DYNAMIC)
+#ifdef SHIP_PSX_DYNAMIC
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES + sizeof(PsxPacketPage) };
 #else
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES };

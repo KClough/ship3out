@@ -1,5 +1,8 @@
 /* Retail MainFeLoop navigation. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#ifdef SHIP_PSX_DYNAMIC
+#include "psx.h"
+#endif
 #include "game_state.h"
 #include "frontend_race.h"
 #include "asset.h"
@@ -379,7 +382,10 @@ void ship_game_frontend_input(ShipGame *game)
     ShipRaceSession *session = &game->session;
     ShipFrontendMenuPage *pages = front->pages;
     switch (front->screen) {
-    case 14: case 15: case 16: case 17: case 18: case 21: case 23: case 24:
+#ifndef SHIP_PSX_DYNAMIC
+    case 17:
+#endif
+    case 14: case 15: case 16: case 18: case 21: case 23: case 24:
     case 25: case 30: case 34: case 42:
         frontend_unported("screen handler", front->screen);
     default:
@@ -612,6 +618,17 @@ void ship_game_frontend_input(ShipGame *game)
         input.touch_confirm = 6;
     }
     if (front->screen == 12) frontend_game_setup(game, &input);
+#ifdef SHIP_PSX_DYNAMIC
+    if (front->screen == 17 && page->selected < 3) {
+        const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
+        if (step) {
+            if (page->selected == 2)
+                psx_menu_fps = (psx_menu_fps + PSX_FPS_COUNT + step) % PSX_FPS_COUNT;
+            else front->card[0x10e + page->selected] ^= 1;
+            frontend_sound(game, 6);
+        }
+    }
+#endif
     if (front->screen == 26) frontend_eliminator_target(game);
     /* 800c63e4: screen 31's vibration rows flip MainFeLoop's card byte
      * 0x113 + row on directions 3/2; the exit row's confirm and directions
@@ -693,6 +710,17 @@ void ship_game_frontend_input(ShipGame *game)
     }
 
     if (confirm) {
+#ifdef SHIP_PSX_DYNAMIC
+        if (front->screen == 17) {
+            if (page->selected == 3) {
+                front->card[0x10e] = front->card[0x10f] = 0;
+                psx_menu_fps = PSX_FPS_PAL;
+                frontend_sound(game, 7);
+                return;
+            }
+            if (page->selected == 4) psx_fps = psx_menu_fps;
+        }
+#endif
         if (front->screen == 20 && pages[20].selected < 2) {
             frontend_sound(game, 7);
             const bool save = pages[20].selected == 1;
@@ -784,6 +812,15 @@ void ship_game_frontend_input(ShipGame *game)
             else session->quit = SHIP_FRONTEND_EXIT;
             return;
         }
+#ifdef SHIP_PSX_DYNAMIC
+        if (chosen == 17) {
+            psx_menu_fps = psx_fps;
+            /* Use the regular five-row layout above the legend. The FPS
+             * selector replaces the unported screen-position editor. */
+            ship_asset_put16(pages[17].items[0].retained + 0xda, 98);
+            ship_asset_put16(pages[17].items[2].retained + 0xe0, 999);
+        }
+#endif
         if (chosen == 12 || chosen == 16 || chosen == 31 || (chosen == 17 && front->screen != 18))
             frontend_card_sync(game, 0);
         if (chosen == 14) memcpy(front->card + 0x34, front->controls, sizeof front->controls);

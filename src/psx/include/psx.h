@@ -21,6 +21,12 @@ void psx_pause(void);
 void psx_results(void);
 void psx_restart(int32_t mode, int32_t clock);
 
+typedef enum {
+    PSX_FPS_PAL, PSX_FPS_30, PSX_FPS_50, PSX_FPS_60, PSX_FPS_UNLIMITED, PSX_FPS_COUNT
+} PsxFps;
+extern PsxFps psx_fps, psx_menu_fps;
+extern volatile uint16_t psx_field_line;
+
 extern uint32_t psx_tick_ms;
 extern const bool psx_fixed;
 extern const bool psx_interpolate;
@@ -38,19 +44,12 @@ enum {
 extern volatile unsigned psx_layers;
 extern unsigned psx_deferred;
 extern bool psx_drawing_motion, psx_endpoint;
-/* Weight of the previous pose: Q12 for scanline sampling, sixths for
- * the original fixed cadence. Neither path divides per component. */
+/* Q12 weight of the previous pose. No division per component. */
 static inline int32_t psx_blend(int32_t old, int32_t now, int phase)
 {
-#ifdef SHIP_PSX_DYNAMIC
     /* Widen the products before adding: even opposite int32 endpoints
      * must not overflow their difference. */
     return (int32_t)(((int64_t)old * phase + (int64_t)now * (4096 - phase)) >> 12);
-#else
-    /* MULT high word and sign correction truncate /6 toward zero. */
-    int32_t delta = (old - now) * phase;
-    return now + ((int32_t)(((int64_t)delta * 0x2aaaaaab) >> 32) - (delta >> 31));
-#endif
 }
 
 /* When head_only is set, only entries[value] is valid in the result. */
