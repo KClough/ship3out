@@ -29,6 +29,7 @@ struct RGpu {
     SDL_GPUDevice *device;
     SDL_GPUTextureFormat format;
     SDL_GPUTexture *target;          /* R's picture, w x h */
+    SDL_GPUFence *previous_draw;
     SDL_Texture *shown;              /* the target, for the renderer */
     int w, h;
     SDL_GPUTexture *raster, *depth, *depth_copy;
@@ -196,6 +197,7 @@ const RProfile *r_gpu_profile(const RGpu *r)
 void r_gpu_destroy(RGpu *r)
 {
     if (!r) return;
+    if (r->previous_draw) SDL_ReleaseGPUFence(r->device, r->previous_draw);
     r_world_destroy(r->world);
     SDL_DestroyTexture(r->shown);
     if (r->target) SDL_ReleaseGPUTexture(r->device, r->target);
@@ -562,10 +564,24 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int 
     }
     encoded = r_profile_clock(profile);
     r_profile_gpu_end(profile);
-    if (!SDL_SubmitGPUCommandBuffer(cmd)) {
+    /* Submit before waiting so the GPU can start this picture immediately.
+     * Retire the previous draw here rather than letting the driver build up
+     * a backlog and block a later submission for several frames. */
+    SDL_GPUFence *draw = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (!draw) {
         r_profile_gpu_cancel(profile);
         return NULL;
     }
+    if (r->previous_draw) {
+        const bool ready = SDL_WaitForGPUFences(r->device, true, &r->previous_draw, 1);
+        SDL_ReleaseGPUFence(r->device, r->previous_draw);
+        if (!ready) {
+            r->previous_draw = NULL;
+            SDL_ReleaseGPUFence(r->device, draw);
+            return NULL;
+        }
+    }
+    r->previous_draw = draw;
     r_profile_cpu(profile, R_CPU_SUBMIT, encoded);
     if (profile->value.enabled) profile->value.submissions++;
     r->factor = factor;
