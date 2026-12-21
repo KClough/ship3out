@@ -171,6 +171,9 @@ static void race(void)
 #endif
         if (!ship_game_race_frame(&game, &tick)) break;
 #ifdef SHIP_PSX_FIXED
+#ifdef SHIP_PSX_2MB
+        psx_release_sample();
+#endif
         /* Catch up through the same view updates without recording a picture. */
         ShipRaceVisual *visual = game.race.visual;
         if (behind && !race_countdown_state.halt &&
@@ -237,8 +240,7 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 
 static __attribute__((noinline, section(".boot_entry"))) void boot(void)
 {
-    /* Only the interpolated build needs a third, independent DMA stream. */
-#ifdef SHIP_PSX_DYNAMIC
+#if defined(SHIP_PSX_DYNAMIC) && !defined(SHIP_PSX_2MB)
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES + sizeof(PsxPacketPage) };
 #else
     enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES };

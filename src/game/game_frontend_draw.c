@@ -874,6 +874,7 @@ static void frontend_save_delete(ShipGame *game, ShipExtendedTextRenderer *text,
 #endif
 }
 
+#ifndef SHIP_PSX
 static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
 {
     const ShipRecordingBrowser *browser = &game->host->frontend.recordings;
@@ -912,10 +913,9 @@ static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
     }
     const char *notice = browser->notice ? browser->notice : browser->count ? NULL : "NO SAVED RECORDINGS";
     if (notice) ship_text_extended_string(text, (const uint8_t *)notice, 40, 182, 8, 7, game->text_shade);
-#ifndef SHIP_PSX
     frontend_save_controls(game, text);
-#endif
 }
+#endif
 
 void ship_game_frontend_prepare_input(ShipGame *game)
 {
@@ -999,11 +999,13 @@ void ship_game_frontend_draw(ShipGame *game)
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
+#ifndef SHIP_PSX
     if (front->recordings.open) {
         frontend_recordings(game, text);
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
     }
+#endif
     if (front->quit_prompt != SHIP_QUIT_CLOSED) {
         frontend_string(game, text, "QUIT GAME", 28, 62, 2);
         const int no = front->quit_prompt == SHIP_QUIT_NO ? 7 : 8;

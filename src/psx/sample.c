@@ -9,6 +9,17 @@
  * the PAL layers and replace the world and moving objects beneath them. */
 enum { BUCKETS = 1074 };
 volatile uint16_t psx_field_line;
+
+/* Course lifetime only. Allocate after the loader returns its space;
+ * keep the membership bitmap proportional to the actual object count. */
+typedef struct {
+#ifndef SHIP_PSX_2MB
+    PsxPacketPage endpoint;
+#endif
+    ShipOrderingTag seed[BUCKETS];
+    uint32_t seen[];
+} SampleWorkspace;
+
 static struct {
     unsigned phase;
     int index;
@@ -16,10 +27,12 @@ static struct {
     ShipCameraBinding binding;
     unsigned weight;
     ShipWorldView world;
-    uint32_t seen[(INT16_MAX + 1) / 32];
+    SampleWorkspace *workspace;
+    size_t seen_bytes;
     ShipOrderingTag base[BUCKETS], early[BUCKETS], late[BUCKETS];
-    ShipOrderingTag seed[BUCKETS];
-    PsxPacketPage *endpoint;
+#ifdef SHIP_PSX_2MB
+    ShipFrameBuffer *owner;
+#endif
 } sample __attribute__((section(".bss.psx_low.sample")));
 
 void psx_reset_samples(void)
@@ -32,29 +45,31 @@ void psx_reset_samples(void)
 void psx_begin_samples(void)
 {
     psx_reset_samples();
-    /* The next PAL tick can start before endpoint DMA retires. Keep its
-     * page independent, in the loading window released after course setup. */
-    if (!race_split_screen && psx_fps != PSX_FPS_PAL) {
-        sample.endpoint = ship_heap_alloc_front(ship_temp_heap, sizeof *sample.endpoint);
-        if (!sample.endpoint) abort();
-    }
+#ifdef SHIP_PSX_2MB
+    sample.owner = NULL;
+#endif
+    if (race_split_screen || psx_fps == PSX_FPS_PAL) return;
+    size_t count = game.race.circuit.object_count;
+    if (count > INT16_MAX + 1u) count = INT16_MAX + 1u;
+    sample.seen_bytes = ((count + 31) / 32) * sizeof *sample.workspace->seen;
+    sample.workspace = ship_heap_alloc_front(ship_temp_heap, sizeof *sample.workspace + sample.seen_bytes);
+    if (!sample.workspace) abort();
 }
 
 /* The second picture precedes the next world visit, so both can use
  * the same ordered selection. Freeze triangle membership as well: the
  * second pass must neither read nor update the gameplay visibility tags. */
-static void retain_world(ShipGameRenderer *render, const ShipWorldView *world)
+static void retain_world(const ShipWorldView *world)
 {
     sample.world = *world;
     sample.world.eye = NULL;
-    size_t count = render->circuit->object_count;
-    if (count > INT16_MAX + 1u) count = INT16_MAX + 1u;
-    memset(sample.seen, 0, ((count + 31) / 32) * sizeof *sample.seen);
+    uint32_t *seen = sample.workspace->seen;
+    memset(seen, 0, sample.seen_bytes);
     for (size_t i = 0; i < world->object_count; ++i) {
         const unsigned id = world->objects[i].index;
-        sample.seen[id / 32] |= 1u << (id % 32);
+        seen[id / 32] |= 1u << (id % 32);
     }
-    sample.world.seen = sample.seen;
+    sample.world.seen = seen;
 }
 
 /* The controller clock owns whole fields, counter 1 only the fraction
@@ -136,7 +151,7 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
         /* Both sets of world chains end at the same original OT links. */
         memcpy(sample.late, render->renderer->ot, sizeof sample.late);
         sample.index = index;
-        retain_world(render, world);
+        retain_world(world);
     }
     ship_game_render_world.draw(render, world);
     if (pair) memcpy(sample.early, render->renderer->ot, sizeof sample.early);
@@ -181,20 +196,46 @@ static void claim_page(ShipFrame *frame, ShipFrameBuffer *buffer)
     ship_frame_leave(frame);
 }
 
+#ifdef SHIP_PSX_2MB
+/* An extra draw chains the original HUD and effects to world packets
+ * from the other page. Its DMA completion releases the original OT.
+ * Let the next simulation tick run before waiting for that completion. */
+void psx_release_sample(void)
+{
+    if (!sample.owner) return;
+    ShipFrame *frame = &game.host->frame;
+    claim_page(frame, sample.owner);
+    sample.owner->claimed = 0;
+    frame->buffers[frame->index ^ 1].claimed = 0;
+    sample.owner = NULL;
+}
+#endif
+
 static void draw_extra(int index, unsigned weight, bool reuse)
 {
     ShipGameHost *host = game.host;
     ShipFrame *frame = &host->frame;
     ShipFrameBuffer *buffer = &frame->buffers[frame->index];
-    /* The first extra page can overlap the driving DMA. Subsequent
-     * samples have to reclaim that same page before writing packets. */
+#ifdef SHIP_PSX_2MB
+    ShipFrameBuffer *world = &frame->buffers[frame->index ^ 1];
+#else
+    PsxPacketPage *world = &sample.workspace->endpoint;
+#endif
+    /* Build the first extra world alongside the driving DMA. Later
+     * draws reuse both pages and must wait before writing either. */
     if (reuse) claim_page(frame, buffer);
+#ifdef SHIP_PSX_2MB
+    else {
+        claim_page(frame, world);
+        sample.owner = buffer;
+    }
+#endif
     ShipGameRenderer *render = &host->game_renderer;
     ShipRenderer extra = host->renderer;
     extra.ot = sample.late;
-    extra.packets = sample.endpoint->packets;
-    extra.quads = sample.endpoint->quads;
-    extra.split = sample.endpoint->triangles;
+    extra.packets = world->packets;
+    extra.quads = world->quads;
+    extra.split = world->triangles;
     const ShipCameraFrame *camera = &game.race.visual->published[0];
     ViewCamera *view = sample_camera(camera, weight);
     sample.world.eye = view->object;
@@ -211,8 +252,10 @@ static void draw_extra(int index, unsigned weight, bool reuse)
         sample.base[BUCKETS - 1].tag = getaddr(&frame->masks[frame->index]);
     }
     replace_world(buffer->ot, sample.base, sample.early, sample.late);
-    memcpy(sample.base, buffer->ot, sizeof sample.base);
-    memcpy(sample.early, sample.late, sizeof sample.early);
+    if (weight && !frame->period) {
+        memcpy(sample.base, buffer->ot, sizeof sample.base);
+        memcpy(sample.early, sample.late, sizeof sample.early);
+    }
     extra.ot = buffer->ot;
     if (psx_deferred) psx_draw_motion(view, weight, true);
     render->renderer = &host->renderer;
@@ -246,8 +289,8 @@ void psx_present_sample(void)
             /* The next queued VSync page is at least one field later. */
             if (frame->period && sample.weight == 4096) weight = 2048;
             if (weight >= sample.weight) break;
-            if (reuse) memcpy(sample.late, sample.seed, sizeof sample.late);
-            else memcpy(sample.seed, sample.late, sizeof sample.seed);
+            if (reuse) memcpy(sample.late, sample.workspace->seed, sizeof sample.late);
+            else if (!frame->period) memcpy(sample.workspace->seed, sample.late, sizeof sample.late);
             draw_extra(index, weight, reuse);
             reuse = true;
         }

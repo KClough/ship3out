@@ -35,6 +35,9 @@ void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool ru
 void psx_begin_samples(void);
 void psx_reset_samples(void);
 void psx_present_sample(void);
+#ifdef SHIP_PSX_2MB
+void psx_release_sample(void);
+#endif
 
 enum {
     PSX_PLAYER = 1, PSX_OPPONENTS = 2, PSX_SHADOWS = 4,
