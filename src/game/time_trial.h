@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "recording.h"
+#include "frontend_language.h"
 
 typedef struct { int32_t clock, position[3], section; int16_t angle[3]; uint16_t phase; } ShipTrialPose;
 typedef struct ShipTrialCopy {
@@ -34,7 +35,7 @@ typedef struct {
     ShipTrialPose *poses;
     size_t pose_count, cursor;
     bool loaded, detached, retail_controls;
-    const char *notice;
+    ShipFrontendNotice notice;
 } ShipTrial;
 void ship_trial_list(ShipTrial *trial);
 void ship_trial_close(ShipTrial *trial);

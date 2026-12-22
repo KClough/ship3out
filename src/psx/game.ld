@@ -14,6 +14,9 @@ NOCROSSREFS(.pause .results .restart .boot .loader .frontend)
 stock = DEFINED(__stock_ram);
 course_base = stock ? 0x800b8000 : 0x80200000;
 globals_end = stock ? 0x801d9000 : 0x801e9000;
+/* The retail assembly renderer is absent. disc.py writes the prepared
+   font tables here, ending before initialized game data at 80173218. */
+psx_fonts = 0x8016f94c;
 MEMORY
 {
     program : ORIGIN = 0x80010000, LENGTH = (stock ? course_base : 0x8015c318) - 0x80010000

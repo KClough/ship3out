@@ -10,6 +10,7 @@
 #include "challenge_summary.h"
 #include "sound_reverb.h"
 #include "frontend_state.h"
+#include "frontend_language.h"
 
 extern const char challenge_alphabet_e[40], challenge_alphabet[40];
 
@@ -362,13 +363,18 @@ void ship_game_race_results(ShipGame *game)
         if (state->selection >= rows) state->selection = rows - 1;
         if (capture) {
             for (int i = 0; i < rows; ++i) {
-                const char *label = replay && !i ? "WATCH REPLAY AGAIN" : i == rows - 1 ? "CONTINUE" : "SAVE REPLAY";
+                const ShipFrontendNotice key = replay && !i ? FRONTEND_NOTICE(FE_WATCH_AGAIN) :
+                    i == rows - 1 ? FRONTEND_NOTICE(FE_CONTINUE) : FRONTEND_NOTICE(FE_SAVE_REPLAY);
+                const char *label = ship_frontend_notice(game->display_mode, key);
                 ship_text_string(menu.text, (const uint8_t *)label, menu.columns[0], menu.rows[2 + i],
                                  state->selection == i ? 18 : 15, menu.link_mode, menu.font_override);
             }
-            if (saved || game->race_menu.save_status == LINK_RACE_SAVE_ERROR)
-                ship_text_string(menu.text, (const uint8_t *)(saved ? "REPLAY SAVED" : "SAVE FAILED"), menu.columns[0],
+            if (saved || game->race_menu.save_status == LINK_RACE_SAVE_ERROR) {
+                const ShipFrontendNotice key = saved ? FRONTEND_NOTICE(FE_REPLAY_SAVED) : FRONTEND_NOTICE(FE_SAVE_FAILED);
+                const char *status = ship_frontend_notice(game->display_mode, key);
+                ship_text_string(menu.text, (const uint8_t *)status, menu.columns[0],
                                  menu.rows[0], 15, menu.link_mode, menu.font_override);
+            }
         }
         if (ship_menu_input(&input, 4)) *screen = 13;
         else if (ship_menu_input(&input, 5) || ship_menu_input(&input, 6)) {

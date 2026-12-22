@@ -211,7 +211,8 @@ static int fitted_string(ShipTextRenderer *ctx, ShipExtendedTextRenderer *icons,
         /* Parentheses take the brackets; a character with no glyph draws '_'. */
         if (c == '(') c = '[';
         else if (c == ')') c = ']';
-        else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" :./+-%[]_=?", c))) c = '_';
+        else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strchr(" :./+-%[]_=?", c))
+                 && ship_russian_letter(c) < 0) c = '_';
         int advance = 8;
         if (c != ' ') {
             const unsigned code = ship_text_code(c, 0x30, 0);
@@ -254,9 +255,9 @@ void ship_text_pause_marquee(ShipTextRenderer *ctx, const char *label, int x, in
         ship_text_marquee_offset(ship_text_pause_width(ctx, label, height) - (right - x), fields));
 }
 
-/* Scroll marks: synthetic menu shapes past the font's codes (letters, digits, then
- * punctuation up to 0x32), a solid triangle on square texels pointing down or up. */
+/* Reserve the last two shapes for the down and up scroll marks. */
 enum { MARK_SHAPE_DOWN = LINK_MENU_SHAPES - 2, MARK_SHAPE_UP, MARK_WIDTH = 19, MARK_TOP = 3, MARK_ROWS = 10 };
+_Static_assert(SHIP_RU_FIRST + SHIP_RU_LETTERS <= MARK_SHAPE_DOWN, "menu glyphs overlap scroll marks");
 static int mark_width(int height)
 {
     return (height * MARK_WIDTH + LINK_MENU_ROWS / 2) / LINK_MENU_ROWS;

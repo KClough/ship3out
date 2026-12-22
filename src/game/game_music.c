@@ -2,6 +2,7 @@
  * Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
 #include "cdda.h"
+#include "frontend_language.h"
 #include <libetc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -175,15 +176,20 @@ static void music_label(const ShipGame *game, unsigned track, ShipMusicLabel kin
         entry = ship_music_track(&game->playlist, game->music_folder);
     const char *label = "";
     const char *end = NULL;
-    char number[24];
     const bool artist = kind == SHIP_MUSIC_ARTIST;
+#ifdef SHIP_PSX
+    const bool cyrillic = true;
+#else
+    const bool cyrillic = game->host && game->host->fonts.cyrillic;
+#endif
     if (kind == SHIP_MUSIC_FOLDER) {
         if (entry && entry->path) {
             end = strrchr(entry->relative, '/');
             label = end;
             while (label > entry->relative && label[-1] != '/') --label;
         } else if (entry) {
-            label = "original";
+            snprintf(text, size, "%s", FRONTEND_TEXT(game, ORIGINAL));
+            return;
         }
 #ifndef SHIP_PSX
     } else if (entry && entry->path) {
@@ -191,22 +197,33 @@ static void music_label(const ShipGame *game, unsigned track, ShipMusicLabel kin
         label = artist ? tags->artist : tags->title;
 #endif
     } else if (!game->playlist.count) {
-        label = artist ? "" : "NO TRACKS";
+        snprintf(text, size, "%s", artist ? "" : FRONTEND_TEXT(game, NO_TRACKS));
+        return;
     } else if (track <= 1) {
-        label = artist ? "" : folder_random ? "RANDOM IN FOLDER" : "RANDOM GLOBAL";
+        snprintf(text, size, "%s", artist ? "" : folder_random ? FRONTEND_TEXT(game, RANDOM_FOLDER) :
+                                                                  FRONTEND_TEXT(game, RANDOM_GLOBAL));
+        return;
     } else if (!entry || entry->disc_track <= 15) {
         const uint32_t table = artist ? 0x80175c64 : 0x80175bec;
         label = ship_executable_string(&game->executable,
             ship_executable_word(&game->executable, table + (entry ? entry->disc_track - 1 : 0) * 4));
     } else if (!artist) {
-        snprintf(number, sizeof number, "TRACK %02u", entry->disc_track);
-        label = number;
+        snprintf(text, size, "%s %02u", FRONTEND_TEXT(game, TRACK), entry->disc_track);
+        return;
     }
-    /* Keep to the stock font's supported ASCII. Parentheses take its brackets. */
+    /* One atlas byte per supported character. Parentheses take brackets. */
     size_t n = 0;
     for (; label != end && *label && n + 1 < size; ++label) {
         unsigned char c = (unsigned char)*label;
         if ((c & 0xc0) == 0x80) continue;
+        if (c >= 0xd0 && c <= 0xd1 && cyrillic) {
+            uint8_t letter = ship_russian_pair(c, (uint8_t)label[1], uppercase);
+            if (letter) {
+                text[n++] = (char)letter;
+                ++label;
+                continue;
+            }
+        }
         if (uppercase && c >= 'a' && c <= 'z') c -= 'a' - 'A';
         if (c == '(') c = '[';
         else if (c == ')') c = ']';

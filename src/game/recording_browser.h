@@ -2,6 +2,7 @@
 #define SHIP_RECORDING_BROWSER_H
 
 #include "wipe/link.h"
+#include "frontend_language.h"
 #include <stdbool.h>
 #include <stddef.h>
 #include <time.h>
@@ -17,7 +18,7 @@ typedef struct {
     size_t count, selected, focus;
     unsigned delete_choice;
     bool open, request;
-    const char *notice;
+    ShipFrontendNotice notice;
 } ShipRecordingBrowser;
 
 void ship_recording_browser_list(ShipRecordingBrowser *browser);

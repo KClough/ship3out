@@ -71,6 +71,9 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
     case 9:
         if ((mode >= 6 && mode <= 9) || tinted) {
             glyphs = ctx->font8_side;
+#ifdef SHIP_PSX
+            if (code >= SHIP_RU_SIDE) glyphs = ctx->base.fonts[2];
+#endif
             font = 8;
             tex = ctx->base.textures[ctx->side9_textures[mode == 8 || mode == 9]];
             adjust = -4;

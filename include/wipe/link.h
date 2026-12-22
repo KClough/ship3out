@@ -472,7 +472,7 @@ typedef struct {
 } LinkSpuWrite;
 
 /* Retail glyph silhouettes and picture-space layout for the output UI pass. */
-enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 64, LINK_MENU_ROWS = 16, LINK_MENU_LETTERS = 26 };
+enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 99, LINK_MENU_ROWS = 16, LINK_MENU_LETTERS = 26 };
 /* FRONT_* repeat the three styles in the front end's dark-on-light palette. */
 enum {
     LINK_MENU_NORMAL, LINK_MENU_SELECTED, LINK_MENU_MUTED,

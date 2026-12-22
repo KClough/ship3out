@@ -1298,7 +1298,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         }
         ++input_words;
         ShipRecordingBrowser *browser = &game.host->frontend.recordings;
-        if (ask.race_demo & LINK_RACE_REJECT) browser->notice = "INVALID RECORDING";
+        if (ask.race_demo & LINK_RACE_REJECT) browser->notice = PORT_FE_INVALID_RECORDING;
         if (ask.race_demo & LINK_RACE_ENTER) {
             if (!transfer(&race_to_play, sizeof race_to_play, false)) break;
             const bool from_browser = (ask.race_demo & LINK_RACE_BROWSER) != 0;
@@ -1325,7 +1325,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                 ship_trial_close(race_ghost);
                 free(race_ghost);
                 race_ghost = NULL;
-                browser->notice = "INVALID TIME TRIAL GHOST";
+                browser->notice = PORT_FE_INVALID_GHOST;
             } else if (from_browser) {
                 race_browser_enter = true;
                 race_browser_second_pad = (ask.race_demo & LINK_RACE_SECOND_PAD) != 0;

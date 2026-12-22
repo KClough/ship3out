@@ -1,6 +1,8 @@
 # Native loading callback and its real frame/text/sound dependency closure.
 GAME_LOADING_UNITS := startup_services disc controller_driver loading_screen frame_draw frame_present startup_loading startup_assets frontend_state frontend_race pause_menu nfe_state nfe_save nfe_draw race_setup resident_basics
-GAME_LOADING_UNITS += race_restart race_finish record_name movie_next nfe_pages
+GAME_LOADING_UNITS += race_restart race_finish record_name movie_next nfe_pages port_text
+PORT_TEXT_HEADERS := src/game/port_text.h src/game/frontend_language.h src/game/cyrillic.h \
+    src/game/languages/keys.inc $(wildcard src/game/languages/*.h)
 GAME_LOADING_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_LOADING_UNITS)))
 GAME_LOADING_HEADERS := src/game/nfe_draw.h src/game/nfe_save.h src/game/nfe_state.h src/game/startup_services.h src/game/disc.h src/game/controller_driver.h src/psyz/pad_native.h src/game/pause_menu.h src/game/frontend_race.h src/game/frontend_state.h src/game/startup_assets.h src/game/startup_loading.h src/game/loading_screen.h src/game/frame_present.h src/game/resource_runtime.h src/game/frame.h src/game/display.h src/game/text.h $(SPU_STATE_HEADERS)
 GAME_LOADING_HEADERS += src/game/race_restart.h src/game/race_finish.h src/game/record_name.h src/game/movie_stream.h src/game/nfe_pages.h
@@ -23,6 +25,7 @@ $(BUILD)/game/check-loading-screen-sanitize $(BUILD)/game/check-loading-screen: 
 LOADING_SANITIZE_SRCS := $(sort $(GAME_LOADING_SRCS) src/game/sound_init.c $(SOUND_DEVICE_SRCS) src/game/model_instance_clone.c $(GAME_SANITIZE_SRCS) $(SPU_STATE_GAME) $(SPU_STATE_DATA) $(SPU_REVERB_GAME) src/spu.c)
 LOADING_SANITIZE_SRCS += src/game/resident_game.c src/game/pickup_cancel.c src/psyz/cd_stream.c
 $(BUILD)/game/check-loading-screen-sanitize: $(CD_STREAM_VENDOR) src/psyz/cd_stream.h
+$(BUILD)/game/check-loading-screen-sanitize: $(PORT_TEXT_HEADERS)
 LOADING_MUSIC_SRCS := src/game/game_music.c src/game/music_playlist.c
 # Link the real chooser and folder navigation without the streaming backend.
 LOADING_MUSIC_FLAGS := -Ithird_party $(SDL_CFLAGS) -ffunction-sections -Wl,--gc-sections
@@ -49,12 +52,13 @@ check-controller-driver: $(BUILD)/game/check-controller-driver-sanitize $(BUILD)
 game-checks: check-controller-driver
 NFE_STATE_CFLAGS := $(GAME_GRAPHICS_CFLAGS) -I$(PSYZ)/decomp/src/libgpu
 NFE_STATE_SRCS := src/gte.c src/game/nfe_draw.c src/game/effect_flat_line.c src/game/race_setup.c src/game/effect_random.c src/game/nfe_save.c src/game/texture_upload.c src/game/graphics_state.c $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/game/nfe_state.c src/game/challenge_track.c src/game/text_map_symbols.c \
-    src/game/code_flags_set.c src/game/progression_unlock.c src/game/nfe_pages.c src/game/challenge_track_order.c \
+    src/game/code_flags_set.c src/game/progression_unlock.c src/game/nfe_pages.c src/game/port_text.c src/game/challenge_track_order.c \
     src/game/racer_primary.c src/game/racer_secondary.c \
     src/game/archive.c src/game/resource_lzss.c \
     $(GAME_FRAME_SRCS) src/game/scene_record.c $(GAME_SKY_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)
 NFE_STATE_HEADERS := src/game/game_scalars.h src/game/nfe_draw.h src/game/frontend_race.h src/game/frontend_state.h src/game/effects.h src/game/nfe_save.h src/game/nfe_state.h src/game/control_map.h src/game/types/player_profile.h \
     src/game/types/code_state.h src/game/types/roster_entry.h src/game/progression.h src/game/nfe_pages.h src/game/race_selection.h
+NFE_STATE_HEADERS += $(PORT_TEXT_HEADERS)
 $(BUILD)/game/check-nfe-state: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/game/loading_screen.mk Makefile
 	$(CC) $(NFE_STATE_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(NFE_STATE_SRCS) $(TEST_ASSETS_LINK) -lm
 $(BUILD)/game/check-nfe-state-sanitize: tests/nfe_state.c $(NFE_STATE_HEADERS) $(NFE_STATE_SRCS) src/game/loading_screen.mk Makefile

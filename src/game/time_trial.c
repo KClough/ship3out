@@ -161,7 +161,7 @@ static bool read_card_trial(const char *path, uint8_t image[16384])
 void ship_trial_list(ShipTrial *t)
 {
     ship_trial_close(t);
-    t->notice = NULL;
+    t->notice = 0;
     size_t capacity = 0;
     for (unsigned slot = 0; slot < 2; ++slot) {
         char path[26] = "bu00:" SHIP_TRIAL_CARD_PREFIX "*";
@@ -218,7 +218,7 @@ void ship_trial_delete(ShipTrial *t)
     }
     ship_trial_list(t);
     if (t->count) t->focus = t->selected = selected < t->count ? selected : t->count - 1;
-    t->notice = ok ? "TIME TRIAL DELETED" : "COULD NOT DELETE ALL COPIES";
+    t->notice = ok ? FRONTEND_NOTICE(FE_TRIAL_DELETED) : FRONTEND_NOTICE(FE_TRIAL_DELETE_ERROR);
 }
 
 static bool valid_poses(const ShipTrialPose *poses, size_t count)
@@ -396,8 +396,8 @@ void ship_game_trial_save(ShipGame *game)
     if (f) { if (fclose(f)) ok = false; } else if (fd >= 0) close(fd);
     if (ok) ok = ship_file_replace(tmp, path);
     if (!ok) unlink(tmp);
-    t->notice = !ok ? "Trial file save failed" : !card_ok ? "File saved / card unavailable" : "Time trial saved";
-    fprintf(stderr, "[G] %s: %s\n", t->notice, path);
+    t->notice = !ok ? PORT_FE_TRIAL_SAVE_ERROR : !card_ok ? PORT_FE_TRIAL_FILE_ONLY : PORT_FE_TRIAL_SAVED;
+    fprintf(stderr, "[G] %s: %s\n", ship_port_text(2, t->notice), path);
 #endif
 }
 

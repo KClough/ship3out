@@ -45,8 +45,8 @@ static unsigned pad_label_family(SDL_GamepadType type)
 
 static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsigned family, SDL_GamepadButton button)
 {
-    if (family == PAD_GENERIC) return NULL;
-    if (button <= SDL_GAMEPAD_BUTTON_NORTH && type != SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) {
+    if (button <= SDL_GAMEPAD_BUTTON_NORTH) {
+        if (family == PAD_GENERIC || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) return NULL;
         static const char *const face[] = {
             [SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN] = NULL,
             [SDL_GAMEPAD_BUTTON_LABEL_A] = "A", [SDL_GAMEPAD_BUTTON_LABEL_B] = "B",
@@ -79,15 +79,16 @@ static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsi
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: {
         const bool right = button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
         static const char *const shoulders[][2] = {
+            [PAD_GENERIC] = {"LB", "RB"},
             [PAD_PLAYSTATION] = {"L1", "R1"}, [PAD_XBOX] = {"LB", "RB"},
             [PAD_SWITCH] = {"L", "R"}, [PAD_GAMECUBE] = {"ZL", "Z"}, [PAD_STEAM] = {"LB", "RB"},
         };
         return shoulders[family][right];
     }
-    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D PAD UP";
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D PAD DOWN";
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D PAD LEFT";
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D PAD RIGHT";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-PAD UP";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-PAD DOWN";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-PAD LEFT";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-PAD RIGHT";
     case SDL_GAMEPAD_BUTTON_TOUCHPAD: return family == PAD_PLAYSTATION ? "TOUCHPAD" : NULL;
     case SDL_GAMEPAD_BUTTON_MISC1:
         return type == SDL_GAMEPAD_TYPE_PS5 ? "MUTE" : family == PAD_XBOX ? "SHARE" :
@@ -108,23 +109,27 @@ static void binding_label(char out[LINK_INPUT_LABEL], unsigned kind, uint16_t co
         if (code & PAD_BIND_AXIS) {
             if (i >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
                 static const char *const triggers[][2] = {
-                    [PAD_GENERIC] = {"LEFT TRIGGER", "RIGHT TRIGGER"}, [PAD_PLAYSTATION] = {"L2", "R2"},
+                    [PAD_GENERIC] = {"LT", "RT"}, [PAD_PLAYSTATION] = {"L2", "R2"},
                     [PAD_XBOX] = {"LT", "RT"}, [PAD_SWITCH] = {"ZL", "ZR"}, [PAD_GAMECUBE] = {"L", "R"},
                     [PAD_STEAM] = {"LT", "RT"},
                 };
                 strcpy(out, triggers[family][i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER]);
             } else {
-                static const char *const axes[] = {"LEFT X", "LEFT Y", "RIGHT X", "RIGHT Y"};
-                if (kind == LINK_BIND_STICK) strcpy(out, axes[i]);
-                else snprintf(out, LINK_INPUT_LABEL, "%s %s", axes[i], code & PAD_BIND_NEGATIVE ? "NEG" : "POS");
+                const char *stick = i < SDL_GAMEPAD_AXIS_RIGHTX ? "LS" : "RS";
+                const bool vertical = i == SDL_GAMEPAD_AXIS_LEFTY || i == SDL_GAMEPAD_AXIS_RIGHTY;
+                const bool negative = code & PAD_BIND_NEGATIVE;
+                const char *direction = kind == LINK_BIND_STICK ? (vertical ? "Y" : "X") :
+                    vertical ? (negative ? "UP" : "DOWN") : (negative ? "LEFT" : "RIGHT");
+                snprintf(out, LINK_INPUT_LABEL, "%s %s", stick, direction);
             }
         } else {
             const char *name = pad_button_label(pad, type, family, (SDL_GamepadButton)i);
-            /* Without a pad to ask, SDL's own button name stands in. */
-            const char *sdl = pad ? NULL : SDL_GetGamepadStringForButton((SDL_GamepadButton)i);
             if (name) strcpy(out, name);
-            else if (sdl) input_label(out, LINK_INPUT_LABEL, sdl);
-            else snprintf(out, LINK_INPUT_LABEL, "BUTTON %u", i);
+            else {
+                const char *fallback = pad ? NULL : SDL_GetGamepadStringForButton((SDL_GamepadButton)i);
+                if (fallback) input_label(out, LINK_INPUT_LABEL, fallback);
+                else snprintf(out, LINK_INPUT_LABEL, "BUTTON %u", i);
+            }
         }
     }
 }

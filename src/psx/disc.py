@@ -5,8 +5,9 @@ import struct
 import subprocess
 import sys
 from pathlib import Path
+from pack import compress
 
-program, files, iso, staging = map(Path, sys.argv[1:])
+program, files, iso, staging, font_tool = map(Path, sys.argv[1:])
 original = (files / 'SCES_028.45').read_bytes()
 # SDK entry points and absolute data pointers are specific to this pressing.
 if hashlib.sha256(original).hexdigest() != '0213f5292fa1d995ebe61f42d5dbdb6614e481cb3840ac5f1521c2dfdccc0a4d':
@@ -15,6 +16,25 @@ if hashlib.sha256(original).hexdigest() != '0213f5292fa1d995ebe61f42d5dbdb6614e4
 base = 0x80010000
 sdk = 0x8015c318 - base
 payload = original[2048:]
+
+# Use the same six width spans and TIM bank as startup_fonts. Only the
+# packed images and ready-to-draw tables go on the disc.
+widths = (0x80173c74, 0x80173cd8, 0x80173de8, 0x80173d30, 0x80173ea0, 0x80173f0c)
+bank = payload[0x2c010:0x321d0]
+header_size = 4 + 27 * 4
+image_bytes = sum(struct.unpack_from('<27I', bank, 4))
+generated = subprocess.run([font_tool], check=True, stdout=subprocess.PIPE,
+                           input=b''.join(payload[w-base:w-base+200] for w in widths) + bank).stdout
+layout_size, = struct.unpack_from('<I', generated)
+layouts = generated[4:4+layout_size]
+images = generated[4+layout_size:4+layout_size+image_bytes]
+russian = generated[4+layout_size+image_bytes:]
+if len(layouts) > 0x80173218 - 0x8016f94c or russian.count(b'\0') != 346 or len(russian) > 8384:
+    sys.exit('Invalid font or Russian message layout')
+font_bank = bank[:header_size] + compress(images)
+if len(font_bank) > 0x2484c:
+    sys.exit('Font bank overlaps shadow pixels')
+
 code = program.read_bytes()
 if len(code) > sdk:
     sys.exit('Native program exceeds the space before PSY-Q')
@@ -32,12 +52,20 @@ with exe.open('wb') as out:
     for first, end in [(sdk, 0x8016f94c - base), (0x80173218 - base, len(payload))]:
         out.seek(2048 + first)
         out.write(payload[first:end])
+    out.seek(2048 + 0x8016f94c - base)  # psx_fonts in game.ld
+    out.write(layouts)
 
 # Strip 20 sectors between the last bank and the first model. Keep retail
 # addresses in the sample table: ship_executable_at translates the suffix.
 startup = iso.with_name('startup.bin')
 with startup.open('wb') as out:
-    out.write(payload[:0x80048004 - base])
+    # The first live asset in this window is SHADOW_PIXELS. Put the
+    # larger font bank in the unused prefix, keeping HUD offsets fixed.
+    out.write(font_bank)
+    out.seek(0x2484c)
+    out.write(payload[0x2484c:0x2c010])
+    out.seek(0x321d0)
+    out.write(payload[0x321d0:0x80048004 - base])
     out.write(payload[0x80052004 - base:0xc1000])
 
 
@@ -63,6 +91,9 @@ for selector, address in enumerate(tables):
     path = iso.with_name(f'LANG{selector}.BIN')
     path.write_bytes(language_bytes(selector, address))
     languages.append(f'{path.name}={path}')
+path = iso.with_name('LANG6.BIN')
+path.write_bytes(russian)
+languages.append(f'{path.name}={path}')
 
 config = iso.with_name('system.cnf')
 # Keep the PAL prefix for auto-detection, not the original game's serial

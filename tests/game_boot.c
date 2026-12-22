@@ -1076,6 +1076,7 @@ int main(int argc, char **argv)
             game.port_settings.values.input_devices |= LINK_INPUT_PLAYER_MENU;
         }
     }
+    if (updates) game.port_settings.values.flags |= LINK_SETTINGS_GAME_MENU;
     if (music) frontend_music_disc(&game.playlist);
     ship_game_boot(&game, music ? 0x1234a5a5u : 0);
     if (split || updates) {
@@ -1089,7 +1090,10 @@ int main(int argc, char **argv)
             s->update = UPDATE_CONSENT;
             split_menu_frame(0, 0, 1); /* language selection still owns the first frame */
             assert(game.host->frame.menu_shown.menu.view != SHIP_MENU_UPDATE);
-            split_menu_frame(0, 2 * 256 + 1, 0); /* tap the first language */
+            split_menu_tap(5, 0);
+            assert(game.display_mode == 6 && s->changed);
+            assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (6u << LINK_SETTINGS_LANGUAGE_SHIFT));
+            s->changed = false;
             assert(game.host->frame.menu_shown.menu.view == SHIP_MENU_UPDATE);
             const int states[] = {UPDATE_CONSENT, UPDATE_CONSENT, UPDATE_DUE, 7, 7, UPDATE_FAILED};
             const unsigned choices[] = {0, 1, 0, 0, 1, 0};

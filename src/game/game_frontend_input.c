@@ -1,5 +1,6 @@
 /* Retail MainFeLoop navigation. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "frontend_language.h"
 #ifdef SHIP_PSX_DYNAMIC
 #include "psx.h"
 #endif
@@ -23,6 +24,20 @@
 #include <stdio.h>
 #include "ship_abort.h"
 #include <string.h>
+
+static void frontend_select_language(ShipGame *game, int row, bool confirmed)
+{
+    ShipPortSettings *settings = &game->port_settings;
+    game->display_mode = ship_frontend_language_selector(row);
+    ship_language_select(&game->language, (uint32_t)game->display_mode);
+    if (settings->values.flags & LINK_SETTINGS_GAME_MENU) {
+        /* A timeout still changes the language for this session. */
+        settings->values.flags = (settings->values.flags & ~LINK_SETTINGS_LANGUAGE_MASK) |
+            ((uint32_t)(row + 1) << LINK_SETTINGS_LANGUAGE_SHIFT);
+        if (confirmed) settings->changed = true;
+    }
+    ship_game_frontend_pages_refresh(game);
+}
 
 /* 800d4114: mode-dependent destinations, labels and controller options. */
 static void frontend_destinations(ShipGame *game)
@@ -432,7 +447,7 @@ void ship_game_frontend_input(ShipGame *game)
         size_t *selected = browser->open ? &browser->selected : &trial->selected;
         size_t *focus = browser->open ? &browser->focus : &trial->focus;
         unsigned *delete_choice = browser->open ? &browser->delete_choice : &trial->delete_choice;
-        const char **notice = browser->open ? &browser->notice : &trial->notice;
+        ShipFrontendNotice *notice = browser->open ? &browser->notice : &trial->notice;
         const bool confirm = ship_menu_input(&input, 5) || ship_menu_input(&input, 6);
         const bool cancel = ship_menu_input(&input, 4);
         const bool left = ship_menu_input(&input, 2);
@@ -468,11 +483,11 @@ void ship_game_frontend_input(ShipGame *game)
             } else {
                 front->screen = 33;
                 ship_trial_close(trial);
-                trial->notice = NULL;
+                trial->notice = 0;
             }
         } else if (*selected < count && ship_menu_input(&input, 9)) {
             *delete_choice = SHIP_TRIAL_DELETE_NO;
-            *notice = NULL;
+            *notice = 0;
             frontend_sound(game, 7);
         } else if (count && (left || right || up || down || prev || next)) {
             if (down) *selected = count;
@@ -485,13 +500,13 @@ void ship_game_frontend_input(ShipGame *game)
             else if (right && *selected + 1 < count) ++*selected;
             if (*selected < count) *focus = *selected;
             frontend_sound(game, 22);
-            *notice = NULL;
+            *notice = 0;
         } else if (confirm) {
             if (browser->open) {
                 frontend_sound(game, 7);
-                browser->notice = NULL;
+                browser->notice = 0;
                 browser->request = true;
-            } else if (!ship_trial_load(trial)) trial->notice = "INVALID TRIAL FILE";
+            } else if (!ship_trial_load(trial)) trial->notice = FRONTEND_NOTICE(FE_INVALID_TRIAL);
             else {
                 frontend_sound(game, 7);
                 pages[3].selected = 1;
@@ -768,14 +783,7 @@ void ship_game_frontend_input(ShipGame *game)
         }
         if (front->screen == 1) {
             pressed = true;
-            game->display_mode = pages[1].selected;
-            ship_language_select(&game->language, (uint32_t)game->display_mode);
-            ship_game_frontend_pages_refresh(game);
-            if (settings->values.flags & LINK_SETTINGS_GAME_MENU) {
-                settings->values.flags = (settings->values.flags & ~LINK_SETTINGS_LANGUAGE_MASK) |
-                    ((uint32_t)(game->display_mode + 1) << LINK_SETTINGS_LANGUAGE_SHIFT);
-                settings->changed = true;
-            }
+            frontend_select_language(game, pages[1].selected, true);
         }
         if (frontend_chosen(front) == 9) {
             pages[9].selected = 0;
@@ -909,9 +917,7 @@ void ship_game_frontend_input(ShipGame *game)
         front->screen = frontend_target(page, page->selected);
         frontend_sound(game, 22);
         front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
-        game->display_mode = page->selected;
-        ship_language_select(&game->language, (uint32_t)game->display_mode);
-        ship_game_frontend_pages_refresh(game);
+        frontend_select_language(game, page->selected, false);
     } else if (front->screen == 0 && front->clock > front->attract_deadline) {
         if (session->attract_shown == 1) {
             front->attract_return = 0;

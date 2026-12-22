@@ -898,7 +898,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
     }
     if (!strcmp(key, "language")) {
         if (!strcmp(value, "ask")) cfg->language = 0;
-        else if (value[0] >= '1' && value[0] <= '5' && !value[1]) cfg->language = (unsigned)(value[0] - '0');
+        else if (value[0] >= '1' && value[0] <= '6' && !value[1]) cfg->language = (unsigned)(value[0] - '0');
         else return false;
         return true;
     }

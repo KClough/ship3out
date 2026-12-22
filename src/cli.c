@@ -76,7 +76,7 @@ static const Option options[] = {
     SET(GRAPHICS, "gpu-adapter", "INDEX", "GPU index from --list-gpu-adapters"),
     OPT(GRAPHICS, ADAPTERS, "list-gpu-adapters", NULL, "List GPUs and exit"),
     SET(GRAPHICS, "overlay", "off|fps|graph|detailed", "Performance overlay (F1)"),
-    OPT(GAME, LANGUAGE, "language", "ask|de|fr|en|it|es", "Startup language"),
+    OPT(GAME, LANGUAGE, "language", "ask|de|fr|en|it|es|ru", "Startup language"),
     OPT(GAME, SKIP, "skip-movies", "[on|off]", "Skip startup movies and logo"),
     SET(GAME, "music", BOOL, "CD music and movie sound"),
     SET(GAME, "music-volume", "0..100", "Soundtrack volume"),
@@ -518,7 +518,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             continue;
         }
         if (o->kind == LANGUAGE) {
-            static const char *const codes[] = {"ask", "de", "fr", "en", "it", "es"};
+            static const char *const codes[] = {"ask", "de", "fr", "en", "it", "es", "ru"};
             unsigned lang = 0;
             while (lang < COUNT(codes) && strcmp(v, codes[lang])) lang++;
             if (lang == COUNT(codes)) return invalid(a);

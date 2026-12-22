@@ -8,17 +8,19 @@
 
 static const uint8_t grids[] = {1, 4, 8, 12};
 
-const char *ship_settings_game_label(ShipGameOption option)
+#ifndef SHIP_PSX
+const char *ship_settings_game_label(ShipGameOption option, unsigned language)
 {
-    static const char *const labels[] = {
-        [SHIP_GAME_OPTION_VIEW] = "GAME VIEW",
-        [SHIP_GAME_OPTION_OPPONENTS] = "OPPONENTS",
-        [SHIP_GAME_OPTION_WEAPONS] = "WEAPONS",
-        [SHIP_GAME_OPTION_CHECKPOINTS] = "CHECKPOINTS",
-        [SHIP_GAME_OPTION_FLIP_TRACKS] = "FLIP TRACKS",
+    static const ShipPortText labels[] = {
+        [SHIP_GAME_OPTION_VIEW] = PORT_INPUT_GAME_VIEW,
+        [SHIP_GAME_OPTION_OPPONENTS] = PORT_INPUT_OPPONENTS,
+        [SHIP_GAME_OPTION_WEAPONS] = PORT_INPUT_WEAPONS,
+        [SHIP_GAME_OPTION_CHECKPOINTS] = PORT_INPUT_CHECKPOINTS,
+        [SHIP_GAME_OPTION_FLIP_TRACKS] = PORT_INPUT_FLIP_TRACKS,
     };
-    return labels[option];
+    return ship_port_text(language, labels[option]);
 }
+#endif
 
 const char *ship_settings_game_value(const ShipGame *game, ShipGameOption option)
 {
@@ -82,49 +84,53 @@ bool ship_settings_game_step(ShipGame *game, ShipGameOption option, int directio
 }
 
 /* Page 14's action order, also the order stored in the card's binding banks. */
-static const struct {
-    const char *label;
-    uint8_t action;
-} controls[] = {
-    [SHIP_CONTROL_OPTION_ACCELERATE] = {"ACCELERATE", 5},
-    [SHIP_CONTROL_OPTION_FIRE] = {"FIRE WEAPON", 1},
-    [SHIP_CONTROL_OPTION_VIEW] = {"CHANGE VIEW", 0},
-    [SHIP_CONTROL_OPTION_DROP] = {"DROP WEAPON", 2},
-    [SHIP_CONTROL_OPTION_BRAKE_LEFT] = {"LEFT AIRBRAKE", 4},
-    [SHIP_CONTROL_OPTION_BRAKE_RIGHT] = {"RIGHT AIRBRAKE", 3},
-    [SHIP_CONTROL_OPTION_HYPERTHRUST] = {"HYPERTHRUST", 6},
-    [SHIP_CONTROL_OPTION_REAR_VIEW] = {"REAR VIEW", 7},
+static const uint8_t control_actions[] = {
+    [SHIP_CONTROL_OPTION_ACCELERATE] = 5, [SHIP_CONTROL_OPTION_FIRE] = 1,
+    [SHIP_CONTROL_OPTION_VIEW] = 0, [SHIP_CONTROL_OPTION_DROP] = 2,
+    [SHIP_CONTROL_OPTION_BRAKE_LEFT] = 4, [SHIP_CONTROL_OPTION_BRAKE_RIGHT] = 3,
+    [SHIP_CONTROL_OPTION_HYPERTHRUST] = 6, [SHIP_CONTROL_OPTION_REAR_VIEW] = 7,
 };
 
+#ifndef SHIP_PSX
 static const struct {
     uint16_t mask;
-    const char *label;
+    ShipPortText label;
 } buttons[] = {
-    {PAD_TRIANGLE, "TRIANGLE"}, {PAD_CROSS, "CROSS"},
-    {PAD_SQUARE, "SQUARE"}, {PAD_CIRCLE, "CIRCLE"},
-    {PAD_L1, "L1"}, {PAD_L2, "L2"}, {PAD_R1, "R1"}, {PAD_R2, "R2"},
+    {PAD_TRIANGLE, PORT_INPUT_TRIANGLE}, {PAD_CROSS, PORT_INPUT_CROSS},
+    {PAD_SQUARE, PORT_INPUT_SQUARE}, {PAD_CIRCLE, PORT_INPUT_CIRCLE},
+    {PAD_L1, PORT_INPUT_L1}, {PAD_L2, PORT_INPUT_L2}, {PAD_R1, PORT_INPUT_R1}, {PAD_R2, PORT_INPUT_R2},
 };
 
 enum { BUTTON_COUNT = sizeof buttons / sizeof *buttons };
 
-const char *ship_settings_control_label(ShipControlOption option)
+const char *ship_settings_control_label(ShipControlOption option, unsigned language)
 {
-    return controls[option].label;
+    static const ShipPortText labels[] = {
+        [SHIP_CONTROL_OPTION_ACCELERATE] = PORT_INPUT_ACCELERATE,
+        [SHIP_CONTROL_OPTION_FIRE] = PORT_INPUT_FIRE_WEAPON,
+        [SHIP_CONTROL_OPTION_VIEW] = PORT_INPUT_CHANGE_VIEW,
+        [SHIP_CONTROL_OPTION_DROP] = PORT_INPUT_DROP_WEAPON,
+        [SHIP_CONTROL_OPTION_BRAKE_LEFT] = PORT_INPUT_BRAKE_LEFT,
+        [SHIP_CONTROL_OPTION_BRAKE_RIGHT] = PORT_INPUT_BRAKE_RIGHT,
+        [SHIP_CONTROL_OPTION_HYPERTHRUST] = PORT_INPUT_HYPERTHRUST,
+        [SHIP_CONTROL_OPTION_REAR_VIEW] = PORT_INPUT_REAR_VIEW,
+    };
+    return ship_port_text(language, labels[option]);
 }
 
-const char *ship_settings_control_value(const ShipGame *game, unsigned player, ShipControlOption option)
+const char *ship_settings_control_value(const ShipGame *game, unsigned player, ShipControlOption option, unsigned language)
 {
-    const uint16_t mask = game->controls.action[controls[option].action][player][0];
+    const uint16_t mask = game->controls.action[control_actions[option]][player][0];
     for (unsigned i = 0; i < BUTTON_COUNT; ++i)
-        if (buttons[i].mask == mask) return buttons[i].label;
-    return "UNBOUND";
+        if (buttons[i].mask == mask) return ship_port_text(language, buttons[i].label);
+    return ship_port_text(language, PORT_INPUT_UNBOUND);
 }
 
 bool ship_settings_control_step(ShipGame *game, unsigned player, ShipControlOption option, int direction)
 {
     if (!direction) return false;
     ShipControlMap *map = &game->controls;
-    const unsigned action = controls[option].action;
+    const unsigned action = control_actions[option];
     const uint16_t old = map->action[action][player][0];
     unsigned i = 0;
     while (i < BUTTON_COUNT && buttons[i].mask != old) ++i;
@@ -149,6 +155,7 @@ void ship_settings_control_reset(ShipGame *game, unsigned player)
     for (unsigned row = 0; row < SHIP_CONTROL_OPTION_COUNT; ++row)
         game->controls.action[row][player][0] = game->controls.action[row][player][2] = defaults.action[row][player][0];
 }
+#endif
 
 const char *ship_settings_name_value(const ShipGame *game, unsigned player)
 {
@@ -211,7 +218,7 @@ void ship_settings_original_read(const ShipGame *game, LinkOriginal *out)
         memcpy(out->names[player], ship_settings_name_value(game, player), 9);
         out->names[player][8] = 0;
         for (unsigned row = 0; row < SHIP_CONTROL_OPTION_COUNT; ++row)
-            out->buttons[player][row] = game->controls.action[controls[row].action][player][0];
+            out->buttons[player][row] = game->controls.action[control_actions[row]][player][0];
     }
 }
 
@@ -267,7 +274,7 @@ void ship_settings_original_apply(ShipGame *game, const LinkOriginal *in)
         }
         for (unsigned row = 0; row < SHIP_CONTROL_OPTION_COUNT; ++row) {
             if (!(in->present & (1u << (LINK_ORIGINAL_BUTTON + player * 8 + row)))) continue;
-            uint16_t *action = game->controls.action[controls[row].action][player];
+            uint16_t *action = game->controls.action[control_actions[row]][player];
             action[0] = action[2] = in->buttons[player][row];
         }
     }

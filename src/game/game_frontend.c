@@ -1,5 +1,6 @@
 /* Retail MainFeLoop 800dc0b0. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "frontend_language.h"
 #include "sim_boot.h"
 #include "game_state.h"
 #include "asset.h"
@@ -32,6 +33,7 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
 {
     ShipFrontendRuntime *front = &game->host->frontend;
     const ShipExecutableData *exe = &game->executable;
+    sprintf(front->profile, "[%s]", game->language.strings[123]);
     const ShipFrontendPageText text = {
         .messages = (const char *const *)game->language.strings,
         .tracks = (const char (*)[64])ship_executable_at(exe, 0x801749f8, 8 * 64),
@@ -50,6 +52,17 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
         ship_asset_put16(single->retained + 0xe0, SHIP_FRONTEND_SINGLE_MENU);
         ship_asset_put16(split->title + 0x42, SHIP_FRONTEND_SINGLE_ROW + 1);
     }
+#ifndef SHIP_PSX
+    if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU)
+#endif
+    {
+        ShipFrontendMenuPage *languages = &front->pages[1];
+        ShipFrontendMenuItem *russian = &languages->items[SHIP_LANGUAGE_ROWS - 1];
+        *russian = languages->items[4];
+        ship_russian_encode(russian->retained, RU_LANGUAGE_NAME);
+        ship_asset_put16(russian->retained + 0xda, 166);
+        ship_asset_put16(languages->title + 0x42, SHIP_LANGUAGE_ROWS);
+    }
     if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) {
         ShipFrontendMenuPage *main = &front->pages[3];
         unsigned row = ship_asset_u16(main->title + 0x42);
@@ -58,12 +71,12 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
             main->items[row++] = main->items[options];
             main->items[options] = main->items[1];
             main->items[options].enabled = 1;
-            strcpy((char *)main->items[options].retained, "PLAY RECORDING");
+            strcpy((char *)main->items[options].retained, FRONTEND_TEXT(game, FE_PLAY_RECORDING));
             ship_asset_put16(main->items[options].retained + 0xe0, LINK_SCREEN_RECORDINGS);
         }
         main->items[row] = main->items[1];
         main->items[row].enabled = 1;
-        strcpy((char *)main->items[row].retained, "EXIT");
+        strcpy((char *)main->items[row].retained, FRONTEND_TEXT(game, FE_EXIT));
         ship_asset_put16(main->items[row].retained + 0xe0, SHIP_FRONTEND_EXIT);
         ship_asset_put16(main->title + 0x42, (uint16_t)(row + 1));
     }
@@ -109,7 +122,6 @@ void ship_game_frontend_begin(ShipGame *game)
     front->packets = ship_heap_alloc_rear(ship_temp_heap, 512 * sizeof *front->packets);
     if (!front->pages || !front->packets) abort();
     memset(front->packets, 0, 512 * sizeof *front->packets);
-    sprintf(front->profile, "[%s]", game->language.strings[123]);
     ship_game_frontend_pages_refresh(game);
 }
 

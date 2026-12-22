@@ -123,6 +123,10 @@ See [comparisons and captures](BUILDING.md#comparisons-and-captures).
 
 ## Settings and files
 
+### Language
+
+Choose **Русский** on the startup screen for Russian in the native game or on PSX. The native game saves your choice for future launches. Use `--language ru` to start in Russian or `--language ask` to choose again. In the config file, the equivalent values are `language = 6` and `language = ask`.
+
 ### Video
 
 In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps stock PAL simulation but smooths the picture and reduces input lag. **Modern** adds high-resolution widescreen graphics while keeping stock PAL simulation and the original draw distance. **Remastered** switches to detached 1× simulation and full draw distance. Both use reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.

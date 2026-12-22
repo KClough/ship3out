@@ -17,6 +17,7 @@
 #include "start_control.h"
 #include "camera_player.h"
 #include "nfe_state.h"
+#include "frontend_language.h"
 #include "settings_game.h"
 #include "card.h"
 #include "cdda.h"
@@ -40,6 +41,7 @@ enum { LOGO = 0x80053ddc, SAMPLE_TABLE = 0x80067168, MODEL_END = 0x80053dc8 };
 #ifdef SHIP_PSX
 /* The banks before the language overlay now end at the cut in STARTUP.BIN. */
 enum { STARTUP_END = PSX_LANGUAGE_BEGIN };
+enum { FONT_BANK = 0x80010000 }; /* disc.py repacks the unused prefix. */
 #else
 /* Retail language selectors 0..5 and the end of the startup-data prefix that
  * bounds every table's walk. */
@@ -47,6 +49,7 @@ static const uint32_t language_tables[6] = {
     0x8004d208, 0x8004b4f4, 0x80049bf0, 0x8004eeec, 0x80048004, 0x80050c30,
 };
 enum { STARTUP_END = MODEL_END };
+enum { FONT_BANK = 0x8003c010 };
 #endif
 /* Retail initialized data: pad calibration, palette rectangles and bounds. */
 enum { PAD_CALIBRATION = 0x80175d64, PALETTE_RECTS = 0x8017487c, PALETTE_BOUNDS = 0x8017489c };
@@ -54,7 +57,7 @@ enum { PAD_CALIBRATION = 0x80175d64, PALETTE_RECTS = 0x8017487c, PALETTE_BOUNDS 
 static const uint32_t glyph_widths[6] = {0x80173c74, 0x80173cd8, 0x80173de8, 0x80173d30, 0x80173ea0, 0x80173f0c};
 /* Startup banks in the temp-heap prefix: font bank, the 14 HUD banks, model
  * banks/images/models, route, effect, droid and shadow data. */
-enum { FONT_BANK = 0x8003c010, ROUTE_IMAGE = 0x80047980, DROID_BANK = 0x8003804c,
+enum { ROUTE_IMAGE = 0x80047980, DROID_BANK = 0x8003804c,
        DROID_MODEL = 0x80053010, SHADOW_PIXELS = 0x8003484c };
 static const uint32_t hud_banks[14] = {
     0x80042650, 0x800427d8, 0x80042a34, 0x800423bc, 0x80042bd8, 0x80042354, 0x80042434,
@@ -492,8 +495,8 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
     ship_frame_leave(&game->host->frame);
     const unsigned language = (game->port_settings.values.flags & LINK_SETTINGS_LANGUAGE_MASK) >>
         LINK_SETTINGS_LANGUAGE_SHIFT;
-    if (language && language <= 5) {
-        game->display_mode = (int32_t)language - 1;
+    if (language && language <= SHIP_LANGUAGE_ROWS) {
+        game->display_mode = ship_frontend_language_selector((int)language - 1);
         if (game->host->frontend.screen == 1) game->host->frontend.screen = 0;
     }
     ship_language_select(&game->language, (u32)game->display_mode);
@@ -703,6 +706,10 @@ void ship_game_startup(ShipGame *game)
     startup_racers(game);
     ShipStartupFonts fonts = startup_fonts(game);
     fonts.fonts = &game->host->fonts;
+#ifndef SHIP_PSX
+    fonts.fonts->cyrillic = (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) ||
+        game->display_mode == SHIP_LANGUAGE_RUSSIAN;
+#endif
     fonts.packets = game->host->text_packets;
     fonts.display = &game->host->display;
     fonts.runtime = ship_game_resources(game);

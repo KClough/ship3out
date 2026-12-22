@@ -13,7 +13,9 @@ typedef enum {
     SHIP_GAME_OPTION_COUNT,
 } ShipGameOption;
 
-const char *ship_settings_game_label(ShipGameOption);
+#ifndef SHIP_PSX
+const char *ship_settings_game_label(ShipGameOption, unsigned language);
+#endif
 const char *ship_settings_game_value(const ShipGame *, ShipGameOption);
 /* Rule changes must be made before loading the race. */
 bool ship_settings_game_available(const ShipGame *, ShipGameOption, bool paused);
@@ -31,12 +33,14 @@ typedef enum {
     SHIP_CONTROL_OPTION_COUNT,
 } ShipControlOption;
 
+#ifndef SHIP_PSX
 /* Native pads expose digital buttons only: no NeGcon calibration or actuator
  * negotiation. These rows edit the race map, not physical menu navigation. */
-const char *ship_settings_control_label(ShipControlOption);
-const char *ship_settings_control_value(const ShipGame *, unsigned player, ShipControlOption);
+const char *ship_settings_control_label(ShipControlOption, unsigned language);
+const char *ship_settings_control_value(const ShipGame *, unsigned player, ShipControlOption, unsigned language);
 bool ship_settings_control_step(ShipGame *, unsigned player, ShipControlOption, int direction);
 void ship_settings_control_reset(ShipGame *, unsigned player);
+#endif
 
 const char *ship_settings_name_value(const ShipGame *, unsigned player);
 bool ship_settings_name_step(char name[9], unsigned column, int direction);

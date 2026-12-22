@@ -10,7 +10,7 @@
 void ship_language_select(ShipLanguageResources *resources, u32 language)
 {
     static u32 selected;
-    if (language >= 6) abort();
+    if (language > SHIP_LANGUAGE_RUSSIAN) abort();
     if (resources->buffer && selected == language) return;
 
     /* Data reads displace frontend CD-DA. Resume at its absolute MSF rather

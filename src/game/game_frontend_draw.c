@@ -1,5 +1,6 @@
 /* Retail NFE drawing. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "frontend_language.h"
 #ifdef SHIP_PSX_DYNAMIC
 #include "psx.h"
 #endif
@@ -172,7 +173,8 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
     const int32_t shade = game->text_shade, kind = result->kind;
     char line[256];
     if (result->speed_class > 7) abort();
-    snprintf(line, sizeof line, format_speed_class, frontend_bounded(speeds[result->speed_class], 8));
+    snprintf(line, sizeof line, FRONTEND_LABEL(game, format_speed_class, RU_SPEED_CLASS_FORMAT),
+             frontend_bounded(speeds[result->speed_class], 8));
     ship_text_extended_string(text, (const uint8_t *)line, 0x1c, 0x2f, 16, 10, shade);
     const ShipFrontendSelection selection = ship_game_frontend_selection(front->pages);
     const int32_t mode = ship_frontend_mode(&selection), heat = result->track - 1;
@@ -196,7 +198,7 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
         if (kind == 0 || kind == 3) {
             const uint8_t place = result->place[i];
             const char *suffix = place == 1 ? ordinal_st : place == 2 ? ordinal_nd : place == 3 ? ordinal_rd : ordinal_th;
-            snprintf(line, sizeof line, format_placing, place, suffix);
+            snprintf(line, sizeof line, format_placing, place, FRONTEND_LABEL(game, suffix, RU_PLACE_SUFFIX));
             ship_text_extended_string(text, (const uint8_t *)line, 0x8c, y, 16, 10, shade);
         }
         if (kind == 2) ship_text_extended_time(text, result->time[i], 0x8c, y, 16, 0, 0, 0x80, 10);
@@ -220,6 +222,8 @@ static void frontend_class_page(ShipGame *game, ShipFrontendDraw *draw, ShipExte
     char title[32];
     if (((mode == 3 || (mode == 6 && option == 2)) && role == 2) || (link == 2 && role == 0)) {
         frontend_class_records(game, draw, text);
+    } else if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
+        frontend_string(game, text, ship_russian_label((char[sizeof RU_SPEED_CLASS]){0}, RU_SPEED_CLASS), 0x1c, 0x1b, 2);
     } else if (mode == 1) {
         if (game->display_mode == 1) snprintf(title, sizeof title, "%s", frontend_message(game, 95));
         else snprintf(title, sizeof title, "%s %s", frontend_message(game, 95), frontend_message(game, 195));
@@ -399,16 +403,15 @@ static void frontend_language(ShipGame *game, ShipFrontendDraw *draw, ShipExtend
     ship_frontend_texture(draw, front->textures[12], 108, 242, 0, 0);
     ship_text_extended_string(text, page->title + 3, (int16_t)ship_asset_u16(page->title + 0x20),
         (int16_t)ship_asset_u16(page->title + 0x22), 16, 11, game->text_shade);
-    /* Immutable NFE data at 800e07ac; no retail stack copy is needed. */
-    static const int16_t rows[5] = {126, 134, 142, 150, 158};
-    assert(count <= 5);
+    assert(count <= SHIP_LANGUAGE_ROWS);
     for (int i = 0; i < count; ++i) {
         const ShipFrontendMenuItem *item = &page->items[i];
         if (!item->enabled) continue;
         const int x = (int16_t)ship_asset_u16(item->retained + 0xd8);
-        ship_text_extended_string(text, item->retained, x, rows[i],
+        const int y = 126 + 8 * i;
+        ship_text_extended_string(text, item->retained, x, y,
             (int16_t)ship_asset_u16(item->retained + 0x32), i == page->selected ? 7 : 8, game->text_shade);
-        ship_menu_target(2, i, 28, rows[i], 110, 8);
+        ship_menu_target(2, i, 28, y, 110, 8);
     }
 }
 
@@ -558,7 +561,8 @@ static void frontend_player_count(ShipGame *game, ShipFrontendDraw *draw, ShipEx
     const bool two = front->pages[2].selected == 1;
     ship_frontend_texture(draw, front->textures[3], 26, 43, 0, 0);
     ship_frontend_texture(draw, front->textures[two ? 3 : 4], 56, 43, 0, 0);
-    ship_text_extended_string(text, (const uint8_t *)"NUMBER OF PLAYERS", 28, 83, 16, 10, game->text_shade);
+    ship_text_extended_string(text, (const uint8_t *)FRONTEND_LABEL(game, "NUMBER OF PLAYERS", RU_PLAYERS),
+                              28, 83, 16, 10, game->text_shade);
     if (!(front->connected & 1)) return;
     const int one_width = ship_text_extended_string(text, two ? (const uint8_t *)"1" : frontend_message(game, 54),
                                                     28, 101, 16, two ? 10 : 11, game->text_shade);
@@ -637,8 +641,16 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
         /* fall through */
     case SHIP_FRONTEND_SINGLE_MENU:
         cancel = screen != SHIP_FRONTEND_SINGLE_MENU && cancel;
-        if (screen == SHIP_FRONTEND_SINGLE_MENU)
-            ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
+        if (screen == SHIP_FRONTEND_SINGLE_MENU) {
+            /* The original tab caption is baked into texture 191. */
+            if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
+                char label[sizeof RU_MAIN_MENU];
+                ship_text_pause_clip(&text->base, ship_russian_label(label, RU_MAIN_MENU),
+                                     28, 236, 108, 5, SHIP_PAUSE_TEXT_NORMAL, true, 0);
+            } else {
+                ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
+            }
+        }
         if (!(game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU)) goto menu_options;
         if (game->music_track >= 2) {
             char song[sizeof(ShipMusicTags) + 4];
@@ -763,11 +775,11 @@ static void frontend_credit_roll(ShipGame *game, ShipFrontendDraw *draw, ShipExt
  * credits (800d3890). Nothing draws before the fourth idle tick. */
 static void frontend_attract(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
-    static const char *const credits[4][4] = {
-        {"WIPEOUT THREE", "LOGO"},
-        {"TEXT READS", "LEFT TO RIGHT"},
-        {"FONT:", "F500 [ANG-U-LAR]", "DESIGN: MITDR", "SOYO/UK"},
-        {"IMPLEMENTATION:", "MITDR VS", "LEEDS R+D"},
+    const char *const credits[4][4] = {
+        {"WIPEOUT THREE", FRONTEND_LABEL(game, "LOGO", RU_LOGO)},
+        {FRONTEND_LABEL(game, "TEXT READS", RU_TEXT_READS), FRONTEND_LABEL(game, "LEFT TO RIGHT", RU_LEFT_TO_RIGHT)},
+        {FRONTEND_LABEL(game, "FONT:", RU_FONT), "F500 [ANG-U-LAR]", FRONTEND_LABEL(game, "DESIGN: MITDR", RU_DESIGN), "SOYO/UK"},
+        {FRONTEND_LABEL(game, "IMPLEMENTATION:", RU_IMPLEMENTATION), "MITDR VS", "LEEDS R+D"},
     };
     const ShipFrontendRuntime *front = &game->host->frontend;
     const uint8_t phase = front->attract_phase;
@@ -809,7 +821,8 @@ static void frontend_save_slots(ShipGame *game, ShipExtendedTextRenderer *text, 
         ship_text_extended_string(text, (const uint8_t *)number, FIRST_SLOT_X + slot_width * (int)(i - first),
                                   99, 8, color, game->text_shade);
     }
-    ship_text_extended_string(text, (const uint8_t *)"[EXIT]", 40, 110, 8, selected == count ? 7 : 8, game->text_shade);
+    ship_text_extended_string(text, (const uint8_t *)game->host->frontend.profile,
+                              40, 110, 8, selected == count ? 7 : 8, game->text_shade);
 }
 
 #ifndef SHIP_PSX
@@ -820,10 +833,11 @@ static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, L
     if (!labels[0][0] && !labels[1][0]) return;
     char line[96];
     const char *pad = labels[1];
+    const char *either = ship_port_text(game->display_mode, PORT_FE_OR);
     const int button = ship_text_face_button(pad);
     if (button >= 0) {
         if (labels[0][0]) {
-            snprintf(line, sizeof line, "[%.19s] OR ", labels[0]);
+            snprintf(line, sizeof line, "[%.19s] %s ", labels[0], either);
             x += ship_text_extended_string(text, (const uint8_t *)line, x, y, 8, 7, game->text_shade) + 5;
         }
         ship_text_extended_button(text, game->host->fonts.layouts.widths[2], (const uint8_t *)verb,
@@ -831,7 +845,7 @@ static void frontend_menu_hint(ShipGame *game, ShipExtendedTextRenderer *text, L
         return;
     }
     if (labels[0][0] && pad[0])
-        snprintf(line, sizeof line, "[%.19s] OR [%.19s] %s", labels[0], pad, verb);
+        snprintf(line, sizeof line, "[%.19s] %s [%.19s] %s", labels[0], either, pad, verb);
     else snprintf(line, sizeof line, "[%.19s] %s", labels[0][0] ? labels[0] : pad, verb);
     ship_text_extended_string(text, (const uint8_t *)line, x, y, 8, 7, game->text_shade);
 }
@@ -853,8 +867,8 @@ static void frontend_player_mode(ShipGame *game, ShipFrontendDraw *draw, ShipExt
 #ifndef SHIP_PSX
 static void frontend_save_controls(ShipGame *game, ShipExtendedTextRenderer *text)
 {
-    frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "SELECT", 40, 226);
-    frontend_menu_hint(game, text, LINK_MENU_BACK, "BACK", 40, 239);
+    frontend_menu_hint(game, text, LINK_MENU_CONFIRM, ship_port_text(game->display_mode, PORT_FE_SELECT), 40, 226);
+    frontend_menu_hint(game, text, LINK_MENU_BACK, ship_port_text(game->display_mode, PORT_FE_BACK), 40, 239);
 }
 #endif
 
@@ -862,35 +876,45 @@ static void frontend_save_delete(ShipGame *game, ShipExtendedTextRenderer *text,
 {
     if (choice) {
         ship_text_extended_string(text, (const uint8_t *)prompt, 40, 196, 8, 7, game->text_shade);
-        ship_text_extended_string(text, (const uint8_t *)"[NO]", 40, 209, 8,
+        ship_text_extended_string(text, (const uint8_t *)FRONTEND_TEXT(game, FE_NO), 40, 209, 8,
             choice == SHIP_TRIAL_DELETE_NO ? 7 : 8, game->text_shade);
-        ship_text_extended_string(text, (const uint8_t *)"[YES]", 98, 209, 8,
+        ship_text_extended_string(text, (const uint8_t *)FRONTEND_TEXT(game, FE_YES), 98, 209, 8,
             choice == SHIP_TRIAL_DELETE_YES ? 7 : 8, game->text_shade);
     }
 #ifndef SHIP_PSX
     else {
-        frontend_menu_hint(game, text, LINK_MENU_DELETE, "TO DELETE", 40, 209);
+        frontend_menu_hint(game, text, LINK_MENU_DELETE, ship_port_text(game->display_mode, PORT_FE_DELETE), 40, 209);
     }
 #endif
+}
+
+static void frontend_save_notice(ShipGame *game, ShipExtendedTextRenderer *text, ShipFrontendNotice notice, int x, int y)
+{
+    if (!notice) return;
+    const char *label = ship_frontend_notice(game->display_mode, notice);
+    ship_text_extended_string(text, (const uint8_t *)label, x, y, 8, 7, game->text_shade);
 }
 
 #ifndef SHIP_PSX
 static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
 {
     const ShipRecordingBrowser *browser = &game->host->frontend.recordings;
-    frontend_save_slots(game, text, "PLAY RECORDING", browser->count, browser->selected, browser->focus, NULL);
+    frontend_save_slots(game, text, ship_port_text(game->display_mode, PORT_FE_PLAY_RECORDING),
+                        browser->count, browser->selected, browser->focus, NULL);
     if (browser->selected < browser->count) {
         const ShipRecordingFile *file = &browser->files[browser->selected];
-        static const char *const modes[] = {
-            [LINK_RACE_SINGLE] = "SINGLE RACE", [LINK_RACE_TRIAL] = "TIME TRIAL",
-            [LINK_RACE_TOURNAMENT] = "TOURNAMENT", [LINK_RACE_CHALLENGE] = "CHALLENGE",
+        static const unsigned modes[] = {
+            [LINK_RACE_SINGLE] = 94,
+            [LINK_RACE_TRIAL] = 95,
+            [LINK_RACE_TOURNAMENT] = 98,
         };
         const ShipExecutableData *exe = &game->executable;
         const char (*tracks)[8][64] = (const char (*)[8][64])ship_executable_at(exe, 0x801749f8, 3 * 8 * 64);
         const char (*teams)[64] = (const char (*)[64])ship_executable_at(exe, 0x80175378, 8 * 64);
         const char (*classes)[8] = (const char (*)[8])ship_executable_at(exe, 0x801749b8, 4 * 8);
         const bool split = file->team[1] != LINK_RACE_NO_TEAM;
-        const char *mode = split && file->mode == LINK_RACE_SINGLE ? "TWO PLAYER" : modes[file->mode];
+        const char *mode = file->mode == LINK_RACE_CHALLENGE ? ship_port_text(game->display_mode, PORT_FE_CHALLENGE) :
+            (const char *)frontend_message(game, split && file->mode == LINK_RACE_SINGLE ? 280 : modes[file->mode]);
         int32_t family = 0;
         const int track = file->track - 1;
         int course = ship_challenge_class(track, &family);
@@ -909,10 +933,10 @@ static void frontend_recordings(ShipGame *game, ShipExtendedTextRenderer *text)
         snprintf(line, sizeof line, "%.64s%s%.64s", teams[ship_challenge_craft_order(file->team[0])],
                  split ? " / " : "", split ? teams[ship_challenge_craft_order(file->team[1])] : "");
         ship_text_extended_string(text, (const uint8_t *)line, 58, 162, 8, 7, game->text_shade);
-        frontend_save_delete(game, text, browser->delete_choice, "DELETE THIS RECORDING?");
+        frontend_save_delete(game, text, browser->delete_choice, ship_port_text(game->display_mode, PORT_FE_DELETE_RECORDING));
     }
-    const char *notice = browser->notice ? browser->notice : browser->count ? NULL : "NO SAVED RECORDINGS";
-    if (notice) ship_text_extended_string(text, (const uint8_t *)notice, 40, 182, 8, 7, game->text_shade);
+    const ShipPortText notice = browser->notice || browser->count ? browser->notice : PORT_FE_NO_RECORDINGS;
+    frontend_save_notice(game, text, notice, 40, 182);
     frontend_save_controls(game, text);
 }
 #endif
@@ -938,7 +962,7 @@ void ship_game_frontend_prepare_input(ShipGame *game)
         const bool inserted = ship_asset_u16(page->title + 0x42) == SHIP_PORT_SETTINGS_FRONT_ROW + 2;
         if (available && !inserted) {
             *exit = *port;
-            strcpy((char *)port->retained, SHIP_PORT_SETTINGS_TITLE);
+            strcpy((char *)port->retained, ship_settings_title(game, SHIP_SETTINGS_LEGACY));
         } else if (!available && inserted) {
             *port = *exit;
         }
@@ -979,13 +1003,26 @@ void ship_game_frontend_draw(ShipGame *game)
     const int update = game->port_settings.update;
     if (update && screen != 1) {
         char offer[48];
-        const char *title = "CHECKING FOR UPDATES";
-        if (update > 0) {
-            snprintf(offer, sizeof offer, "INSTALL V%d AND RESTART?", update);
-            title = offer;
-        } else if (update == UPDATE_CONSENT) title = "CHECK FOR UPDATES ON STARTUP?";
-        else if (update == UPDATE_INSTALLING) title = "INSTALLING UPDATE";
-        else if (update == UPDATE_FAILED) title = "UPDATE FAILED";
+        if (update > 0)
+            snprintf(offer, sizeof offer, FRONTEND_TEXT(game, FE_INSTALL_UPDATE), update);
+        const char *title = update > 0 ? offer :
+            update == UPDATE_CONSENT ? FRONTEND_TEXT(game, FE_UPDATE_CONSENT) :
+            update == UPDATE_INSTALLING ? FRONTEND_TEXT(game, FE_INSTALLING) :
+            update == UPDATE_FAILED ? FRONTEND_TEXT(game, FE_UPDATE_FAILED) :
+            FRONTEND_TEXT(game, FE_CHECKING);
+#ifndef SHIP_PSX
+        /* Leave the choice positions fixed even with a ten-digit build number. */
+        if (ship_text_string_width(&text->base, (const uint8_t *)title, 2, race_split_screen, game->session.quit) > 456) {
+            size_t split = strlen(title) / 2;
+            while (split && title[split] != ' ') --split;
+            if (split) {
+                if (title != offer) memcpy(offer, title, split);
+                offer[split] = 0;
+                frontend_string(game, text, offer, 28, 43, 2);
+                title += split + 1;
+            }
+        }
+#endif
         frontend_string(game, text, title, 28, 62, 2);
         if (update == UPDATE_CONSENT || update > 0) {
             ship_text_extended_string(text, game->language.strings[0xd0], 40, 110, 8, front->update_yes ? 8 : 7, game->text_shade);
@@ -993,7 +1030,7 @@ void ship_game_frontend_draw(ShipGame *game)
             ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
             ship_menu_target(SHIP_MENU_UPDATE, 1, 32, 123, 100, 13);
         } else if (update == UPDATE_FAILED) {
-            frontend_string(game, text, "CONTINUE", 40, 110, 2);
+            frontend_string(game, text, FRONTEND_TEXT(game, FE_CONTINUE), 40, 110, 2);
             ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
         }
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
@@ -1007,7 +1044,7 @@ void ship_game_frontend_draw(ShipGame *game)
     }
 #endif
     if (front->quit_prompt != SHIP_QUIT_CLOSED) {
-        frontend_string(game, text, "QUIT GAME", 28, 62, 2);
+        frontend_string(game, text, FRONTEND_TEXT(game, FE_QUIT_GAME), 28, 62, 2);
         const int no = front->quit_prompt == SHIP_QUIT_NO ? 7 : 8;
         const int yes = front->quit_prompt == SHIP_QUIT_YES ? 7 : 8;
         ship_text_extended_string(text, game->language.strings[0xd0], 40, 110, 8, no, game->text_shade);
@@ -1015,8 +1052,8 @@ void ship_game_frontend_draw(ShipGame *game)
         ship_menu_target(SHIP_MENU_QUIT, 0, 32, 109, 100, 13);
         ship_menu_target(SHIP_MENU_QUIT, 1, 32, 123, 100, 13);
 #ifndef SHIP_PSX
-        frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "CONFIRM", 40, 222);
-        frontend_menu_hint(game, text, LINK_MENU_BACK, "CANCEL", 40, 235);
+        frontend_menu_hint(game, text, LINK_MENU_CONFIRM, ship_port_text(game->display_mode, PORT_FE_CONFIRM), 40, 222);
+        frontend_menu_hint(game, text, LINK_MENU_BACK, ship_port_text(game->display_mode, PORT_FE_CANCEL), 40, 235);
 #endif
         game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
         return;
@@ -1037,18 +1074,16 @@ void ship_game_frontend_draw(ShipGame *game)
     }
 #endif
     if (screen == 20) {
-        static const char *const status[] = {
-            [SHIP_SAVE_LOADED] = "Game loaded",
-            [SHIP_SAVE_WRITTEN] = "Game saved",
-            [SHIP_SAVE_MISSING] = "No saved game",
-            [SHIP_SAVE_ERROR] = "Memory card operation failed",
-        };
-        const char *message = front->save_confirm ? "Overwrite saved game?" : status[front->save_status];
+        const char *message = front->save_confirm ? FRONTEND_TEXT(game, FE_OVERWRITE_GAME) :
+            front->save_status == SHIP_SAVE_LOADED ? FRONTEND_TEXT(game, FE_GAME_LOADED) :
+            front->save_status == SHIP_SAVE_WRITTEN ? FRONTEND_TEXT(game, FE_GAME_SAVED) :
+            front->save_status == SHIP_SAVE_MISSING ? FRONTEND_TEXT(game, FE_GAME_MISSING) :
+            front->save_status == SHIP_SAVE_ERROR ? FRONTEND_TEXT(game, FE_CARD_ERROR) : NULL;
         if (message)
             ship_text_extended_string(text, (const uint8_t *)message, 40, 137, 8, 8, game->text_shade);
 #ifndef SHIP_PSX
         if (front->save_confirm)
-            frontend_menu_hint(game, text, LINK_MENU_CONFIRM, "TO OVERWRITE", 40, 150);
+            frontend_menu_hint(game, text, LINK_MENU_CONFIRM, ship_port_text(game->display_mode, PORT_FE_OVERWRITE), 40, 150);
 #endif
     }
     assert(!race_link_enabled);
@@ -1088,7 +1123,8 @@ void ship_game_frontend_draw(ShipGame *game)
     case 22: {
         rows = false;
         const ShipTrial *trial = &game->session.trial;
-        frontend_save_slots(game, text, "TIME TRIAL LOAD", trial->count, trial->selected, trial->focus, trial->files);
+        frontend_save_slots(game, text, FRONTEND_TEXT(game, FE_LOAD_TRIAL),
+                            trial->count, trial->selected, trial->focus, trial->files);
         const ShipExecutableData *exe = &game->executable;
         const char (*tracks)[8][64] = (const char (*)[8][64])ship_executable_at(exe, 0x801749f8, 3 * 8 * 64);
         const char (*teams)[64] = (const char (*)[64])ship_executable_at(exe, 0x80175378, 8 * 64);
@@ -1106,10 +1142,11 @@ void ship_game_frontend_draw(ShipGame *game)
             snprintf(line, sizeof line, "%.64s %u:%02u.%02u", teams[ship_challenge_craft_order(file->ship)],
                      time / 6000, time / 100 % 60, time % 100);
             ship_text_extended_string(text, (const uint8_t *)line, 58, 174, 8, color, game->text_shade);
-            frontend_save_delete(game, text, trial->delete_choice, "DELETE THIS TRIAL FROM ALL STORAGE?");
+            frontend_save_delete(game, text, trial->delete_choice,
+                                 FRONTEND_TEXT(game, FE_DELETE_TRIAL));
         }
-        const char *notice = trial->notice ? trial->notice : trial->count ? NULL : "NO SAVED TIME TRIALS";
-        if (notice) ship_text_extended_string(text, (const uint8_t *)notice, 40, 189, 8, 7, game->text_shade);
+        const ShipFrontendNotice notice = trial->notice || trial->count ? trial->notice : FRONTEND_NOTICE(FE_NO_TRIALS);
+        frontend_save_notice(game, text, notice, 40, 189);
 #ifndef SHIP_PSX
         frontend_save_controls(game, text);
 #endif
@@ -1138,6 +1175,16 @@ void ship_game_frontend_draw(ShipGame *game)
             "FPS LIMIT  25", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
         };
         ShipFrontendMenuPage *page = &pages[17];
+        if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
+            static const char *const fps[PSX_FPS_COUNT] = {
+                RU_PSX_FPS_25, RU_PSX_FPS_30, RU_PSX_FPS_50, RU_PSX_FPS_60, RU_PSX_FPS_FREE,
+            };
+            ship_russian_encode(page->items[0].retained, front->card[0x10e] ? RU_PSX_VERTICAL : RU_PSX_HORIZONTAL);
+            ship_russian_encode(page->items[1].retained, front->card[0x10f] ? RU_PSX_WIDE : RU_PSX_STANDARD);
+            ship_russian_encode(page->items[2].retained, fps[psx_menu_fps]);
+            ship_russian_encode(page->items[3].retained, psx_menu_ntsc ? RU_PSX_NTSC : RU_PSX_PAL);
+            break;
+        }
         strcpy((char *)page->items[0].retained, front->card[0x10e] ? "VERTICAL SPLIT" : "HORIZONTAL SPLIT");
         strcpy((char *)page->items[1].retained, front->card[0x10f] ? "16:9 WIDESCREEN" : "4:3 STANDARD");
         strcpy((char *)page->items[2].retained, limits[psx_menu_fps]);
@@ -1158,7 +1205,7 @@ void ship_game_frontend_draw(ShipGame *game)
         screen == 30 || screen == 31 || screen == 34 || screen == 35 || screen == 36 || screen == 42)
         frontend_subtitle(game, text, 83);
     if (screen == 33 && game->session.trial.notice)
-        ship_text_extended_string(text, (const uint8_t *)game->session.trial.notice, 107, 195, 8, 7, game->text_shade);
+        frontend_save_notice(game, text, game->session.trial.notice, 107, 195);
     if (rows) frontend_rows(game, text);
     frontend_legend(game, &draw, text);
     if (player_menu && (screen == SHIP_FRONTEND_SINGLE_MENU || screen == SHIP_FRONTEND_SPLIT_MENU))

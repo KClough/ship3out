@@ -4,6 +4,10 @@
 #include "renderer.h"
 #include "glyph.h"
 #include "quad_texture.h"
+#include "cyrillic.h"
+#ifdef SHIP_PSX
+#include "psx_fonts.h"
+#endif
 
 typedef struct {
     const Glyph *fonts[4]; /* 18-, 8-, 9- and 16-pixel fonts. */
@@ -36,6 +40,12 @@ void ship_text_hud_end(void);
  * below '0' keep the previous code; only 80110094 maps '#' and '^'. */
 static inline int32_t ship_text_code(uint8_t c, int32_t previous, int hash_caret)
 {
+#ifdef SHIP_PSX
+    if (c >= 128 && psx_fonts.display[c-128] != 0xff) return psx_fonts.display[c-128];
+#else
+    int letter = ship_russian_letter(c);
+    if (letter >= 0) return SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
+#endif
     switch (c) {
     case ':': return 0x24;
     case '.': return 0x25;
@@ -144,7 +154,8 @@ int32_t ship_text_side_clip(ShipExtendedTextRenderer *, int32_t code, int32_t x,
 /* Retail 8010f3cc: a string through ship_text_extended, returning the advance
  * from the 16-bit start x. COLOR is each glyph's mode and SHADE retail's
  * DAT_80173f9c. Spaces advance 12, or with font 8/9 and colors 6..9 (side
- * glyphs) 12 - font before 'A'..'Z' and 2 otherwise. Side glyphs remap
+ * glyphs) 12 - font before uppercase letters, 5 before lowercase Cyrillic
+ * and 2 otherwise. Side glyphs remap
  * letters, controls 4..7 and punctuation; their 41 accented bytes use the
  * font8_special glyphs in mode 0x900 (colors 6/7) or 0x901, which font 9
  * cannot draw (abort). Font 16 remaps controls 4..7 and punctuation.

@@ -11,7 +11,7 @@ PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zer
     -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
 PSX_HOST := sim_main sim_input machine_main machine_process game_stack semantic_native raster_worker disc file_backend \
     music_playlist music_decode music_source cdda recording_browser game_movie mdec str frame_redraw scene_record gpu_footer_data
-PSX_HOST += archive_open language_select circuit_points circuit_triangles port_settings
+PSX_HOST += archive_open language_select font_layout circuit_points circuit_triangles port_settings port_text
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
@@ -161,9 +161,14 @@ PSX_TRACKS := $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 $(PSX)/tracks.stamp: src/psx/pack.py $(PSX_TRACKS)
 	python3 $< $(PSX)/tracks $(PSX_TRACKS)
 	@touch $@
+$(PSX)/font-tool: tools/psx_fonts.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \
+    src/game/cyrillic.h src/game/languages/ru.h src/game/font_cyrillic.h src/game/text_resources.h \
+    src/game/text.h src/game/types/glyph.h src/psx/include/psx_fonts.h
+	@mkdir -p $(@D)
+	$(CC) $(GAME_GRAPHICS_CFLAGS) -O2 $(filter %.c,$^) -o $@
 $(PSX_IMAGES:=.iso): %.iso: %.bin %.menu %.boot %.loader %.cold src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
-    $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp
-	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks
+    $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp $(PSX)/font-tool src/psx/pack.py
+	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks $(PSX)/font-tool
 -include $(PSX_OBJS:.o=.d) $(PSX)/unlocked/main.d $(PSX)/hold/main.d $(PSX_TIMING:%=$(PSX)/hold/%.d)
 -include $(PSX_STOCK_OBJS:.o=.d) $(PSX)/2mb-30fps/main.d
 -include $(PSX_DYNAMIC:%=$(PSX)/interpolated/%.d) $(PSX)/interpolated/psx/main.d $(PSX)/vsync/psx/main.d $(PSX)/30fps/psx/main.d

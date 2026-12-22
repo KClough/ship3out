@@ -497,7 +497,7 @@ static void test_gamepad_labels(void)
     static const struct {
         const char *type, *south, *east, *west, *north, *left_trigger, *right_shoulder;
     } families[] = {
-        {"standard", "BUTTON 0", "BUTTON 1", "BUTTON 2", "BUTTON 3", "LEFT TRIGGER", "BUTTON 10"},
+        {"standard", "BUTTON 0", "BUTTON 1", "BUTTON 2", "BUTTON 3", "LT", "RB"},
         {"ps5", "CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L2", "R1"},
         {"xboxone", "A", "B", "X", "Y", "LT", "RB"},
         {"switchpro", "B", "A", "Y", "X", "ZL", "R"},
@@ -522,18 +522,21 @@ static void test_gamepad_labels(void)
         assert(!strcmp(labels[RACE_VIEW][1], families[i].north));
         assert(!strcmp(labels[RACE_BRAKE_LEFT][1], families[i].left_trigger));
         assert(!strcmp(labels[RACE_HYPERTHRUST][1], families[i].right_shoulder));
-        assert(!strcmp(labels[LINK_MAP_PITCH][0], "LEFT Y") && !strcmp(labels[LINK_MAP_STEER][0], "LEFT X"));
+        assert(!strcmp(labels[LINK_MAP_PITCH][0], "LS Y") && !strcmp(labels[LINK_MAP_STEER][0], "LS X"));
         assert(!strcmp(menu.candidate, families[i].south));
         assert(menu.status == LINK_CAPTURE_CONFLICT && menu.port == LINK_MAP_PLAYER_1 && menu.action == RACE_FIRE);
         assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_2][RACE_ACCELERATE][1], "BUTTON 0"));
-        assert(!strcmp(menu.map_labels[LINK_MAP_MENU][LINK_MENU_UP][2], "LEFT Y NEG"));
+        assert(!strcmp(menu.map_labels[LINK_MAP_MENU][LINK_MENU_UP][2], "LS UP"));
         assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0], "F12"));
         assert(!menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][1][0]);
     }
-    /* With no controller to ask, SDL's own button names stand in. */
+    /* Without a connected pad, show conventional labels rather than SDL identifiers. */
     const HostRoute none = {0};
     host_input_menu(&menu, &(HostInputs){.cfg = &cfg, .route = &none}, &(HostCapture){0}, 0);
     assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_ACCELERATE][1], "A"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_LEFT][1], "D-PAD LEFT"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_HYPERTHRUST][1], "RB"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_BRAKE_LEFT][1], "LT"));
     assert(!menu.status && !menu.candidate[0]);
     for (unsigned i = 0; i < 2; i++) {
         SDL_CloseGamepad(pads[i].handle);
@@ -729,7 +732,8 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "port-2-map-drop-1", "device-9 Keypad Enter"));
     assert(cfg.map[1][RACE_DROP][0].device == MAP_DEVICE_FIRST + 8 &&
            cfg.map[1][RACE_DROP][0].code == SDL_SCANCODE_KP_ENTER && !cfg.map[1][RACE_DROP][1].device);
-    assert(config_set(&cfg, "language", "2") && config_set(&cfg, "gpu-adapter", "0"));
+    assert(!config_set(&cfg, "language", "7"));
+    assert(config_set(&cfg, "language", "6") && config_set(&cfg, "gpu-adapter", "0"));
     assert(config_update_page(&cfg, 20000) == UPDATE_CONSENT);
     assert(config_set(&cfg, "startup-updates", "off") && config_update_page(&cfg, 20000) == 0);
     assert(config_set(&cfg, "startup-updates", "on") && config_set(&cfg, "last-update-check", "20000"));
@@ -785,7 +789,7 @@ static void test_config(const char *directory)
     assert(loaded.trigger_feedback[0] == 1 && loaded.trigger_feedback[1] == 2);
     assert(loaded.touch_overlay == TOUCH_OVERLAY_OFF && loaded.touch_digital);
     assert(loaded.osd_mode == OSD_CURRENT);
-    assert(loaded.language == 2 && loaded.gpu_adapter == -1);
+    assert(loaded.language == 6 && loaded.gpu_adapter == -1);
     assert(link_original_music_track(&loaded.original) == 65538);
     profile = fopen(config_default_path(), "r");
     assert(profile);

@@ -24,12 +24,30 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
          * '_' (a character with no glyph) and '='. */
         if (clip && (c == '_' || c == '=')) c = '.';
         if (c == ' ') {
-            x = (int32_t)((uint32_t)x + (side ? (*text >= 'A' && *text <= 'Z' ? 12 - font : 2) : 12));
+            int gap = 12;
+            if (side) {
+                int letter = ship_russian_letter(*text);
+                if (letter >= SHIP_RU_LETTERS) gap = 5;
+                else gap = (letter >= 0 || (*text >= 'A' && *text <= 'Z')) ? 12 - font : 2;
+            }
+            x = (int32_t)((uint32_t)x + gap);
             continue;
         }
         if (c == 0)
             return (int32_t)((uint32_t)x - (uint32_t)start);
         int32_t mode = color;
+#ifdef SHIP_PSX
+        if (c >= 128 && psx_fonts.display[c-128] != 0xff) {
+            code = side ? psx_fonts.side[c-128] : psx_fonts.display[c-128];
+            goto draw;
+        }
+#else
+        int letter = ship_russian_letter(c);
+        if (letter >= 0) {
+            code = side ? SHIP_RU_SIDE + letter : SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
+            goto draw;
+        }
+#endif
         if (c == '/')
             code = 38;
         else if (c == ':')
@@ -91,8 +109,20 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
             else if (c == '_')
                 code = 48;
         }
+    draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
                  : ship_text_extended(ctx, code, x, y, font, shade, mode);
+        /* Tuck round letters under Г's arm. Measure and draw with the same
+         * advance; the square display face has no such clearance. */
+        if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */
+            if (*text == 0x8f || *text == 0x92) x -= 2; /* О, С */
+            if (*text == 0xb1 || *text == 0xb4) x -= c == 0x84 ? 3 : 1; /* о, с */
+        } else if (side && c == 0xb3 && *text == 0xb1) { /* ро */
+            x = (int32_t)((uint32_t)x - 1);
+        } else if (side && c == 0x88 && (*text == 0x86 || *text == 0x91)) {
+            /* З borrows digit 3, whose bowl reaches the edge before Е or Р. */
+            x = (int32_t)((uint32_t)x + 1);
+        }
     }
 }
 

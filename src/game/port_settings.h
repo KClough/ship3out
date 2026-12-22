@@ -3,11 +3,12 @@
 
 #include <stdbool.h>
 #include "wipe/link.h"
+#ifndef SHIP_PSX
+#include "frontend_language.h"
+#endif
 
 /* The flat page is part of older native recordings' input contract. */
 enum { SHIP_PORT_SETTINGS_FRONT_ROW = 7 };
-#define SHIP_PORT_SETTINGS_TITLE "PORT SETTINGS"
-#define SHIP_SETTINGS_MISC_TITLE "MISC SETUP"
 
 typedef enum {
     SHIP_SETTINGS_LEGACY, SHIP_SETTINGS_OPTIONS, SHIP_SETTINGS_AUDIO, SHIP_SETTINGS_VIDEO,
@@ -63,9 +64,28 @@ typedef struct {
     bool open, changed;
 } ShipPortSettings;
 
-static inline const char *ship_settings_controls_title(const ShipPortSettings *settings)
+#ifndef SHIP_PSX
+static inline unsigned ship_settings_language(const ShipPortSettings *settings)
 {
-    return settings->values.input_devices & LINK_INPUT_CONTROL_SETUP ? "CONTROL SETUP" : "CONTROLLERS";
+    unsigned row = (settings->values.flags & LINK_SETTINGS_LANGUAGE_MASK) >> LINK_SETTINGS_LANGUAGE_SHIFT;
+    return row && row <= SHIP_LANGUAGE_ROWS ? ship_frontend_language_selector((int)row - 1) : 2;
+}
+#endif
+
+/* Native categories also appear in the race's pause menu. */
+static inline const char *ship_settings_category(const ShipPortSettings *settings, ShipSettingsPage page)
+{
+    const bool setup = (settings->values.input_devices & LINK_INPUT_CONTROL_SETUP) != 0;
+#ifndef SHIP_PSX
+    ShipPortText key = page == SHIP_SETTINGS_MISC ? PORT_MISC :
+                       page == SHIP_SETTINGS_LEGACY ? PORT_LEGACY :
+                       setup ? PORT_CONTROLS : PORT_CONTROLLERS;
+    return ship_port_text(ship_settings_language(settings), key);
+#else
+    if (page == SHIP_SETTINGS_MISC) return "MISC SETUP";
+    if (page == SHIP_SETTINGS_LEGACY) return "PORT SETTINGS";
+    return setup ? "CONTROL SETUP" : "CONTROLLERS";
+#endif
 }
 
 static inline bool ship_settings_name_editor(const ShipPortSettings *settings, ShipSettingsPage page)

@@ -177,7 +177,7 @@ typedef struct {
     bool       skip_movies;
     bool       analog_airbrakes[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
-    unsigned   language;       /* 0 asks on boot; otherwise retail language index + 1 */
+    unsigned   language;       /* 0 asks on boot; otherwise one-based language menu row */
     int        startup_updates; /* -1 ask, 0 disabled, 1 enabled */
     int64_t    last_update_check;
     OsdMode    osd_mode;

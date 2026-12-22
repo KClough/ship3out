@@ -37,7 +37,7 @@ void ship_recording_browser_list(ShipRecordingBrowser *browser)
             size_t next = capacity ? capacity * 2 : 16;
             ShipRecordingFile *files = realloc(browser->files, next * sizeof *files);
             if (!files) {
-                browser->notice = "COULD NOT LIST ALL RECORDINGS";
+                browser->notice = PORT_FE_RECORDING_LIST_ERROR;
                 break;
             }
             browser->files = files;
@@ -62,5 +62,5 @@ void ship_recording_browser_delete(ShipRecordingBrowser *browser)
                                              browser->files[selected].name) && remove(path) == 0;
     ship_recording_browser_list(browser);
     if (browser->count) browser->focus = browser->selected = selected < browser->count ? selected : browser->count - 1;
-    browser->notice = removed ? "RECORDING DELETED" : "COULD NOT DELETE RECORDING";
+    browser->notice = removed ? PORT_FE_RECORDING_DELETED : PORT_FE_RECORDING_DELETE_ERROR;
 }
