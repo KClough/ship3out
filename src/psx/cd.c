@@ -109,13 +109,20 @@ void psx_music_init(ShipGame *game)
     game->playlist = (ShipMusicPlaylist){.tracks = tracks, .count = count - 1, .retail_order = count == 14};
 }
 
+bool psx_music_play_at(uint8_t *msf)
+{
+    /* The SDK treats a non-null Play parameter as a location, not a
+     * one-byte track number. Don't override the explicit seek below. */
+    u_char mode = CdlModeDA | CdlModeAP;
+    playing = CdControlB(CdlSetmode, &mode, NULL) &&
+        CdControl(CdlSetloc, msf, NULL) && CdControlB(CdlPlay, NULL, NULL);
+    return playing;
+}
+
 bool cdda_play_track(const ShipMusicPlaylist *playlist, unsigned track)
 {
     if (!ship_music_track(playlist, track)) return false;
-    u_char mode = CdlModeDA | CdlModeAP;
-    u_char number = (track / 10) * 16 + track % 10;
-    playing = CdControlB(CdlSetmode, &mode, NULL) && CdControlB(CdlPlay, &number, NULL);
-    return playing;
+    return psx_music_play_at((u_char *)&game.music_toc[track]);
 }
 
 bool cdda_playing(void)

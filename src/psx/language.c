@@ -16,8 +16,13 @@ void ship_language_select(ShipLanguageResources *resources, u32 language)
     /* Data reads displace frontend CD-DA. Resume at its absolute MSF rather
      * than letting the next music update mistake the seek for track end. */
     u_char location[8];
-    const bool playing = cdda_playing();
-    if (playing && (!CdControlB(CdlGetlocP, NULL, location) || !CdControlB(CdlPause, NULL, NULL))) abort();
+    bool resume = false;
+    if (cdda_playing()) {
+        /* A seek may not have reached an audio track yet. Let the music
+         * update restart it rather than playing from a data sector. */
+        resume = CdControlB(CdlGetlocP, NULL, location) && location[0] >= 2 && location[0] != 0xaa;
+        cdda_stop();
+    }
     char path[] = "\\LANG0.BIN;1";
     path[5] += language;
     u32 size = ship_file_size(&game.files, path);
@@ -28,11 +33,7 @@ void ship_language_select(ShipLanguageResources *resources, u32 language)
     resources->capacity = (size + 3) & ~3u;
     resources->buffer = ship_heap_alloc_rear(ship_main_heap, resources->capacity);
     if (!resources->buffer || ship_read_file(&game.files, path, resources->buffer) != size) abort();
-    if (playing) {
-        u_char mode = CdlModeDA | CdlModeAP, resume = 0;
-        if (!CdControlB(CdlSetmode, &mode, NULL) || !CdControl(CdlSetloc, location + 5, NULL) ||
-            !CdControlB(CdlPlay, &resume, NULL)) abort();
-    }
+    if (resume) psx_music_play_at(location + 5);
 
     u8 *cursor = resources->buffer;
     u8 *end = cursor + size;
