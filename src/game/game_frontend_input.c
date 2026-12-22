@@ -287,6 +287,7 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
     /* The editor runs after the frame's draw, which fast menus reorder. */
     assert(!(game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU));
     ShipExtendedTextRenderer *text = &game->host->fonts.renderer;
+    POLY_FT4 *prompt_start = text->base.next;
     ShipTextRenderer basic = text->base;
     basic.next = (POLY_FT4 *)game->host->renderer.packets;
     const ShipMenuText menu = {
@@ -313,7 +314,7 @@ static void frontend_name_entry(ShipGame *game, const ShipMenuInput *input)
     };
     const int32_t result = ship_name_edit(&name, mode == 4 ? race_primary_racer : race_secondary_racer, -1, &field);
     game->host->renderer.packets = (uint8_t *)basic.next;
-    game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+    game->host->frame.primitive_count += (int32_t)(text->base.next - prompt_start);
     if (result) {
 #ifndef SHIP_PSX
         if (name.movie_cheat) frontend_movie_cheat(game);

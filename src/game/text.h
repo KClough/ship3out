@@ -78,11 +78,11 @@ typedef enum { SHIP_PAUSE_TEXT_NORMAL, SHIP_PAUSE_TEXT_SELECTED, SHIP_PAUSE_TEXT
 void ship_text_pause_small(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, ShipPauseTextStyle style);
 
 enum { SHIP_TEXT_SIDE_DISABLED = 0x303, SHIP_TEXT_SIDE_AMBER, SHIP_TEXT_SIDE_AMBER_DARK, SHIP_TEXT_SIDE_MUTED };
-/* The tinted side modes above need modulated texturing, which no retail mode
- * sets or clears. They park the packet's previous raw-texture bit in pad2
- * (ignored by the GPU) as SHIP_TEXT_TINT_MARK | bit; the next retail glyph in
- * that packet gets the bit back, or drops it when it rewrites the code. */
+#ifndef SHIP_PSX
+/* Host callers preconfigure raw or modulated packets. Preserve that bit in
+ * GPU-ignored padding while a tinted side glyph overrides it. */
 enum { SHIP_TEXT_TINT_MARK = 0x7470 };
+#endif
 /* Retail 8010f248: 16-bit width of a string as 80105b78 would draw it. Modes
  * of 20 or more select no font in retail (undefined), so native aborts. */
 int16_t ship_text_string_width(const ShipTextRenderer *, const uint8_t *text, int32_t mode,
@@ -141,7 +141,8 @@ static inline int ship_text_marquee_offset(int limit, unsigned fields)
     return phase < 60 + travel ? delta : limit - delta;
 }
 
-/* Retail 8010eac4; packets are already initialized by the caller. Font 18
+/* Retail 8010eac4: host callers supply initialized packets. On PSX the
+ * shared pool is reinitialized per glyph, raw except for side tints. Font 18
  * uses modes 0..4, font 8 uses 0..9, 0x200/0x201, 0x900/0x901, font 9
  * uses 6..9, and font 16 accepts any mode. Other font sizes return retail's
  * 6/18 selector residue without emitting or advancing a packet. */

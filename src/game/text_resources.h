@@ -37,7 +37,7 @@ void ship_font_configure(ShipFontLayouts *fonts, s32 font, s32 mode);
 #endif
 
 /* Font-resource portion of 80104ac4: actual packed font TIM bank, texture
- * selectors, a page of initialized FT4 packets per buffer and the six configured layouts.
+ * selectors, a packet page per buffer and the six configured layouts.
  * Loading/frame scheduling and HUD remain explicit calls owned by the front
  * end, not hidden side effects of glyph decoding. Renderer head is supplied
  * by the native display owner. */

@@ -74,7 +74,9 @@ static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int hei
     poly->u3 = poly->u1;
     poly->v3 = glyph->v + height;
     poly->r0 = poly->g0 = poly->b0 = shade;
+#ifndef SHIP_PSX
     if ((poly->pad2 & ~1u) == SHIP_TEXT_TINT_MARK) poly->pad2 = 0;
+#endif
     return poly;
 }
 

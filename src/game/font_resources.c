@@ -40,8 +40,10 @@ void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textur
         .font8_textures = {base+11,base+6,base+7,base+8,base+9,base+10},
         .side8_textures = {base+12,base+13}, .side9_textures = {base+25,base+26},
         .font16_textures = {base+17,base+14,base+15,base+16}};
+#ifndef SHIP_PSX
     for (unsigned i = 0; i < SHIP_TEXT_PACKETS; ++i) {
         SetPolyFT4(&packets[i]); packets[i].tpage = 0x19; packets[i].code = 0x2d;
         packets[i].r0 = packets[i].g0 = packets[i].b0 = 255; SetSemiTrans(&packets[i], 0);
     }
+#endif
 }

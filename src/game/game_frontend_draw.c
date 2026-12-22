@@ -995,7 +995,14 @@ void ship_game_frontend_draw(ShipGame *game)
         .depth = &front->fade, .buffer = (unsigned)game->host->frame.index,
     };
     ShipExtendedTextRenderer *text = &game->host->fonts.renderer;
-    text->base.next = game->host->text_packets + game->host->frame.primitive_base;
+#ifdef SHIP_PSX
+    /* Records alone can exceed the HUD's 300 glyphs. No course is being
+     * drawn here: borrow its 750 FT4s for the lifetime of this DMA page. */
+    POLY_FT4 *first = game->host->renderer.quads;
+#else
+    POLY_FT4 *first = game->host->text_packets + game->host->frame.primitive_base;
+#endif
+    text->base.next = first;
     text->base.head = game->host->renderer.ot;
 #ifndef SHIP_PSX
     game->host->frame.menu_pending.menu.view = 0;
@@ -1033,13 +1040,13 @@ void ship_game_frontend_draw(ShipGame *game)
             frontend_string(game, text, FRONTEND_TEXT(game, FE_CONTINUE), 40, 110, 2);
             ship_menu_target(SHIP_MENU_UPDATE, 0, 32, 109, 100, 13);
         }
-        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - first);
         return;
     }
 #ifndef SHIP_PSX
     if (front->recordings.open) {
         frontend_recordings(game, text);
-        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - first);
         return;
     }
 #endif
@@ -1055,7 +1062,7 @@ void ship_game_frontend_draw(ShipGame *game)
         frontend_menu_hint(game, text, LINK_MENU_CONFIRM, ship_port_text(game->display_mode, PORT_FE_CONFIRM), 40, 222);
         frontend_menu_hint(game, text, LINK_MENU_BACK, ship_port_text(game->display_mode, PORT_FE_CANCEL), 40, 235);
 #endif
-        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - first);
         return;
     }
     const bool player_menu = link_player_menu(game->port_settings.values.input_devices);
@@ -1069,7 +1076,7 @@ void ship_game_frontend_draw(ShipGame *game)
         frontend_subtitle(game, text, section == SHIP_SETTINGS_VIDEO && settings->values.video_preset ? 81 : 83);
         ship_port_settings_draw(game, section, text, NULL);
         frontend_legend(game, &draw, text);
-        game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+        game->host->frame.primitive_count = (int32_t)(text->base.next - first);
         return;
     }
 #endif
@@ -1212,5 +1219,5 @@ void ship_game_frontend_draw(ShipGame *game)
         frontend_player_mode(game, &draw, text);
     /* MainFeLoop's handler for the screen 800d4d04 drew. */
     if (screen == 37) frontend_attract(game, &draw, text);
-    game->host->frame.primitive_count = (int32_t)(text->base.next - game->host->text_packets) - game->host->frame.primitive_base;
+    game->host->frame.primitive_count = (int32_t)(text->base.next - first);
 }

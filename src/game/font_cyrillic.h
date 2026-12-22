@@ -35,8 +35,9 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
         }
         return false;
     }
+    /* Only Д, Ц and Щ have feet below the baseline. */
     if (y >= h) return (letter == 4 && (left || right)) ||
-        ((letter == 22 || letter == 25) && right) || (letter == 20 && center);
+        ((letter == 22 || letter == 25) && right);
     switch (letter) {
     case 1: return left || top || mid || bottom || (right && y >= h/2); /* Б */
     case 3: return left || top; /* Г */

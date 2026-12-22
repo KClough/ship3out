@@ -116,6 +116,12 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
     poly->u3 = glyph->u + width + 1;
     poly->v3 = glyph->v + font;
     poly->clut = tex->header.component_2_or_clut;
+#ifdef SHIP_PSX
+    /* Fitted labels and scroll marks share these slots. A previous frame
+     * can leave a modulated quad or even a shorter triangle here. */
+    setPolyFT4(poly);
+    setShadeTex(poly, !tinted);
+#else
     if (tinted) {
         if ((poly->pad2 & ~1u) != SHIP_TEXT_TINT_MARK) poly->pad2 = SHIP_TEXT_TINT_MARK | (poly->code & 1);
         setShadeTex(poly, 0);
@@ -123,6 +129,7 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         setShadeTex(poly, poly->pad2 & 1);
         poly->pad2 = 0;
     }
+#endif
 
     if (mode == 6 || mode == 7 || mode == 0x900 || tinted) {
         if (mode == 0x900) {
