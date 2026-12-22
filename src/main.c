@@ -2550,7 +2550,7 @@ static LinkSettings game_settings(const Config *cfg, unsigned box_limit, OsdMode
     const VideoProfile *profile = &cfg->video[renderer];
     LinkSettings settings = {
         .flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 | LINK_SETTINGS_MOVIE_OPTION |
-                 LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_GAME_MENU |
+                 LINK_SETTINGS_NAME_EDITOR | LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_LANGUAGE_OPTION |
                  LINK_SETTINGS_MENU_BACK |
                  (cfg->language << LINK_SETTINGS_LANGUAGE_SHIFT) |
                  (presentation ? LINK_SETTINGS_PRESENTATION |

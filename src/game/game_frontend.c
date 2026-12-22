@@ -18,6 +18,7 @@
 #include "wipe/config.h"
 #ifdef SHIP_PSX
 #include "psx.h"
+#include "frontend_psx.h"
 #include "nfe_state.h"
 #include <kernel.h>
 #include <libapi.h>
@@ -63,6 +64,9 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
         ship_asset_put16(russian->retained + 0xda, 166);
         ship_asset_put16(languages->title + 0x42, SHIP_LANGUAGE_ROWS);
     }
+#ifdef SHIP_PSX
+    ship_game_frontend_setup_pages(game);
+#endif
     if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) {
         ShipFrontendMenuPage *main = &front->pages[3];
         unsigned row = ship_asset_u16(main->title + 0x42);
@@ -336,6 +340,12 @@ static void frontend_device_pages(ShipGame *game)
     ship_asset_put16(pages[14].title + 0x42, 10);
     pages[13].items[2].enabled = ship_controller_actuators(&game->host->controller, 0) ||
                                   ship_controller_actuators(&game->host->controller, 4);
+#ifdef SHIP_PSX
+    /* Don't navigate an empty binding page or wait for input from a
+     * disconnected second pad. The editor only commits on Exit. */
+    if ((front->screen == 14 || front->screen == 15 || front->screen == 21) &&
+        !(front->connected & (1u << pages[13].selected))) front->screen = 13;
+#endif
     for (unsigned port = 0; port < 2; ++port) {
         const uint16_t type = front->pads[port].type;
         if (type == 0x4100 || type == 0x7300 || type == 0x2300) {
@@ -346,7 +356,9 @@ static void frontend_device_pages(ShipGame *game)
                 pages[14].items[2].enabled = pages[14].items[7].enabled = buttons;
             }
         } else if (ship_frontend_return(port + 1, front->screen, pages[13].selected, pages[12].selected)) {
+#ifndef SHIP_PSX
             ship_asset_put16(pages[14].title + 0x42, 0);
+#endif
         }
     }
 }
@@ -525,12 +537,12 @@ static const char game_save[] = "bu00:" CARD_GAME_FILE;
 _Static_assert(offsetof(PlayerProfile, best[2]) == PROFILE_BYTES, "retail profile payload");
 
 #ifdef SHIP_PSX
-/* File offset 0x3100, outside both retail transfers. The tag includes a
- * format version; the inverted pair rejects damaged settings independently
- * of the retail profile. FPS codes follow the PsxFps order in version 1. */
+/* File offset 0x3100, outside both retail transfers. Extend S3V1 in
+ * place: older files have zeros after the video pairs. Check the language
+ * independently so damage to either setting doesn't invalidate the other. */
 static const uint8_t video_tag[4] = {'S', '3', 'V', 1};
-enum { SAVE_VIDEO_BYTES = 8 };
-_Static_assert(SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES <= SAVE_BYTES, "video settings fit card");
+enum { SAVE_VIDEO_BYTES = 8, SAVE_SETTINGS_BYTES = SAVE_VIDEO_BYTES + 2 };
+_Static_assert(SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES <= SAVE_BYTES, "settings fit card");
 #endif
 
 bool ship_game_save_exists(void)
@@ -598,8 +610,20 @@ static void merge_profile(const uint8_t source[PROFILE_BYTES])
         }
 }
 
-/* Digital action order in the save. */
-static const uint8_t save_actions[] = {5, 1, 0, 2, 4, 3, 6, 7};
+void ship_game_frontend_apply_controls(ShipGame *game, const uint8_t *bindings)
+{
+    static const uint8_t actions[] = {5, 1, 0, 2, 4, 3, 6, 7};
+    ShipFrontendRuntime *front = &game->host->frontend;
+    for (unsigned p = 0; p < 2; ++p)
+        for (unsigned mode = 0; mode < 3; ++mode) {
+            /* Digital and DualShock use the same physical buttons. */
+            const uint8_t *row = bindings + p * 54 + (mode == 1 ? 18 : 0);
+            memcpy(front->controls + p * 54 + mode * 18, row, 18);
+            for (unsigned i = 0; i < sizeof actions; ++i)
+                game->controls.action[actions[i]][p][mode] = ship_asset_u16(row + 2 * i);
+        }
+    memcpy(front->card + 0x34, front->controls, sizeof front->controls);
+}
 
 /* Shared progress; automatic saves keep the card's retail settings while
  * ship3out.cfg owns the PC and console settings. */
@@ -685,14 +709,7 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long byte
     entry->p2_twist_dead_zone = data[0x232a];
     entry->p2_twist_endpoint = data[0x232b];
     load_progress(game, data);
-    for (unsigned p = 0; p < 2; ++p)
-        for (unsigned mode = 0; mode < 3; ++mode) {
-            const uint8_t *row = data + SAVE_CONTROLS + p * 54 + (mode == 1 ? 18 : 0);
-            memcpy(front->controls + p * 54 + mode * 18, row, 18);
-            for (unsigned i = 0; i < sizeof save_actions; ++i)
-                game->controls.action[save_actions[i]][p][mode] = ship_asset_u16(row + 2 * i);
-        }
-    memcpy(front->card + 0x34, front->controls, sizeof front->controls);
+    ship_game_frontend_apply_controls(game, data + SAVE_CONTROLS);
     front->presentation_mode = 2;
     game->sound_mode = entry->mono_audio ? 1 : 2;
     ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
@@ -700,10 +717,16 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long byte
     ship_sound_master_volume(&game->sound, entry->sfx_volume, entry->sfx_volume);
 #ifdef SHIP_PSX
     const uint8_t *video = image + SAVE_TRANSFER_BYTES;
-    if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES &&
-        !memcmp(video, video_tag, sizeof video_tag) && video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
-        (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
-        psx_video_apply((PsxFps)video[4], video[5]);
+    if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES && !memcmp(video, video_tag, sizeof video_tag)) {
+        if (video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
+            (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
+            psx_video_apply((PsxFps)video[4], video[5]);
+        if (bytes >= SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES &&
+            video[8] >= 1 && video[8] <= SHIP_LANGUAGE_ROWS && (video[8] ^ video[9]) == 0xff) {
+            ship_game_frontend_set_language(game, video[8] - 1);
+            if (front->screen == 1) front->screen = 0;
+        }
+    }
 #endif
     return SHIP_SAVE_LOADED;
 }
@@ -726,6 +749,8 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
         video[5] = psx_ntsc;
         video[6] = (uint8_t)~video[4];
         video[7] = (uint8_t)~video[5];
+        video[8] = ship_frontend_language_row(game->display_mode) + 1;
+        video[9] = (uint8_t)~video[8];
 #endif
         return ship_psyz_card_replace(game_save, image, sizeof image) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
     }
@@ -738,7 +763,7 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
 
 #ifdef SHIP_PSX
 /* BIOS reads whole 128-byte sectors. Stop after the sector containing
- * the video settings; never reserve a save buffer in the race image. */
+ * the video and language settings; don't reserve a buffer in the race image. */
 enum { AUTOLOAD_BYTES = SAVE_TRANSFER_BYTES + 128 };
 static uint8_t *autoload_image;
 static int autoload_fd;

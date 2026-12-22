@@ -64,24 +64,18 @@ typedef struct {
     bool open, changed;
 } ShipPortSettings;
 
-#ifndef SHIP_PSX
-static inline unsigned ship_settings_language(const ShipPortSettings *settings)
-{
-    unsigned row = (settings->values.flags & LINK_SETTINGS_LANGUAGE_MASK) >> LINK_SETTINGS_LANGUAGE_SHIFT;
-    return row && row <= SHIP_LANGUAGE_ROWS ? ship_frontend_language_selector((int)row - 1) : 2;
-}
-#endif
-
-/* Native categories also appear in the race's pause menu. */
-static inline const char *ship_settings_category(const ShipPortSettings *settings, ShipSettingsPage page)
+/* Draw in the active language, not the host's saved startup choice. */
+static inline const char *ship_settings_category(const ShipPortSettings *settings, ShipSettingsPage page,
+                                                 unsigned language)
 {
     const bool setup = (settings->values.input_devices & LINK_INPUT_CONTROL_SETUP) != 0;
 #ifndef SHIP_PSX
     ShipPortText key = page == SHIP_SETTINGS_MISC ? PORT_MISC :
                        page == SHIP_SETTINGS_LEGACY ? PORT_LEGACY :
                        setup ? PORT_CONTROLS : PORT_CONTROLLERS;
-    return ship_port_text(ship_settings_language(settings), key);
+    return ship_port_text(language, key);
 #else
+    (void)language;
     if (page == SHIP_SETTINGS_MISC) return "MISC SETUP";
     if (page == SHIP_SETTINGS_LEGACY) return "PORT SETTINGS";
     return setup ? "CONTROL SETUP" : "CONTROLLERS";

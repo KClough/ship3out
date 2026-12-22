@@ -48,6 +48,7 @@ typedef struct {
     const char (*pilot_names)[9];
     void (*autopilot)();
     ShipPortSettings *port_settings; /* NULL during retail comparisons */
+    unsigned language;
 } ShipPauseMenu;
 /* Retail 801280c8 / 8012850c / 80128cb0 / 8012995c / 8012a7d8. */
 bool ship_menu_pad_missing(Racer *, const int32_t *wrecks, CountdownState *, int32_t mode,

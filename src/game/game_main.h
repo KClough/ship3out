@@ -252,6 +252,7 @@ static inline bool ship_game_race_substep_actions(const ShipGame *game)
 }
 
 const char *ship_settings_title(const ShipGame *, ShipSettingsPage);
+void ship_game_step_language(ShipGame *, int direction, bool paused);
 ShipSettingsAction ship_port_settings_input(ShipGame *, ShipSettingsPage, const ShipMenuInput *, bool paused);
 void ship_port_settings_draw(const ShipGame *, ShipSettingsPage, ShipExtendedTextRenderer *, const ShipMenuText *pause);
 void ship_port_settings_hint(const ShipGame *, ShipExtendedTextRenderer *, bool paused, int x, int y, int color);
@@ -301,6 +302,7 @@ void ship_game_frontend_open(ShipGame *game);
 void ship_game_frontend_begin(ShipGame *game);
 /* Rebuilds the same page bank after language selection without reloading assets. */
 void ship_game_frontend_pages_refresh(ShipGame *game);
+void ship_game_frontend_apply_controls(ShipGame *, const uint8_t *bindings);
 /* Continues MainFeLoop through its textures, pad sample, icons, text and
  * editable controls; leaves the resource/scene/sound finish to its caller. */
 void ship_game_frontend_assets(ShipGame *game);

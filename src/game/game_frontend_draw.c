@@ -3,6 +3,7 @@
 #include "frontend_language.h"
 #ifdef SHIP_PSX
 #include "psx.h"
+#include "frontend_psx.h"
 #endif
 #include "game_state.h"
 #include "game_scalars.h"
@@ -509,6 +510,10 @@ static void setup_row(ShipGame *game, ShipExtendedTextRenderer *text, int16_t la
     const int16_t y = (int16_t)ship_asset_u16(page->items[row].retained + 0xda);
     const int16_t font = (int16_t)ship_asset_u16(item + 0x32);
     int16_t x = (int16_t)ship_asset_u16(item + 0xd8);
+#ifdef SHIP_PSX
+    /* Name labels have no trailing space in several translations. */
+    if (!gap && value) gap = 9;
+#endif
     x = (int16_t)(x + gap + ship_text_extended_string(text, item, x, y, font, selected ? 6 : 8, game->text_shade));
     if (value) ship_text_extended_string(text, value, x, y, font, selected ? 7 : 8, game->text_shade);
     ship_menu_target(game->host->frontend.screen + 1, colors, (int16_t)ship_asset_u16(item + 0xd8) - 6,
@@ -550,7 +555,13 @@ static void frontend_game_setup(ShipGame *game, ShipExtendedTextRenderer *text)
         setup_row(game, text, 6, row, 6, 2, frontend_message(game, card[0x115] ? 49 : 50));
         ++row;
     }
+#ifdef SHIP_PSX
+    const int language = ship_frontend_language_row(game->display_mode);
+    setup_row(game, text, 7, row++, 7, 10, front->pages[1].items[language].retained);
+    setup_row(game, text, 8, row, 8, 0, NULL);
+#else
     setup_row(game, text, 7, row, 7, 0, NULL);
+#endif
 }
 
 /* 800c96f0: the legacy player-count screen. Live menus put these figures
@@ -673,7 +684,10 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
     case 30: confirm = cancel = false; break;
     case 37: hint = 299; confirm = cancel = false; break;
     case 22: return;
-    case 15: case 24: case 25: case 34: case 42:
+#ifndef SHIP_PSX
+    case 15:
+#endif
+    case 24: case 25: case 34: case 42:
         frontend_undrawn("legend", screen);
     default:
     menu_options: {
@@ -1180,6 +1194,10 @@ void ship_game_frontend_draw(ShipGame *game)
     case 2: rows = false; frontend_player_count(game, &draw, text); break;
     case 26: rows = false; frontend_eliminator(game, text); break;
 #ifdef SHIP_PSX
+    case 14: case 15: case 16:
+        rows = false;
+        ship_game_frontend_draw_values(game, text);
+        break;
     case 17: {
         static const char *const limits[PSX_FPS_COUNT] = {
             "FPS LIMIT  25", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
@@ -1202,9 +1220,9 @@ void ship_game_frontend_draw(ShipGame *game)
         break;
     }
 #else
-    case 17:
+    case 16: case 17:
 #endif
-    case 16: case 18: case 19:
+    case 18: case 19:
         frontend_undrawn("drawer", screen);
     case 24: case 25: frontend_undrawn("replay drawer", screen);
     case 13: ship_asset_put16(pages[14].title + 0x42, 10); break;

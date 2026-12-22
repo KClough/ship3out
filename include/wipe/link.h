@@ -88,8 +88,9 @@ enum {
 };
 /* New cancel/quit behavior is recorded with the other game menu settings. */
 #define LINK_SETTINGS_MENU_BACK UINT32_C(0x80000000)
-/* With LINK_INPUT_PLAYER_BRAKES, trigger feedback lives in input_devices,
- * freeing its legacy flag bits for the startup-update row and its value. */
+/* With LINK_INPUT_PLAYER_BRAKES, brake settings live in input_devices.
+ * Reuse the legacy bits so old recordings keep their original menu rows. */
+#define LINK_SETTINGS_LANGUAGE_OPTION (1u << 28)
 #define LINK_SETTINGS_UPDATE_OPTION (1u << 29)
 #define LINK_SETTINGS_STARTUP_UPDATES (1u << 30)
 enum { LINK_INPUT_DEVICE_MASK = 3, LINK_INPUT_DEVICE_BITS = 2, LINK_INPUT_DEVICE_SELECT = 1u << 4 };

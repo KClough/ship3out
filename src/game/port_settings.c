@@ -22,7 +22,7 @@ enum {
     INPUT_DEVICE, KEYBOARD_PAGE, KEY_BUTTON, KEY_CAPTURE, KEY_RESET, CONTROL_RESET, NAME_COLUMN,
     CONTROLLERS_PAGE, ACTION_PORT_1, ACTION_PORT_2, CONTROLLER_CHOICE, BIND_KEYS, BIND_PAD, BIND_AXIS,
     PRESET, PRESENTATION, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, TOUCH_OVERLAY, TOUCH_STEERING,
-    MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, STARTUP_UPDATES, DONE,
+    MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, STARTUP_UPDATES, LANGUAGE, DONE,
     GAME_FIRST, CONTROL_FIRST = GAME_FIRST + SHIP_GAME_OPTION_COUNT,
 };
 
@@ -64,7 +64,7 @@ static const uint8_t keyboard_rows[] = {KEY_BUTTON, KEY_CAPTURE, KEY_RESET, DONE
 static const uint8_t name_rows[] = {
     NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, DONE,
 };
-static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
+static const uint8_t misc_rows[] = {LANGUAGE, RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
 static const uint8_t action_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, GAME_PAGE, MISC_PAGE, CONTROLLERS_PAGE, DISC_FILES, DONE};
 static const uint8_t control_setup_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, CONTROLLERS_PAGE, GAME_PAGE, MISC_PAGE, DISC_FILES, DONE};
 static const uint8_t action_game_rows[] = {
@@ -215,7 +215,7 @@ const char *ship_settings_title(const ShipGame *game, ShipSettingsPage page)
     case SHIP_SETTINGS_AUDIO: return message(game, 118);
     case SHIP_SETTINGS_VIDEO: return message(game, 119);
     case SHIP_SETTINGS_GAME: return message(game, 116);
-    case SHIP_SETTINGS_MISC: case SHIP_SETTINGS_CONTROLLERS: return ship_settings_category(settings, page);
+    case SHIP_SETTINGS_MISC: case SHIP_SETTINGS_CONTROLLERS: return ship_settings_category(settings, page, language);
     case SHIP_SETTINGS_ACTION_PORT_1: return ship_port_text(language, PORT_PLAYER_1);
     case SHIP_SETTINGS_ACTION_PORT_2: return ship_port_text(language, PORT_PLAYER_2);
     case SHIP_SETTINGS_BIND_KEYS_1: case SHIP_SETTINGS_BIND_KEYS_2:
@@ -232,7 +232,7 @@ const char *ship_settings_title(const ShipGame *game, ShipSettingsPage page)
     case SHIP_SETTINGS_POSITION: return message(game, 157);
     case SHIP_SETTINGS_NAME_1: return message(game, 249);
     case SHIP_SETTINGS_NAME_2: return message(game, 250);
-    default: return ship_settings_category(settings, SHIP_SETTINGS_LEGACY);
+    default: return ship_settings_category(settings, SHIP_SETTINGS_LEGACY, language);
     }
 }
 
@@ -283,6 +283,8 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if ((row == WINDOW || row == SCALE) && (values->input_devices & LINK_INPUT_FIXED_DISPLAY)) return false;
     if ((row == TOUCH_OVERLAY || row == TOUCH_STEERING) && !(values->input_devices & LINK_INPUT_TOUCH)) return false;
     if (row == SKIP_MOVIES && !(values->flags & LINK_SETTINGS_MOVIE_OPTION)) return false;
+    if (row == LANGUAGE)
+        return (values->input_devices & LINK_INPUT_PLAYER_BRAKES) && (values->flags & LINK_SETTINGS_LANGUAGE_OPTION);
     if (row == STARTUP_UPDATES)
         return (values->input_devices & LINK_INPUT_PLAYER_BRAKES) && (values->flags & LINK_SETTINGS_UPDATE_OPTION);
     if ((row == INPUT_DEVICE || row == KEYBOARD_PAGE) &&
@@ -834,7 +836,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         }
         const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 : 0;
         const bool accept = row == OFFSET_RESET || row == CONTROL_RESET || row == PRESENTATION ||
-            row == TOUCH_STEERING || row == STARTUP_UPDATES ||
+            row == TOUCH_STEERING || row == STARTUP_UPDATES || row == LANGUAGE ||
             (row == OVERLAY && (values->input_devices & LINK_INPUT_OSD_MASK));
         if (row_disabled(values, row) || (!direction && !(accept && confirm))) return action;
         bool host = true;
@@ -955,6 +957,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
             break;
         case SKIP_MOVIES: values->flags ^= LINK_SETTINGS_SKIP_MOVIES; break;
         case STARTUP_UPDATES: values->flags ^= LINK_SETTINGS_STARTUP_UPDATES; break;
+        case LANGUAGE: ship_game_step_language(game, direction ? direction : 1, paused); break;
         case ANALOG_AIRBRAKES: case ADAPTIVE_AIRBRAKES: {
             const unsigned port = section == SHIP_SETTINGS_ACTION_PORT_2;
             unsigned brakes = link_settings_brakes(values, port);
@@ -1149,6 +1152,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
         return ship_port_text(language, v->flags & LINK_SETTINGS_AUTO_RECORD ? PORT_ON : PORT_OFF);
     case SKIP_MOVIES: return ship_port_text(language, v->flags & LINK_SETTINGS_SKIP_MOVIES ? PORT_ON : PORT_OFF);
     case STARTUP_UPDATES: return ship_port_text(language, v->flags & LINK_SETTINGS_STARTUP_UPDATES ? PORT_ON : PORT_OFF);
+    case LANGUAGE: return ship_port_text(language, PORT_LANGUAGE_NAME);
     case ANALOG_AIRBRAKES: return ship_port_text(language, link_settings_brakes(v, brake_port) & LINK_BRAKE_ANALOG ? PORT_ON : PORT_OFF);
     case ADAPTIVE_AIRBRAKES: {
         static const ShipPortText modes[] = {PORT_OFF, PORT_LIGHT, PORT_STRONG, PORT_OFF};
@@ -1177,14 +1181,15 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
 }
 
 /* The capture's conflict prompt: the captured input, the question and NO/YES. */
-static void conflict_draw(const ShipPortSettings *page, ShipExtendedTextRenderer *text, const ShipMenuText *small,
+static void conflict_draw(const ShipGame *game, ShipExtendedTextRenderer *text, const ShipMenuText *small,
                           int x, int y, int color, int shade)
 {
+    const ShipPortSettings *page = &game->port_settings;
     const char *candidate = page->input_menu.candidate;
     const int face = ship_text_face_button(candidate);
     if (face >= 0) ship_text_extended(text, 0x44 + face, x, y + 18, 8, 0x81, color);
     else ship_text_extended_string(text, (const uint8_t *)candidate, x, y + 18, 8, color, shade);
-    const unsigned language = ship_settings_language(page);
+    const unsigned language = game->display_mode;
     const char *no = ship_port_text(language, PORT_NO);
     const char *yes = ship_port_text(language, PORT_YES);
     const char *prompt = ship_port_text(language, PORT_INPUT_CONFLICT);
@@ -1221,7 +1226,7 @@ static void binding_draw(const ShipGame *game, ShipSettingsPage section, ShipExt
         ship_text_extended_string(text, (const uint8_t *)action, x, y, 8,
                                   prompt_color, shade);
         if (menu->status == LINK_CAPTURE_CONFLICT) {
-            conflict_draw(page, text, pause && device_labels ? pause : NULL, x, y, prompt_color, shade);
+            conflict_draw(game, text, pause && device_labels ? pause : NULL, x, y, prompt_color, shade);
         } else {
             const ShipPortText instruction = target == LINK_BIND_STICK ?
                 (!paired ? PORT_INPUT_STICK_RIGHT : menu->action == RACE_DOWN ?
@@ -1307,7 +1312,7 @@ static void map_draw(const ShipGame *game, ShipSettingsPage section, ShipExtende
         const char *label = menu->action < count ? map_label(map, menu->action, page->values.input_devices, language) : "";
         ship_text_extended_string(text, (const uint8_t *)label, x, y, 8, color, shade);
         if (menu->status == LINK_CAPTURE_CONFLICT) {
-            conflict_draw(page, text, pause, x, y, color, shade);
+            conflict_draw(game, text, pause, x, y, color, shade);
             return;
         }
         const bool stick = map <= LINK_MAP_PLAYER_2 && menu->action >= LINK_MAP_PITCH;
@@ -1427,6 +1432,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
         [SIM_RATE] = PORT_SIM_RATE, [INPUT_LAG] = PORT_INPUT_LAG, [TURBO] = PORT_TURBO,
         [OVERLAY] = PORT_OSD, [TOUCH_OVERLAY] = PORT_TOUCH_OVERLAY, [TOUCH_STEERING] = PORT_TOUCH_STEERING,
         [AUTO_RECORD] = PORT_RECORDING, [SKIP_MOVIES] = PORT_SKIP_MOVIES, [STARTUP_UPDATES] = PORT_STARTUP_UPDATES,
+        [LANGUAGE] = PORT_LANGUAGE,
         [ANALOG_AIRBRAKES] = PORT_ANALOG_BRAKES, [ADAPTIVE_AIRBRAKES] = PORT_FEEDBACK,
         [AUDIO_MODE] = PORT_AUDIO_MODE, [MUSIC_TRACK] = PORT_MUSIC_TRACK,
         [ADD_MUSIC] = PORT_ADD_MUSIC, [REMOVE_MUSIC] = PORT_REMOVE_MUSIC,
@@ -1510,8 +1516,9 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     const char *name = section == SHIP_SETTINGS_NAME_1 || section == SHIP_SETTINGS_NAME_2
         ? ship_settings_name_value(game, player) : NULL;
     const size_t name_length = name ? strlen(name) : 0;
-    const int value_column = legacy ? 256 : section == SHIP_SETTINGS_AUDIO ? 208 :
-                             section == SHIP_SETTINGS_MISC ? 328 : presets && !pause ? 216 : 280;
+    /* Align values across the page, leaving room for translated labels. */
+    const int value_column = legacy ? 256 : section == SHIP_SETTINGS_AUDIO ? 248 :
+                             section == SHIP_SETTINGS_MISC ? 328 : presets && !pause ? 232 : 288;
     if (name) {
         if (pause && video_v2)
             ship_text_fit_pause_label(pause->text, name, value_column, y - dy, 490, SHIP_PAUSE_TEXT_NORMAL);
@@ -1685,11 +1692,17 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
                                  mode, pause->link_mode, pause->font_override);
         } else {
             const int color = disabled ? SHIP_TEXT_SIDE_DISABLED : selected ? 7 : 8;
-            ship_text_extended_string(text, (const uint8_t *)label, 40, y, 8, color, shade);
-            if (value && marquee)
-                ship_text_side_marquee(text, (const uint8_t *)value, row_value_column, 490, y, color, shade, scroll);
-            else if (value)
-                ship_text_extended_string(text, (const uint8_t *)value, row_value_column, y, 8, color, shade);
+            const int x = 40;
+            const int width = ship_text_extended_string(text, (const uint8_t *)label, x, y, 8, color, shade);
+            if (value) {
+                /* Keep the same minimum gutter as the pause menu if a
+                 * translation extends past the usual column boundary. */
+                const int column = row_value_column < x + width + 14 ? x + width + 14 : row_value_column;
+                if (marquee)
+                    ship_text_side_marquee(text, (const uint8_t *)value, column, 490, y, color, shade, scroll);
+                else
+                    ship_text_extended_string(text, (const uint8_t *)value, column, y, 8, color, shade);
+            }
         }
         if (row == DONE) break;
         y += dy;

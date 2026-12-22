@@ -42,4 +42,9 @@ static inline int ship_frontend_language_selector(int row)
     return row;
 }
 
+static inline int ship_frontend_language_row(int selector)
+{
+    return selector == SHIP_LANGUAGE_RUSSIAN ? SHIP_LANGUAGE_ROWS - 1 : selector;
+}
+
 #endif

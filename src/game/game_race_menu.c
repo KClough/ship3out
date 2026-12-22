@@ -143,6 +143,7 @@ void ship_game_race_pause(ShipGame *game)
         .autopilot = (void (*)())ship_ai_control,
 #ifndef SHIP_PSX
         .port_settings = game->port_settings.values.flags & LINK_SETTINGS_ENABLED ? &game->port_settings : NULL,
+        .language = game->display_mode,
 #endif
     };
 #ifdef SHIP_PSX
@@ -183,7 +184,7 @@ void ship_game_race_pause(ShipGame *game)
             ship_port_settings_draw(game, settings->page, extended, &menu);
             ship_port_settings_hint(game, extended, true, 28, 218, 7);
             if (was_open)
-                ship_text_extended_string(extended, pause.help, 28, 236, 8, 7, game->text_shade);
+                ship_text_extended_string(extended, game->language.strings[0x10a], 28, 236, 8, 7, game->text_shade);
         }
         if (!fast && ship_port_settings_input(game, section, &input, true) == SHIP_SETTINGS_BACK) {
             const ShipSettingsPage parent = ship_settings_parent(section);

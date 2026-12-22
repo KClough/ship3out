@@ -268,12 +268,12 @@ adjust:
                 if (category <= CAT_GAME)
                     ship_menu_message(m, setup_messages[category], m->columns[0], y, mode);
                 else {
-                    const char *title = ship_settings_category(settings, category == CAT_MISC ?
-                                                              SHIP_SETTINGS_MISC : SHIP_SETTINGS_CONTROLLERS);
+                    const ShipSettingsPage page = category == CAT_MISC ? SHIP_SETTINGS_MISC : SHIP_SETTINGS_CONTROLLERS;
+                    const char *title = ship_settings_category(settings, page, s->language);
                     ship_text_string(m->text, (const uint8_t *)title, m->columns[0], y, mode, m->link_mode, m->font_override);
                 }
             } else if (i == port_row)
-                ship_text_string(m->text, (const uint8_t *)ship_settings_category(settings, SHIP_SETTINGS_LEGACY),
+                ship_text_string(m->text, (const uint8_t *)ship_settings_category(settings, SHIP_SETTINGS_LEGACY, s->language),
                                  m->columns[0], y, mode, m->link_mode, m->font_override);
             else {
                 const int32_t source = i - (categories && i > category_rows ? category_rows - 1 : i > port_row && port_row >= 0);

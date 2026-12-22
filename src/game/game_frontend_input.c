@@ -3,6 +3,7 @@
 #include "frontend_language.h"
 #ifdef SHIP_PSX
 #include "psx.h"
+#include "frontend_psx.h"
 #endif
 #include "game_state.h"
 #include "frontend_race.h"
@@ -25,7 +26,7 @@
 #include "ship_abort.h"
 #include <string.h>
 
-static void frontend_select_language(ShipGame *game, int row, bool confirmed)
+static void select_language(ShipGame *game, int row, bool confirmed)
 {
     ShipPortSettings *settings = &game->port_settings;
     game->display_mode = ship_frontend_language_selector(row);
@@ -36,6 +37,58 @@ static void frontend_select_language(ShipGame *game, int row, bool confirmed)
             ((uint32_t)(row + 1) << LINK_SETTINGS_LANGUAGE_SHIFT);
         if (confirmed) settings->changed = true;
     }
+}
+
+static void frontend_settings_from(ShipFrontendMenuPage *page, int16_t screen)
+{
+    ship_asset_put16(page->title + 0x44, (uint16_t)screen);
+    const unsigned exit = ship_asset_u16(page->title + 0x42) - 1;
+    ship_asset_put16(page->items[exit].retained + 0xe0, (uint16_t)screen);
+}
+
+#ifdef SHIP_PSX
+void ship_game_frontend_set_language(ShipGame *game, unsigned row)
+{
+    if (game->display_mode == ship_frontend_language_selector(row)) return;
+    ShipFrontendMenuPage *pages = game->host->frontend.pages;
+    /* Loading a card or changing language in Game Setup must not lose the
+     * selected game mode, the route into Options or the pending card edits. */
+    const uint16_t parent = ship_asset_u16(pages[11].title + 0x44);
+    int16_t selected[SHIP_FRONTEND_PAGES];
+    for (unsigned i = 0; i < SHIP_FRONTEND_PAGES; ++i) selected[i] = pages[i].selected;
+    select_language(game, row, true);
+    ship_game_frontend_pages_refresh(game);
+    for (unsigned i = 0; i < SHIP_FRONTEND_PAGES; ++i) pages[i].selected = selected[i];
+    frontend_settings_from(&pages[11], parent);
+    if (game->host->frontend.screen == 20)
+        frontend_settings_from(&pages[20], ship_asset_u16(pages[20].title + 0x44));
+}
+#else
+void ship_game_step_language(ShipGame *game, int direction, bool paused)
+{
+    int row = ship_frontend_language_row(game->display_mode);
+    row = (row + SHIP_LANGUAGE_ROWS + direction) % SHIP_LANGUAGE_ROWS;
+    select_language(game, row, true);
+    if (paused) {
+        /* Frontend pages will be rebuilt on return from the race. */
+        game->host->loading.label = game->language.strings[168];
+        return;
+    }
+
+    /* Filling the translated pages restores retail navigation defaults.
+     * Keep the originating menu and its cursor, including two-player mode. */
+    ShipFrontendMenuPage *pages = game->host->frontend.pages;
+    const int16_t parent = ship_asset_u16(pages[11].title + 0x44);
+    const int16_t selected = pages[parent].selected;
+    ship_game_frontend_pages_refresh(game);
+    frontend_settings_from(&pages[11], parent);
+    pages[parent].selected = selected;
+}
+#endif
+
+static void frontend_select_language(ShipGame *game, int row, bool confirmed)
+{
+    select_language(game, row, confirmed);
     ship_game_frontend_pages_refresh(game);
 }
 
@@ -72,8 +125,10 @@ static void frontend_destinations(ShipGame *game)
         ship_asset_put16(pages[3].items[0].retained + 0xe0, 43);
         pages[3].items[4].enabled = 0;
         pages[3].items[0].enabled = 1;
+#ifndef SHIP_PSX
         strcpy((char *)pages[11].items[5].retained, (const char *)game->language.strings[121]);
         pages[11].items[5].enabled = 1;
+#endif
         pages[12].items[1].enabled = pages[12].items[2].enabled = pages[12].items[3].enabled = 1;
         pages[12].items[6].enabled = extra;
         while (!pages[3].items[pages[3].selected].enabled) --pages[3].selected;
@@ -199,6 +254,14 @@ static void frontend_game_setup(ShipGame *game, const ShipMenuInput *input)
     pages[12].items[5].enabled = (front->connected & 1) && (front->connected & 2) &&
                                  (race_link_mode == 2 || pages[3].selected == 6);
     const int step = ship_menu_input(input, 2) ? 1 : ship_menu_input(input, 3) ? 2 : 0;
+#ifdef SHIP_PSX
+    if (pages[12].selected == 7 && (step || ship_menu_input(input, 5))) {
+        const int current = ship_frontend_language_row(game->display_mode);
+        ship_game_frontend_set_language(game, (current + SHIP_LANGUAGE_ROWS + (step == 1 ? -1 : 1)) % SHIP_LANGUAGE_ROWS);
+        frontend_sound(game, 6);
+        return;
+    }
+#endif
     if (!step) return;
     switch (pages[12].selected) {
     case 0:
@@ -399,9 +462,9 @@ void ship_game_frontend_input(ShipGame *game)
     ShipFrontendMenuPage *pages = front->pages;
     switch (front->screen) {
 #ifndef SHIP_PSX
-    case 17:
+    case 14: case 15: case 16: case 17: case 21:
 #endif
-    case 14: case 15: case 16: case 18: case 21: case 23: case 24:
+    case 18: case 23: case 24:
     case 25: case 30: case 34: case 42:
         frontend_unported("screen handler", front->screen);
     default:
@@ -635,6 +698,14 @@ void ship_game_frontend_input(ShipGame *game)
     }
     if (front->screen == 12) frontend_game_setup(game, &input);
 #ifdef SHIP_PSX
+    if (front->screen == 14 || front->screen == 15 || front->screen == 16) {
+        const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
+        const bool accept = ship_menu_input(&input, 5);
+        if ((step || accept) && ship_game_frontend_adjust(game, step, accept)) {
+            frontend_sound(game, accept ? 7 : 6);
+            return;
+        }
+    }
     if (front->screen == 17 && page->selected < 4) {
         const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
         if (step) {
@@ -764,7 +835,9 @@ void ship_game_frontend_input(ShipGame *game)
                        (const char *)game->language.strings[mode == 4 ? 0x3ec / 4 : 0x3f0 / 4]);
             }
         }
+#ifndef SHIP_PSX
         if (frontend_chosen(front) == 30) frontend_unported("link start", front->screen);
+#endif
         if (front->screen == 4) {
             const int16_t mode = pages[3].selected, option = pages[39].selected;
             const int16_t link = pages[40].selected;
@@ -844,16 +917,21 @@ void ship_game_frontend_input(ShipGame *game)
         if (chosen == 12 || chosen == 16 || chosen == 31 || (chosen == 17 && front->screen != 18))
             frontend_card_sync(game, 0);
         if (chosen == 14) memcpy(front->card + 0x34, front->controls, sizeof front->controls);
+#ifdef SHIP_PSX
+        if (chosen == 15) {
+            const bool second = pages[13].selected == 1;
+            front->card[0xc0] = second ? game->entry.p2_twist_center_offset : game->entry.p1_twist_center_offset;
+            front->card[0xc1] = second ? game->entry.p2_twist_endpoint : game->entry.p1_twist_endpoint;
+            front->card[0xc2] = second ? game->entry.p2_twist_dead_zone : game->entry.p1_twist_dead_zone;
+        }
+#else
         if (chosen == 15) frontend_unported("analog calibration", front->screen);
+#endif
         if (chosen == 11 && (front->screen == 19 || front->screen == 40 || front->screen == 41 ||
                              front->screen == 3 || front->screen == 39)) {
-            ship_asset_put16(pages[11].title + 0x44, (uint16_t)front->screen);
-            const unsigned exit = ship_asset_u16(pages[11].title + 0x42) - 1;
-            ship_asset_put16(pages[11].items[exit].retained + 0xe0, (uint16_t)front->screen);
+            frontend_settings_from(&pages[11], front->screen);
         }
-        /* Screens 16/17/18/37 stop at the handler check above, and 36 is
-         * handled there, so their confirm branches are unreachable. */
-        if ((front->screen == 12 && pages[12].selected == 7) || (front->screen == 16 && pages[16].selected == 4) ||
+        if ((front->screen == 12 && pages[12].selected == count - 1) || (front->screen == 16 && pages[16].selected == 4) ||
             (front->screen == 17 && pages[17].selected == 5) || (front->screen == 31 && pages[31].selected == 2)) {
             frontend_card_sync(game, 1);
             frontend_sound(game, 7);
@@ -902,7 +980,7 @@ void ship_game_frontend_input(ShipGame *game)
         if (front->screen == 18) frontend_unported("screen cancel", front->screen);
         const int16_t back = (int16_t)ship_asset_u16(pages[front->screen].title + 0x44);
         if (!(back == 2 && (front->connected & 1) && !(front->connected & 2)) && back != 999) {
-            if (front->screen == 16) frontend_unported("screen cancel", front->screen);
+            if (front->screen == 16) frontend_card_sync(game, 0);
             frontend_sound(game, 7);
             changed = true;
             front->screen = back;
