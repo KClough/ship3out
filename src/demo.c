@@ -863,7 +863,7 @@ static bool read_input_menu(Demo *d, const char *text, uint32_t *current, uint32
         for (unsigned row = 0; row < LINK_MAP_ROWS; row++)
             for (unsigned s = 0; s < LINK_MAP_SLOTS; s++)
                 if (!valid_input_label(menu.map_labels[page][row][s], LINK_INPUT_LABEL)) return false;
-    if ((inputs & LINK_INPUT_ADAPTIVE_PORTS) && (menu.adaptive_ports & ~3u)) return false;
+    if ((inputs & LINK_INPUT_ADAPTIVE_PORTS) && (menu.port_features & ~LINK_PORT_FEATURES)) return false;
     for (unsigned i = 0; i < LINK_PAD_SLOTS; i++)
         if (!valid_input_label(menu.devices[i], LINK_PAD_LABEL)) return false;
     for (unsigned p = 0; p < 2; p++) {

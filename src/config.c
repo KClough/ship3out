@@ -508,6 +508,7 @@ void config_defaults(Config *cfg)
     for (unsigned p = 0; p < 2; p++) {
         cfg->analog_airbrakes[p] = false;
         cfg->trigger_feedback[p] = 0;
+        cfg->rumble[p] = true;
         cfg->legacy_pad[p] = (uint8_t)(MAP_PAD_1 + p);
     }
     cfg->gpu_adapter = -1;
@@ -912,6 +913,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
         for (unsigned p = port; p < end_port; p++) cfg->analog_airbrakes[p] = enabled;
         return true;
     }
+    if (port_key && !strcmp(field, "rumble")) return parse_bool(value, &cfg->rumble[port]);
     if ((port_key && !strcmp(field, "trigger-feedback")) || !strcmp(key, "adaptive-airbrakes")) {
         unsigned mode;
         if (!strcmp(value, "off")) mode = 0;
@@ -1273,6 +1275,7 @@ static bool write_settings(const Config *cfg, FILE *f, bool print)
         {"port-2-analog-airbrakes", off_on[cfg->analog_airbrakes[1]]},
         {"port-1-trigger-feedback", feedback[cfg->trigger_feedback[0]]},
         {"port-2-trigger-feedback", feedback[cfg->trigger_feedback[1]]},
+        {"port-1-rumble", off_on[cfg->rumble[0]]}, {"port-2-rumble", off_on[cfg->rumble[1]]},
     };
     SavedSetting settings[SDL_arraysize(base_settings) + 2 + LINK_ORIGINAL_FIELDS];
     memcpy(settings, base_settings, sizeof base_settings);
@@ -1548,6 +1551,7 @@ bool config_save(const Config *cfg)
     for (unsigned p = 0; p < 2; p++) {
         EDIT(analog_airbrakes[p]);
         EDIT(trigger_feedback[p]);
+        EDIT(rumble[p]);
     }
 #undef EDIT
     save_video_edits(&out, launched, cfg);
