@@ -102,7 +102,7 @@ public class ShipActivity extends SDLActivity {
     private static final int REAR_L2 = 1, REAR_R2 = 2, REAR_ON = 4; /* REAR_ON: cover screen live, inner brake zones off. */
     private Object rearArea;
     private Class<?> rearAreaClass;
-    private boolean rearActive, rearStarting;
+    private boolean rearActive, rearStarting, rearSetup;
     private int rearSession, rearFailures; /* Callbacks from an ended session are ignored. */
     private int rearHeld;
     private static final float REAR_MARGIN = 0.12f; /* Touches this close to an edge are ignored (grip). */
@@ -163,7 +163,9 @@ public class ShipActivity extends SDLActivity {
             rearButtons(0);
             return;
         }
-        if (rearActive) return;
+        /* Setting the view reports the next state from inside the call. */
+        if (rearActive || rearSetup) return;
+        rearSetup = true;
         try {
             Object presentation = rearAreaClass.getMethod("getRearDisplayPresentation").invoke(rearArea);
             Class<?> pc = Class.forName("androidx.window.extensions.area.ExtensionWindowAreaPresentation");
@@ -173,6 +175,7 @@ public class ShipActivity extends SDLActivity {
             pad.setKeepScreenOn(true);
             pad.setOnTouchListener((v, e) -> { rearTouch(v, e); return true; });
             pc.getMethod("setPresentationView", View.class).invoke(presentation, pad);
+            if (!rearStarting) return; /* ended meanwhile */
             /* Only now does the cover screen replace the inner brake zones. */
             rearActive = true;
             rearStarting = false;
@@ -182,6 +185,8 @@ public class ShipActivity extends SDLActivity {
             Log.i("ship3out", "rear: presentation failed " + e);
             ++rearFailures;
             stopRear(); /* End the session; the next focus or fold change may retry. */
+        } finally {
+            rearSetup = false;
         }
     }
 
