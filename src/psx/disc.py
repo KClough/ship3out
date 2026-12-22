@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from pack import compress
+from movies import pack_movie
 
 program, files, iso, staging, font_tool = map(Path, sys.argv[1:])
 original = (files / 'SCES_028.45').read_bytes()
@@ -14,7 +15,9 @@ if hashlib.sha256(original).hexdigest() != '0213f5292fa1d995ebe61f42d5dbdb6614e4
     sys.exit('Expected the PAL Special Edition SCES_028.45 from your disc import')
 
 base = 0x80010000
-sdk = 0x8015c318 - base
+# The VLC decoder immediately precedes libgte. Its first 572 bytes
+# overlap the course arena, which is only reused after the movies.
+sdk = 0x8015bdc4 - base
 payload = original[2048:]
 
 # Use the same six width spans and TIM bank as startup_fonts. Only the
@@ -110,8 +113,13 @@ for directory in ('WIPEOUT3', 'WIPEOUTC'):
     for track in tracks:
         packed = staging / f'{directory}-{track.name}'
         archives.append(f'{directory}/{track.name[5:]}={packed}')
+movies = []
+for name in ('PSYG.STR', 'PSYGLEED.STR', 'WO3.STR'):
+    packed = staging / name
+    pack_movie(files / name, packed)
+    movies.append(f'{name}={packed}')
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
                 f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
                 f'COLD.BIN={program.with_suffix(".cold")}',
-                f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *archives], check=True)
+                f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *movies, *archives], check=True)

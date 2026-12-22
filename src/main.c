@@ -3314,13 +3314,15 @@ int main(int argc, char **argv)
         const char *path = cli.psx_disc;
         if (!path) {
             const char *base = SDL_GetBasePath();
-            if (!base || snprintf(image, sizeof image, "%spsx/2mb/ship3out.iso", base) >= (int)sizeof image)
+            if (!base || snprintf(image, sizeof image, "%spsx/ship3out.cue", base) >= (int)sizeof image)
+                return 1;
+            if (access(image, F_OK) && snprintf(image, sizeof image, "%spsx/ship3out.chd", base) >= (int)sizeof image)
                 return 1;
             path = image;
         }
         char resolved[PATH_MAX];
         if (!realpath(path, resolved) || access(resolved, R_OK) != 0) {
-            log_printf(stderr, LOG_DIFFERENCE, "[P] cannot read %s; run 'make psx-2mb' or pass --psx-disc FILE\n", path);
+            log_printf(stderr, LOG_DIFFERENCE, "[P] cannot read %s; run 'make psx' or 'make psx-chd', or pass --psx-disc FILE\n", path);
             return 1;
         }
         if (setenv("SHIP3OUT_PSX_DISC", resolved, 1)) return 1;

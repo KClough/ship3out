@@ -15,7 +15,7 @@ enum { SHIP_MOTION_UNITS = 840 };
  * solver, without linking the fractional solver through runtime inputs. */
 static inline bool ship_motion_split(ShipMotionStep step)
 {
-#ifdef SHIP_PSX_2MB
+#ifdef SHIP_PSX
     (void)step;
     return false;
 #else

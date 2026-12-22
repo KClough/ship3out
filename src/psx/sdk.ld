@@ -2,6 +2,15 @@
  * addresses, not offsets in the disc file. Keep the SDK and its data at
  * their original addresses: its internal calls are already linked. */
 
+/* LIBPRESS. The table builder precedes the VLC decoder and uses the
+ * scratchpad. The linked DMA1 wait at 80163b4c always blocks. */
+psx_vlc_table        = 0x8015bdc4;
+DecDCTvlc            = 0x8015be10;
+DecDCTReset          = 0x801637b8;
+DecDCTin             = 0x801637ec;
+DecDCTout            = 0x80163868;
+psx_mdec_wait        = 0x80163b4c;
+
 /* Fixed-point math */
 rsin                 = 0x8015c318;
 rcos                 = 0x8015c3e8;

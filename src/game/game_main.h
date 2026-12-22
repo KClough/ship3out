@@ -37,13 +37,8 @@ enum {
 #ifdef SHIP_PSX
     /* The CD window grows from the front, opposite resident course data.
      * Both frame pages live in the main heap, including split play. */
-#ifdef SHIP_PSX_2MB
     SHIP_GAME_TEMP_BYTES = 0xa4000,
     SHIP_GAME_MAIN_BYTES = 0x4e000,
-#else
-    SHIP_GAME_TEMP_BYTES = 0xa8000,
-    SHIP_GAME_MAIN_BYTES = 0x50000,
-#endif
 #else
     SHIP_GAME_TEMP_BYTES = 0x220000,
     SHIP_GAME_MAIN_BYTES = 0x400000,
@@ -55,8 +50,7 @@ typedef struct {
     uint8_t packets[2][81920];
 } ShipBootPages;
 
-/* The console reuses one course arena for each CD transfer. Its size
- * depends on whether the build also draws interpolation endpoints. */
+/* The console reuses the course arena for CD transfers. */
 typedef struct {
 #ifdef SHIP_PSX
     uint8_t *temp_heap;

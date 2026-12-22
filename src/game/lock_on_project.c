@@ -15,7 +15,7 @@ void ship_lock_on_project(ShipLockOn *lock, int32_t slot, const Ship *target, co
     int16_t y = (int16_t)(uint32_t)((uint32_t)target->pos.vy + (uint32_t)view->y);
     int16_t z = (int16_t)(uint32_t)((uint32_t)target->pos.vz + (uint32_t)view->z);
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_drawing_motion) {
+    if (psx_drawing_motion) {
         const unsigned ship = target - race_ships;
         x += psx_ship_offset(ship, 0);
         y += psx_ship_offset(ship, 1);

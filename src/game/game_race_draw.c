@@ -256,7 +256,7 @@ static void race_ship_queue(const ShipGame *game, unsigned index, unsigned selec
         memcpy(&body->pose[part], node->transform, sizeof(MATRIX));
     }
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) return;
+    if (psx_sampling) return;
 #endif
     const uint32_t owner = record ? SCENE_OWNER_SHIP + index * 4 : 0;
     for (unsigned part = 1; part < body->count; ++part)
@@ -370,7 +370,7 @@ static void race_ship_cockpit_draw(const ShipGame *game, unsigned index, const V
     ShipBodyFrame *body = publish_body(race->visual, index, lit ? SHIP_LIT_HULL : SHIP_COCKPIT, index, 1, tint);
     memcpy(body->pose, node->transform, sizeof(MATRIX));
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) return;
+    if (psx_sampling) return;
 #endif
     ViewObject local = {0};
     memcpy(&local, body->pose, sizeof(MATRIX));
@@ -610,7 +610,7 @@ void ship_game_race_view_shadows(const ShipGame *game, const ShipFleetVisit *vis
     };
     ship_shadow_publish(frame, &shadows, race_ships);
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) return;
+    if (psx_sampling) return;
 #endif
     if (stepped) {
         ship_scene_classic_runs(game->host->renderer.ot, SCENE_CLASSIC_MIDDLE);

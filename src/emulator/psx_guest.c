@@ -3,8 +3,11 @@
 #include "psx_guest.h"
 
 #include <fcntl.h>
+#include <libchdr/cdrom.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -52,27 +55,101 @@ static const void *span(Image file, size_t at, size_t length)
     return at <= file.size && length <= file.size - at ? file.data + at : NULL;
 }
 
-/* As on the console, only the first directory sector is used. */
-static Image iso_file(Image disc, const char *name)
+/* Only track 1 is needed to match probes. The generated CUE and CHD
+ * both contain raw Mode 2 Form 1 sectors, starting at file sector 0. */
+typedef struct {
+    Image file;
+    chd_file *chd;
+    uint8_t *hunk;
+    uint32_t frames, cached;
+    bool raw;
+} Disc;
+
+static bool open_disc(Disc *disc, const char *path, size_t dir)
 {
-    const uint8_t *volume = span(disc, 16 * 2048, 2048);
-    if (!volume || memcmp(volume, "\1CD001", 6)) return (Image){0};
+    const char *ext = strrchr(path, '.');
+    if (ext && !strcasecmp(ext, ".chd")) {
+        if (chd_open(path, CHD_OPEN_READ, NULL, &disc->chd) != CHDERR_NONE) return false;
+        const chd_header *header = chd_get_header(disc->chd);
+        if (header->unitbytes != CD_FRAME_SIZE || !header->hunkbytes || header->hunkbytes % CD_FRAME_SIZE)
+            return false;
+        disc->frames = header->hunkbytes / CD_FRAME_SIZE;
+        disc->cached = UINT32_MAX;
+        disc->hunk = malloc(header->hunkbytes);
+        return disc->hunk != NULL;
+    }
+    if (ext && !strcasecmp(ext, ".cue")) {
+        FILE *cue = fopen(path, "r");
+        if (!cue) return false;
+        char bin[4096], name[256];
+        int end = 0;
+        int fields = fscanf(cue, " FILE \"%255[^\"]\" BINARY TRACK 01 MODE2/2352 INDEX 01 00:00:00%n", name, &end);
+        fclose(cue);
+        if (fields != 1 || !end || strchr(name, '/') || dir + strlen(name) >= sizeof bin) return false;
+        memcpy(bin, path, dir);
+        strcpy(bin + dir, name);
+        disc->file = map_file(bin);
+        disc->raw = true;
+    } else {
+        disc->file = map_file(path);
+    }
+    return disc->file.data != NULL;
+}
+
+static const uint8_t *sector_data(Disc *disc, uint32_t lba)
+{
+    if (disc->chd) {
+        uint32_t index = lba / disc->frames;
+        if (index >= chd_get_header(disc->chd)->hunkcount) return NULL;
+        if (index != disc->cached) {
+            if (chd_read(disc->chd, index, disc->hunk) != CHDERR_NONE) return NULL;
+            disc->cached = index;
+        }
+        return disc->hunk + (lba % disc->frames) * CD_FRAME_SIZE + 24;
+    }
+    uint64_t at = disc->raw ? (uint64_t)lba * 2352 + 24 : (uint64_t)lba * 2048;
+    return at <= disc->file.size ? span(disc->file, at, 2048) : NULL;
+}
+
+typedef struct { uint32_t lba, size; } Extent;
+
+/* As on the console, only the first directory sector is used. */
+static Extent iso_file(Disc *disc, const char *name)
+{
+    const uint8_t *volume = sector_data(disc, 16);
+    if (!volume || memcmp(volume, "\1CD001", 6)) return (Extent){0};
     uint32_t sector, length;
     memcpy(&sector, volume + 156 + 2, 4);
-    const uint8_t *dir = span(disc, (size_t)sector * 2048, 2048);
-    if (!dir) return (Image){0};
+    const uint8_t *dir = sector_data(disc, sector);
+    if (!dir) return (Extent){0};
     for (unsigned i = 0; i + 33 <= 2048 && dir[i] >= 33 && i + dir[i] <= 2048; i += dir[i]) {
         const uint8_t *entry = dir + i;
         if (entry[32] != strlen(name) || 33 + entry[32] > entry[0] || memcmp(entry + 33, name, entry[32]))
             continue;
         memcpy(&sector, entry + 2, 4);
         memcpy(&length, entry + 10, 4);
-        return (Image){span(disc, (size_t)sector * 2048, length), length};
+        return (Extent){sector, length};
     }
-    return (Image){0};
+    return (Extent){0};
 }
 
-static bool symbols(PsxGuest *p, Image elf, Image disc)
+static bool matches(Disc *disc, Extent file, uint32_t offset, const uint8_t *code, size_t length)
+{
+    if (offset > file.size || length > file.size - offset) return false;
+    while (length) {
+        if (file.lba > UINT32_MAX - offset / 2048) return false;
+        const uint8_t *data = sector_data(disc, file.lba + offset / 2048);
+        size_t n = 2048 - offset % 2048;
+        if (n > length) n = length;
+        if (!data || memcmp(data + offset % 2048, code, n)) return false;
+        offset += n;
+        code += n;
+        length -= n;
+    }
+    return true;
+}
+
+static bool symbols(PsxGuest *p, Image elf, Disc *disc)
 {
     const Elf32_Ehdr *h = span(elf, 0, sizeof *h);
     if (!h || memcmp(h->e_ident, "\177ELF\1\1\1", 7) || h->e_type != ET_EXEC || h->e_machine != EM_MIPS ||
@@ -89,16 +166,16 @@ static bool symbols(PsxGuest *p, Image elf, Image disc)
     const Elf32_Sym *syms = span(elf, table->sh_offset, table->sh_size);
     if (!syms || !names || !strings->sh_size || names[strings->sh_size - 1]) return false;
 
-    Image exe = iso_file(disc, "SCES_S3O.EXE;1"), menu = iso_file(disc, "MENU.BIN;1");
-    if (!exe.data || !menu.data || exe.size < 2048 || memcmp(exe.data, "PS-X EXE", 8)) return false;
-    uint32_t stock = 0, game = 0, host = 0, fps = 0;
+    Extent exe = iso_file(disc, "SCES_S3O.EXE;1"), menu = iso_file(disc, "MENU.BIN;1");
+    if (!menu.size || exe.size < 2048 || !matches(disc, exe, 0, (const uint8_t *)"PS-X EXE", 8)) return false;
+    uint32_t game = 0, host = 0, fps = 0;
     struct Binding {
         const char *name;
         uint32_t *address;
         unsigned size; /* zero for code; object sizes guard the member offsets below */
     } bindings[] = {
-        {"__stock_ram", &stock, 0}, {"psx_fps", &fps, 4},
-        {"game", &game, 66496}, {"game_host", &host, 82568},
+        {"psx_fps", &fps, 4},
+        {"game", &game, 66496}, {"game_host", &host, 79832},
         {"psx_race_view", &p->race_view, 4},
         {"psx_racing", &p->racing, 1}, {"race_phase", &p->phase, 4},
         {"race_ships", &p->ships, 4}, {"race_racers", &p->racers, 16 * 768},
@@ -119,10 +196,6 @@ static bool symbols(PsxGuest *p, Image elf, Image disc)
             if (strncmp(name, b->name, n) || (name[n] && name[n] != '.')) continue;
             if (*b->address) return false;
             *b->address = s->st_value;
-            if (b->address == &stock) {
-                if (stock != 1 || s->st_shndx != SHN_ABS) return false;
-                continue;
-            }
             if (s->st_value < 0x80010000 || s->st_value >= 0x80200000 || s->st_size > 0x80200000 - s->st_value)
                 return false;
             if (b->address == &p->flip) {
@@ -134,14 +207,14 @@ static bool symbols(PsxGuest *p, Image elf, Image disc)
             uint32_t offset = s->st_value - section->sh_addr;
             if (offset >= section->sh_size || s->st_size > section->sh_size - offset) return false;
             if (b->size) {
-                /* PAL is PSX_FPS_PAL = 0 (BSS); 30 FPS has an initializer. */
+                /* PAL is PSX_FPS_PAL = 0 (BSS). */
                 if (section->sh_type != SHT_NOBITS || s->st_size != b->size) return false;
             } else {
                 if (!s->st_size || !(section->sh_flags & SHF_EXECINSTR)) return false;
                 const void *code = span(elf, (size_t)section->sh_offset + offset, s->st_size);
-                const void *on_disc = b->address == &p->menu_input ? span(menu, offset, s->st_size) :
-                    span(exe, 2048 + s->st_value - h->e_entry, s->st_size);
-                if (!code || !on_disc || memcmp(code, on_disc, s->st_size)) return false;
+                bool overlay = b->address == &p->menu_input;
+                if (!code || !matches(disc, overlay ? menu : exe, overlay ? offset : 2048 + s->st_value - h->e_entry,
+                                      code, s->st_size)) return false;
             }
         }
     }
@@ -156,7 +229,7 @@ static bool symbols(PsxGuest *p, Image elf, Image disc)
     p->playback = game + 30344; /* race.playback_mode */
     p->clock = game + 53740;    /* race.timing.ticks, not race.frame_clock */
     p->ports = host + 2384;     /* controller.ports[2][40] */
-    p->screen = host + 34060;   /* frontend.screen */
+    p->screen = host + 31324;   /* frontend.screen */
     return true;
 }
 
@@ -168,11 +241,14 @@ bool psx_guest_load(PsxGuest *guest, const char *disc)
     if (dir + sizeof "ship3out.elf" > sizeof path) return false;
     memcpy(path, disc, dir);
     strcpy(path + dir, "ship3out.elf");
-    Image elf = map_file(path), iso = map_file(disc);
+    Image elf = map_file(path);
+    Disc image = {0};
     *guest = (PsxGuest){0};
-    bool ok = elf.data && iso.data && symbols(guest, elf, iso);
-    if (!ok) fprintf(stderr, "[P] expected matching stock 2 MB PAL disc and symbols: %s, %s\n", disc, path);
+    bool ok = elf.data && open_disc(&image, disc, dir) && symbols(guest, elf, &image);
+    if (!ok) fprintf(stderr, "[P] expected matching PAL disc and symbols: %s, %s\n", disc, path);
     if (elf.data) munmap((void *)elf.data, elf.size);
-    if (iso.data) munmap((void *)iso.data, iso.size);
+    if (image.file.data) munmap((void *)image.file.data, image.file.size);
+    if (image.chd) chd_close(image.chd);
+    free(image.hunk);
     return ok;
 }

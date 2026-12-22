@@ -524,7 +524,7 @@ enum { SAVE_HEADER = 0x100, SAVE_TRANSFER_BYTES = SAVE_HEADER + 0x3000,
 static const char game_save[] = "bu00:" CARD_GAME_FILE;
 _Static_assert(offsetof(PlayerProfile, best[2]) == PROFILE_BYTES, "retail profile payload");
 
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
 /* File offset 0x3100, outside both retail transfers. The tag includes a
  * format version; the inverted pair rejects damaged settings independently
  * of the retail profile. FPS codes follow the PsxFps order in version 1. */
@@ -698,7 +698,7 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long byte
     ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
     ship_sound_cd_volume(&game->sound, (uint8_t)(entry->music_volume * 255 / 100));
     ship_sound_master_volume(&game->sound, entry->sfx_volume, entry->sfx_volume);
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
     const uint8_t *video = image + SAVE_TRANSFER_BYTES;
     if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES &&
         !memcmp(video, video_tag, sizeof video_tag) && video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
@@ -719,7 +719,7 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
         ship_frontend_save_header(image, "Game", front->icon, false);
         ship_frontend_controls_pack(front->card, &game->controls);
         save_payload(game, front->card, image + SAVE_HEADER);
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
         uint8_t *video = image + SAVE_TRANSFER_BYTES;
         memcpy(video, video_tag, sizeof video_tag);
         video[4] = psx_fps;

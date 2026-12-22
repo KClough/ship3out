@@ -98,6 +98,8 @@ You will need:
 |---|---|---|
 | `make` | `build/ship3out`, `build/ship3out-machine-e` | Default goal. Builds E on desktop. |
 | `make machines` | both machine binaries | Adds the game worker (`build/ship3out-machine-g`). |
+| `make psx` | `build/psx/ship3out.cue` + `ship3out.bin` | Open the CUE for the game and all 13 CD audio tracks. Works on stock and expanded consoles; an `8` in the menu indicates 8 MiB RAM. |
+| `make psx-chd` | `build/psx/ship3out.chd` | Same disc in a single losslessly compressed file. Requires `chdman` from MAME. |
 | `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers, the patched SDL and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
 | `make armhf` | `build/ship3out-linux-armhf.tar.gz` | ARMv7-A, 32-bit hard-float, LTO, static SDL and FLAC. |
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
@@ -108,6 +110,12 @@ You will need:
 | `make wasm` | `build/web/` | Emscripten build. |
 | `make wasm-serve` | serves `build/web` | Runs `wasm` first. |
 | `make compdb` | compilation database | Via `tools/compile_commands.py`. |
+
+Both PSX targets use an existing import of the complete PAL Special Edition
+disc, including `manifest.txt`, `files/` and `music/original/`. Set `PSX_ASSETS`
+to override the default `$XDG_DATA_HOME/ship3out/assets` (`~/.local/share/ship3out/assets`
+when unset). The source CUE or CHD is not needed after import. Install `mkisofs`
+and, for FLAC imports, the `flac` command. WAV imports need no audio decoder.
 
 Variables are overridable on the command line, for example
 `make CC=clang GLSLC=/path/to/glslc`. Other useful ones: `VULKAN_SDK`,
@@ -160,9 +168,12 @@ List each view once in any order. `--compare auto` checks compatible views:
 - `--view e,l,c` also compares game state between E and G. E sets the clock
   whenever E and Classic are both present, regardless of pane order.
 - `--view e,p` boots the retail game and the PSX port in separate instances
-  of the same GooseStation debug core. Build with `make machines psx-2mb`;
-  P defaults to `psx/2mb/ship3out.iso` beside the desktop executable.
-  `--psx-disc FILE` selects another image with its matching `.elf` alongside.
+  of the same GooseStation debug core. Build with `make machines psx`;
+  P defaults to `psx/ship3out.cue` beside the desktop executable, or
+  `psx/ship3out.chd` if the CUE is absent.
+  `--psx-disc FILE` selects another image with its matching `ship3out.elf` alongside.
+  Set `goosestation_cpu_ram_size=8MB` in the environment to test P with
+  expanded RAM. Retail E stays at 2 MiB.
   Both card slots are disconnected in runs with P. Use PAL timing for both.
   `--view e,p,c,r` adds Classic and Remastered to the same comparison.
 - `--view c,r` shows both renderers. Their scene formats differ, so this

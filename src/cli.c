@@ -127,7 +127,7 @@ static const Option options[] = {
     OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, psx, legacy, classic, remastered (e,p,l,c,r); p with l/c/r requires e"),
     OPT(DEBUG, PROCESS, "g-process", NULL, "Run G separately for harness save/load"),
     SET(DEBUG, "disc", "FILE", "Retail disc image for e"),
-    OPT(DEBUG, PSX_DISC, "psx-disc", "PATH", "ship3out ISO for p (default: psx/2mb/ship3out.iso beside launcher)"),
+    OPT(DEBUG, PSX_DISC, "psx-disc", "PATH", "Disc for p (default: psx/ship3out.cue or .chd beside launcher)"),
     SET(DEBUG, "bios", "PATH", "Emulator BIOS file or directory"),
     SET(DEBUG, "core", "FILE", "GooseStation debug core"),
     SET(DEBUG, "exe", "FILE", "Emulator boot executable"),

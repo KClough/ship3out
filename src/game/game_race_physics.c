@@ -361,7 +361,7 @@ void ship_game_race_draw_notifies(ShipGame *game, const ShipNotifyVisit *visit)
         ShipWeaponSample sample;
         ship_weapon_sample(&sample, &weapons, record, &markers);
 #ifdef SHIP_PSX
-        if (psx_interpolate && psx_sampling) {
+        if (psx_sampling) {
             psx_keep_weapon(next - 1, &sample);
             continue;
         }
@@ -369,7 +369,7 @@ void ship_game_race_draw_notifies(ShipGame *game, const ShipNotifyVisit *visit)
         SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &sample));
     }
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_keep_flash(visit->flash);
         return;
     }

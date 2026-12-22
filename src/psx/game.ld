@@ -2,33 +2,32 @@ OUTPUT_ARCH(mips)
 ENTRY(_start)
 /* Only the resident handoff may enter an overlay, never a resident
    callback, a saved function pointer or another overlay. */
-NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader)
+NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader .movies)
+NOCROSSREFS_TO(.movies .text .rodata .data .frontend .loader .pause .results .restart)
 NOCROSSREFS_TO(.boot .text .rodata .data .frontend .loader)
-NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot)
+NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot .movies)
 NOCROSSREFS_TO(.pause .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS_TO(.results .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS_TO(.restart .text .rodata .data .boot .loader .frontend)
 NOCROSSREFS(.pause .results .restart .boot .loader .frontend)
-/* On stock machines the course arena sits between the resident program
-   and the fixed SDK. Leave 64 KiB for malloc below the SDK work area. */
-stock = DEFINED(__stock_ram);
-course_base = stock ? 0x800b8000 : 0x80200000;
-globals_end = stock ? 0x801d9000 : 0x801e9000;
+/* The course arena sits between the resident program and the fixed SDK.
+   Leave 64 KiB for malloc below the SDK work area on all consoles. */
+course_base = 0x800b8000;
+globals_end = 0x801d9000;
 /* The retail assembly renderer is absent. disc.py writes the prepared
    font tables here, ending before initialized game data at 80173218. */
 psx_fonts = 0x8016f94c;
 MEMORY
 {
-    program : ORIGIN = 0x80010000, LENGTH = (stock ? course_base : 0x8015c318) - 0x80010000
+    program : ORIGIN = 0x80010000, LENGTH = course_base - 0x80010000
     globals : ORIGIN = 0x8017c000, LENGTH = globals_end - 0x8017c000
-    course  : ORIGIN = course_base, LENGTH = (stock ? 0x8015c000 : 0x803e0000) - course_base
+    course  : ORIGIN = course_base, LENGTH = 0x8015c000 - course_base
 }
 SECTIONS
 {
     /* The menu runs from the course arena before it contains a circuit.
        Keep pause, results and all shared helpers in the resident image. */
     OVERLAY ORIGIN(course) : {
-        .course { *(.bss.psx_temp) }
         /* Leave room for the arena's first heap header while running. */
         .boot {
             . = 32;
@@ -62,13 +61,22 @@ SECTIONS
             __menu_end = .;
         }
     } > course
-    __arena = ADDR(.course);
-    ASSERT(SIZEOF(.boot) <= (stock ? 0x4000 : 0x3000), "boot exceeds CD window prefix")
-    ASSERT(SIZEOF(.loader) < SIZEOF(.course), "loader exceeds course heap")
-    ASSERT(SIZEOF(.frontend) < SIZEOF(.course), "frontend exceeds course heap")
-    __heap_start = stock ? globals_end : ADDR(.course) + SIZEOF(.course);
+    __arena = ABSOLUTE(ORIGIN(course));
+    /* The BIOS loads the player once above the largest boot CD window.
+       The free course heap grows towards it during playback. After boot,
+       the full arena (including the VLC decoder prefix) is reusable. */
+    .movies 0x80159000 : AT(ADDR(.movies)) {
+        *movies.o(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.*)
+        *(.text.ship_movie_clear* .text.ship_movie_input*)
+    } > course
+    ASSERT(ADDR(.movies) + SIZEOF(.movies) <= 0x8015bdc4, "movie player overlaps VLC decoder")
+    ASSERT(LENGTH(course) == 0xa4000, "course arena must match SHIP_GAME_TEMP_BYTES")
+    ASSERT(SIZEOF(.boot) <= 0x4000, "boot exceeds CD window prefix")
+    ASSERT(SIZEOF(.loader) < LENGTH(course), "loader exceeds course heap")
+    ASSERT(SIZEOF(.frontend) < LENGTH(course), "frontend exceeds course heap")
+    __heap_start = globals_end;
     /* The BIOS loads the executable in the first 2 MiB. The user's SDK
-       occupies 8015c318..8017bfff and has fixed references into its BSS. */
+       occupies 8015bdc4..8017bfff and has fixed references into its BSS. */
     .handoff : { KEEP(*(.entry)) *(.handoff) } > program
     /* One executable slot, three DMA-aligned images backed by SPU RAM.
        Only resident handoffs may switch banks. Keep switch tables local. */
@@ -111,8 +119,8 @@ SECTIONS
     /* Retail's game globals, below the fixed SDK work area near 801ea000.
        Keep the separate course arena out of this range. */
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } > globals
-    __heap_end = stock ? 0x801e9000 : ORIGIN(course) + LENGTH(course);
-    __stack = stock ? 0x801ffff0 : 0x803ffff0;
-    ASSERT(__heap_end - __heap_start >= (stock ? 0x10000 : 0x20000), "not enough room for dynamic race data")
+    __heap_end = 0x801e9000;
+    __stack = 0x801ffff0;
+    ASSERT(__heap_end - __heap_start >= 0x10000, "not enough room for dynamic race data")
     /DISCARD/ : { *(.reginfo .MIPS.abiflags .pdr .comment .note* .eh_frame*) }
 }

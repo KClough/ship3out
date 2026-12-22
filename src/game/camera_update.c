@@ -7,7 +7,7 @@
 #include <math.h>
 #include "ship_abort.h"
 
-#ifndef SHIP_PSX_2MB
+#ifndef SHIP_PSX
 /* Only the host's director camera requests boom clearance. */
 /* Intersect the actual face, not its infinite plane. Tunnel sides can be
  * banked, twisted and made of several panels above one another. */
@@ -157,7 +157,7 @@ void ship_camera_update(ShipCameraUpdate *state, ViewCamera *camera,
         if ((uint32_t)mode >= CIRCUIT_VIEW_COUNT) abort();
         int32_t start[3], target[3], unused[3], roll;
         ship_camera_blend(blend, start, target, unused, &roll, ship, mode, gte);
-#ifndef SHIP_PSX_2MB
+#ifndef SHIP_PSX
         if (state->boom) {
             const int16_t *lens = blend->route->lens_left;
             director_clearance(state, ship, lens ? *lens : racer->camera_left, start, target, tracking->changed);

@@ -8,9 +8,9 @@
 #include "heap.h"
 #include <libcd.h>
 #include <libetc.h>
-#include <stdio.h>
 
 ShipGame game __attribute__((section(".bss.psx_low")));
+bool psx_expanded_ram;
 static ShipGameHost game_host __attribute__((section(".bss.psx_low")));
 
 uint32_t psx_tick_ms;
@@ -74,11 +74,7 @@ void psx_publish_pad(ShipGame *source)
     ship_frame_leave(frame);
 }
 
-#ifdef SHIP_PSX_DYNAMIC
-#ifndef PSX_DEFAULT_FPS
-#define PSX_DEFAULT_FPS PSX_FPS_UNLIMITED
-#endif
-PsxFps psx_fps = PSX_DEFAULT_FPS;
+PsxFps psx_fps = PSX_FPS_PAL;
 PsxFps psx_menu_fps;
 
 void psx_video_apply(PsxFps fps, bool ntsc)
@@ -89,14 +85,6 @@ void psx_video_apply(PsxFps fps, bool ntsc)
     psx_video_setup(&game.host->display, ntsc);
     ship_frame_leave(&game.host->frame);
 }
-
-const bool psx_interpolate = true;
-#else
-const bool psx_interpolate = false;
-#endif
-
-#ifdef SHIP_PSX_FIXED
-const bool psx_fixed = true;
 
 static bool wait_tick(void)
 {
@@ -110,22 +98,35 @@ static bool wait_tick(void)
         if (frame->busy && !frame->period) ship_frame_try_flip(frame);
         const bool pending = frame->busy;
         ship_frame_leave(frame);
-#ifdef SHIP_PSX_DYNAMIC
         /* Six pictures span five PAL updates. Allow the double picture
          * two fields of debt; never shift the input deadline. */
         if (late >= 0 && psx_fps == PSX_FPS_30 && !race_split_screen) return late > 40;
-#endif
         if (late >= 0) return late >= 40;
         if (!pending) VSync(0);
     }
 }
-#else
-const bool psx_fixed = false;
-#endif
 
 extern void psx_flush_cache(void);
-extern uint8_t __arena[], __boot_end[], __menu_end[], __loader_end[];
+extern void psx_startup_movies(void);
+extern uint8_t __arena[SHIP_GAME_TEMP_BYTES], __boot_end[], __menu_end[], __loader_end[];
 _Static_assert(sizeof(heap_blk) <= 32, "overlay header space");
+
+/* Probe the unused course arena before any overlay is loaded. On 2 and
+ * 4 MiB machines the upper word mirrors the lower one. Use uncached aliases
+ * and require independent readback, not just a different power-on value. */
+static bool expanded_ram(void)
+{
+    const uintptr_t address = (uintptr_t)__arena | 0x20000000u;
+    volatile uint32_t *low = (volatile uint32_t *)address;
+    volatile uint32_t *high = (volatile uint32_t *)(address + 0x400000u);
+    const uint32_t saved_low = *low, saved_high = *high;
+    *low = saved_high;
+    *high = ~saved_high;
+    const bool expanded = *low == saved_high && *high == ~saved_high;
+    *high = saved_high;
+    *low = saved_low;
+    return expanded;
+}
 
 static void load_overlay(const char *path, uint8_t *end)
 {
@@ -193,71 +194,40 @@ static __attribute__((noinline)) void race(void)
     game_host.race_visual.watch = cameras;
     game_host.race_visual.watch_visibility = &visibility;
     psx_restart(game.frontend_result, ship_game_race_clock(&game));
-#ifdef SHIP_PSX_FIXED
     /* Keep retail input recording. The host fixed_race flag additionally
      * records per-ship substep histories, which this 1x schedule never uses. */
     psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
     game_host.frame.recover = game_host.frame.paced = false;
-#endif
-#if defined(SHIP_PSX_UNLOCKED) || defined(SHIP_PSX_FIXED)
     /* The race owns this queue until ship_frame_reset restores PAL pacing.
      * Keep the real controller/VBlank clock as the measurement time base. */
-#ifdef SHIP_PSX_DYNAMIC
     /* A PAL picture owns two fields. Flipping on the first ready field
      * would turn small changes in draw time into a 20/60 ms pair. */
     game_host.frame.period = race_split_screen || psx_fps == PSX_FPS_PAL ? 2 : psx_fps == PSX_FPS_50;
-#else
-    game_host.frame.period = 0;
-#endif
-#endif
-#ifdef SHIP_PSX_FIXED
-    if (psx_interpolate) psx_begin_samples();
-#elif defined(SHIP_PSX_UNLOCKED)
-    uint32_t start = ship_game_race_clock(&game);
-    unsigned frames = 0;
-#endif
+    psx_begin_samples();
     ShipRaceTick tick;
     for (;;) {
-#ifdef SHIP_PSX_FIXED
         const bool behind = wait_tick();
-#endif
         if (!ship_game_race_frame(&game, &tick)) break;
         const uint32_t view = psx_race_view;
         game.race_menu.director = (view & LINK_RACE_DIRECTOR) != 0;
         game.race_menu.hide_hud = (view & LINK_RACE_HIDE_HUD) != 0;
-#ifdef SHIP_PSX_FIXED
         /* Catch up through the same view updates without recording a picture. */
         ShipRaceVisual *visual = game.race.visual;
         if (behind && !race_countdown_state.halt &&
             !ship_racers_disabled(race_racers, game.race.wrecks, race_racer_count)) {
             game.race.visual = NULL;
-            if (psx_interpolate) psx_reset_samples();
+            psx_reset_samples();
         }
-#endif
         const bool restart = ship_game_race_complete(&game, false, NULL, 0);
-#ifdef SHIP_PSX_FIXED
         game.race.visual = visual;
-        if (psx_interpolate && !restart) psx_present_sample();
-        psx_tick_ms += 40;
         if (restart) {
             psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
-            if (psx_interpolate) psx_reset_samples();
-        }
-#endif
-        if (restart)
+            psx_reset_samples();
             psx_restart(game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
-#ifdef SHIP_PSX_UNLOCKED
-        ++frames;
-        const uint32_t now = ship_game_race_clock(&game);
-        const uint32_t elapsed = now - start;
-        if (elapsed >= 1000) {
-            const unsigned tenths = (frames * 10000u + elapsed / 2) / elapsed;
-            printf("[PSX] unlocked: %u.%u FPS (%u frames in %u ms)\n",
-                   tenths / 10, tenths % 10, frames, (unsigned)elapsed);
-            frames = 0;
-            start = now;
+        } else {
+            psx_present_sample();
+            psx_tick_ms += 40;
         }
-#endif
     }
     ship_game_race_unload(&game);
     game_host.race_visual.watch = NULL;
@@ -294,16 +264,11 @@ static __attribute__((noinline, section(".handoff"))) void run_frontend(void)
 
 static __attribute__((noinline, section(".boot_entry"))) void boot(void)
 {
-#if defined(SHIP_PSX_DYNAMIC) && !defined(SHIP_PSX_2MB)
-    enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES + sizeof(PsxPacketPage) };
-#else
-    enum { ARENA_BYTES = SHIP_GAME_TEMP_BYTES };
-#endif
-    static _Alignas(16) uint8_t arena[ARENA_BYTES] __attribute__((section(".bss.psx_temp")));
-    static ShipGameHeaps heaps = {arena, sizeof arena};
+    static ShipGameHeaps heaps = {__arena, sizeof __arena};
     game.heaps = &heaps;
     if (!ship_game_open(&game, &game_host, NULL)) abort();
     ship_game_boot(&game, 0);
+    psx_startup_movies();
     ship_game_startup(&game);
 }
 
@@ -320,6 +285,7 @@ int main(void)
     const uint8_t region = *(volatile const uint8_t *)0xbfc7ff52;
     psx_boot_ntsc = region == 'A' || region == 'J' || region == 'I' ||
         (region != 'E' && !(*(volatile const uint32_t *)0xbf801814 & (1u << 20)));
+    psx_expanded_ram = expanded_ram();
     ResetCallback();
     SetVideoMode(psx_boot_ntsc ? MODE_NTSC : MODE_PAL);
     if (!CdInit()) abort();

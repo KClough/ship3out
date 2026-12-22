@@ -1,7 +1,7 @@
 /* Retail NFE drawing. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
 #include "frontend_language.h"
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
 #include "psx.h"
 #endif
 #include "game_state.h"
@@ -1004,7 +1004,10 @@ void ship_game_frontend_draw(ShipGame *game)
 #endif
     text->base.next = first;
     text->base.head = game->host->renderer.ot;
-#ifndef SHIP_PSX
+#ifdef SHIP_PSX
+    if (psx_expanded_ram)
+        ship_text_extended_string(text, (const uint8_t *)"8", 484, 18, 8, 8, game->text_shade);
+#else
     game->host->frame.menu_pending.menu.view = 0;
 #endif
     const int update = game->port_settings.update;
@@ -1176,7 +1179,7 @@ void ship_game_frontend_draw(ShipGame *game)
     case 12: rows = false; frontend_game_setup(game, text); break;
     case 2: rows = false; frontend_player_count(game, &draw, text); break;
     case 26: rows = false; frontend_eliminator(game, text); break;
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
     case 17: {
         static const char *const limits[PSX_FPS_COUNT] = {
             "FPS LIMIT  25", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",

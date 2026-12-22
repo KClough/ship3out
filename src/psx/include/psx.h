@@ -7,12 +7,9 @@
 
 /* Fixed-address services and the console's one game instance. */
 extern ShipGame game;
+extern bool psx_expanded_ram;
 long ChangeClearRCnt(long counter, long clear);
-#ifdef SHIP_PSX_2MB
 enum { PSX_BOOT_CODE = 0x4000 };
-#else
-enum { PSX_BOOT_CODE = 0x3000 };
-#endif
 enum { PSX_BOOT_BANKS = 0x3a000 };
 typedef enum { PSX_LOGO, PSX_SAMPLES, PSX_BANKS } PsxStartupStage;
 void psx_load_startup(ShipGame *game, PsxStartupStage stage);
@@ -36,8 +33,6 @@ void psx_video_apply(PsxFps fps, bool ntsc);
 extern volatile uint16_t psx_field_line;
 
 extern uint32_t psx_tick_ms;
-extern const bool psx_fixed;
-extern const bool psx_interpolate;
 void psx_publish_pad(ShipGame *source);
 void psx_sample_world(ShipGame *source, int index, ShipWorldView *world, bool running);
 void psx_begin_samples(void);

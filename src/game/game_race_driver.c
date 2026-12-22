@@ -51,7 +51,7 @@ int32_t ship_game_race_clock(ShipGame *game)
 #ifdef SHIP_PSX
     /* Race pages may flip on DMA completion (0) or each VBlank (1).
      * The ordinary two-field queue still owns setup and menus. */
-    if (psx_fixed && game->host->frame.period < 2) return (int32_t)psx_tick_ms;
+    if (game->host->frame.period < 2) return (int32_t)psx_tick_ms;
 #endif
     return ship_controller_clock(&game->poll, &game->host->frame);
 }
@@ -99,10 +99,10 @@ bool ship_game_race_frame_input(ShipGame *game)
         ship_effect_banks(&race->visual->effect_banks, 0, game->entry.track_id, (int16_t)game->host->frame.index,
                           &race->weather.state, &race->backdrop.state);
 #ifdef SHIP_PSX
-    if (psx_fixed) psx_publish_pad(game);
-    else
+    psx_publish_pad(game);
+#else
+    ship_controller_publish(&game->poll, &game->host->frame);
 #endif
-        ship_controller_publish(&game->poll, &game->host->frame);
     ShipRaceInput input = {0};
     while (ship_controller_take(&game->poll, &game->host->frame)) ++input.polls;
     uint8_t samples[2][8];
@@ -351,7 +351,7 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
         world = snapshot->world;
     }
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_sample_world(game, i, world.eye ? &world : NULL, snapshot->fleet.phase_step);
     } else
 #endif
@@ -366,12 +366,12 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
     ship_game_race_draw_controller(game, i, snapshot->controller);
     ship_game_race_draw_birds(game, &snapshot->effects);
 #ifdef SHIP_PSX
-    if (psx_interpolate) psx_service_display();
+    psx_service_display();
 #endif
     ship_output_sample(&race->visual->outputs, &race->outputs, race_active_racer,
                        game->host->game_renderer.frame, game->host->game_renderer.watch);
 #ifdef SHIP_PSX
-    if (!psx_interpolate || !psx_sampling)
+    if (!psx_sampling)
 #endif
     SHIP_EMIT(game, "outputs",
         ship_output_render(&race->visual->outputs, &race->visual->effects, race->visual->eye));

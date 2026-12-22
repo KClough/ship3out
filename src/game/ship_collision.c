@@ -85,8 +85,8 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
         return;
     }
     const bool type_second = ship_racer_type_zero(racers,second);
-#ifdef SHIP_PSX_2MB
-    /* Stock hardware runs whole PAL updates; race_physics_bind never
+#ifdef SHIP_PSX
+    /* The console runs whole PAL updates; race_physics_bind never
      * supplies substep contact times. */
     const ShipMotionStep step_a = {0}, step_b = {0};
     const bool mixed = false;

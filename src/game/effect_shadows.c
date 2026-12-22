@@ -171,7 +171,7 @@ void ship_effect_shadows(ShipEffects *ctx, const ShipShadowFrame *state, const C
             unsigned first = 0, end = 3;
 #ifdef SHIP_PSX
             /* A second presentation can be built while DMA reads the first. */
-            if (psx_interpolate && psx_drawing_motion) {
+            if (psx_drawing_motion) {
                 first = buffer;
                 end = first + 1;
             }

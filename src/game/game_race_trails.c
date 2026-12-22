@@ -477,7 +477,7 @@ static bool race_trail_mesh(const ShipGame *game, unsigned index, const RacerRes
     const ViewObject *camera = race->visual->eye->object;
     const RacerResetEntry *head = &block->entries[block->value];
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_drawing_motion) {
+    if (psx_drawing_motion) {
         const RacerResetBlock *sample = psx_sample_trail(block, oriented);
         head = &sample->entries[sample->value];
         /* Oriented sections all use the nozzle pose, but their original
@@ -720,7 +720,7 @@ static void race_trail_glow(const ShipGame *game, const RacerResetBlock *block,
 {
     const ShipGameRace *race = &game->race;
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_drawing_motion) block = psx_sample_trail(block, true);
+    if (psx_drawing_motion) block = psx_sample_trail(block, true);
 #endif
     const RacerResetEntry *entry = &block->entries[block->value];
     if (!entry->flag) return;
@@ -1006,7 +1006,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
 {
     const ShipGameRace *race = &game->race;
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling && !psx_drawing_motion) return;
+    if (psx_sampling && !psx_drawing_motion) return;
 #endif
     race->visual->gouraud_quad_bytes = 0;
     race->visual->trail_quads = 0;
@@ -1070,7 +1070,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
             for (unsigned side = 0; side < 2; ++side) {
 #ifdef SHIP_PSX
                 const RacerResetBlock *tip = frame->tips[side];
-                if (psx_interpolate && psx_drawing_motion) tip = psx_sample_trail(tip, false);
+                if (psx_drawing_motion) tip = psx_sample_trail(tip, false);
 #else
                 const RacerResetBlock *tip = &frame->tips[side];
 #endif

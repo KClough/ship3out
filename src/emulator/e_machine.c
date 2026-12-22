@@ -175,6 +175,7 @@ static const char *option_value(const char *key)
 {
     /* E forwards its physical mode shortcut using otherwise unmapped L3/R3. */
     if (compare_psx && !strcmp(key, "goosestation_cpu_execution_mode")) return "Interpreter";
+    if (compare_psx && !port_guest && !strcmp(key, "goosestation_cpu_ram_size")) return "2MB";
     if (live_dualshock && !strcmp(key, "goosestation_analog_toggle_combo")) return "l3+r3";
     if (live_dualshock && !strcmp(key, "goosestation_analog_force_on_reset")) return "false";
     /* The window exports configured goosestation_* options under these exact
@@ -193,7 +194,6 @@ static const char *option_value(const char *key)
             live_dualshock ? "AnalogController" : "DigitalController";
     if (!strcmp(key, "goosestation_bios_fast_boot")) return "true";
     if (!strcmp(key, "goosestation_bios_fast_forward_boot")) return "true";
-    if (!strcmp(key, "goosestation_8mb_ram")) return "false";
     if (!strcmp(key, "goosestation_cdrom_mute_cd_audio")) return music_on ? "false" : "true";
     /* Loading time is outside the race contract. The disc still provides the
      * same sectors; only the drive's service time is shortened. Reads and
@@ -1032,7 +1032,7 @@ int main(int argc, char **argv)
     ram = core_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     ram_size = core_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
     if (!ram || ram_size < LINK_RAM_BYTES) {
-        fprintf(stderr, "[E] the core exposed no 2 MB system RAM\n");
+        fprintf(stderr, "[%c] the core exposed no 2 MB system RAM\n", port_guest ? 'P' : 'E');
         return 1;
     }
     if (compare_psx) {

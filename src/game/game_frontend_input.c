@@ -1,7 +1,7 @@
 /* Retail MainFeLoop navigation. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
 #include "frontend_language.h"
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
 #include "psx.h"
 #endif
 #include "game_state.h"
@@ -398,7 +398,7 @@ void ship_game_frontend_input(ShipGame *game)
     ShipRaceSession *session = &game->session;
     ShipFrontendMenuPage *pages = front->pages;
     switch (front->screen) {
-#ifndef SHIP_PSX_DYNAMIC
+#ifndef SHIP_PSX
     case 17:
 #endif
     case 14: case 15: case 16: case 18: case 21: case 23: case 24:
@@ -634,7 +634,7 @@ void ship_game_frontend_input(ShipGame *game)
         input.touch_confirm = 6;
     }
     if (front->screen == 12) frontend_game_setup(game, &input);
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
     if (front->screen == 17 && page->selected < 4) {
         const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
         if (step) {
@@ -727,7 +727,7 @@ void ship_game_frontend_input(ShipGame *game)
     }
 
     if (confirm) {
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
         if (front->screen == 17) {
             if (page->selected == 4) {
                 front->card[0x10e] = 1; /* Vertical split */
@@ -824,7 +824,7 @@ void ship_game_frontend_input(ShipGame *game)
             else session->quit = SHIP_FRONTEND_EXIT;
             return;
         }
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
         if (chosen == 17) {
             psx_menu_fps = psx_fps;
             psx_menu_ntsc = psx_ntsc;

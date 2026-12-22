@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Addresses in the stock 2 MB build, not pointers into the host process. */
+/* Guest addresses, not pointers into the host process. */
 typedef struct {
     uint32_t frontend, menu_input, load_course, restart, update, poll, flip, sound;
     uint32_t racing, ships, racers, racer_count, countdown, phase;

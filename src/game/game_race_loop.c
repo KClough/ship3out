@@ -295,7 +295,7 @@ static void race_view_menu(ShipGame *game)
     race->quit_claim = (uint32_t)fade.peaked;
     if (!capture) return;
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) psx_keep_overlay(dim_level, previous.value);
+    if (psx_sampling) psx_keep_overlay(dim_level, previous.value);
     else
 #endif
     {
@@ -345,7 +345,7 @@ void ship_game_race_view_menu(ShipGame *game)
             if (ship_scene_on) ship_scene_overlay_field(false);
             const unsigned page = game->host->presentation.page == 0 ? 0 : 1;
 #ifdef SHIP_PSX
-            if (!psx_interpolate || !psx_sampling)
+            if (!psx_sampling)
 #endif
             ship_renderer_link(game->host->renderer.ot, &game->host->display.overlay[page].dr_env);
         }
@@ -445,7 +445,7 @@ void ship_game_race_update_hud(ShipGame *game, int32_t index, ShipHudVisit *hud)
 void ship_game_race_draw_hud(ShipGame *game, int32_t index, const ShipHudVisit *hud)
 {
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_prepare_hud(index, hud);
         return;
     }
@@ -543,7 +543,7 @@ int ship_game_race_update_controller(ShipGame *game, int32_t index)
 void ship_game_race_draw_controller(ShipGame *game, int32_t index, int status)
 {
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         controller_index = status < 0 ? -1 : index;
         controller_missing = status > 0;
         return;
@@ -580,7 +580,7 @@ void ship_game_race_draw_birds(ShipGame *game, const ShipEffectVisit *visit)
     ShipGameRace *race = &game->race;
     if (!race->birds.count || race_split_screen) return;
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_keep_birds(visit->birds.projected);
         return;
     }
@@ -606,7 +606,7 @@ void ship_game_race_draw_droid(ShipGame *game)
         ShipModelPose model;
         if (!ship_droid_pose(&race_racers[i], &model)) continue;
 #ifdef SHIP_PSX
-        if (psx_interpolate && psx_sampling) psx_keep_droid(i);
+        if (psx_sampling) psx_keep_droid(i);
         else
 #endif
             SHIP_EMIT(game, "droid",
@@ -833,7 +833,7 @@ void ship_game_race_draw_effects(ShipGame *game, const ShipEffectVisit *visit)
     const bool stepped = race->effects_update.step.count > 1;
     const uint8_t weather_offset = visit->weather_offset;
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_keep_pools(&visit->spawns, weather_offset);
         return;
     }
@@ -1047,7 +1047,7 @@ static void race_ship_indicators(const ShipGame *game)
             (int16_t)((uint16_t)ship->pos.vz + (uint16_t)camera->z),
         };
 #ifdef SHIP_PSX
-        if (psx_interpolate && psx_drawing_motion)
+        if (psx_drawing_motion)
             for (unsigned a = 0; a < 3; ++a) anchor[a] += psx_ship_offset(index, a);
 #endif
         race_ship_indicator_emit(&game->host->renderer, index, anchor);
@@ -1100,7 +1100,7 @@ static void race_targets_draw(ShipGame *game, const Racer *racer, const Ship *vi
             ShipMarkerSample marker;
             ship_marker_sample(&marker, &target, race_ships, viewed->target[0], 0);
 #ifdef SHIP_PSX
-            if (psx_interpolate && psx_drawing_motion) psx_offset_marker(&marker);
+            if (psx_drawing_motion) psx_offset_marker(&marker);
 #endif
             ship_effect_marker(&race->visual->effects, &marker);
         }
@@ -1164,7 +1164,7 @@ void ship_game_race_draw_tail(ShipGame *game, int32_t index, const ShipEffectVis
     const Racer *racer = &race_racers[index];
     const Ship *viewed = &race_ships[racer->ship_index];
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         for (int i = 0; i < visit->scripts; ++i)
             if (event_model_visible(game, racer, &race->events.states[i]))
                 psx_keep_scenery(race->animations.scripts[i].obj);
@@ -1282,7 +1282,7 @@ void ship_game_race_draw_flush(ShipGame *game, const ShipEffectVisit *visit)
     billboards->distance = game->host->game_renderer.distance;
     ship_billboards_sample(billboards, race->visual->current_view);
 #ifdef SHIP_PSX
-    if (psx_interpolate && psx_sampling) {
+    if (psx_sampling) {
         psx_finish_sample();
         if (visit->running) ship_billboards_advance(&game->gte, billboards);
         return;

@@ -1,6 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "frame_internal.h"
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
 #include "psx.h"
 #endif
 #include <string.h>
@@ -64,15 +64,11 @@ void ship_frame_try_flip(ShipFrame *frame)
 {
     int32_t taken=(frame->tail+1)&7;
     if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
-#if defined(SHIP_PSX_DYNAMIC) || defined(SHIP_PSX_HOLD)
+#ifdef SHIP_PSX
     /* Counter 1 counts scanlines. Recover at most a quarter PAL field
      * after a late flip. A long stall starts a fresh timeline. */
-#ifdef SHIP_PSX_DYNAMIC
     const unsigned lines60 = psx_ntsc ? 262 : 261;
     const unsigned interval = psx_fps == PSX_FPS_30 ? 2 * lines60 : psx_fps == PSX_FPS_60 ? lines60 : 0;
-#else
-    enum { interval = 522 };
-#endif
     if (!frame->period && interval) {
         enum { field = 314, recovery = field / 4 };
         const uint16_t now = (uint16_t)GetRCnt(RCntCNT1);
@@ -94,7 +90,7 @@ void ship_frame_vblank(void)
 {
     ShipFrame *frame=ship_frame_current;assert(frame);
     ship_frame_enter(frame);
-#ifdef SHIP_PSX_DYNAMIC
+#ifdef SHIP_PSX
     /* At 60 Hz the callback can be up to four sixths of a 20 ms
      * deadline late. Anchor interpolation to the deadline itself. */
     psx_field_line = (uint16_t)(GetRCnt(RCntCNT1) - psx_field_phase * 52);
