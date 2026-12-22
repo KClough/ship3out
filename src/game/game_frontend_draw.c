@@ -653,11 +653,12 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
     case SHIP_FRONTEND_SINGLE_MENU:
         cancel = screen != SHIP_FRONTEND_SINGLE_MENU && cancel;
         if (screen == SHIP_FRONTEND_SINGLE_MENU) {
-            /* The original tab caption is baked into texture 191. */
+            /* Match texture 191's five ink rows with the tiny display face.
+             * Its two blank rows sit above the tab, not inside it. */
             if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
-                char label[sizeof RU_MAIN_MENU];
-                ship_text_pause_clip(&text->base, ship_russian_label(label, RU_MAIN_MENU),
-                                     28, 236, 108, 5, SHIP_PAUSE_TEXT_NORMAL, true, 0);
+                uint8_t label[sizeof RU_MAIN_MENU];
+                ship_russian_encode(label, RU_MAIN_MENU);
+                ship_text_extended_string(text, label, 28, 234, 8, SHIP_TEXT_TAB, game->text_shade);
             } else {
                 ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
             }

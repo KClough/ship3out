@@ -125,7 +125,7 @@ See [comparisons and captures](BUILDING.md#comparisons-and-captures).
 
 ### Language
 
-Choose **Русский** on the startup screen for Russian. In the native game, open **Options → Misc Setup → Language** from the main menu or while paused. Left and right cycle through the languages; confirm or tap to advance. Changes take effect immediately and are saved for future launches.
+Choose **Русский** on the startup screen for Russian. In the native game, open **Options → Game Setup → Language** from the main menu or while paused. Left and right cycle through the languages; confirm or tap to advance. Changes take effect immediately and are saved for future launches.
 
 On PSX, use **Options → Game Setup → Language**. Left and right change the language immediately. Use **Options → Load / Save → Save** to keep it on the memory card in slot 1. The next launch skips language selection. Older saves still load and let you choose at startup.
 

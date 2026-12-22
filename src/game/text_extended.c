@@ -52,7 +52,7 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
             glyphs = ctx->base.fonts[1];
             if (mode == 0) {
                 tex = ctx->base.textures[ctx->font8_textures[0]];
-            } else if (mode == 2) {
+            } else if (mode == 2 || mode == SHIP_TEXT_TAB) {
                 tex = ctx->base.textures[ctx->font8_textures[2]];
             } else if (mode == 3) {
                 tex = ctx->base.textures[ctx->font8_textures[3]];
@@ -104,6 +104,16 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         return font < 10 ? 6 : 18;
     }
 
+    /* The two spare rows sit above the baseline for Й and Ё. Draw all
+     * nine rows even in the side face normally drawn eight rows tall. */
+#ifdef SHIP_PSX
+    if (code >= SHIP_RU_SIDE && (code == psx_fonts.side[0x8a - 128] || code == psx_fonts.side[0xcb - 128])) {
+#else
+    if (code == SHIP_RU_SIDE + 9 || code == SHIP_RU_SIDE + 32) {
+#endif
+        y = (s32)((u32)y - 2);
+        font = 9;
+    }
     glyph = &glyphs[code];
     width = glyph->width;
     poly = ctx->base.next;
@@ -184,8 +194,8 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
     } else {
         setSemiTrans(poly, 0);
-        poly->tpage = 25;
-        width *= 2;
+        if (mode == SHIP_TEXT_TAB) spacing = 1;
+        else width *= 2;
         poly->tpage = getTPage(0, 0, tex->pixel_x, tex->pixel_y);
     }
 

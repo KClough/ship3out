@@ -24,7 +24,7 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
          * '_' (a character with no glyph) and '='. */
         if (clip && (c == '_' || c == '=')) c = '.';
         if (c == ' ') {
-            int gap = 12;
+            int gap = color == SHIP_TEXT_TAB ? 4 : 12;
             if (side) {
                 int letter = ship_russian_letter(*text);
                 if (letter >= SHIP_RU_LETTERS) gap = 5;
@@ -112,15 +112,15 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
     draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
                  : ship_text_extended(ctx, code, x, y, font, shade, mode);
-        /* Tuck round letters under Г's arm. Measure and draw with the same
-         * advance; the square display face has no such clearance. */
-        if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */
+        /* At tab size the diagonal of Л fits beneath Г's arm. */
+        if (color == SHIP_TEXT_TAB && c == 0x84 && *text == 0x8c) x -= 2;
+        else if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */
             if (*text == 0x8f || *text == 0x92) x -= 2; /* О, С */
             if (*text == 0xb1 || *text == 0xb4) x -= c == 0x84 ? 3 : 1; /* о, с */
-        } else if (side && c == 0xb3 && *text == 0xb1) { /* ро */
+        } else if (side && ((c == 0xb3 && *text == 0xb1) || (c == 0x8d && *text == 0x8f))) { /* ро, МО */
             x = (int32_t)((uint32_t)x - 1);
-        } else if (side && c == 0x88 && (*text == 0x86 || *text == 0x91)) {
-            /* З borrows digit 3, whose bowl reaches the edge before Е or Р. */
+        } else if (side && c == 0x88 && (*text == 0x83 || *text == 0x86 || *text == 0x91 || *text == 0x9c)) {
+            /* З borrows digit 3, whose bowl touches the stem of В, Е, Р or Ы. */
             x = (int32_t)((uint32_t)x + 1);
         }
     }

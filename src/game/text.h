@@ -78,6 +78,8 @@ typedef enum { SHIP_PAUSE_TEXT_NORMAL, SHIP_PAUSE_TEXT_SELECTED, SHIP_PAUSE_TEXT
 void ship_text_pause_small(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, ShipPauseTextStyle style);
 
 enum { SHIP_TEXT_SIDE_DISABLED = 0x303, SHIP_TEXT_SIDE_AMBER, SHIP_TEXT_SIDE_AMBER_DARK, SHIP_TEXT_SIDE_MUTED };
+/* Frontend tab: dark 8-pixel display face at one screen pixel per texel. */
+enum { SHIP_TEXT_TAB = 0x307 };
 #ifndef SHIP_PSX
 /* Host callers preconfigure raw or modulated packets. Preserve that bit in
  * GPU-ignored padding while a tinted side glyph overrides it. */
@@ -143,7 +145,7 @@ static inline int ship_text_marquee_offset(int limit, unsigned fields)
 
 /* Retail 8010eac4: host callers supply initialized packets. On PSX the
  * shared pool is reinitialized per glyph, raw except for side tints. Font 18
- * uses modes 0..4, font 8 uses 0..9, 0x200/0x201, 0x900/0x901, font 9
+ * uses modes 0..4, font 8 uses 0..9, 0x200/0x201, 0x900/0x901, SHIP_TEXT_TAB, font 9
  * uses 6..9, and font 16 accepts any mode. Other font sizes return retail's
  * 6/18 selector residue without emitting or advancing a packet. */
 int32_t ship_text_extended(ShipExtendedTextRenderer *ctx, int32_t code,
@@ -154,7 +156,7 @@ int32_t ship_text_side_clip(ShipExtendedTextRenderer *, int32_t code, int32_t x,
                            int32_t shade, int32_t mode, int32_t left, int32_t right);
 /* Retail 8010f3cc: a string through ship_text_extended, returning the advance
  * from the 16-bit start x. COLOR is each glyph's mode and SHADE retail's
- * DAT_80173f9c. Spaces advance 12, or with font 8/9 and colors 6..9 (side
+ * DAT_80173f9c. Spaces advance 12, 4 on tabs, or with font 8/9 and colors 6..9 (side
  * glyphs) 12 - font before uppercase letters, 5 before lowercase Cyrillic
  * and 2 otherwise. Side glyphs remap
  * letters, controls 4..7 and punctuation; their 41 accented bytes use the

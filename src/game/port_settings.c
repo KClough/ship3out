@@ -1,4 +1,5 @@
 #include "game_main.h"
+#include "cyrillic.h"
 #include "settings_game.h"
 #include "sound_init.h"
 #include "wipe/config.h"
@@ -51,7 +52,7 @@ static const uint8_t game_rows[] = {
     GAME_FIRST + SHIP_GAME_OPTION_VIEW, GAME_FIRST + SHIP_GAME_OPTION_OPPONENTS,
     GAME_FIRST + SHIP_GAME_OPTION_WEAPONS, GAME_FIRST + SHIP_GAME_OPTION_CHECKPOINTS,
     GAME_FIRST + SHIP_GAME_OPTION_FLIP_TRACKS,
-    PAD_1, PAD_2, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, NAME_1, NAME_2, SIM_RATE, INPUT_LAG, DONE,
+    PAD_1, PAD_2, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, NAME_1, NAME_2, SIM_RATE, INPUT_LAG, LANGUAGE, DONE,
 };
 _Static_assert(SHIP_CONTROL_OPTION_COUNT == 8, "controller menu rows");
 static const uint8_t control_rows[] = {
@@ -64,13 +65,13 @@ static const uint8_t keyboard_rows[] = {KEY_BUTTON, KEY_CAPTURE, KEY_RESET, DONE
 static const uint8_t name_rows[] = {
     NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, DONE,
 };
-static const uint8_t misc_rows[] = {LANGUAGE, RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
+static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
 static const uint8_t action_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, GAME_PAGE, MISC_PAGE, CONTROLLERS_PAGE, DISC_FILES, DONE};
 static const uint8_t control_setup_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, CONTROLLERS_PAGE, GAME_PAGE, MISC_PAGE, DISC_FILES, DONE};
 static const uint8_t action_game_rows[] = {
     GAME_FIRST + SHIP_GAME_OPTION_VIEW, GAME_FIRST + SHIP_GAME_OPTION_OPPONENTS,
     GAME_FIRST + SHIP_GAME_OPTION_WEAPONS, GAME_FIRST + SHIP_GAME_OPTION_CHECKPOINTS,
-    GAME_FIRST + SHIP_GAME_OPTION_FLIP_TRACKS, NAME_1, NAME_2, SIM_RATE, INPUT_LAG, DONE,
+    GAME_FIRST + SHIP_GAME_OPTION_FLIP_TRACKS, NAME_1, NAME_2, SIM_RATE, INPUT_LAG, LANGUAGE, DONE,
 };
 static const uint8_t controllers_rows[] = {ACTION_PORT_1, ACTION_PORT_2, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, DONE};
 static const uint8_t action_port_rows[] = {CONTROLLER_CHOICE, BIND_KEYS, BIND_PAD, BIND_AXIS, DONE};
@@ -1477,16 +1478,6 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     int y = pause ? (legacy ? pause->rows[2] - (max ? 17 : values->draw_distance ? 12 : 0) : pause->rows[2]) : 94;
     int dy = legacy ? (pause ? (input_lag ? 11 : max ? 12 : values->draw_distance ? 14 : 16)
                              : (input_lag ? 8 : max ? 9 : 10)) : pause ? 12 : 9;
-    if (presets) {
-        int count = 0;
-        for (unsigned i = 0; i < PRESET_VIDEO_COUNT; ++i)
-            count += row_visible(game, section, rows[i], pause != NULL);
-        /* Leave a pixel before the hint. Tighten the gaps first, then move
-         * the list up without shrinking the 10px pause or 8px frontend type. */
-        const int bottom = pause ? 217 : 212;
-        while (dy > (pause ? 10 : 8) && y + count * dy > bottom) --dy;
-        if (y + count * dy > bottom) y = bottom - count * dy;
-    }
     if (section >= SHIP_SETTINGS_BIND_KEYS_1 && section <= SHIP_SETTINGS_BIND_AXIS_2) {
         binding_draw(game, section, text, pause, y);
         return;
@@ -1494,6 +1485,20 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     if (section >= SHIP_SETTINGS_MAP_1) {
         map_draw(game, section, text, pause, y);
         return;
+    }
+    /* A nine-row step puts the feet of Д, Ц and Щ directly on the
+     * following capitals. Use the console's spacing when it fits. */
+    const bool cyrillic = !legacy && !pause && language == SHIP_LANGUAGE_RUSSIAN;
+    if (cyrillic) dy = 11;
+    if (presets || cyrillic) {
+        int count = 1; /* Back */
+        for (unsigned i = 0; rows[i] != DONE; ++i)
+            count += row_visible(game, section, rows[i], pause != NULL);
+        /* Leave a pixel before the hint. Tighten the gaps first, then move
+         * the list up without shrinking the 10px pause or 8px frontend type. */
+        const int bottom = pause ? 217 : 212;
+        while (dy > (pause ? 10 : 8) && y + count * dy > bottom) --dy;
+        if (y + count * dy > bottom) y = bottom - count * dy;
     }
     if (name_editor) {
         const int x = pause ? pause->columns[0] : 40;

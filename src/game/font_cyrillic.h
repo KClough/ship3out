@@ -53,7 +53,8 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
     case 19: return up || (down && y < h/2); /* У */
     case 20: return center || (y >= sy && y < h-sy &&
         (left || right || y < 2*sy || y >= h-2*sy)); /* Ф */
-    case 22: return left || right || bottom; /* Ц */
+    case 22: /* Ц: the foot projects one pixel past the right stem. */
+        return left || bottom || (x >= w-sx-sy && x < w-sy);
     case 23: return right || mid || (left && y < h/2); /* Ч */
     case 24: case 25: return x < 3*sx/4 || x >= w-3*sx/4 || abs(2*x+1-w) < 3*sx/4 || bottom; /* Ш Щ */
     case 26: return (top && x < 2*sx) || (x >= sx &&
@@ -65,7 +66,6 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
             (mid || bottom || (x >= bowl-stroke && y >= h/2)));
     }
     case 28: return left || mid || bottom || (right && y >= h/2); /* Ь */
-    case 29: return top || bottom || right || (mid && x >= 2*sx); /* Э */
     case 30: { /* Ю */
         int stroke = w < 5*sx ? 3*sx/4 : sx;
         return x < stroke || x >= w-stroke || (mid && x < 2*stroke) ||
@@ -111,7 +111,7 @@ static int russian_display(const u8 *tim, const Glyph *face, unsigned letter,
             return mirror < stem || (x >= leg && x < leg+stem+(leg > 0)) ? 0 : stem;
         }
         /* A stepped upper bowl distinguishes В from the rectangular 8. */
-        if (letter == 2 && y < mid && h > 5) {
+        if (letter == 2 && y < mid) {
             if (x == w-1) return stem;
             if (x >= w-stem-1) ++x;
         }
@@ -154,13 +154,20 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
             return russian_texel(tim, g, (2*x+1)*g.width/(2*w), y+2);
         }
     }
-    if (lower && letter == 20) {
-        /* ф: the stem and both bowls fit inside the five-row x-height. */
+    if (letter == 20) {
         if (y < 0 || y >= h) return 15;
         int distance = abs(x - w/2);
         if (!distance) return 0;
-        if (!y || y == h-1) return distance == 1 ? 9 : 15;
-        return russian_texel(tim, face['o' - 'a'], x+1, 2*y);
+        if (lower) {
+            if (!y || y == h-1) return distance == 1 ? 9 : 15;
+            return russian_texel(tim, face['o' - 'a'], x+1, 2*y);
+        }
+        /* Ф: mirror O's left shoulder and skip a column inside the
+         * curve so both counters stay open next to the shared stem. */
+        static const u8 rows[] = {0, 1, 3, 5, 6};
+        int u = distance > 2 ? 5-distance : 6-distance;
+        int bowl = y < 5 ? russian_texel(tim, face[42 + 'O' - 'A'], u, rows[y]) : 15;
+        return distance == 1 && bowl > 7 ? 7 : bowl;
     }
     if (y < 0 || y >= h) return -1;
     if (lower && letter == 16) {
@@ -171,13 +178,31 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
     if (letter == 1) {
         /* Б: keep Е's top bar and reflect Р's bowl vertically. */
         if (y < 2) return russian_texel(tim, face[42 + 'E' - 'A'], x, y);
+        if (y == 2) return russian_texel(tim, face[42 + 'E' - 'A'], x, 4);
         return russian_texel(tim, face[42 + 'P' - 'A'], x, h-1-y);
     }
-    if (!lower && letter == 3) {
-        /* Г: move T's stem to the left, retaining the full antialiased bar. */
+    if (!lower && letter == 23) {
+        /* Ч: keep both uprights and the crossbar of Н, drop its left leg. */
+        if (y > h/2 && x < w/2) return 15;
+        Glyph n = face[42 + 'H' - 'A'];
+        return russian_texel(tim, n, x < w/2 ? x : x + n.width - w, y);
+    }
+    if (!lower && (letter == 3 || letter == 15)) {
+        /* Г shifts T's stem left; П mirrors that stem at the right edge. */
+        if (letter == 15 && x > w/2) x = w-1-x;
         Glyph t = face[42 + 'T' - 'A'];
         int stem = (t.width - 2) / 2;
         return russian_texel(tim, t, x < 3 ? stem + x : x < 6 ? x - 3 : x, y);
+    }
+    if (letter == 29) {
+        /* Э: mirror С's antialiased bowl and join Е's crossbar to it. */
+        Glyph c = face[lower ? 'c' - 'a' : 42 + 'C' - 'A'];
+        int row = y + (lower ? 2 : 0);
+        int bowl = russian_texel(tim, c, (2*(w-1-x)+1)*c.width/(2*w), row);
+        if (x < w/3 || y < 2 || y > h/2) return bowl;
+        Glyph e = face[lower ? 'e' - 'a' : 42 + 'E' - 'A'];
+        int bar = russian_texel(tim, e, x, row);
+        return bar < bowl ? bar : bowl;
     }
     char latin;
     switch (letter) {
@@ -193,9 +218,10 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
     int mirror = w-1-x;
     int u = letter == 31 || letter == 8 || letter == 9 ? mirror : x;
     if (letter == 6) {
-        /* Fold K around a shared stem. */
-        u = w/2 - (x < mirror ? x : mirror);
-        u = u == 0 ? 1 : 4 + (u-1)*(g.width-5)/(w/2-1);
+        /* Fold K around a shared stem: two columns for Ж, one for ж. */
+        int arm = (w-1)/2;
+        u = arm - (x < mirror ? x : mirror);
+        u = u == 0 ? 1 : 4 + (u-1)*(g.width-5)/(arm-1);
     } else u = (2*u+1)*g.width/(2*w);
     return russian_texel(tim, g, u, (2*y+1)*7/(2*h));
 }
@@ -206,9 +232,9 @@ static void russian_stamp(ShipTextureBatch *batch, unsigned image, Glyph g, unsi
     u8 *tim = batch->images[image];
     int stride = 2 * ship_asset_u16(tim + 60);
     int row = g.v + 256 - ship_asset_u16(tim + 58);
-    int start = side ? (lower ? 2 : 0) : height == 8 ? 2 : 3;
-    if (side && (letter == 9 || letter == 32)) start = 2;
-    int body = side ? 7 - start : height == 8 ? 5 : height - 6;
+    int start = side ? (lower || letter == 9 || letter == 32 ? 2 : 0) : height == 8 ? 2 : 3;
+    /* Put the accents above full-height И and Е, not inside their caps. */
+    int body = side ? (lower ? 5 : 7) : height == 8 ? 5 : height - 6;
     int scale = side ? 4 : 1;
     int stem = height == 8 ? 1 : 2;
     const u8 *source = batch->images[side ? 13 : height == 18 ? 5 : height == 16 ? 19 : 11];
@@ -275,8 +301,9 @@ static void ship_font_cyrillic(ShipFontLayouts *fonts, ShipTextureBatch *batch)
         fonts->font8[code] = tiny;
         ++slot;
     }
-    /* Side fonts share a baseline. Row nine holds only descenders. */
+    /* Side glyphs have two spare rows for descenders or a raised breve. */
     slot = 0;
+    int u = 12;
     for (int i = 0; i < 2*SHIP_RU_LETTERS; ++i) {
         bool lower = i >= SHIP_RU_LETTERS;
         int letter = i % SHIP_RU_LETTERS, code = SHIP_RU_SIDE + i;
@@ -289,9 +316,12 @@ static void ship_font_cyrillic(ShipFontLayouts *fonts, ShipTextureBatch *batch)
         }
         Glyph g;
         unsigned image;
-        if (slot < 21) g = (Glyph){12 + slot*10, 149, 9}, image = 19;
-        else if (slot < 25) g = (Glyph){222 + (slot-21)*8, 149, 7}, image = 19;
-        else if (slot < 32) g = (Glyph){192 + (slot-25)*8, 185, 7}, image = 13;
+        if (slot < 25) {
+            int width = letter == 6 ? 10 : slot < 21 ? 9 : 7;
+            g = (Glyph){u, 149, width};
+            u += width + 1;
+            image = 19;
+        } else if (slot < 32) g = (Glyph){192 + (slot-25)*8, 185, 7}, image = 13;
         else if (slot < 40) g = (Glyph){191 + (slot-32)*8, 237, 7}, image = 24;
         else g = (Glyph){191 + (slot-40)*8, 246, 7}, image = 24;
         russian_stamp(batch, image, g, letter, 9, true, lower, fonts->side9);

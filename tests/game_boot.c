@@ -823,11 +823,19 @@ static void frontend_language_check(void)
     ShipPortSettings *s = &game.port_settings;
     ShipFrontendMenuPage *pages = game.host->frontend.pages;
     s->values.flags |= LINK_SETTINGS_LANGUAGE_OPTION | LINK_SETTINGS_FAST_MENU;
+    s->values.input_devices |= LINK_INPUT_ACTION_MENU;
+    s->page = SHIP_SETTINGS_GAME;
     ship_asset_put16(pages[11].title + 0x44, 39);
     pages[39].selected = 4;
-    const unsigned tap = (SHIP_MENU_SETTINGS + SHIP_SETTINGS_MISC) * 256 + 1;
+    split_menu_frame(0, 0, 11);
+    const LinkMenu *menu = &game.host->frame.menu_shown.menu;
+    assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_GAME);
+    unsigned count = 0;
+    while (count < LINK_MENU_TARGETS && menu->targets[count].w) ++count;
+    assert(count >= 2);
+    const unsigned tap = menu->view * 256 + count - 1; /* Language precedes Back. */
     split_menu_frame(0, tap, 11); /* Русский -> Deutsch */
-    assert(game.display_mode == 0 && s->row == 0);
+    assert(game.display_mode == 0 && s->game_row == count - 2);
     split_menu_frame(0, 0, 11);
     split_menu_frame(PAD_LEFT, 0, 11);
     assert(game.display_mode == SHIP_LANGUAGE_RUSSIAN);
@@ -837,21 +845,21 @@ static void frontend_language_check(void)
         s->changed = false;
         split_menu_frame(0, 0, 11);
         split_menu_frame(i ? PAD_RIGHT : PAD_CROSS, 0, 11);
-        assert(s->page == SHIP_SETTINGS_MISC && s->row == 0 && s->changed);
+        assert(s->page == SHIP_SETTINGS_GAME && s->game_row == count - 2 && s->changed);
         assert(game.display_mode == selectors[i]);
         assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == ((i + 1) << LINK_SETTINGS_LANGUAGE_SHIFT));
         assert(!strcmp((const char *)pages[3].items[0].retained, (const char *)game.language.strings[94]));
         assert(ship_asset_u16(pages[11].title + 0x44) == 39 && pages[39].selected == 4);
         /* Replays may resend the initial saved choice on the next frame. */
         s->values.flags &= ~LINK_SETTINGS_LANGUAGE_MASK;
-        assert(!strcmp(ship_settings_title(&game, SHIP_SETTINGS_MISC), ship_port_text(selectors[i], PORT_MISC)));
+        assert(!strcmp(ship_settings_title(&game, SHIP_SETTINGS_GAME), (const char *)game.language.strings[116]));
     }
 
-    /* The pause menu uses its own tap view and has no frontend page bank. */
+    /* In pause only the two name rows precede Language. */
     ShipMenuInput input = {.selected = race_primary_racer, .analog = &game.session.input_pending,
-                           .tap = (SHIP_MENU_PAUSE_SETTINGS + SHIP_SETTINGS_MISC) * 256 + 1};
+                           .tap = (SHIP_MENU_PAUSE_SETTINGS + SHIP_SETTINGS_GAME) * 256 + 3};
     s->changed = false;
-    ship_port_settings_input(&game, SHIP_SETTINGS_MISC, &input, true);
+    ship_port_settings_input(&game, SHIP_SETTINGS_GAME, &input, true);
     assert(s->changed && game.display_mode == 0);
     assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (1u << LINK_SETTINGS_LANGUAGE_SHIFT));
     assert(game.host->loading.label == game.language.strings[168]);
