@@ -10,6 +10,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -42,6 +43,7 @@ public class ShipActivity extends SDLActivity {
     private static native void displayFrame(long ageNs);
     private static native void rearButtons(int buttons);
     private static native void flexFold(int top, int bottom);
+    private static native void foldable(boolean hinge);
     private boolean flexListening;
 
     /* Flex mode: listen to the fold posture; half-opened with a horizontal hinge
@@ -101,17 +103,25 @@ public class ShipActivity extends SDLActivity {
     private Object rearArea;
     private Class<?> rearAreaClass;
     private boolean rearActive, rearStarting;
+    private int rearSession, rearFailures; /* Callbacks from an ended session are ignored. */
     private int rearHeld;
     private static final float REAR_MARGIN = 0.12f; /* Touches this close to an edge are ignored (grip). */
 
+    private boolean hasHinge() {
+        return Build.VERSION.SDK_INT >= 30 &&
+            getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_HINGE_ANGLE);
+    }
+
     private boolean innerScreen() {
+        if (Build.VERSION.SDK_INT < 30) return false; /* getCurrentWindowMetrics */
         android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
         float ratio = (float)b.width() / Math.max(1, b.height());
         return ratio > 0.67f && ratio < 1.5f;
     }
 
     private void startRear() {
-        if (rearActive || rearStarting || Build.VERSION.SDK_INT < 31 || !innerScreen()) return;
+        if (rearActive || rearStarting || Build.VERSION.SDK_INT < 31 || rearFailures >= 3 ||
+            !hasHinge() || !innerScreen()) return;
         try {
             if (rearArea == null) {
                 Class<?> provider = Class.forName("androidx.window.extensions.WindowExtensionsProvider");
@@ -124,10 +134,11 @@ public class ShipActivity extends SDLActivity {
                 if (rearArea == null) return;
             }
             Class<?> consumerClass = Class.forName("androidx.window.extensions.core.util.function.Consumer");
+            final int session = ++rearSession;
             Object consumer = Proxy.newProxyInstance(consumerClass.getClassLoader(), new Class<?>[]{consumerClass},
                 (proxy, method, args) -> {
                     switch (method.getName()) {
-                        case "accept": runOnUiThread(() -> rearState((Integer)args[0])); return null;
+                        case "accept": runOnUiThread(() -> rearState(session, (Integer)args[0])); return null;
                         case "hashCode": return System.identityHashCode(proxy);
                         case "equals": return proxy == args[0];
                         case "toString": return "ship3out rear";
@@ -143,8 +154,9 @@ public class ShipActivity extends SDLActivity {
         }
     }
 
-    private void rearState(int state) {
-        Log.i("ship3out", "rear: session state " + state);
+    private void rearState(int session, int state) {
+        Log.i("ship3out", "rear: session " + session + " state " + state);
+        if (session != rearSession) return;
         if (state == 0) {
             rearActive = rearStarting = false;
             rearHeld = 0;
@@ -152,9 +164,6 @@ public class ShipActivity extends SDLActivity {
             return;
         }
         if (rearActive) return;
-        rearActive = true;
-        rearStarting = false;
-        rearButtons(REAR_ON);
         try {
             Object presentation = rearAreaClass.getMethod("getRearDisplayPresentation").invoke(rearArea);
             Class<?> pc = Class.forName("androidx.window.extensions.area.ExtensionWindowAreaPresentation");
@@ -164,8 +173,15 @@ public class ShipActivity extends SDLActivity {
             pad.setKeepScreenOn(true);
             pad.setOnTouchListener((v, e) -> { rearTouch(v, e); return true; });
             pc.getMethod("setPresentationView", View.class).invoke(presentation, pad);
+            /* Only now does the cover screen replace the inner brake zones. */
+            rearActive = true;
+            rearStarting = false;
+            rearFailures = 0;
+            rearButtons(REAR_ON);
         } catch (Throwable e) {
             Log.i("ship3out", "rear: presentation failed " + e);
+            ++rearFailures;
+            stopRear(); /* End the session; the next focus or fold change may retry. */
         }
     }
 
@@ -207,6 +223,7 @@ public class ShipActivity extends SDLActivity {
         rearHeld = 0;
         if (!rearActive && !rearStarting) return;
         rearActive = rearStarting = false;
+        ++rearSession;
         try {
             rearAreaClass.getMethod("endRearDisplayPresentationSession").invoke(rearArea);
         } catch (Throwable e) {
@@ -217,6 +234,7 @@ public class ShipActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
+        foldable(hasHinge());
         startFlex();
         if (hasFocus) startRear();
     }

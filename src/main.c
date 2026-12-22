@@ -1391,7 +1391,7 @@ static void set_window_title(SDL_Window *window, const Machine *machines, const 
     SDL_SetWindowTitle(window, title);
 }
 
-/* Where a picture goes in a cell, which is the whole cell under ASPECT_OFF. */
+#ifdef SHIP_TOUCH_PAD
 static int flex_top(int oh)
 {
 #ifdef __ANDROID__
@@ -1420,7 +1420,9 @@ static float flex_game_height(int oh, bool *moving)
     if (moving) *moving = height != target;
     return height;
 }
+#endif
 
+/* Where a picture goes in a cell, which is the whole cell under ASPECT_OFF. */
 static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
 {
     if (aspect == ASPECT_OFF) return cell;
@@ -5179,7 +5181,9 @@ int main(int argc, char **argv)
             if (!shown[c]) continue;
             SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
                                         : (SDL_FRect){ c * (float)ow / cell_count, 0, (float)ow / cell_count, (float)oh };
+#ifdef SHIP_TOUCH_PAD
             if ((focus >= 0 || cell_count == 1) && flex_height < oh) cell.h = flex_height;
+#endif
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {

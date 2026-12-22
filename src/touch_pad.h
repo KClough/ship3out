@@ -19,13 +19,14 @@ typedef struct {
     SDL_FPoint down, at;
     uint64_t since;
     const TouchControl *control;
-    const TouchControl *extra; /* a button the throttle finger slid onto */
+    const TouchControl *extra; /* fire or boost, while the throttle finger is over it */
+    uint16_t slid;             /* every button this finger slid onto, to undo on cancel */
     bool active, tap, slide;   /* slide: started on the throttle */
 } TouchFinger;
 
 typedef struct {
     TouchControl controls[TOUCH_CONTROLS];
-    /* Fold: unfolded, near-square screen in a race -> any touch off a control is L2 (left half) or R2 (right half). */
+    /* Foldables only: unfolded, near-square screen in a race -> any touch off a control is L2 (left half) or R2 (right half). */
     TouchControl zones[2];
     bool brake_zones;
     TouchFinger fingers[TOUCH_FINGERS];
@@ -47,6 +48,8 @@ typedef struct {
     bool steering;
 } TouchSample;
 
+/* The device has a hinge; without one the brake zones stay off. */
+void touch_pad_set_foldable(bool foldable);
 void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, float display_scale,
                          bool menu, bool digital, TouchOverlay policy);
 void touch_pad_physical_event(TouchPad *pad, const SDL_Event *event);

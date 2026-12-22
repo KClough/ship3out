@@ -4,6 +4,13 @@
 
 /* Fold cover screen (ShipActivity.rearButtons): bit 0 = L2, bit 1 = R2. */
 static SDL_AtomicInt rear_buttons;
+static SDL_AtomicInt hinge;
+
+void touch_pad_set_foldable(bool foldable)
+{
+    SDL_SetAtomicInt(&hinge, foldable);
+}
+
 #ifdef __ANDROID__
 #include <jni.h>
 JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_rearButtons(JNIEnv *env, jclass activity, jint buttons)
@@ -11,6 +18,13 @@ JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_rearButtons(JNIEnv *e
     (void)env;
     (void)activity;
     SDL_SetAtomicInt(&rear_buttons, buttons);
+}
+
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_foldable(JNIEnv *env, jclass activity, jboolean foldable)
+{
+    (void)env;
+    (void)activity;
+    touch_pad_set_foldable(foldable);
 }
 #endif
 
@@ -191,7 +205,8 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
     if (event->type == SDL_EVENT_FINGER_DOWN) {
         if (finger) return;
         const TouchControl *control = pad->visible ? control_at(pad, point) : NULL;
-        if (pad->visible && !control && pad->brake_zones && !(SDL_GetAtomicInt(&rear_buttons) & 4))
+        if (pad->visible && !control && pad->brake_zones && SDL_GetAtomicInt(&hinge) &&
+            !(SDL_GetAtomicInt(&rear_buttons) & 4))
             control = &pad->zones[point.x < pad->safe.x + pad->safe.w * 0.5f ? 0 : 1];
         if (pad->visible && !control) return;
         const bool tap = !pad->visible && alone;
@@ -215,17 +230,20 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
                 pad->pressed = (pad->pressed & ~DIRECTIONS) | next;
             } else finger->at = point;
             if (finger->slide) {
-                /* Sliding from the throttle onto fire/boost/etc. presses it too, throttle kept. */
+                /* Sliding from the throttle onto fire or boost presses it too, throttle kept. */
                 const TouchControl *over = NULL;
                 float nearest = FLT_MAX;
                 for (unsigned i = 1; i < pad->count; ++i) {
                     const TouchControl *c = &pad->controls[i];
-                    if (!c->button || c->icon == THROTTLE) continue;
+                    if (c->icon != FIRE && c->icon != BOOST) continue;
                     const float x = point.x - c->center.x, y = point.y - c->center.y, d = x*x + y*y;
                     const float reach = c->radius * 1.2f;
                     if (d <= reach * reach && d < nearest) { nearest = d; over = c; }
                 }
-                if (over && over != finger->extra) pad->pressed |= over->button;
+                if (over && over != finger->extra) {
+                    pad->pressed |= over->button;
+                    finger->slid |= over->button;
+                }
                 finger->extra = over;
             }
             if (finger->tap && !near(point, finger->down, 21 * pad->scale)) {
@@ -238,6 +256,7 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
             finger->active = false;
             if (event->type == SDL_EVENT_FINGER_CANCELED) {
                 pad->taps = 0;
+                pad->pressed &= ~finger->slid;
                 if (finger->control) pad->pressed &= ~(finger->control->button ? finger->control->button :
                     pad->digital ? direction(pad, finger) : 0);
             } else if (tap) {
