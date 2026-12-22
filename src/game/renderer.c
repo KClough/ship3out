@@ -51,14 +51,8 @@ static inline __attribute__((always_inline)) void track_triangle(
     POLY_FT3 *p, unsigned i, const uint8_t *color, uint32_t texture,
     uint32_t a, uint16_t ua, uint32_t b, uint16_t ub, uint32_t c, uint16_t uc)
 {
-#ifdef SHIP_PSX
-    /* Three insertions into the same bucket draw in reverse. Store
-     * that GPU order directly under one 21-word DMA tag. */
-    ShipPacketWord *w = (ShipPacketWord *)p + 1 + (2 - i) * 7;
-#else
     p += i;
     ShipPacketWord *w = (ShipPacketWord *)((uint8_t *)p + offsetof(POLY_FT3, r0));
-#endif
     track_color(w, color, 0x24);
     w[1].word = a;
     w[2].uv = ua; w[2].texture = texture >> 16;
@@ -123,13 +117,11 @@ static __attribute__((noinline)) void emit_track_special(
         track_triangle(p, 2, color, texture, p2, uv[4], m, um, p3, uv[5]);
     }
     if (bucket) {
-#ifdef SHIP_PSX
-        link_packet(bucket, p, 21, false);
-#else
+        /* Keep each triangle under its own DMA tag. The three FT3s
+         * together exceed the PSX GPU's 16-word command FIFO. */
         link_packet(bucket, p, 7, true);
         link_packet(bucket, p + 1, 7, true);
         link_packet(bucket, p + 2, 7, true);
-#endif
     }
 }
 
@@ -433,21 +425,7 @@ void ship_renderer_triangle_project(ShipRenderer *ctx, unsigned flags, uint32_t 
     if (ctx->scratch_only) return;
     const uint8_t *indices = work->indices + level * 12;
     ShipOrderingTag *bucket = track_bucket(ctx, depth + 20);
-#ifdef SHIP_PSX
-    if (direct && material == 3 && bucket) {
-        /* All children share a depth. Reverse the payloads, not the
-         * commands within them, to match repeated head insertion. */
-        const unsigned count = 1u << level;
-        ShipPacketWord *packet = (ShipPacketWord *)ctx->packets;
-        link_packet(bucket, packet, 9 * count, false);
-        for (unsigned i = count; i; --i, indices += 3) {
-            const ShipTriangleVertex *vertices[] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
-            emit_triangle(ctx, vertices, packet + 1 + 9 * (i - 1), flags, texture, 3);
-        }
-        ctx->packets = (uint8_t *)(packet + 1 + 9 * count);
-        return;
-    }
-#endif
+    /* Subdivided GT3s also need separate tags: even two take 18 words. */
     for (unsigned i = 0; i < (1u << level); ++i, indices += 3) {
         const ShipTriangleVertex *vertices[3] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
         if (direct) {
