@@ -78,31 +78,54 @@ with startup.open('wb') as out:
     out.write(payload[0x80052004 - base:0xc1000])
 
 
-def language_bytes(selector, address):
+def retail_messages(selector, address):
     # The first five tables terminate at semicolons or control bytes.
     # The raw alternate instead walks NULs into the following model data.
     stop = re.compile(rb'[;\x00-\x0d]' if selector < 5 else rb'\x00')
     pos = address - base
-    result = bytearray()
+    result = []
     for _ in range(346):
         end = stop.search(payload, pos, 0x80053dc8 - base).start()
-        result.extend(payload[pos:end])
-        result.append(0)
+        result.append(payload[pos:end])
         pos = end + 1
         while payload[pos] < 14:
             pos += 1
     return result
 
 
+def pack_language(messages):
+    # A literal ends in NUL. A leading NUL instead introduces a 16-bit
+    # offset into a literal, so aliases need no extra RAM or decoding buffer.
+    packed = bytearray()
+    ends = []
+    aliases = []
+    for i, text in enumerate(messages):
+        # The first longest match is always stored literally. Short strings
+        # are as cheap as a reference; an empty string needs the escape.
+        owner = i
+        if not text or len(text) > 2:
+            owner = max((j for j, s in enumerate(messages) if s.endswith(text)),
+                        key=lambda j: len(messages[j]))
+        if owner == i and text:
+            packed.extend(text)
+            packed.append(0)
+        else:
+            aliases.append((len(packed), owner, len(text)))
+            packed.extend(b'\0\0\0')
+        ends.append(len(packed) - 1)
+    for pos, owner, length in aliases:
+        struct.pack_into('<H', packed, pos + 1, ends[owner] - length)
+    return packed
+
+
 languages = []
 tables = (0x8004d208, 0x8004b4f4, 0x80049bf0, 0x8004eeec, 0x80048004, 0x80050c30)
-for selector, address in enumerate(tables):
+for selector in range(len(tables) + 1):
+    messages = (retail_messages(selector, tables[selector]) if selector < len(tables)
+                else russian[:-1].split(b'\0'))
     path = iso.with_name(f'LANG{selector}.BIN')
-    path.write_bytes(language_bytes(selector, address))
+    path.write_bytes(pack_language(messages))
     languages.append(f'{path.name}={path}')
-path = iso.with_name('LANG6.BIN')
-path.write_bytes(russian)
-languages.append(f'{path.name}={path}')
 
 config = iso.with_name('system.cnf')
 # Keep the PAL prefix for auto-detection, not the original game's serial

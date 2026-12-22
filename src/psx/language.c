@@ -1,4 +1,5 @@
 #include "psx.h"
+#include "asset.h"
 #include "cdda.h"
 #include "file_io.h"
 #include "ship_abort.h"
@@ -37,13 +38,23 @@ void ship_language_select(ShipLanguageResources *resources, u32 language)
 
     u8 *cursor = resources->buffer;
     u8 *end = cursor + size;
-    resources->strings[0] = cursor;
-    for (unsigned i = 1; i < 347; ++i) {
-        u8 *nul = memchr(cursor, 0, end - cursor);
+    for (unsigned i = 0; i < 346; ++i) {
+        if (cursor == end) abort();
+        u8 *text = cursor;
+        if (!*cursor) {
+            /* Direct byte offset to a shared NUL-terminated suffix. */
+            if (end - cursor < 3) abort();
+            u32 offset = ship_asset_u16(cursor + 1);
+            if (offset >= size) abort();
+            text = resources->buffer + offset;
+        }
+        u8 *nul = memchr(text, 0, end - text);
         if (!nul) abort();
-        resources->strings[i] = cursor = nul + 1;
+        resources->strings[i] = text;
+        cursor = *cursor ? nul + 1 : cursor + 3;
     }
     if (cursor != end) abort();
+    resources->strings[346] = end;
     resources->written = size;
     selected = language;
 }
