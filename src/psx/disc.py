@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from pack import compress
 from movies import pack_movie
+from boot_logo import boot_logo
 
 program, files, iso, staging, font_tool = map(Path, sys.argv[1:])
 original = (files / 'SCES_028.45').read_bytes()
@@ -151,3 +152,11 @@ subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', 
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
                 f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
                 f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *movies, *archives], check=True)
+
+# The BIOS reads the PAL licence text and logo outside the ISO filesystem.
+# Preserve the original sector 4 spacing, including the split in "Europe".
+with iso.open('r+b') as image:
+    image.seek(4 * 2048)
+    image.write(b'          Licensed  by          Sony Computer Entertainment Euro pe   ')
+    image.seek(5 * 2048)
+    image.write(boot_logo())

@@ -87,7 +87,7 @@ $(PSX)/font-tool: tools/psx_fonts.c src/game/cyrillic.c src/game/font_layout.c s
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -O2 $(filter %.c,$^) -o $@
 PSX_MOVIES := $(addprefix $(PSX_ASSETS)/files/,PSYG.STR PSYGLEED.STR WO3.STR)
 $(PSX)/data.iso: $(addprefix $(PSX_IMAGE).,program menu boot loader extra) src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
-    $(PSX_MOVIES) src/psx/movies.py \
+    $(PSX_MOVIES) src/psx/movies.py src/psx/boot_logo.py \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp $(PSX)/font-tool src/psx/pack.py
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks $(PSX)/font-tool
 
