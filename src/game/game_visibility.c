@@ -46,6 +46,7 @@ void ship_game_visible_objects(const ShipCircuitResources *resources, const Sect
                                unsigned direction, ShipVisibleObject *visit, const void *context)
 {
     const Circuit *circuit = &resources->circuit;
+    const size_t object_count = resources->object_count;
     for (s16 i = 0; i < view->visibility_counts[direction]; ++i) {
         const u16 word = view->visibility_lists[direction][i];
         const unsigned start = word & 0x3ff, end = start + ((word >> 10) & 7) + 1;
@@ -53,9 +54,10 @@ void ship_game_visible_objects(const ShipCircuitResources *resources, const Sect
         if (!(word >> 13)) continue;
         for (unsigned j = start; j < end; ++j) {
             const Section *section = &circuit->sections[j];
+            const s16 *indices = section->objects;
             for (s32 k = section->object_count - 1; k >= 0; --k) {
-                const s16 index = section->objects[k];
-                if ((size_t)index >= resources->object_count) abort();
+                const s16 index = indices[k];
+                if ((size_t)index >= object_count) abort();
                 visit(context, (unsigned)index);
             }
         }
@@ -80,9 +82,10 @@ static void visit_object(const void *opaque, unsigned index)
         if (seen) {
             seen[index / 32] |= 1u << (index % 32);
         } else {
-            object->view->x = object->x;
-            object->view->y = object->y;
-            object->view->z = object->z;
+            ViewObject *origin = object->view;
+            origin->x = object->x;
+            origin->y = object->y;
+            origin->z = object->z;
             ship_track_object_set_stamp(object, view->stamp);
         }
     }

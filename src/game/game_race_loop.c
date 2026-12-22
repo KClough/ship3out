@@ -643,7 +643,10 @@ static RaceEffectPass race_effect_pass(ShipGame *game, unsigned buffer, uint8_t 
         },
         .spawn = &race->spawn, .debris = &race->debris, .debris_buffer = buffer,
         .particles = &race->particles, .events = race->event_records,
+        /* PSX interpolation never creates simulation substep births. */
+#ifndef SHIP_PSX
         .births = race->effects_update.step.count > 1 ? &race->effects_update.births : NULL,
+#endif
         .full = race->signals->full_effects, .pool = pool,
     };
     if (!race_split_screen && game->entry.track_id == 4) {

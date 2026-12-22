@@ -56,18 +56,21 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
     if (!pool) ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
-    unsigned count = *ctx->event_mask;
+    const unsigned mask = *ctx->event_mask;
+    unsigned count = mask;
     const ShipPoolSample *sample = ctx->pool_sample;
 #ifdef SHIP_PSX
     if (sample) count = sample->used;
 #endif
     for (unsigned n = 0; n < count; ++n) {
-        unsigned i = n;
 #ifdef SHIP_PSX
-        if (sample) i = (uint8_t)sample->active[n];
+        const unsigned entry = sample ? sample->active[n] : n;
+        const unsigned i = (uint8_t)entry;
+#else
+        const unsigned i = n;
 #endif
         const EventRec48 *record = &ctx->events[i];
-        const unsigned offset = sample ? (i - sample->first) & *ctx->event_mask : 0;
+        const unsigned offset = sample ? (i - sample->first) & mask : 0;
         const bool replaced = sample && offset < sample->count;
         if (replaced) record = &sample->previous[offset];
         if (!record->active) continue;
@@ -78,7 +81,7 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
         unsigned id = record->id;
         bool spark = record->pad_2c;
 #ifdef SHIP_PSX
-        if (sample) spark = sample->active[n] & 0x100;
+        if (sample) spark = entry & 0x100;
 #else
         if (sample && !pool) spark = sample->sparks[i / 32] & (1u << (i % 32));
 #endif
@@ -112,9 +115,20 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
             bool textured = id >= 2;
             void *packet = renderer->packets;
             renderer->packets += textured ? sizeof(POLY_FT4) : sizeof(POLY_F4);
+#ifndef SHIP_PSX
             if (textured)
                 ship_effect_uv(packet, &templates[id == 4]);
+#endif
             outcome = ship_effect_project_axis(ctx, record->data);
+#ifdef SHIP_PSX
+            /* An out-of-range axis leaves COP2 and scratch untouched.
+             * The spark at this same position would fail identically.
+             * Preserve both packet slots, but don't fill unlinked UVs. */
+            if (outcome != 3) {
+                if (spark) renderer->packets += sizeof(LINE_F2);
+                continue;
+            }
+#endif
             if (outcome == 3) {
                 ctx->scratch[5] = id == 4 ? gte_read_data(g, 8) : gte_read_ctrl(g, 31);
                 bool visible =
@@ -135,6 +149,9 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     ShipOrderingTag *bucket = renderer->ot + (ctx->scratch[4] >> 6);
                     if (textured) {
                         POLY_FT4 *p = packet;
+#ifdef SHIP_PSX
+                        ship_effect_uv(p, &templates[id == 4]);
+#endif
                         setlen(p, 9);
                         setcode(p, 0x2e);
                         setRGB0(p, color, color >> 8, color >> 16);

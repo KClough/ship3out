@@ -138,14 +138,17 @@ static inline void ship_effect_event_reindex(ShipEventStorage *events)
         if (events->records[i].active) events->live[i / 32] |= 1u << (i % 32);
 }
 
+#ifdef SHIP_PSX
+/* Keep the dense-ring test in both loops even in size-optimized builds.
+ * An out-of-line call spills registers for the rare software CTZ path. */
+__attribute__((always_inline))
+#endif
 /* First live index at or after start, or the non-visited end slot. */
 static inline unsigned ship_effect_event_next(const ShipEventStorage *events, unsigned start)
 {
     unsigned word = start / 32;
 #ifdef SHIP_PSX
-    /* Dense smoke rings usually have no gap. Avoid a software CTZ
-     * for each sprite in both the update and the camera pass. */
-    if (events->live[word] & (1u << (start % 32))) return start;
+    if (events->records[start].active) return start;
 #endif
     uint32_t bits = events->live[word] & (UINT32_MAX << (start % 32));
     while (!bits) {
