@@ -162,6 +162,14 @@ static void frontend_route_secondary(ShipGame *game, bool decoded)
     ShipFrontendRuntime *front = &game->host->frontend;
     if (!ship_frontend_return(2, front->screen, front->pages[13].selected, front->pages[12].selected)) return;
     Racer *primary = race_primary_racer, *secondary = race_secondary_racer;
+#ifdef SHIP_PSX
+    /* Selecting a port chooses the bindings to edit, not an exclusive
+     * input owner. Merge edges only: each pad keeps its own hold history. */
+    if (psx_controller_page(front->screen)) {
+        primary->pressed_pad_buttons |= secondary->pressed_pad_buttons;
+        return;
+    }
+#endif
     if (front->connected & 2) {
         memcpy(primary->pad_sample + 2, secondary->pad_sample + 2, 2);
         if (!decoded) {
@@ -343,8 +351,8 @@ static void frontend_device_pages(ShipGame *game)
 #ifdef SHIP_PSX
     /* Don't navigate an empty binding page or wait for input from a
      * disconnected second pad. The editor only commits on Exit. */
-    if ((front->screen == 14 || front->screen == 15 || front->screen == 21) &&
-        !(front->connected & (1u << pages[13].selected))) front->screen = 13;
+    if (psx_controller_page(front->screen) && !(front->connected & (1u << pages[13].selected)))
+        front->screen = 13;
 #endif
     for (unsigned port = 0; port < 2; ++port) {
         const uint16_t type = front->pads[port].type;

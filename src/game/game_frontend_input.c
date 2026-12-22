@@ -23,6 +23,7 @@
 #include <libetc.h>
 #include "wipe/pad.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include "ship_abort.h"
 #include <string.h>
 
@@ -478,6 +479,16 @@ void ship_game_frontend_input(ShipGame *game)
         .frontend = (uint8_t)session->menu_input, .repeat = session->input_latched,
         .analog = &session->input_pending,
     };
+#ifdef SHIP_PSX
+    /* ship_menu_input reads a single analog stick, even when both pads
+     * can navigate. Give a deflected first stick priority in pad setup. */
+    if (input.selected == race_secondary_racer && psx_controller_page(front->screen)) {
+        const uint8_t *pad = race_primary_racer->pad_sample;
+        if (ship_asset_u16(pad) == 0x7300 &&
+            (abs(pad[6] - 128) >= 93 || abs(pad[7] - 128) >= 93))
+            input.selected = race_primary_racer;
+    }
+#endif
     ship_menu_take_tap(&input, &session->menu_tap);
     const int update = game->port_settings.update;
     if (update && front->screen != 1) {
