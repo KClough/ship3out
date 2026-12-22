@@ -955,6 +955,10 @@ void ship_game_frontend_input(ShipGame *game)
             else if (screen == 1)
                 front->attract_deadline = (int32_t)((uint32_t)front->clock + 20000u);
             front->screen = chosen;
+            /* A fresh Single Race starts on Wip3out, not the last track's
+             * league. Back from class selection keeps the player's choice. */
+            if (screen == SHIP_FRONTEND_SINGLE_MENU && page->selected == 0 && chosen == 43)
+                pages[43].selected = 0;
             if (chosen == 26)
                 front->eliminator_repeat[0] = front->eliminator_repeat[1] = -10;
             if (player_menu && screen == SHIP_FRONTEND_SPLIT_MENU && chosen == SHIP_FRONTEND_SINGLE_MENU) {

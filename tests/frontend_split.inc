@@ -84,6 +84,18 @@ static void split_menu_check(bool eliminator)
     split_menu_frame(PAD_CROSS, 0, 3);
     /* Two attached controllers don't force the two-player menu. */
     assert((game.host->frontend.connected & 3) == 3 && pages[3].selected == 0 && !race_split_screen);
+    /* With a saved language there is no language-page rebuild to set the
+     * initial league. A fresh Single Race and Back from class differ. */
+    split_menu_tap(0, 43);
+    assert(pages[43].selected == 0);
+    split_menu_tap(1, 4);
+    split_menu_frame(PAD_TRIANGLE, 0, 43);
+    assert(pages[43].selected == 1);
+    split_menu_frame(0, 0, 43);
+    split_menu_frame(PAD_TRIANGLE, 0, 3);
+    split_menu_tap(0, 43);
+    assert(pages[43].selected == 0);
+    split_menu_frame(PAD_TRIANGLE, 0, 3);
     split_menu_frame(PAD_R1, 0, 39);
     assert(pages[3].selected == 6);
     if (eliminator) {
