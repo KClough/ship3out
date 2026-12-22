@@ -99,6 +99,8 @@ static const Option options[] = {
     SET(INPUT, "port-2-analog-airbrakes", BOOL, "Player 2 proportional airbrakes"),
     SET(INPUT, "port-1-trigger-feedback", "off|light|strong", "Player 1 DualSense trigger resistance"),
     SET(INPUT, "port-2-trigger-feedback", "off|light|strong", "Player 2 DualSense trigger resistance"),
+    SET(INPUT, "port-1-rumble", BOOL, "Player 1 gamepad rumble"),
+    SET(INPUT, "port-2-rumble", BOOL, "Player 2 gamepad rumble"),
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     SET(INPUT, "touch-overlay", "auto|on|off", "On-screen controls"),
     SET(INPUT, "touch-steering", "analog|digital", "Touch steering"),

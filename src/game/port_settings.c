@@ -21,7 +21,7 @@ enum {
     AUDIO_PAGE, VIDEO_PAGE, GAME_PAGE, MISC_PAGE, PAD_1, PAD_2, POSITION_PAGE, NAME_1, NAME_2, RECORDS, LOAD_SAVE,
     INPUT_DEVICE, KEYBOARD_PAGE, KEY_BUTTON, KEY_CAPTURE, KEY_RESET, CONTROL_RESET, NAME_COLUMN,
     CONTROLLERS_PAGE, ACTION_PORT_1, ACTION_PORT_2, CONTROLLER_CHOICE, BIND_KEYS, BIND_PAD, BIND_AXIS,
-    PRESET, PRESENTATION, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, TOUCH_OVERLAY, TOUCH_STEERING,
+    PRESET, PRESENTATION, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, RUMBLE, TOUCH_OVERLAY, TOUCH_STEERING,
     MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, STARTUP_UPDATES, LANGUAGE, DONE,
     GAME_FIRST, CONTROL_FIRST = GAME_FIRST + SHIP_GAME_OPTION_COUNT,
 };
@@ -81,7 +81,7 @@ static const uint8_t player_settings_rows[] = {
 static const uint8_t mapping_controls_rows[] = {
     ACTION_PORT_1, ACTION_PORT_2, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, TOUCH_OVERLAY, TOUCH_STEERING, DONE,
 };
-static const uint8_t mapping_player_rows[] = {MAPPINGS_PAGE, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, DONE};
+static const uint8_t mapping_player_rows[] = {MAPPINGS_PAGE, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, RUMBLE, DONE};
 static const ShipPortText action_labels[RACE_ACTIONS] = {
     PORT_INPUT_PITCH_UP, PORT_INPUT_PITCH_DOWN, PORT_INPUT_STEER_LEFT, PORT_INPUT_STEER_RIGHT, PORT_INPUT_PAUSE,
     PORT_INPUT_ACCELERATE, PORT_INPUT_FIRE, PORT_INPUT_CHANGE_VIEW, PORT_INPUT_DROP, PORT_INPUT_BRAKE_LEFT,
@@ -292,7 +292,9 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
     if ((row == ANALOG_AIRBRAKES || row == ADAPTIVE_AIRBRAKES) &&
         !(values->flags & LINK_SETTINGS_GAME_MENU)) return false;
     if (row == ADAPTIVE_AIRBRAKES && (values->input_devices & LINK_INPUT_ADAPTIVE_PORTS) &&
-        !(game->port_settings.input_menu.adaptive_ports & (1u << action_player(section)))) return false;
+        !(game->port_settings.input_menu.port_features & (LINK_PORT_ADAPTIVE << action_player(section)))) return false;
+    if (row == RUMBLE && !(game->port_settings.input_menu.port_features & (LINK_PORT_RUMBLE << action_player(section))))
+        return false;
     if (row == RACE_ASPECT && (values->flags & LINK_SETTINGS_R_PROJECTION)) return false;
     if (row >= GAME_FIRST && row < CONTROL_FIRST)
         return ship_settings_game_available(game, (ShipGameOption)(row - GAME_FIRST), paused);
@@ -836,7 +838,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         }
         const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 : 0;
         const bool accept = row == OFFSET_RESET || row == CONTROL_RESET || row == PRESENTATION ||
-            row == TOUCH_STEERING || row == STARTUP_UPDATES || row == LANGUAGE ||
+            row == TOUCH_STEERING || row == STARTUP_UPDATES || row == LANGUAGE || row == RUMBLE ||
             (row == OVERLAY && (values->input_devices & LINK_INPUT_OSD_MASK));
         if (row_disabled(values, row) || (!direction && !(accept && confirm))) return action;
         bool host = true;
@@ -975,6 +977,13 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
                     ((brakes & LINK_BRAKE_ANALOG) ? LINK_SETTINGS_ANALOG_AIRBRAKES : 0) |
                     ((brakes >> LINK_BRAKE_FEEDBACK_SHIFT) << LINK_SETTINGS_ADAPTIVE_SHIFT);
             }
+            break;
+        }
+        case RUMBLE: {
+            const unsigned port = action_player(section);
+            const bool on = (page->input_menu.port_features & (LINK_PORT_RUMBLE_ON << port)) != 0;
+            page->input_command = (LinkInputCommand){.op = LINK_RUMBLE_SET, .port = port, .value = !on};
+            host = false;
             break;
         }
         case SPLIT_LAYOUT: entry->split_vertical = !entry->split_vertical; host = false; break;
@@ -1159,6 +1168,9 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
         const unsigned feedback = link_settings_brakes(v, brake_port) >> LINK_BRAKE_FEEDBACK_SHIFT;
         return ship_port_text(language, modes[feedback]);
     }
+    case RUMBLE:
+        return ship_port_text(language, game->port_settings.input_menu.port_features & (LINK_PORT_RUMBLE_ON << brake_port)
+                                        ? PORT_ON : PORT_OFF);
     case MUSIC_VOLUME: case SFX_VOLUME:
         snprintf(number, 16, "%d", row == MUSIC_VOLUME ? entry->music_volume : entry->sfx_volume);
         return number;
@@ -1434,6 +1446,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
         [AUTO_RECORD] = PORT_RECORDING, [SKIP_MOVIES] = PORT_SKIP_MOVIES, [STARTUP_UPDATES] = PORT_STARTUP_UPDATES,
         [LANGUAGE] = PORT_LANGUAGE,
         [ANALOG_AIRBRAKES] = PORT_ANALOG_BRAKES, [ADAPTIVE_AIRBRAKES] = PORT_FEEDBACK,
+        [RUMBLE] = PORT_RUMBLE,
         [AUDIO_MODE] = PORT_AUDIO_MODE, [MUSIC_TRACK] = PORT_MUSIC_TRACK,
         [ADD_MUSIC] = PORT_ADD_MUSIC, [REMOVE_MUSIC] = PORT_REMOVE_MUSIC,
         [SPLIT_LAYOUT] = PORT_SPLIT_LAYOUT, [RACE_ASPECT] = PORT_RACE_ASPECT,
@@ -1745,7 +1758,7 @@ static ShipPortText option_hint(const ShipPortSettings *page, unsigned row)
         [ACTION_PORT_1] = PORT_H_PLAYER_1, [ACTION_PORT_2] = PORT_H_PLAYER_2,
         [MAPPINGS_PAGE] = PORT_H_MAPPINGS, [HOTKEYS_PAGE] = PORT_H_HOTKEYS,
         [MENU_CONTROLS_PAGE] = PORT_H_MENU_CONTROLS, [ANALOG_AIRBRAKES] = PORT_H_ANALOG_BRAKES,
-        [ADAPTIVE_AIRBRAKES] = PORT_H_FEEDBACK, [TOUCH_OVERLAY] = PORT_H_TOUCH_OVERLAY,
+        [ADAPTIVE_AIRBRAKES] = PORT_H_FEEDBACK, [RUMBLE] = PORT_H_RUMBLE, [TOUCH_OVERLAY] = PORT_H_TOUCH_OVERLAY,
         [TOUCH_STEERING] = PORT_H_TOUCH_STEERING, [RECORDS] = PORT_H_RECORDS, [LOAD_SAVE] = PORT_H_LOAD_SAVE,
         [OVERLAY] = PORT_H_OVERLAY, [AUTO_RECORD] = PORT_H_RECORDING, [SKIP_MOVIES] = PORT_H_SKIP_MOVIES,
         [STARTUP_UPDATES] = PORT_H_UPDATES, [DONE] = PORT_H_DONE,

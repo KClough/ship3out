@@ -176,6 +176,7 @@ typedef struct {
     bool       music;
     bool       skip_movies;
     bool       analog_airbrakes[2];
+    bool       rumble[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
     unsigned   language;       /* 0 asks on boot; otherwise one-based language menu row */
     int        startup_updates; /* -1 ask, 0 disabled, 1 enabled */
