@@ -32,7 +32,11 @@ layout_size, = struct.unpack_from('<I', generated)
 layouts = generated[4:4+layout_size]
 images = generated[4+layout_size:4+layout_size+image_bytes]
 russian = generated[4+layout_size+image_bytes:]
-if len(layouts) > 0x80173218 - 0x8016f94c or russian.count(b'\0') != 346 or len(russian) > 8384:
+extra = program.with_suffix('.extra').read_bytes()
+extra_base = 0x801707b0  # .race_extra in game.ld
+if not extra or extra_base + len(extra) > 0x80173218:
+    sys.exit('Invalid resident race code layout')
+if len(layouts) > extra_base - 0x8016f94c or russian.count(b'\0') != 346 or len(russian) > 8384:
     sys.exit('Invalid font or Russian message layout')
 font_bank = bank[:header_size] + compress(images)
 if len(font_bank) > 0x2484c:
@@ -57,6 +61,8 @@ with exe.open('wb') as out:
         out.write(payload[first:end])
     out.seek(2048 + 0x8016f94c - base)  # psx_fonts in game.ld
     out.write(layouts)
+    out.seek(2048 + extra_base - base)
+    out.write(extra)
 
 # Strip 20 sectors between the last bank and the first model. Keep retail
 # addresses in the sample table: ship_executable_at translates the suffix.
@@ -121,5 +127,4 @@ for name in ('PSYG.STR', 'PSYGLEED.STR', 'WO3.STR'):
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
                 f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
-                f'COLD.BIN={program.with_suffix(".cold")}',
                 f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *movies, *archives], check=True)

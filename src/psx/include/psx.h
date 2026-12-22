@@ -17,10 +17,6 @@ void psx_autoload_begin(ShipGame *game);
 void psx_music_init(ShipGame *game);
 bool psx_music_play_at(uint8_t *msf);
 extern bool psx_racing;
-void psx_cold_init(void);
-void psx_pause(void);
-void psx_results(void);
-void psx_restart(int32_t mode, int32_t clock);
 
 typedef enum {
     PSX_FPS_PAL, PSX_FPS_30, PSX_FPS_50, PSX_FPS_60, PSX_FPS_UNLIMITED, PSX_FPS_COUNT

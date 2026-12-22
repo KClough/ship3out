@@ -266,17 +266,9 @@ static void race_view_menu(ShipGame *game)
         ship_sound_reverb_depth(&game->sound, 0);
         ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
         /* 80137df4 is empty in retail. */
-#ifdef SHIP_PSX
-        psx_pause();
-#else
         ship_game_race_pause(game);
-#endif
     } else if (ship_racers_disabled(race_racers, race->wrecks, race_racer_count)) {
-#ifdef SHIP_PSX
-        psx_results();
-#else
         ship_game_race_results(game);
-#endif
     } else {
         race->pause_initial = 1;
         race->pause_fields = 0;

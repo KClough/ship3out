@@ -193,7 +193,7 @@ static __attribute__((noinline)) void race(void)
     ShipWatchVisibility visibility;
     game_host.race_visual.watch = cameras;
     game_host.race_visual.watch_visibility = &visibility;
-    psx_restart(game.frontend_result, ship_game_race_clock(&game));
+    ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
     /* Keep retail input recording. The host fixed_race flag additionally
      * records per-ship substep histories, which this 1x schedule never uses. */
     psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
@@ -223,7 +223,7 @@ static __attribute__((noinline)) void race(void)
         if (restart) {
             psx_tick_ms = ship_controller_clock(&game.poll, &game_host.frame);
             psx_reset_samples();
-            psx_restart(game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
+            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
         } else {
             psx_present_sample();
             psx_tick_ms += 40;
@@ -290,7 +290,6 @@ int main(void)
     SetVideoMode(psx_boot_ntsc ? MODE_NTSC : MODE_PAL);
     if (!CdInit()) abort();
     run_boot();
-    psx_cold_init();
     for (;;) {
         run_frontend();
         ship_game_race_session(&game);

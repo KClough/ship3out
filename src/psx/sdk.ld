@@ -53,7 +53,6 @@ PS1_ExitCriticalSection  = 0x80165550;
 PS1_EnterCriticalSection = 0x801671d0;
 VSync                = 0x8015f904;
 ResetCallback        = 0x8016258c;
-DMACallback          = 0x801625ec;
 VSyncCallback        = 0x8016261c;
 SetRCnt              = 0x80162be4;
 GetRCnt              = 0x80162c80;

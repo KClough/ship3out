@@ -26,9 +26,9 @@ PSX_HOT := renderer renderer_clip model_renderer game_world billboards_submit \
     scene_submit effect_rotation effect_trail_points effect_oriented_points effect_walk_section \
     events event_operation effect_flare
 $(filter-out $(PSX_HOT:%=$(PSX)/game/%.o),$(PSX_OBJS)): private PSX_FLAGS += -Os
-# Jump tables cannot refer into overlays; keep the DMA handoff resident.
+# Jump tables cannot refer into overlays.
 $(PSX)/psx/main.o: private PSX_FLAGS += -fno-jump-tables
-$(PSX)/psx/cold.o $(PSX)/psx/movies.o: private PSX_FLAGS += -fno-lto
+$(PSX)/psx/movies.o: private PSX_FLAGS += -fno-lto
 $(PSX_IMAGE).elf: private PSX_FLAGS += -fno-peel-loops -fno-unswitch-loops -fno-ipa-cp-clone
 
 .PHONY: psx psx-chd
@@ -67,9 +67,9 @@ $(PSX_IMAGE).elf: $(PSX_OBJS) $(PSX_LD) $(PSX_LIBC)/lib/libc.a
 	    -Wl,--defsym=vfprintf=__l_vfprintf -o $@ $(filter %.o,$^) -L$(PSX_LIBC)/lib -lc -lgcc
 	$(PSX_GCC)/mipsel-none-elf-size $@
 $(PSX_IMAGE).program: $(PSX_IMAGE).elf
-	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader -R .pause -R .results -R .restart $< $@
-$(PSX_IMAGE).cold: $(PSX_IMAGE).elf
-	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .pause -j .results -j .restart $< $@
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -R .frontend -R .boot -R .loader -R .race_extra $< $@
+$(PSX_IMAGE).extra: $(PSX_IMAGE).elf
+	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .race_extra $< $@
 $(PSX_IMAGE).boot: $(PSX_IMAGE).elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .boot $< $@
 $(PSX_IMAGE).loader: $(PSX_IMAGE).elf
@@ -86,7 +86,7 @@ $(PSX)/font-tool: tools/psx_fonts.c src/game/font_layout.c src/game/texture_unpa
 	@mkdir -p $(@D)
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -O2 $(filter %.c,$^) -o $@
 PSX_MOVIES := $(addprefix $(PSX_ASSETS)/files/,PSYG.STR PSYGLEED.STR WO3.STR)
-$(PSX)/data.iso: $(addprefix $(PSX_IMAGE).,program menu boot loader cold) src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
+$(PSX)/data.iso: $(addprefix $(PSX_IMAGE).,program menu boot loader extra) src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
     $(PSX_MOVIES) src/psx/movies.py \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp $(PSX)/font-tool src/psx/pack.py
 	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks $(PSX)/font-tool

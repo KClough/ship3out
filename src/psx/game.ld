@@ -2,14 +2,11 @@ OUTPUT_ARCH(mips)
 ENTRY(_start)
 /* Only the resident handoff may enter an overlay, never a resident
    callback, a saved function pointer or another overlay. */
-NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader .movies)
-NOCROSSREFS_TO(.movies .text .rodata .data .frontend .loader .pause .results .restart)
-NOCROSSREFS_TO(.boot .text .rodata .data .frontend .loader)
-NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot .movies)
-NOCROSSREFS_TO(.pause .text .rodata .data .boot .loader .frontend)
-NOCROSSREFS_TO(.results .text .rodata .data .boot .loader .frontend)
-NOCROSSREFS_TO(.restart .text .rodata .data .boot .loader .frontend)
-NOCROSSREFS(.pause .results .restart .boot .loader .frontend)
+NOCROSSREFS_TO(.frontend .text .rodata .data .boot .loader .movies .race_extra)
+NOCROSSREFS_TO(.movies .text .rodata .data .frontend .loader .race_extra)
+NOCROSSREFS_TO(.boot .text .rodata .data .frontend .loader .race_extra)
+NOCROSSREFS_TO(.loader .text .rodata .data .frontend .boot .movies .race_extra)
+EXTERN(ship_game_race_pause ship_game_race_restart)
 /* The course arena sits between the resident program and the fixed SDK.
    Leave 64 KiB for malloc below the SDK work area on all consoles. */
 course_base = 0x800b8000;
@@ -22,11 +19,12 @@ MEMORY
     program : ORIGIN = 0x80010000, LENGTH = course_base - 0x80010000
     globals : ORIGIN = 0x8017c000, LENGTH = globals_end - 0x8017c000
     course  : ORIGIN = course_base, LENGTH = 0x8015c000 - course_base
+    extra   : ORIGIN = 0x801707b0, LENGTH = 0x80173218 - 0x801707b0
 }
 SECTIONS
 {
     /* The menu runs from the course arena before it contains a circuit.
-       Keep pause, results and all shared helpers in the resident image. */
+       Pause, results and restart remain resident throughout the race. */
     OVERLAY ORIGIN(course) : {
         /* Leave room for the arena's first heap header while running. */
         .boot {
@@ -78,29 +76,12 @@ SECTIONS
     /* The BIOS loads the executable in the first 2 MiB. The user's SDK
        occupies 8015bdc4..8017bfff and has fixed references into its BSS. */
     .handoff : { KEEP(*(.entry)) *(.handoff) } > program
-    /* One executable slot, three DMA-aligned images backed by SPU RAM.
-       Only resident handoffs may switch banks. Keep switch tables local. */
-    OVERLAY ALIGN(512) : AT(0x81000000) {
-        .pause {
-            *(.text.ship_game_race_pause* .rodata.ship_game_race_pause*)
-            . = ALIGN(64);
-        }
-        .results {
-            *(.text.ship_game_race_results* .rodata.ship_game_race_results*)
-            . = ALIGN(64);
-        }
-        .restart {
-            *(.text.ship_game_race_restart* .text.ship_game_race_reset.*
-              .rodata.ship_game_race_restart* .rodata.ship_game_race_reset.*)
-            . = ALIGN(64);
-        }
-    } > program
-    __cold_slot = ABSOLUTE(ADDR(.pause));
-    __pause_size = SIZEOF(.pause);
-    __results_size = SIZEOF(.results);
-    __restart_size = SIZEOF(.restart);
-    ASSERT(__pause_size && __results_size && __restart_size, "missing SPU overlay")
-    ASSERT(__pause_size + __results_size + __restart_size <= 32768, "SPU overlay budget exceeded")
+    /* Resident after the font tables, in the omitted retail renderer. */
+    .race_extra : AT(ADDR(.race_extra)) {
+        *(.text.ship_game_race_pause* .rodata.ship_game_race_pause*)
+        *(.text.ship_game_race_restart* .text.ship_game_race_reset.*
+          .rodata.ship_game_race_restart* .rodata.ship_game_race_reset.*)
+    } > extra
     .text : AT(ADDR(.text)) {
         /* Keep the hot projection passes and their helpers together
            instead of letting unrelated code shift their 4 KiB cache slots. */

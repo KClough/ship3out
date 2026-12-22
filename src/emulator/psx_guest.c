@@ -181,7 +181,7 @@ static bool symbols(PsxGuest *p, Image elf, Disc *disc)
         {"race_ships", &p->ships, 4}, {"race_racers", &p->racers, 16 * 768},
         {"race_racer_count", &p->racer_count, 2}, {"race_countdown_state", &p->countdown, 14},
         {"run_frontend", &p->frontend, 0}, {"ship_game_frontend_input", &p->menu_input, 0},
-        {"load_course", &p->load_course, 0}, {"psx_restart", &p->restart, 0},
+        {"load_course", &p->load_course, 0}, {"ship_game_race_restart", &p->restart, 0},
         {"ship_game_race_frame_input", &p->update, 0}, {"ship_controller_poll", &p->poll, 0},
         {"PutDispEnv", &p->flip, 0}, {"ship_sound_update", &p->sound, 0},
     };
