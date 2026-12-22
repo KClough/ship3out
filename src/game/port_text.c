@@ -1,5 +1,6 @@
 #include "port_text.h"
 #include "cyrillic.h"
+#include "ship_abort.h"
 #include "languages/de.h"
 #include "languages/fr.h"
 #include "languages/en.h"

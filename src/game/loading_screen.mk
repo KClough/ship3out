@@ -52,7 +52,7 @@ check-controller-driver: $(BUILD)/game/check-controller-driver-sanitize $(BUILD)
 game-checks: check-controller-driver
 NFE_STATE_CFLAGS := $(GAME_GRAPHICS_CFLAGS) -I$(PSYZ)/decomp/src/libgpu
 NFE_STATE_SRCS := src/gte.c src/game/nfe_draw.c src/game/effect_flat_line.c src/game/race_setup.c src/game/effect_random.c src/game/nfe_save.c src/game/texture_upload.c src/game/graphics_state.c $(PSYZ_SOURCES) $(PSYZ_HOST_SOURCES) src/game/nfe_state.c src/game/challenge_track.c src/game/text_map_symbols.c \
-    src/game/code_flags_set.c src/game/progression_unlock.c src/game/nfe_pages.c src/game/port_text.c src/game/challenge_track_order.c \
+    src/game/code_flags_set.c src/game/progression_unlock.c src/game/nfe_pages.c src/game/port_text.c src/game/cyrillic.c src/game/challenge_track_order.c \
     src/game/racer_primary.c src/game/racer_secondary.c \
     src/game/archive.c src/game/resource_lzss.c \
     $(GAME_FRAME_SRCS) src/game/scene_record.c $(GAME_SKY_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT)

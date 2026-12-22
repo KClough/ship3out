@@ -80,7 +80,7 @@ PSX_TRACKS := $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
 $(PSX)/tracks.stamp: src/psx/pack.py $(PSX_TRACKS)
 	python3 $< $(PSX)/tracks $(PSX_TRACKS)
 	@touch $@
-$(PSX)/font-tool: tools/psx_fonts.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \
+$(PSX)/font-tool: tools/psx_fonts.c src/game/cyrillic.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \
     src/game/cyrillic.h src/game/languages/ru.h src/game/font_cyrillic.h src/game/text_resources.h \
     src/game/text.h src/game/types/glyph.h src/psx/include/psx_fonts.h
 	@mkdir -p $(@D)

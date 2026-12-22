@@ -158,7 +158,7 @@ GAME_NATIVE_TRIG_SRCS := src/game/data/rsin_quarter_wave_table.c
 # Frame submission and redraw materialize the sky through scene_submit.
 GAME_SKY_SRCS := src/game/scene_submit.c src/game/scene_transform.c src/game/scene_transform_scale.c src/game/transform_rotation.c
 GAME_TEXTURE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXTURE_UNITS))) $(GAME_SKY_SRCS) $(GAME_NATIVE_TRIG_SRCS) src/gte.c
-GAME_TEXT_RESOURCE_UNITS := language_normalize language_select font_layout font_resources
+GAME_TEXT_RESOURCE_UNITS := language_normalize language_select cyrillic font_layout font_resources
 GAME_TEXT_RESOURCE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXT_RESOURCE_UNITS)))
 GAME_CIRCUIT_UNITS := section_raise section_lower section_flatten section_next circuit_mirror_sections circuit_mirror_points circuit_mirror_faces circuit_clear_marks billboards_load billboards_insert circuit_nearest_section circuit_nearest_object circuit_number_routes circuit_points circuit_faces circuit_sections circuit_visibility circuit_triangle_source circuit_triangles circuit_overlap circuit_objects circuit_face_slots circuit_laps circuit_config_load circuit_routes
 GAME_CIRCUIT_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_CIRCUIT_UNITS)))
@@ -1061,7 +1061,8 @@ check-scene-resources-sanitize check-renderer-sanitize check-billboards-sanitize
 check-archive-sanitize check-models-sanitize): src/game/asset.h
 
 $(BUILD)/game/graphics/font_resources.o $(BUILD)/game/check-text-resources-sanitize: src/game/font_cyrillic.h
-$(BUILD)/game/graphics/language_select.o $(BUILD)/game/check-text-resources-sanitize: src/game/languages/ru.h src/game/cyrillic.h
+$(BUILD)/game/graphics/language_select.o $(BUILD)/game/check-text-resources-sanitize: src/game/languages/ru.h
+$(BUILD)/game/graphics/language_select.o $(BUILD)/game/graphics/cyrillic.o $(BUILD)/game/check-text-resources-sanitize: src/game/cyrillic.h
 GAME_LOADER_HEADERS := src/game/circuit_resources.h src/game/circuit_ops.h src/game/text_resources.h src/game/scene_models.h src/game/animation_assets.h src/game/model_winding.h src/game/asset.h src/game/types/track_object.h src/game/texture_store.h src/game/hud_resources.h src/game/resource_runtime.h src/psyz/pal.h src/game/model_loader.h src/game/file_io.h src/game/files.h \
     src/game/types/object_header.h src/game/types/variable_records.h src/game/types/transform_object.h src/game/types/quad_texture.h
 $(addprefix $(BUILD)/game/,check-circuit check-circuit-sanitize check-text-resources check-text-resources-sanitize check-scene-models check-scene-models-sanitize) \
