@@ -30,6 +30,14 @@ void ship_game_frontend_setup_pages(ShipGame *game)
     strcpy((char *)pages[16].items[2].retained, (const char *)game->language.strings[64]);
     strcpy((char *)pages[16].items[3].retained, (const char *)game->language.strings[65]);
     pages[16].items[3].enabled = game->playlist.count != 0;
+
+    /* Make room for FPS and TV standard before the original position editor. */
+    ShipFrontendMenuPage *video = &pages[17];
+    memmove(&video->items[4], &video->items[2], 3 * sizeof video->items[0]);
+    ship_asset_put16(video->items[2].retained + 0xe0, 999);
+    video->items[3] = video->items[2];
+    ship_asset_put16(video->items[0].retained + 0xda, 94);
+    ship_asset_put16(video->title + 0x42, 7);
 }
 
 /* The editable bank is separate from the saved bindings until Exit. */

@@ -454,6 +454,32 @@ static void frontend_attract_movie(ShipGame *game)
 }
 #endif
 
+#ifdef SHIP_PSX
+/* Cross accepts a preview into the draft. Only Video Setup's Exit commits it. */
+static bool original_ntsc;
+static PsxPosition positions[2];
+
+static void frontend_center(ShipGame *game, const ShipMenuInput *input)
+{
+    const bool cancel = ship_menu_input(input, 4);
+    if (cancel || ship_menu_input(input, 5)) {
+        if (!cancel) positions[psx_menu_ntsc] = psx_menu_position;
+        psx_video_apply(psx_fps, original_ntsc, positions[original_ntsc]);
+        game->host->frontend.screen = 17;
+        frontend_sound(game, 7);
+        return;
+    }
+    int dx = !!ship_menu_input(input, 3) - !!ship_menu_input(input, 2);
+    int dy = !!ship_menu_input(input, 1) - !!ship_menu_input(input, 0);
+    if (!dx && !dy) return;
+    const int range = psx_menu_ntsc ? 8 : 16;
+    if ((unsigned)(psx_menu_position.x + dx) <= 32) psx_menu_position.x += dx;
+    int y = psx_menu_position.y + dy;
+    if (y >= 18 - range && y <= 18 + range) psx_menu_position.y = y;
+    psx_video_apply(psx_fps, psx_menu_ntsc, psx_menu_position);
+}
+#endif
+
 /* MainFeLoop after 800d4d04 (800dcfd0..800dd9f0): screen handlers, row
  * navigation, confirm/cancel, the start screen and attract accounting. */
 void ship_game_frontend_input(ShipGame *game)
@@ -463,9 +489,9 @@ void ship_game_frontend_input(ShipGame *game)
     ShipFrontendMenuPage *pages = front->pages;
     switch (front->screen) {
 #ifndef SHIP_PSX
-    case 14: case 15: case 16: case 17: case 21:
+    case 14: case 15: case 16: case 17: case 18: case 21:
 #endif
-    case 18: case 23: case 24:
+    case 23: case 24:
     case 25: case 30: case 34: case 42:
         frontend_unported("screen handler", front->screen);
     default:
@@ -709,6 +735,10 @@ void ship_game_frontend_input(ShipGame *game)
     }
     if (front->screen == 12) frontend_game_setup(game, &input);
 #ifdef SHIP_PSX
+    if (front->screen == 18) {
+        frontend_center(game, &input);
+        return;
+    }
     if (front->screen == 14 || front->screen == 15 || front->screen == 16) {
         const int step = ship_menu_input(&input, 2) ? -1 : ship_menu_input(&input, 3) ? 1 : 0;
         const bool accept = ship_menu_input(&input, 5);
@@ -812,14 +842,24 @@ void ship_game_frontend_input(ShipGame *game)
 #ifdef SHIP_PSX
         if (front->screen == 17) {
             if (page->selected == 4) {
+                psx_menu_position = positions[psx_menu_ntsc];
+                psx_video_apply(psx_fps, psx_menu_ntsc, psx_menu_position);
+            } else if (page->selected == 5) {
                 front->card[0x10e] = 1; /* Vertical split */
                 front->card[0x10f] = 0; /* 4:3 */
                 psx_menu_fps = PSX_FPS_PAL;
                 psx_menu_ntsc = psx_boot_ntsc;
+                positions[0] = positions[1] = (PsxPosition){16, 18};
+                psx_video_apply(psx_fps, original_ntsc, positions[original_ntsc]);
                 frontend_sound(game, 7);
                 return;
             }
-            if (page->selected == 5) psx_video_apply(psx_menu_fps, psx_menu_ntsc);
+            if (page->selected == count - 1) {
+                game->entry.display_offset_x = positions[0].x;
+                game->entry.display_offset_y = positions[0].y;
+                psx_ntsc_position = positions[1];
+                psx_video_apply(psx_menu_fps, psx_menu_ntsc, positions[psx_menu_ntsc]);
+            }
         }
 #endif
         if (front->screen == 20 && pages[20].selected < 2) {
@@ -911,18 +951,9 @@ void ship_game_frontend_input(ShipGame *game)
 #ifdef SHIP_PSX
         if (chosen == 17) {
             psx_menu_fps = psx_fps;
-            psx_menu_ntsc = psx_ntsc;
-            ShipFrontendMenuPage *video = &pages[17];
-            /* Insert the video standard ahead of Reset and Exit once
-             * per loaded frontend. Both selectors stay on this page. */
-            if (ship_asset_u16(video->title + 0x42) == 5) {
-                video->items[5] = video->items[4];
-                video->items[4] = video->items[3];
-                ship_asset_put16(video->items[2].retained + 0xe0, 999);
-                video->items[3] = video->items[2];
-                ship_asset_put16(video->items[0].retained + 0xda, 98);
-                ship_asset_put16(video->title + 0x42, 6);
-            }
+            original_ntsc = psx_menu_ntsc = psx_ntsc;
+            positions[0] = (PsxPosition){game->entry.display_offset_x, game->entry.display_offset_y};
+            positions[1] = psx_ntsc_position;
         }
 #endif
         if (chosen == 12 || chosen == 16 || chosen == 31 || (chosen == 17 && front->screen != 18))
@@ -943,7 +974,7 @@ void ship_game_frontend_input(ShipGame *game)
             frontend_settings_from(&pages[11], front->screen);
         }
         if ((front->screen == 12 && pages[12].selected == count - 1) || (front->screen == 16 && pages[16].selected == 4) ||
-            (front->screen == 17 && pages[17].selected == 5) || (front->screen == 31 && pages[31].selected == 2)) {
+            (front->screen == 17 && pages[17].selected == count - 1) || (front->screen == 31 && pages[31].selected == 2)) {
             frontend_card_sync(game, 1);
             frontend_sound(game, 7);
             changed = true;
@@ -992,7 +1023,11 @@ void ship_game_frontend_input(ShipGame *game)
     }
     /* Cancel is evaluated against the current page, including after confirm. */
     if (ship_menu_input(&input, 4)) {
-        if (front->screen == 18) frontend_unported("screen cancel", front->screen);
+#ifdef SHIP_PSX
+        if (front->screen == 17)
+            psx_video_apply(psx_fps, original_ntsc, original_ntsc ? psx_ntsc_position :
+                            (PsxPosition){game->entry.display_offset_x, game->entry.display_offset_y});
+#endif
         const int16_t back = (int16_t)ship_asset_u16(pages[front->screen].title + 0x44);
         if (!(back == 2 && (front->connected & 1) && !(front->connected & 2)) && back != 999) {
             if (front->screen == 16) frontend_card_sync(game, 0);

@@ -40,19 +40,25 @@ static void inset_hud(int inset)
     }
 }
 
-/* Keep the PAL drawing coordinates and 256-line VRAM page stride. NTSC
- * scans the middle 240 lines of each page, not part of the next page. */
-void psx_video_setup(ShipDisplay *display, bool ntsc)
+/* At 512 pixels PsyQ's X=0 starts at dot 635 PAL / 615 NTSC.
+ * One pixel left (5 dots) aligns both with the nominal visible window.
+ * Centre Y in scanlines 20..307 PAL / 16..255 NTSC. */
+void psx_video_setup(ShipDisplay *display, bool ntsc, PsxPosition position)
 {
     SetVideoMode(ntsc ? MODE_NTSC : MODE_PAL);
-    if (ntsc != psx_ntsc) inset_hud(ntsc ? 12 : -12);
-    psx_ntsc = ntsc;
-    psx_field_phase = 0;
+    if (ntsc != psx_ntsc) {
+        inset_hud(ntsc ? 12 : -12);
+        psx_ntsc = ntsc;
+        psx_field_phase = 0;
+    }
     for (unsigned i = 0; i < 2; ++i) {
         DISPENV *env = &display->display[i];
-        env->disp.y = i * 256 + (ntsc ? 8 : 0);
+        /* NTSC has no spare scanlines. Pan the 240-line window inside
+         * the 256-line page instead of letting PsyQ clip negative Y. */
+        env->disp.y = i * 256 + (ntsc ? 8 - (position.y - 18) : 0);
         env->disp.h = ntsc ? 240 : 256;
-        env->screen.y = ntsc ? 0 : 18;
+        env->screen.x = position.x - 16 - 1;
+        env->screen.y = ntsc ? 0 : position.y - 1;
         env->screen.h = env->disp.h;
     }
 }
@@ -77,12 +83,13 @@ void psx_publish_pad(ShipGame *source)
 PsxFps psx_fps = PSX_FPS_PAL;
 PsxFps psx_menu_fps;
 
-void psx_video_apply(PsxFps fps, bool ntsc)
+PsxPosition psx_ntsc_position = {16, 18}, psx_menu_position;
+
+void psx_video_apply(PsxFps fps, bool ntsc, PsxPosition position)
 {
     psx_fps = fps;
-    if (ntsc == psx_ntsc) return;
     ship_frame_enter(&game.host->frame);
-    psx_video_setup(&game.host->display, ntsc);
+    psx_video_setup(&game.host->display, ntsc, position);
     ship_frame_leave(&game.host->frame);
 }
 

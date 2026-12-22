@@ -24,8 +24,11 @@ typedef enum {
 extern PsxFps psx_fps, psx_menu_fps;
 extern bool psx_boot_ntsc, psx_menu_ntsc, psx_ntsc;
 extern uint8_t psx_field_phase;
-void psx_video_setup(ShipDisplay *display, bool ntsc);
-void psx_video_apply(PsxFps fps, bool ntsc);
+/* Both positions use the retail card coordinates, centred at (16, 18). */
+typedef struct { uint8_t x, y; } PsxPosition;
+extern PsxPosition psx_ntsc_position, psx_menu_position;
+void psx_video_setup(ShipDisplay *display, bool ntsc, PsxPosition position);
+void psx_video_apply(PsxFps fps, bool ntsc, PsxPosition position);
 extern volatile uint16_t psx_field_line;
 
 extern uint32_t psx_tick_ms;

@@ -464,7 +464,8 @@ static void frontend_rows(ShipGame *game, ShipExtendedTextRenderer *text)
         int32_t color = i == page->selected ? 11 : 10;
         if (font == 8) color = i == page->selected ? 7 : 8;
         const int x = (int16_t)ship_asset_u16(item->retained + 0xd8);
-        const int height = font == 8 ? 10 : front->screen == 3 && count > 9 ? 16 : 18;
+        const bool compact = (front->screen == 3 && count > 9) || (front->screen == 17 && count == 7);
+        const int height = font == 8 ? 10 : compact ? 16 : 18;
         const int width = ship_text_extended_string(text, item->retained, x, y, font, color, game->text_shade);
         if (front->screen != 36 && !front->save_confirm)
             ship_menu_target(front->screen + 1, i, x - 6, y, width > 100 ? width + 12 : 112, height);
@@ -1220,10 +1221,24 @@ void ship_game_frontend_draw(ShipGame *game)
         strcpy((char *)page->items[3].retained, psx_menu_ntsc ? "VIDEO  NTSC 60 HZ" : "VIDEO  PAL 50 HZ");
         break;
     }
+    case 18: {
+        rows = false;
+        char coords[32];
+        snprintf(coords, sizeof coords, "%s   X %d   Y %d", psx_ntsc ? "NTSC" : "PAL",
+                 psx_menu_position.x - 16, psx_menu_position.y - 18);
+        ship_text_extended_string(text, pages[18].title + 3, 28, 65, 16, 11, game->text_shade);
+        ship_text_extended_string(text, (const uint8_t *)coords, 36, 119, 16, 11, game->text_shade);
+        /* Equal insets from the scanned edges, not the VRAM page edges. */
+        const int16_t top = psx_ntsc ? 24 : 8, bottom = 255 - top;
+        const int16_t border[][2] = {{16, top}, {495, top}, {495, bottom}, {16, bottom}, {16, top}};
+        for (unsigned i = 0; i < 4; ++i)
+            ship_effect_flat_line(&game->host->renderer, border + i, 0, (CVECTOR){255, 255, 255, 0}, 0);
+        break;
+    }
 #else
-    case 16: case 17:
+    case 16: case 17: case 18:
 #endif
-    case 18: case 19:
+    case 19:
         frontend_undrawn("drawer", screen);
     case 24: case 25: frontend_undrawn("replay drawer", screen);
     case 13: ship_asset_put16(pages[14].title + 0x42, 10); break;

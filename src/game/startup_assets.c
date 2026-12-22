@@ -34,7 +34,11 @@ void ship_roster_defaults(RosterEntry *entry, CodeState *codes,
         entry->startup_tag = 0x25345327;
         entry->music_selection = 1;
         entry->music_volume = entry->sfx_volume = entry->card_word_0c = entry->card_word_0e = 75;
+#ifdef SHIP_PSX
+        entry->mono_audio = 0;
+#else
         entry->mono_audio = 1;
+#endif
         entry->speed_class = 0;
     }
     entry->p2_rumble_enabled = entry->p1_rumble_enabled = entry->camera_preset = 1;

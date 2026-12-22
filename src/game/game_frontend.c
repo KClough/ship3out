@@ -306,19 +306,23 @@ void ship_game_frontend_finish(ShipGame *game)
     ship_sound_master_volume(&game->sound, game->entry.sfx_volume, game->entry.sfx_volume);
     ship_heap_report(ship_main_heap, "About to MainFeLoop");
     ship_heap_report(ship_temp_heap, "About to MainFeLoop");
+    bool classic = game->entry.track_group == 0;
     /* Only the first frontend visit loads the card. Returning from a race
      * must not replace unsaved settings or progress. */
     if (front->loaded) {
         front->loaded = 0;
 #ifdef SHIP_PSX
         ship_game_autoload(game);
+        /* A saved language skips the page rebuild that normally selects
+         * Wipeout 3. Only restore the previous league after a race. */
+        classic = false;
 #else
         front->cards.flags[0] = 1;
         ship_frontend_card_poll(&front->cards, &game->host->frame, 0, front->card_flags);
         if (front->card_auto) ship_game_autoload(game);
 #endif
     }
-    pages[43].selected = game->entry.track_group == 0;
+    pages[43].selected = classic;
     pages[4].selected = (int8_t)game->entry.speed_class;
     if (game->entry.track_group == 2) {
         pages[3].selected = 5;
@@ -549,7 +553,8 @@ _Static_assert(offsetof(PlayerProfile, best[2]) == PROFILE_BYTES, "retail profil
  * place: older files have zeros after the video pairs. Check the language
  * independently so damage to either setting doesn't invalidate the other. */
 static const uint8_t video_tag[4] = {'S', '3', 'V', 1};
-enum { SAVE_VIDEO_BYTES = 8, SAVE_SETTINGS_BYTES = SAVE_VIDEO_BYTES + 2 };
+enum { SAVE_VIDEO_BYTES = 8, SAVE_LANGUAGE_BYTES = SAVE_VIDEO_BYTES + 2,
+       SAVE_SETTINGS_BYTES = SAVE_LANGUAGE_BYTES + 4 };
 _Static_assert(SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES <= SAVE_BYTES, "settings fit card");
 #endif
 
@@ -724,17 +729,33 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long byte
     ship_sound_cd_volume(&game->sound, (uint8_t)(entry->music_volume * 255 / 100));
     ship_sound_master_volume(&game->sound, entry->sfx_volume, entry->sfx_volume);
 #ifdef SHIP_PSX
+    /* Keep retail's position PAL-compatible, even when saving in NTSC. */
+    if ((unsigned)entry->display_offset_x > 32 || (unsigned)(entry->display_offset_y - 2) > 32) {
+        entry->display_offset_x = 16;
+        entry->display_offset_y = 18;
+    }
+    psx_ntsc_position = (PsxPosition){16, 18};
+    PsxFps fps = psx_fps;
+    bool ntsc = psx_ntsc;
     const uint8_t *video = image + SAVE_TRANSFER_BYTES;
     if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES && !memcmp(video, video_tag, sizeof video_tag)) {
         if (video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
-            (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff)
-            psx_video_apply((PsxFps)video[4], video[5]);
+            (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff) {
+            fps = (PsxFps)video[4];
+            ntsc = video[5];
+        }
         if (bytes >= SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES &&
+            video[10] <= 32 && video[11] >= 10 && video[11] <= 26 &&
+            (video[10] ^ video[12]) == 0xff && (video[11] ^ video[13]) == 0xff)
+            psx_ntsc_position = (PsxPosition){video[10], video[11]};
+        if (bytes >= SAVE_TRANSFER_BYTES + SAVE_LANGUAGE_BYTES &&
             video[8] >= 1 && video[8] <= SHIP_LANGUAGE_ROWS && (video[8] ^ video[9]) == 0xff) {
             ship_game_frontend_set_language(game, video[8] - 1);
             if (front->screen == 1) front->screen = 0;
         }
     }
+    psx_video_apply(fps, ntsc, ntsc ? psx_ntsc_position :
+                    (PsxPosition){entry->display_offset_x, entry->display_offset_y});
 #endif
     return SHIP_SAVE_LOADED;
 }
@@ -759,6 +780,10 @@ ShipSaveStatus ship_game_save(ShipGame *game, bool write)
         video[7] = (uint8_t)~video[5];
         video[8] = ship_frontend_language_row(game->display_mode) + 1;
         video[9] = (uint8_t)~video[8];
+        video[10] = psx_ntsc_position.x;
+        video[11] = psx_ntsc_position.y;
+        video[12] = (uint8_t)~video[10];
+        video[13] = (uint8_t)~video[11];
 #endif
         return ship_psyz_card_replace(game_save, image, sizeof image) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
     }

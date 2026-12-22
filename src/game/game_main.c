@@ -218,7 +218,11 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
     game->sound.cd_volume = 255;
     game->sound.master_volume[0] = game->sound.master_volume[1] = 255;
     game->sound.mute_ticks = 4;
+#ifdef SHIP_PSX
+    game->sound_mode = 2;
+#else
     game->sound_mode = 1;
+#endif
     game->display_mode = 2;
     game->sound_geometry.tracking[0].changed = game->sound_geometry.tracking[1].changed = 1;
     for (unsigned i = 0; i < 8; ++i) {
@@ -453,7 +457,7 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #ifdef SHIP_PSX
     /* Leave the 24-bit logo mode before the pad driver enables scanout.
      * Texture uploads use the right half of VRAM during frontend loading. */
-    psx_video_setup(&game->host->display, psx_boot_ntsc);
+    psx_video_setup(&game->host->display, psx_boot_ntsc, (PsxPosition){16, 18});
     PutDispEnv(&game->host->display.display[0]);
 #endif
     ShipSoundStartup startup = {
