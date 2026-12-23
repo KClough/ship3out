@@ -34,7 +34,9 @@ typedef struct {
     /* Before VRAM is read back or copied from this area. */
     void (*read)(int x, int y, int w, int h);
 } GpuHw;
+#ifndef SHIP_CLASSIC_RASTER /* (that build has none) */
 extern const GpuHw *gpu_hw;
+#endif
 
 /* Per-vertex depth from the GTE (gte.c): each projection's screen position and SZ. */
 extern void (*gte_depth_hook)(int sx, int sy, unsigned sz);

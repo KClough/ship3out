@@ -7,8 +7,6 @@
 #include "game/movie_host.h"
 #include "n3ds.h"
 
-ShipMovieHost ship_movie_host;
-
 enum { AHEAD = 16 };
 typedef struct { char magic[4]; uint32_t w, h, rows, count, bytes; } Header;
 

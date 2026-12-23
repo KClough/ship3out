@@ -18,6 +18,8 @@
 #include <string.h>
 #include "movie_host.h"
 
+ShipMovieHost ship_movie_host; /* empty unless the host sets it (3DS) */
+
 /* Retail movie indices, in executable order (8016dbf8..8016dc30). */
 const char *const ship_movie_names[5] = {
     "PSYGLEED.STR", "WO3.STR", "PSYG.STR", "CURLY44.STR", "CURLY44B.STR",
