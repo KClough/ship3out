@@ -1,0 +1,61 @@
+# Builds the New 3DS port. A push checks that it still builds; a tag named 3ds-v* also publishes ship3out.3dsx.
+name: 3DS
+
+on:
+  push:
+    branches: [n3ds]
+    tags: ["3ds-v*"]
+  pull_request:
+    branches: [n3ds]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # src/n3ds/README.md asks for a devkitARM built with GCC 16
+    container: devkitpro/devkitarm:20260610
+    steps:
+      - name: Build tools
+        run: |
+          command -v git pkg-config make >/dev/null || { apt-get update && apt-get install -y --no-install-recommends git pkg-config make ca-certificates; }
+      - uses: actions/checkout@v7
+      - name: Tool versions
+        run: |
+          "$DEVKITARM/bin/arm-none-eabi-gcc" --version | head -1
+          dkp-pacman -Q libctru citro3d picasso 3dstools || true
+      - name: Build
+        run: tools/n3ds/build.sh
+      - name: Checksum
+        run: |
+          cp build/3ds/ship3out.3dsx .
+          sha256sum ship3out.3dsx | tee ship3out.3dsx.sha256
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ship3out-3dsx
+          path: |
+            ship3out.3dsx
+            ship3out.3dsx.sha256
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/3ds-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ship3out-3dsx
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -c ship3out.3dsx.sha256
+          gh release create "$TAG" ship3out.3dsx ship3out.3dsx.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --prerelease --title "ship3out for New 3DS ${TAG#3ds-}" --notes-file src/n3ds/RELEASE.md
