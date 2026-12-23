@@ -88,6 +88,7 @@ static bool race_late_next, race_begun_next;
 static uint32_t race_early_next, race_early_restart_next, race_early;
 static uint32_t race_second_next, race_second_restart_next, race_second;
 static bool skip_scene_draw;
+static bool skip_step_scene; /* LINK_SCENE_SKIP_STEP */
 static unsigned race_steps_requested;
 /* The deadline's steps per PAL update. A replay or attract demo replays
  * stock PAL updates (motion_step 0) and only publishes by substep. */
@@ -643,8 +644,15 @@ static bool race_main(bool park, bool late)
              * flare. Classic without a Legacy consumer samples its own pages. */
             const bool glow_view = game.race.playback_mode == 2 || game.race.director ||
                                    (race_active_racer->destroyed && !race_split_screen);
+#ifdef __3DS__
+            /* (The picture is the GPU's there: the glow sampling reads nothing, and drawing both ways took 15
+             * pictures a second and the textures' room in replays.) */
+            game.frame.skip_scene_draw = skip_scene_draw;
+            (void)glow_view;
+#else
             game.frame.skip_scene_draw = skip_scene_draw &&
                 (!glow_view || (ship_scene_classic && !game.frame.retain_picture));
+#endif
             ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
                                       game.race.effects_update.step.count > 1;
             ship_game_render_world(&game.game_renderer, race_racers[i].camera);
@@ -732,7 +740,7 @@ static bool race_main(bool park, bool late)
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
                 ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps);
                 ship_cpu_enter(before_motion);
-                if (effects && !game.frame.classic_pal) ship_game_race_step_effects(&game, &race_motion);
+                if (effects && !game.frame.classic_pal && !skip_step_scene) ship_game_race_step_effects(&game, &race_motion);
                 race_publish(LINK_RACE_CHECKPOINT + substep);
             }
         } else if (race_trace) {
@@ -997,7 +1005,7 @@ static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame
         ship_scene_reset();
         *stream = (SceneStream){0};
     }
-    if (motion && shown && shown == race_motion_serial && race_motion.phase) {
+    if (motion && shown && shown == race_motion_serial && race_motion.phase && !skip_step_scene) {
         const ShipCpuPhase before = ship_cpu_enter(SHIP_CPU_SCENE);
         unsigned view = 0;
         for (int i = 0; i < race_racer_count && view < SCENE_RACE_PLAYERS; ++i) {
@@ -1289,6 +1297,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             }
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
+        skip_step_scene = (ask.scene_flags & LINK_SCENE_SKIP_STEP) != 0;
         game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
         game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
         game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;

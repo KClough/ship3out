@@ -418,9 +418,9 @@ static void race_streak_camera(ShipGame *game, ShipEffectUpdate *update)
  * between recorded PAL checkpoints can disagree with the next checkpoint. */
 static ShipReplayFrame *race_replay_frame(ShipRaceReplay *replay, int32_t clock)
 {
-    while (replay->cursor < replay->count && replay->frames[replay->cursor].clock < clock) ++replay->cursor;
-    return replay->cursor < replay->count && replay->frames[replay->cursor].clock == clock
-        ? &replay->frames[replay->cursor] : NULL;
+    while (replay->cursor < replay->count && ship_replay_frame(replay, replay->cursor)->clock < clock) ++replay->cursor;
+    return replay->cursor < replay->count && ship_replay_frame(replay, replay->cursor)->clock == clock
+        ? ship_replay_frame(replay, replay->cursor) : NULL;
 }
 
 unsigned ship_game_race_replay_steps(const ShipGame *game)
@@ -430,11 +430,11 @@ unsigned ship_game_race_replay_steps(const ShipGame *game)
     if (race->playback_mode != 2 || !replay->detached || !replay->count) return 0;
     /* The coming update's clock, as ship_game_race_frame_input advances it. */
     const int32_t clock = race->frame_clock + (race_countdown_state.halt == 0 || race_countdown_state.run_on != 0);
-    for (size_t i = replay->cursor; i < replay->count && replay->frames[i].clock <= clock; ++i)
-        if (replay->frames[i].clock == clock) return replay->frames[i].steps;
+    for (size_t i = replay->cursor; i < replay->count && ship_replay_frame(replay, i)->clock <= clock; ++i)
+        if (ship_replay_frame(replay, i)->clock == clock) return ship_replay_frame(replay, i)->steps;
     /* The results camera keeps following the ships after the recording ends.
      * Continue with the same solver and cadence instead of switching to PAL. */
-    const ShipReplayFrame *last = &replay->frames[replay->count - 1];
+    const ShipReplayFrame *last = ship_replay_frame(replay, replay->count - 1);
     return clock > last->clock ? last->steps : 0;
 }
 
@@ -479,21 +479,14 @@ static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
     ShipRaceReplay *replay = &race->replay;
     if (taken) {
         if ((unsigned)taken->phases + 1 != phase) return;
-        if (replay->sample_count == replay->sample_capacity) {
-            const size_t capacity = replay->sample_capacity ? replay->sample_capacity * 2 : 256;
-            void *samples = realloc(replay->samples, capacity * sizeof *replay->samples);
-            if (!samples) abort();
-            replay->samples = samples;
-            replay->sample_capacity = capacity;
-        }
-        ShipReplaySample *sample = replay->samples[replay->sample_count++];
+        ShipReplaySample *sample = ship_replay_samples(replay, replay->sample_count++); /* (reserved with the frame) */
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i)
             sample[i] = race_replay_sample(&race_ships[i],
                 race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0);
         taken->phases = phase;
     } else if (replayed) {
-        const ShipReplaySample *sample = replay->samples[replayed->substep + phase - 1];
-        const ShipReplaySample *previous = phase > 1 ? replay->samples[replayed->substep + phase - 2] : NULL;
+        const ShipReplaySample *sample = ship_replay_samples(replay, replayed->substep + phase - 1);
+        const ShipReplaySample *previous = phase > 1 ? ship_replay_samples(replay, replayed->substep + phase - 2) : NULL;
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i) {
             Ship *ship = &race_ships[i];
             ship->last_section = previous ? previous[i].section : replayed->ship[i].sample.section;
@@ -502,21 +495,43 @@ static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
     }
 }
 
+bool (*ship_replay_room)(size_t bytes);
+
+/* A block, made when it is not there yet. */
+static bool race_replay_block(void **block, size_t bytes)
+{
+    if (*block) return true;
+    bytes *= SHIP_REPLAY_BLOCK;
+    return (!ship_replay_room || ship_replay_room(bytes)) && (*block = malloc(bytes));
+}
+
+/* Room for one more update, all the steps it can have and a new contact for every ship. */
+static bool race_replay_reserve(ShipRaceReplay *r)
+{
+#define RESERVE(blocks, count, more)                                                                    \
+    for (size_t i = (count) / SHIP_REPLAY_BLOCK; i <= ((count) + (more) - 1) / SHIP_REPLAY_BLOCK; ++i)  \
+        if (i >= SHIP_REPLAY_BLOCKS || !race_replay_block((void **)&r->blocks[i], sizeof *r->blocks[i])) return false
+    RESERVE(frame_blocks, r->count, 1);
+    RESERVE(sample_blocks, r->sample_count, SHIP_REPLAY_STEPS);
+    RESERVE(contact_blocks, r->contact_count, SCENE_SHIP_COUNT);
+#undef RESERVE
+    return true;
+}
+
 static void race_replay_motion(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
     ShipRaceReplay *replay = &race->replay;
     if (race->playback_mode == 1 && replay->capture) {
-        if (replay->count && replay->frames[replay->count - 1].clock == race->frame_clock) return;
-        if (replay->count == replay->capacity) {
-            const size_t capacity = replay->capacity ? replay->capacity * 2 : 256;
-            ShipReplayFrame *frames = realloc(replay->frames, capacity * sizeof *frames);
-            if (!frames) abort();
-            replay->frames = frames;
-            replay->capacity = capacity;
+        if (replay->full || (replay->count &&
+            ship_replay_frame(replay, replay->count - 1)->clock == race->frame_clock)) return;
+        if (!race_replay_reserve(replay)) {
+            replay->full = true;
+            fprintf(stderr, "[G] replay: no memory after %zu updates; not recorded further\n", replay->count);
+            return;
         }
         replay->detached |= game->frame.fixed_race;
-        ShipReplayFrame *frame = &replay->frames[replay->count++];
+        ShipReplayFrame *frame = ship_replay_frame(replay, replay->count++);
         frame->clock = race->frame_clock;
         frame->substep = replay->sample_count;
         frame->phases = 0;
@@ -526,11 +541,20 @@ static void race_replay_motion(ShipGame *game)
         for (unsigned port = 0; port < 2; ++port) frame->input[port][0] = replay->pending[port];
         for (unsigned i = 0; i < 15; ++i) {
             const Ship *ship = &race_ships[i];
+            /* (memset: the comparison below sees the padding too) */
+            ShipReplayContact now;
+            memset(&now, 0, sizeof now);
+            now.wall = race->wall_impacts[i];
+            now.track = race->track_motion[i];
+            uint32_t contact = replay->count > 1 ? ship_replay_frame(replay, replay->count - 2)->ship[i].contact : 0;
+            if (replay->count < 2 || memcmp(ship_replay_contact(replay, contact), &now, sizeof now)) {
+                contact = (uint32_t)replay->contact_count++;
+                memcpy(ship_replay_contact(replay, contact), &now, sizeof now);
+            }
             frame->ship[i] = (ShipReplayPose){
                 .sample = race_replay_sample(ship,
                     race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0),
-                .last_section = ship->last_section, .wall = race->wall_impacts[i],
-                .track = race->track_motion[i],
+                .last_section = ship->last_section, .contact = contact,
             };
         }
     } else if (race->playback_mode == 2 && replay->detached) {
@@ -541,8 +565,8 @@ static void race_replay_motion(ShipGame *game)
             const ShipReplayPose *pose = &frame->ship[i];
             race_replay_restore(ship, &pose->sample, &race->pitch_fractions[i]);
             ship->last_section = pose->last_section;
-            race->wall_impacts[i] = pose->wall;
-            race->track_motion[i] = pose->track;
+            race->wall_impacts[i] = ship_replay_contact(replay, pose->contact)->wall;
+            race->track_motion[i] = ship_replay_contact(replay, pose->contact)->track;
         }
     }
 }
@@ -899,7 +923,8 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     /* The update's replay frame: being captured live, or played back. */
     ShipRaceReplay *replay = &race->replay;
     ShipReplayFrame *taken = race->playback_mode == 1 && replay->capture && replay->count &&
-        replay->frames[replay->count - 1].clock == race->frame_clock ? &replay->frames[replay->count - 1] : NULL;
+        ship_replay_frame(replay, replay->count - 1)->clock == race->frame_clock
+        ? ship_replay_frame(replay, replay->count - 1) : NULL;
     const ShipReplayFrame *replayed = race->playback_mode == 2 && replay->detached
         ? race_replay_frame(replay, race->frame_clock) : NULL;
     if (replayed && replayed->substep_actions && !replay->checkpoint_running) return false;
@@ -1130,6 +1155,8 @@ static void race_motion_pose(SceneRacePose *motion, SceneRacePose *reference, co
             motion->brake_turn[side] -= reference->brake_turn[side];
     }
     memcpy(motion->origin, reference->position, sizeof motion->origin);
+    for (unsigned k = 0; k < 9; ++k) motion->basis[k] = (int16_t)reference->rotation[k];
+    memcpy(motion->brake_basis, reference->brake_turn, sizeof motion->brake_basis);
     if (!phase && !fraction) {
         motion->rotation[0] = motion->rotation[4] = motion->rotation[8] = 4096;
         return;

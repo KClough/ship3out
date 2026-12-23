@@ -18,6 +18,11 @@ void Psyz_GpuBackendGP0(unsigned int word)
     gpu_gp0(word);
 }
 
+void Psyz_GpuBackendGP0Words(const unsigned char *bytes, unsigned long count)
+{
+    gpu_gp0_words(bytes, count);
+}
+
 void Psyz_GpuBackendGP0List(const unsigned int *words, int count)
 {
     gpu_gp0_list(words, count);

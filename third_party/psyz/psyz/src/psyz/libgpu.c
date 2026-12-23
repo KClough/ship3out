@@ -351,13 +351,13 @@ static int GPU_DataWrite(RECT* rect, void* data) {
     Psyz_GpuBackendGP0((u16)rect->w | ((u32)(u16)rect->h << 16));
     const u8* pixels = data;
     size_t cpu_words = words % 16;
-    for (size_t i = 0; i < cpu_words; ++i) Psyz_GpuBackendGP0(ship_asset_u32(pixels + i * 4));
+    Psyz_GpuBackendGP0Words(pixels, cpu_words);
     /* Block DMA completes during the transfer and raises no completion
      * interrupt (original I io.c dma2_block); only display lists stay busy
      * until the next blank. */
     if (words >= 16) {
         Psyz_GpuBackendGP1(0x04000002u);
-        for (size_t i = cpu_words; i < words; ++i) Psyz_GpuBackendGP0(ship_asset_u32(pixels + i * 4));
+        Psyz_GpuBackendGP0Words(pixels + cpu_words * 4, words - cpu_words);
     }
 #else
     Draw_LoadImage(rect, data);

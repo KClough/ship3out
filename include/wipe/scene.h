@@ -238,6 +238,7 @@ typedef struct {
     float pitch_fraction;      /* also apply the delta at phase zero */
     float floor_normal[3];     /* SceneShadow.normal at this pose; 4.12 units, not normalized */
     int16_t brake_turn[2];     /* local hinge turns since phase zero; 4096 per revolution */
+    int16_t basis[9], brake_basis[2]; /* the PAL update's own, that rotation and brake_turn are relative to */
 } SceneRacePose;
 typedef struct {
     SceneRacePose pose;

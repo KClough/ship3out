@@ -3,6 +3,7 @@
 #define WIPE_GPU_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define VRAM_W 1024
@@ -23,6 +24,7 @@ extern void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
 extern void (*gpu_list_profile)(bool entering);
 
 void     gpu_gp0(uint32_t word);          /* one command/data word */
+void     gpu_gp0_words(const uint8_t *bytes, size_t count); /* little-endian words, as gpu_gp0 each */
 void     gpu_gp0_list(const uint32_t *words, int count); /* synchronous DMA chunk */
 /* Bracket lists drawn outside the game's command stream: the end restores the
  * drawing environment, texture page and window, and mask the begin saw.

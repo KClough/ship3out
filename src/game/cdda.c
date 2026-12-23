@@ -35,6 +35,11 @@ bool cdda_playing(void)
     return playing != NULL;
 }
 
+unsigned cdda_seconds(void)
+{
+    return playing ? (unsigned)(frame / 44100) : 0;
+}
+
 uint32_t cdda_position(void)
 {
     /* 44.1 kHz / 75 CD sectors per second. */

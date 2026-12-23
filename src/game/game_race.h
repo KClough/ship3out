@@ -49,11 +49,17 @@ typedef struct {
     uint16_t speed;
 } ShipReplaySample;
 
+/* A ship's wall and pad state: most of a record, and mostly unchanged from
+ * one update to the next, so stored only when it changes. */
+typedef struct {
+    ShipWallImpact wall;
+    ShipTrackMotion track;
+} ShipReplayContact;
+
 typedef struct {
     ShipReplaySample sample;
     Section *last_section;
-    ShipWallImpact wall;
-    ShipTrackMotion track;
+    uint32_t contact;
 } ShipReplayPose;
 
 /* Approved G-only correction: trail tables over one racer's own first slot
@@ -117,15 +123,41 @@ typedef struct {
     ShipReplayPose ship[15];
 } ShipReplayFrame;
 
+/* Recorded in small blocks: one growing array needs an old and a new copy of
+ * the whole race at once, which a console's heap does not have. */
+enum { SHIP_REPLAY_BLOCK = 64, SHIP_REPLAY_BLOCKS = 1024 };
+
 typedef struct {
-    ShipReplayFrame *frames;
-    size_t count, capacity, cursor;
-    ShipReplaySample (*samples)[SCENE_SHIP_COUNT];
-    size_t sample_count, sample_capacity;
+    ShipReplayFrame *frame_blocks[SHIP_REPLAY_BLOCKS];
+    size_t count, cursor;
+    ShipReplaySample (*sample_blocks[SHIP_REPLAY_BLOCKS])[SCENE_SHIP_COUNT];
+    size_t sample_count;
+    ShipReplayContact *contact_blocks[SHIP_REPLAY_BLOCKS];
+    size_t contact_count;
+    bool full; /* no memory for more: the race goes on, its replay ends here */
     bool checkpoint_running; /* do not reapply actions while the replay clock is stopped */
     ShipReplayInput pending[2]; /* the PAL update's input, until its frame is captured */
     bool capture, detached;
 } ShipRaceReplay;
+
+static inline ShipReplayFrame *ship_replay_frame(const ShipRaceReplay *replay, size_t i)
+{
+    return &replay->frame_blocks[i / SHIP_REPLAY_BLOCK][i % SHIP_REPLAY_BLOCK];
+}
+
+static inline ShipReplayContact *ship_replay_contact(const ShipRaceReplay *replay, size_t i)
+{
+    return &replay->contact_blocks[i / SHIP_REPLAY_BLOCK][i % SHIP_REPLAY_BLOCK];
+}
+
+/* Whether the host can spare so many bytes for the recording (none set: yes). */
+extern bool (*ship_replay_room)(size_t bytes);
+
+/* One step's 15 ships. */
+static inline ShipReplaySample *ship_replay_samples(const ShipRaceReplay *replay, size_t i)
+{
+    return replay->sample_blocks[i / SHIP_REPLAY_BLOCK][i % SHIP_REPLAY_BLOCK];
+}
 
 typedef struct {
     uint8_t classes[15];

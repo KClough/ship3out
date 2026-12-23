@@ -47,7 +47,8 @@ void ship_game_race_restart(ShipGame *game, int32_t mode)
     replay->cursor = 0;
     if (race->playback_mode != 2) {
         replay->count = 0;
-        replay->sample_count = 0;
+        replay->sample_count = replay->contact_count = 0;
+        replay->full = false;
         const uint32_t flags = game->port_settings.values.flags;
         replay->detached = false;
         replay->capture = !game->frontend_result && ((flags &
@@ -167,12 +168,14 @@ bool ship_game_race_frame_input(ShipGame *game)
         ship_racer_feedback_configure(&race_racers[race_secondary_racer_index].feedback,
                                       race_feedback_enabled(game, race_secondary_racer_index, entry->p2_rumble_enabled));
     if (race_countdown_running()) race->frame_clock++;
+#ifndef __3DS__ /* (there the bottom screen shows the song) */
     if ((game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && !race->music_banner &&
         race_racers[race_primary_racer_index].f39c ==
         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown) {
         race->music_banner = 1;
         race->music_banner_ns = race->music_banner_at = 0;
     }
+#endif
     race_active_racer = &race_racers[race_primary_racer_index];
     race->speed_class = (int8_t)entry->speed_class;
     ship_game_music_update(game);

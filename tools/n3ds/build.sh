@@ -12,14 +12,16 @@ OTHER="$B/demo.o $B/config.o $B/disc_import.o $B/disc_zip.o $B/deps/chdr.o $B/lo
 eval $N3DS_MAKE -j8 CFLAGS=\"$OPT\" $LIBS $G_OBJS $OTHER
 HOST_CFLAGS="$OPT -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Iinclude -Isrc -Isrc/n3ds -I$B/n3ds"
 mkdir -p $B/n3ds
-if [ ! -f $B/n3ds/gpu_shbin.h ] || [ src/n3ds/gpu.v.pica -nt $B/n3ds/gpu_shbin.h ]; then
-    picasso -o $B/n3ds/gpu.shbin src/n3ds/gpu.v.pica
-    (cd $B/n3ds && bin2s -H gpu_shbin.h gpu.shbin > gpu_shbin.s)
-    arm-none-eabi-gcc -x assembler-with-cpp -c -o $B/n3ds/gpu_shbin.o $B/n3ds/gpu_shbin.s
-fi
-for f in src/n3ds/*.c; do
+for sh in gpu scene; do
+    if [ ! -f $B/n3ds/${sh}_shbin.h ] || [ src/n3ds/$sh.v.pica -nt $B/n3ds/${sh}_shbin.h ]; then
+        picasso -o $B/n3ds/$sh.shbin src/n3ds/$sh.v.pica
+        (cd $B/n3ds && bin2s -H ${sh}_shbin.h $sh.shbin > ${sh}_shbin.s)
+        arm-none-eabi-gcc -x assembler-with-cpp -c -o $B/n3ds/${sh}_shbin.o $B/n3ds/${sh}_shbin.s
+    fi
+done
+for f in src/n3ds/*.c src/scene/scene.c; do
     o=$B/n3ds/$(basename ${f%.c}).o
-    if [ ! -f $o ] || [ $f -nt $o ] || [ src/n3ds/n3ds.h -nt $o ]; then
+    if [ ! -f $o ] || [ $f -nt $o ] || [ -n "$(find src include -name '*.h' -newer $o -print -quit)" ]; then
         eval "$N3DS_CC $HOST_CFLAGS -c -o $o $f"
     fi
 done

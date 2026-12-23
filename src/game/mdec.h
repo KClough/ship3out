@@ -23,4 +23,12 @@ uint32_t ship_mdec_out_callback_get(void);
 /* DecDCTBufSize. */
 uint32_t ship_mdec_buf_size(const uint16_t *bs);
 
+/* A host may decode part of each frame on another core: start(job, arg) runs job(arg) there, wait() returns
+ * once it has. Unset (the default), G decodes it all. */
+typedef struct {
+    void (*start)(void (*job)(void *), void *arg);
+    void (*wait)(void);
+} ShipMdecHelper;
+extern ShipMdecHelper ship_mdec_helper;
+
 #endif

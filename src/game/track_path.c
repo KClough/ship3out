@@ -11,5 +11,9 @@ void ship_track_path(char *out,uint8_t index,const char *extension,
     char number[8];
     sprintf(number,"0%c",numbers[index-1]);
     strcat(out,number);strcat(out,extension);
+#ifdef __3DS__
+    fprintf(stderr,"track %d path %s\n",index,out);
+#else
     printf("track %d path %s\n",index,out);
+#endif
 }

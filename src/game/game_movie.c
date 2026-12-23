@@ -16,6 +16,7 @@
 #include <libetc.h>
 #include "ship_abort.h"
 #include <string.h>
+#include "movie_host.h"
 
 /* Retail movie indices, in executable order (8016dbf8..8016dc30). */
 const char *const ship_movie_names[5] = {
@@ -186,6 +187,8 @@ typedef struct {
     uint64_t first_tick;
     int32_t fade;
     unsigned index;
+    bool hosted;               /* the host holds the pictures (movie_host.h) */
+    int picture, picture_x, picture_y;
 } MoviePlayback;
 
 static void movie_next(MoviePlayback *play)
@@ -210,6 +213,7 @@ static void movie_next(MoviePlayback *play)
     ship_movie_accept(&play->movie, &play->fade, &header);
     MovieState *movie = &play->movie;
     movie->vlc_id = !movie->vlc_id;
+    if (play->hosted) return;
     if (ship_mdec_buf_size((const uint16_t *)frame.data) > VLC_WORDS) {
         fprintf(stderr, "[G] movie run-level buffer overflow at frame %d\n", movie->frame);
         abort();
@@ -229,8 +233,12 @@ static void movie_picture(MoviePlayback *play)
     const unsigned page = movie->index;
     const RECT display = movie->environments[page].disp;
     uint32_t *runlevel = play->runlevel[movie->vlc_id];
+    play->picture = movie->frame;
+    play->picture_x = (movie->buffers[page].x - display.x) * 2 / 3;
+    play->picture_y = movie->buffers[page].y - display.y;
     runlevel[0] = (runlevel[0] & ~0x08000000u) | 0x02000000u;
-    ship_mdec_in(runlevel[0], (const uint16_t *)(runlevel + 1), (runlevel[0] & 0xffffu) * 2);
+    if (!play->hosted)
+        ship_mdec_in(runlevel[0], (const uint16_t *)(runlevel + 1), (runlevel[0] & 0xffffu) * 2);
     uint32_t words = (uint32_t)movie->slice_w * (((movie->slice_h - 1) / 16 + 1) << 3);
     if (words > IMAGE_WORDS) {
         fprintf(stderr, "[G] movie MDEC column too large: %u words at frame %d\n",
@@ -240,7 +248,7 @@ static void movie_picture(MoviePlayback *play)
     do {
         RECT rectangle = {movie->current_x, movie->current_y, movie->slice_w, movie->slice_h};
         int32_t old = movie->img_id;
-        ship_mdec_out(play->image[old], words);
+        if (!play->hosted) ship_mdec_out(play->image[old], words);
         movie->img_id = !old;
         int32_t remainder = movie->buffers[movie->index].w % movie->slice_w;
         if (movie->first_column && remainder) {
@@ -260,6 +268,7 @@ static void movie_picture(MoviePlayback *play)
         }
         /* The first column may overlap the next by a few words. Keep the
          * decoder's byte offsets, including that overlap. */
+        if (play->hosted) continue;
         video_write(page, (rectangle.x - display.x) * 2, rectangle.y - display.y,
                     rectangle.w * 2, rectangle.h, play->image[old]);
         LoadImage(&rectangle, play->image[old]);
@@ -292,6 +301,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
 
     source.game = game;
     movie_open(index, 0);
+    play.hosted = ship_movie_host.open && ship_movie_host.open(ship_movie_names[index]);
     DISPENV environments[2];
     for (unsigned i = 0; i < 2; ++i) {
         SetDefDispEnv(&environments[i], 0, (int32_t)i * 256, 480, 256);
@@ -343,8 +353,12 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         VSync(0);
         game->presentation.page ^= 1;
         PutDispEnv(&environments[game->presentation.page]);
-        video.page = game->presentation.page;
-        video.stamp = ship_psyz_display_puts();
+        if (play.hosted) {
+            ship_movie_host.show(play.picture, play.picture_x, play.picture_y);
+        } else {
+            video.page = game->presentation.page;
+            video.stamp = ship_psyz_display_puts();
+        }
         SetDispMask(1);
         if (play.fade) {
             int32_t level = volumes[index] * (4 - play.fade) / 4;
@@ -355,6 +369,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         if (ship_movie_input(&play.input, movie->frame, &movie->offset_x, &movie->offset_y) && !play.fade)
             play.fade = 1;
     } while (movie->state <= 0);
+    if (play.hosted) ship_movie_host.close();
     ship_video_hide();
     str_pause();
     if (source.file) fclose(source.file);

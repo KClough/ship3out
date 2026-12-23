@@ -568,8 +568,11 @@ void ship_game_race_setup(ShipGame *game)
 
 void ship_game_race_unload(ShipGame *game)
 {
-    free(game->race.replay.frames);
-    free(game->race.replay.samples);
+    for (unsigned i = 0; i < SHIP_REPLAY_BLOCKS; ++i) {
+        free(game->race.replay.frame_blocks[i]);
+        free(game->race.replay.sample_blocks[i]);
+        free(game->race.replay.contact_blocks[i]);
+    }
     game->race.replay = (ShipRaceReplay){0};
     free(game->race.track_workspace);
     game->race.track_workspace = NULL;

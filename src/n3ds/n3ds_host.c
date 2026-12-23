@@ -2,6 +2,8 @@
  * profile lines and the emulator test script. */
 #include <3ds.h>
 #include <stdarg.h>
+#include <malloc.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,7 +17,7 @@
 N3dsTune n3ds_tune = {
     .stick_dead = 12, .stick_range = 150, .skip_movies = 0, .soft_gpu = 0,
     .stereo_plane = 1200.0f, .stereo_strength = 10.0f, .stereo_pop = 0.0f,
-    .bilinear = 0, .aa = 2, .profile = 0,
+    .bilinear = 0, .aa = 2, .profile = 0, .renderer = 1, .wide = 1, .sharp = 1, .steps = 2, .draw_thread = 1, .mdec_helper = 1, .native_movies = 1,
 };
 
 void n3ds_tune_load(const char *path)
@@ -48,11 +50,36 @@ void n3ds_tune_load(const char *path)
         else if (!strcmp(key, "aa")) n3ds_tune.aa = (int)v == 1 || (int)v == 4 ? (int)v : 2;
         else if (!strcmp(key, "profile")) n3ds_tune.profile = (int)v;
         else if (!strcmp(key, "hw_compare")) n3ds_tune.hw_compare = (int)v;
+        else if (!strcmp(key, "scene_probe")) n3ds_tune.scene_probe = (int)v;
+        else if (!strcmp(key, "renderer")) n3ds_tune.renderer = (int)v;
+        else if (!strcmp(key, "sharp")) n3ds_tune.sharp = (int)v;
+        else if (!strcmp(key, "wide")) n3ds_tune.wide = (int)v;
+        else if (!strcmp(key, "render_delay")) n3ds_tune.render_delay = (int)v;
+        else if (!strcmp(key, "motion_trace")) n3ds_tune.motion_trace = (int)v;
+        else if (!strcmp(key, "audio_dump")) n3ds_tune.audio_dump = v != 0;
+        else if (!strcmp(key, "native_movies")) n3ds_tune.native_movies = v != 0;
+        else if (!strcmp(key, "mdec_helper")) n3ds_tune.mdec_helper = v != 0;
+        else if (!strcmp(key, "draw_thread")) n3ds_tune.draw_thread = v != 0;
+        else if (!strcmp(key, "steps")) n3ds_tune.steps = (int)v < 0 ? 0 : (int)v > 8 ? 8 : (int)v;
     }
     fclose(f);
 }
 
-static PrintConsole bottom;
+
+static size_t n3ds_heap_free(void)
+{
+    extern char *fake_heap_end;
+    const struct mallinfo heap = mallinfo();
+    return heap.fordblks + (size_t)(fake_heap_end - (char *)sbrk(0));
+}
+
+/* The race's recording may use the heap down to the last 6 MB, which the rest of the game needs. */
+static bool replay_refused;
+bool n3ds_replay_room(size_t bytes)
+{
+    replay_refused = n3ds_heap_free() < bytes + (6u << 20);
+    return !replay_refused;
+}
 
 /* Queued log lines: the host and G threads never wait on an SD write (one took 5 s on hardware). */
 enum { LOG_RING = 32 << 10 };
@@ -103,18 +130,21 @@ void n3ds_logf(const char *fmt, ...)
 
 void n3ds_log_init(void)
 {
-    consoleInit(GFX_BOTTOM, &bottom);
     mkdir(ROOT, 0777);
     if (freopen(ROOT "/log.txt", "w", stderr)) setvbuf(stderr, NULL, _IOLBF, 0);
     LightLock_Init(&log_lock);
     LightEvent_Init(&log_wake, RESET_ONESHOT);
-    s32 prio = 0x30;
-    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    threadCreate(log_writer, NULL, 16 * 1024, prio < 0x3E ? prio + 2 : prio, 0, true);
+    /* The lowest priority, on core 2 beside G on a New 3DS: it only runs when nothing else wants the core. */
+    bool new3ds = false;
+    APT_CheckNew3DS(&new3ds);
+    if (!threadCreate(log_writer, NULL, 16 * 1024, 0x3F, new3ds ? 2 : 0, true))
+        threadCreate(log_writer, NULL, 16 * 1024, 0x3F, 0, true);
 }
 
 void n3ds_fatal(void)
 {
+    static PrintConsole bottom;
+    consoleInit(GFX_BOTTOM, &bottom);
     printf("\nship3out stopped; see " ROOT "/log.txt\nPress START to exit.\n");
     fflush(stderr);
     while (aptMainLoop()) {
@@ -224,17 +254,91 @@ void n3ds_audio_exit(void)
     audio_on = false;
 }
 
+void n3ds_audio_movie(int16_t *stereo, unsigned frames, const int16_t *movie, unsigned count, unsigned rate, unsigned serial)
+{
+    enum { ROOM = 8192, LEAD = 8 }; /* a few silent frames first: a field's count varies by one */
+    static int16_t held[ROOM][2];
+    static unsigned holding, last_serial;
+    static uint32_t phase; /* into held, 16.16 */
+    if (serial != last_serial) {
+        last_serial = serial, phase = 0, holding = LEAD;
+        memset(held, 0, LEAD * sizeof *held);
+    }
+    if (count > ROOM - holding) count = ROOM - holding;
+    memcpy(held + holding, movie, count * sizeof *held);
+    holding += count;
+    if (!rate || holding <= LEAD) return;
+    const uint32_t step = (uint32_t)(((uint64_t)rate << 16) / 44100);
+    for (unsigned i = 0; i < frames && (phase >> 16) + 1 < holding; ++i, phase += step) {
+        const int16_t *a = held[phase >> 16], *b = a + 2;
+        const int t = (int)(phase & 0xffff) >> 2;
+        for (int c = 0; c < 2; ++c) {
+            const int v = stereo[i * 2 + c] + a[c] + (((b[c] - a[c]) * t) >> 14);
+            stereo[i * 2 + c] = (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+        }
+    }
+    unsigned used = phase >> 16;
+    if (used > holding) used = holding;
+    memmove(held, held + used, (holding - used) * sizeof *held);
+    holding -= used, phase &= 0xffff;
+}
+
+static unsigned audio_gaps, audio_drops;
+void n3ds_audio_stats(unsigned *gaps, unsigned *drops)
+{
+    *gaps = audio_gaps, *drops = audio_drops;
+    audio_gaps = audio_drops = 0;
+}
+
 void n3ds_audio_push(const int16_t *stereo, unsigned frames)
 {
+    if (n3ds_tune.audio_dump && frames) {
+        static FILE *dump;
+        if (!dump) dump = fopen(ROOT "/test/audio.pcm", "wb");
+        if (dump) fwrite(stereo, 4, frames, dump);
+    }
     if (!audio_on || !frames) return;
     if (frames > WAVE_FRAMES) frames = WAVE_FRAMES;
     ndspWaveBuf *w = &waves[wave_next];
-    if (w->status != NDSP_WBUF_DONE && w->status != NDSP_WBUF_FREE) return; /* behind: drop this field */
+    if (w->status != NDSP_WBUF_DONE && w->status != NDSP_WBUF_FREE) { ++audio_drops; return; } /* behind: drop this field */
+    if (!ndspChnIsPlaying(0)) ++audio_gaps; /* it had run out */
     memcpy(w->data_pcm16, stereo, frames * 4);
     w->nsamples = frames;
     DSP_FlushDataCache(w->data_pcm16, frames * 4);
     ndspChnWaveBufAdd(0, w);
     wave_next = (wave_next + 1) % WAVES;
+}
+
+#include "scene/scene.h"
+
+static uint64_t scene_bytes_sum, scene_decode_ticks;
+static unsigned scene_decodes, scene_draws, scene_failures;
+
+const void *n3ds_scene_decode(const uint8_t *section, uint32_t bytes, bool motion)
+{
+    static DecodedScene scene;
+    char error[160];
+    /* Outside race steps (or on a pause picture) the last step's live poses no longer apply, as ship3out's host. */
+    if (!motion && scene.motion.head.type) {
+        scene.motion = (SceneRaceMotion){0};
+        ++scene.motion_version;
+    }
+    const uint64_t t0 = svcGetSystemTick();
+    if (!scene_read(&scene, section, bytes, 0, error, sizeof error)) {
+        if (!scene_failures++) n3ds_logf("scene: %s\n", error);
+        memset(&scene, 0, sizeof scene); /* (unusable after a failure) */
+        return NULL;
+    }
+    scene_decode_ticks += svcGetSystemTick() - t0;
+    ++scene_decodes;
+    scene_draws += (unsigned)scene.draw_count;
+    return &scene;
+}
+static uint32_t scene_bytes_max;
+void n3ds_scene_bytes(uint32_t bytes)
+{
+    scene_bytes_sum += bytes;
+    if (bytes > scene_bytes_max) scene_bytes_max = bytes;
 }
 
 /* Per-second profile: fields asked, G time, present time. */
@@ -248,6 +352,15 @@ void n3ds_profile_reset(void)
     prof_g = prof_present = 0;
     prof_fields = 0;
     memset(prof_cpu, 0, sizeof prof_cpu);
+}
+
+/* Race steps (tune steps): turns that were steps, and those drawn, a second. */
+static unsigned prof_steps, prof_drawn, prof_stepping;
+void n3ds_steps_counted(bool stepping, uint32_t race_tick, bool drawn)
+{
+    prof_stepping += stepping;
+    prof_steps += stepping && race_tick != 0;
+    prof_drawn += stepping && drawn;
 }
 
 void n3ds_profile_field(uint64_t g_ticks, uint64_t present_ticks, uint32_t phase, const void *cpu_profile)
@@ -266,8 +379,16 @@ void n3ds_profile_field(uint64_t g_ticks, uint64_t present_ticks, uint32_t phase
     double gpu_ms = 0;
     unsigned gpu_frames = 0, gpu_cmds = 0, gpu_decodes = 0;
     n3ds_gpu_stats(&gpu_ms, &gpu_frames, &gpu_cmds, &gpu_decodes);
-    unsigned disc_misses = 0, disc_seeks = 0;
+    unsigned disc_misses = 0, disc_seeks = 0, pics = 0, draws = 0, binds = 0;
     n3ds_disc_stats(&disc_misses, &disc_seeks);
+    n3ds_gpu_counts(&pics, &draws, &binds);
+    if (n3ds_tune.profile) n3ds_logf("pictures %u draws %u binds %u\n", pics, draws, binds);
+    if (n3ds_tune.profile && scene_bytes_sum)
+        n3ds_logf("scene stream %lu KB/s, largest field %lu KB | decoded %u, %.1f ms, %u draws, %u failed\n",
+                  (unsigned long)(scene_bytes_sum >> 10), (unsigned long)(scene_bytes_max >> 10), scene_decodes,
+                  scene_decode_ticks * 1000.0 / SYSCLOCK_ARM11, scene_draws, scene_failures);
+    scene_bytes_sum = scene_bytes_max = scene_decode_ticks = 0;
+    scene_decodes = scene_draws = 0;
     if (n3ds_tune.profile && gpu_frames)
         n3ds_logf("gpu frames %u render %.0f ms cmds/frame %u decodes %u | cd misses %u seeks %u\n", gpu_frames,
                   gpu_ms, gpu_cmds / gpu_frames, gpu_decodes, disc_misses, disc_seeks);
@@ -275,7 +396,12 @@ void n3ds_profile_field(uint64_t g_ticks, uint64_t present_ticks, uint32_t phase
         n3ds_logf("prof fields %u g %.0f ms present %.0f ms phase %lu | game %.0f phys %.0f gfx %.0f raster %.0f scene %.0f audio %.0f reply %.0f\n",
                 prof_fields, prof_g * ms, prof_present * ms, (unsigned long)phase, prof_cpu[0] / 1e6, prof_cpu[1] / 1e6,
                 prof_cpu[2] / 1e6, prof_cpu[3] / 1e6, prof_cpu[4] / 1e6, prof_cpu[5] / 1e6, prof_cpu[6] / 1e6);
-    printf("\x1b[1;1Hfields/s %2u  G %4.0f ms  present %3.0f ms  \n", prof_fields, prof_g * ms, prof_present * ms);
+    if (n3ds_tune.profile) {
+        n3ds_logf("heap free %lu KB, replay: %s\n", (unsigned long)(n3ds_heap_free() >> 10),
+                  replay_refused ? "stopped (memory)" : "recording");
+    }
+    if (prof_stepping && n3ds_tune.profile) n3ds_logf("race steps %u drawn %u (turns %u)\n", prof_steps, prof_drawn, prof_fields);
+    prof_steps = prof_drawn = prof_stepping = 0;
     n3ds_profile_reset();
 }
 
@@ -284,9 +410,10 @@ void n3ds_profile_field(uint64_t g_ticks, uint64_t present_ticks, uint32_t phase
  *                                        UP DOWN LEFT RIGHT L1 R1 L2 R2
  *   <field> SHOT <name>                 save the next picture as test/<name>.ppm (and _r for the right eye)
  *   <field> SLIDER <0..1>               pretend the 3D slider is there
+ *   <field> TOUCH <x> <y>               touch the bottom screen for 8 fields
  *   <field> QUIT */
 typedef struct { uint32_t at, until, keys; int kind; float value; char name[32]; } TestCommand;
-enum { TEST_HOLD, TEST_SHOT, TEST_SLIDER, TEST_QUIT };
+enum { TEST_HOLD, TEST_SHOT, TEST_SLIDER, TEST_QUIT, TEST_DEV, TEST_TOUCH };
 static TestCommand *script;
 static unsigned script_count;
 static bool script_loaded;
@@ -332,6 +459,18 @@ static void load_script(void)
         } else if (!strcmp(verb, "SLIDER")) {
             sscanf(rest, "%f", &c.value);
             c.kind = TEST_SLIDER;
+        } else if (!strcmp(verb, "DEV")) { /* DEV <fields> <hex>: LinkAsk.dev bits (dev.h) */
+            unsigned long n = 0, bits = 0;
+            sscanf(rest, "%lu %lx", &n, &bits);
+            c.until = c.at + (uint32_t)n;
+            c.keys = (uint32_t)bits;
+            c.kind = TEST_DEV;
+        } else if (!strcmp(verb, "TOUCH")) {
+            unsigned long x = 0, y = 0;
+            sscanf(rest, "%lu %lu", &x, &y);
+            c.until = c.at + 8;
+            c.keys = (uint32_t)(x << 16 | y);
+            c.kind = TEST_TOUCH;
         } else if (!strcmp(verb, "QUIT")) {
             c.kind = TEST_QUIT;
         } else continue;
@@ -353,6 +492,25 @@ uint32_t n3ds_test_keys(void)
         if (script[i].kind == TEST_HOLD && test_field >= script[i].at && test_field < script[i].until)
             keys |= script[i].keys;
     return keys;
+}
+
+bool n3ds_test_touch(int *x, int *y)
+{
+    for (unsigned i = 0; i < script_count; ++i)
+        if (script[i].kind == TEST_TOUCH && test_field >= script[i].at && test_field < script[i].until) {
+            *x = (int)(script[i].keys >> 16), *y = (int)(script[i].keys & 0xFFFF);
+            return true;
+        }
+    return false;
+}
+
+uint32_t n3ds_test_dev(void)
+{
+    uint32_t bits = 0;
+    for (unsigned i = 0; i < script_count; ++i)
+        if (script[i].kind == TEST_DEV && test_field >= script[i].at && test_field < script[i].until)
+            bits |= script[i].keys;
+    return bits;
 }
 
 void n3ds_test_step(uint32_t field)
@@ -383,6 +541,8 @@ void n3ds_test_gpu_shot(float slider, const uint8_t *sw_rgb, int sw_w, int sw_h)
         snprintf(left, sizeof left, ROOT "/test/%s.ppm", gpu_shot_name);
         snprintf(right, sizeof right, ROOT "/test/%s_r.ppm", gpu_shot_name);
         n3ds_gpu_shot(left, right, slider > 0.0f);
+        snprintf(right, sizeof right, ROOT "/test/%s_b.ppm", gpu_shot_name);
+        n3ds_panel_shot(right);
         if (!strcmp(gpu_shot_name, "texdump")) n3ds_gpu_dump_textures(ROOT "/test");
         gpu_shot_name[0] = 0;
     }

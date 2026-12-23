@@ -23,19 +23,26 @@ static uint32_t track_end = UINT32_MAX; /* the playing track's last frame + 1, o
 static uint32_t generation;
 static unsigned misses, waits;
 static volatile bool quit;
+static volatile int data_waiting; /* game data reads waiting for io_lock: the reader steps aside */
 
 static bool locked_extent(void *image, uint32_t lba, size_t bytes, bool stream, void *out)
 {
+    __atomic_add_fetch(&data_waiting, 1, __ATOMIC_SEQ_CST);
     LightLock_Lock(&io_lock);
+    __atomic_sub_fetch(&data_waiting, 1, __ATOMIC_SEQ_CST);
     const bool ok = wrapped.read_extent(image, lba, bytes, stream, out);
     LightLock_Unlock(&io_lock);
     return ok;
 }
 
 /* Sectors [sector, sector + n) of the track into the ring; false at the track's end. */
-static bool fill(unsigned track, uint32_t sector, unsigned n, uint32_t gen)
+static bool fill(unsigned track, uint32_t sector, unsigned n, uint32_t gen, bool yield)
 {
     static int16_t chunk[CHUNK * SAMPLES * 2];
+    /* LightLock does not queue: without this the reader re-took the lock between chunks and a game data read
+     * waited for whole SD reads (the WipEout XL port lost 15% of its main thread that way). */
+    for (int i = 0; yield && i < 100 && __atomic_load_n(&data_waiting, __ATOMIC_SEQ_CST); ++i)
+        svcSleepThread(200 * 1000);
     LightLock_Lock(&io_lock);
     const size_t got = wrapped.read_pcm(wrapped.image, track, sector * SAMPLES, (size_t)n * SAMPLES, chunk);
     LightLock_Unlock(&io_lock);
@@ -67,7 +74,7 @@ static void reader(void *arg)
             LightEvent_WaitTimeout(&wake, 20 * 1000000LL);
             continue;
         }
-        fill(track, next, CHUNK, gen);
+        fill(track, next, CHUNK, gen, true);
     }
 }
 
@@ -85,7 +92,7 @@ static size_t ring_read_pcm(void *image, unsigned track, uint32_t frame, size_t 
         track_end = UINT32_MAX;
         const uint32_t gen = ++generation;
         LightLock_Unlock(&state_lock);
-        fill(track, sector, SYNC_FIRST, gen);
+        fill(track, sector, SYNC_FIRST, gen, false);
         ++waits;
         LightLock_Lock(&state_lock);
     }

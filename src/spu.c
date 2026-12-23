@@ -551,8 +551,8 @@ static void process_reverb(int32_t left_in, int32_t right_in,
         for (unsigned ch = 0; ch < 2; ch++) {
             const int16_t *src = &rev_down[ch][(rev_pos - 38) & 0x3F];
             int32_t acc = 0;
-            for (int k = 0; k < 20; k++)
-                acc += RSC[k] * (int32_t)src[2 * k];
+            for (int k = 0; k < 10; k++) /* (the taps are the same from both ends) */
+                acc += RSC[k] * ((int32_t)src[2 * k] + src[38 - 2 * k]);
             down[ch] = clamp16((acc + 0x4000 * (int32_t)src[19]) >> 15);
         }
 
@@ -609,8 +609,8 @@ static void process_reverb(int32_t left_in, int32_t right_in,
         for (unsigned ch = 0; ch < 2; ch++) {
             const int16_t *src = &rev_up[ch][((rev_pos >> 1) - 19) & 0x1F];
             int32_t acc = 0;
-            for (int k = 0; k < 20; k++)
-                acc += RSC[k] * (int32_t)src[k];
+            for (int k = 0; k < 10; k++)
+                acc += RSC[k] * ((int32_t)src[k] + src[19 - k]);
             out[ch] = clamp16(acc >> 14);
         }
     } else {
@@ -681,6 +681,190 @@ static void mix_frame(int16_t *out, int16_t cd_left, int16_t cd_right)
     capture_half = capture_position >= 0x200;
 }
 
+/* ---- many frames at once --------------------------------------------------
+ * The same samples as mix_frame's, a voice at a time in runs over which its level and block stay the same. Only
+ * where voices do not depend on each other or on what the mix writes to sound RAM meanwhile (block_ready). */
+
+enum { BLOCK_FRAMES = 128 };
+static int16_t gauss_taps[256][4];
+
+/* Whether a voice comes to its repeat address within a block of frames. */
+static bool voice_repeats(const Voice *v)
+{
+    const uint32_t pitch = v->regs[VR_PITCH] > 0x3FFF ? 0x3FFF : v->regs[VR_PITCH];
+    uint32_t at = ((uint32_t)v->current_address * 8) & RAM_MASK;
+    for (uint32_t left = BLOCK_FRAMES * pitch / (28u << 12) + 2; left; --left, at = (at + 16) & RAM_MASK) {
+        const uint8_t flags = ram[at + 1];
+        if (flags & 4) return false; /* (it repeats from here) */
+        if (flags & 1) return flags & 2;
+    }
+    return false;
+}
+
+static bool block_ready(void)
+{
+    if (kon || koff || pmon || non || (spucnt & 0x40)) return false;
+    const uint32_t top = spucnt & 0x80 ? rev_base * 2 : SPU_RAM_SIZE;
+    for (unsigned n = 0; n < SPU_VOICES; ++n) {
+        const Voice *v = &voice[n];
+        if (v->phase == PH_OFF) continue;
+        const uint32_t at = (uint32_t)v->current_address * 8, loop = (uint32_t)v->regs[VR_REPEAT] * 8;
+        if (at < 0x1000 || at + 512 > top) return false;
+        if ((loop < 0x1000 || loop + 512 > top) && voice_repeats(v)) return false;
+    }
+    return true;
+}
+
+typedef struct { int32_t l, r; } Pair;
+
+static void voice_run(unsigned n, unsigned frames, Pair *sum, Pair *send, int16_t *capture)
+{
+    Voice *v = &voice[n];
+    unsigned i = 0;
+    if (v->phase != PH_OFF && (v->left.envelope_active || v->right.envelope_active)) {
+        for (; i < frames; ++i) {
+            int32_t l, r;
+            sample_voice(n, &l, &r);
+            sum[i].l += l, sum[i].r += r;
+            if (send) send[i].l += l, send[i].r += r;
+            if (capture) capture[i] = (int16_t)clamp16(v->last_volume);
+        }
+        return;
+    }
+    const int32_t left = v->left.current_level, right = v->right.current_level;
+    const uint32_t step = v->regs[VR_PITCH] > 0x3FFF ? 0x3FFF : v->regs[VR_PITCH];
+    while (i < frames && v->phase != PH_OFF) {
+        if (!v->has_samples) {
+            if (v->key_on_delay) {
+                if (v->key_on_delay == 4) endx &= ~(1u << n);
+                v->key_on_delay--;
+                v->last_volume = 0;
+                if (capture) capture[i] = 0;
+                ++i;
+                continue;
+            }
+            uint8_t block[16];
+            read_adpcm_block(v->current_address, block);
+            voice_decode_block(v, block);
+            v->has_samples = true;
+            if ((v->block_flags & 0x04) && !v->ignore_loop_address) v->regs[VR_REPEAT] = v->current_address;
+        }
+        /* To the block's end, or to the envelope's next change. */
+        const int16_t level = (int16_t)v->regs[VR_ENVX];
+        Env *e = &v->adsr;
+        unsigned run = frames - i;
+        if (step) {
+            const unsigned left_in_block = ((28u << 12) - v->counter + step - 1) / step;
+            if (left_in_block < run) run = left_in_block;
+        }
+        uint32_t inc = e->counter_increment;
+        const bool reached = v->phase != PH_SUSTAIN &&
+            (v->phase == PH_DECAY ? level < v->adsr_target :
+             e->decreasing ? level <= v->adsr_target : level >= v->adsr_target);
+        /* A held level at its limit is set to the same value at every tick: only the counter goes on. */
+        const bool held = v->phase == PH_SUSTAIN && !e->phase_invert &&
+            (e->decreasing ? level == 0 : level == 0x7FFF && e->step >= 0);
+        if (inc) {
+            if (e->exponential && !e->decreasing && level >= 0x6000) {
+                if (e->rate >= 44) inc >>= 2;
+                else if (e->rate >= 40) inc >>= 1;
+            }
+            if (inc && !held) {
+                const unsigned still = (0x8000 - e->counter + inc - 1) / inc - 1;
+                if (still < run) run = still;
+            }
+        }
+        const bool event = reached || !run;
+        if (event) run = 1;
+        uint32_t counter = v->counter;
+        int32_t volume = 0;
+        if (level) {
+            const int16_t *samples = v->block_samples;
+            Pair *to = sum + i, *also = send ? send + i : NULL;
+            for (unsigned k = 0; k < run; ++k, counter += step) {
+                const int16_t *g = gauss_taps[(counter >> 4) & 0xFF], *s = samples + ((counter >> 12) & 0x1F);
+                int32_t out = ((int32_t)g[0] * s[0]) >> 14;
+                out += ((int32_t)g[1] * s[1]) >> 14;
+                out += ((int32_t)g[2] * s[2]) >> 14;
+                out += ((int32_t)g[3] * s[3]) >> 14;
+                volume = ((out >> 1) * level) >> 15;
+                const int32_t l = (volume * left) >> 15, r = (volume * right) >> 15;
+                to[k].l += l, to[k].r += r;
+                if (also) also[k].l += l, also[k].r += r;
+                if (capture) capture[i + k] = (int16_t)clamp16(volume);
+            }
+        } else {
+            counter += run * step;
+            if (capture) memset(capture + i, 0, run * sizeof *capture);
+        }
+        v->counter = counter;
+        v->last_volume = volume;
+        if (event) voice_tick_adsr(v);
+        else if (held && inc) {
+            const unsigned first = (0x8000 - e->counter + inc - 1) / inc, every = (0x8000 + inc - 1) / inc;
+            e->counter = run < first ? e->counter + run * inc : (run - first) % every * inc;
+        } else e->counter += run * inc;
+        i += run;
+        if (((v->counter >> 12) & 0x1F) >= 28) {
+            v->counter -= 28u << 12;
+            v->has_samples = false;
+            v->current_address += 2;
+            if (v->block_flags & 0x01) {
+                endx |= 1u << n;
+                v->current_address = v->regs[VR_REPEAT] & ~1u;
+                if (!(v->block_flags & 0x02)) voice_force_off(v);
+            }
+        }
+    }
+    if (i < frames) {
+        v->last_volume = 0;
+        if (capture) memset(capture + i, 0, (frames - i) * sizeof *capture);
+    }
+}
+
+static void mix_block(int16_t *out, const int16_t *cd, unsigned frames)
+{
+    static bool taps;
+    if (!taps) {
+        for (unsigned i = 0; i < 256; ++i) {
+            gauss_taps[i][0] = gauss[0x0FF - i], gauss_taps[i][1] = gauss[0x1FF - i];
+            gauss_taps[i][2] = gauss[0x100 + i], gauss_taps[i][3] = gauss[i];
+        }
+        taps = true;
+    }
+    static Pair sum[BLOCK_FRAMES], send[BLOCK_FRAMES];
+    static int16_t capture[2][BLOCK_FRAMES];
+    memset(sum, 0, frames * sizeof *sum);
+    memset(send, 0, frames * sizeof *send);
+    for (unsigned n = 0; n < SPU_VOICES; ++n)
+        voice_run(n, frames, sum, (eon >> n) & 1u ? send : NULL, n == 1 ? capture[0] : n == 3 ? capture[1] : NULL);
+    if (!(spucnt & 0x4000)) {
+        memset(sum, 0, frames * sizeof *sum);
+        memset(send, 0, frames * sizeof *send);
+    }
+    const bool cd_on = cd && (spucnt & 1) && !cd_muted;
+    for (unsigned i = 0; i < frames; ++i) {
+        if (cd_on) {
+            const int32_t l = ((int32_t)cd[i * 2] * cd_vol[0]) >> 15, r = ((int32_t)cd[i * 2 + 1] * cd_vol[1]) >> 15;
+            sum[i].l += l, sum[i].r += r;
+            if (spucnt & 4) send[i].l += l, send[i].r += r;
+        }
+        update_noise();
+        int32_t rev_l, rev_r;
+        process_reverb(clamp16(send[i].l), clamp16(send[i].r), &rev_l, &rev_r);
+        out[i * 2] = (int16_t)((clamp16(sum[i].l + rev_l) * main_vol[0].current_level) >> 15);
+        out[i * 2 + 1] = (int16_t)((clamp16(sum[i].r + rev_r) * main_vol[1].current_level) >> 15);
+        sweep_tick(&main_vol[0]);
+        sweep_tick(&main_vol[1]);
+        write_capture(0, cd ? cd[i * 2] : 0);
+        write_capture(1, cd ? cd[i * 2 + 1] : 0);
+        write_capture(2, capture[0][i]);
+        write_capture(3, capture[1][i]);
+        capture_position = (uint16_t)((capture_position + 2) % 0x400);
+    }
+    capture_half = capture_position >= 0x200;
+}
+
 /* Key off/on latches after mixing each even sample tick. */
 static void apply_keys(void)
 {
@@ -709,6 +893,17 @@ void spu_run(unsigned frames)
 void spu_run_cd(const int16_t *cd, unsigned frames)
 {
     for (unsigned i = 0; i < frames; i++) {
+        if (block_ready()) {
+            unsigned count = frames - i;
+            if (count > BLOCK_FRAMES) count = BLOCK_FRAMES;
+            if (count > RING_FRAMES - ring_head) count = (unsigned)(RING_FRAMES - ring_head);
+            const size_t room = (ring_tail + RING_FRAMES - ring_head - 1) % RING_FRAMES;
+            mix_block(&ring[ring_head * 2], cd ? cd + i * 2 : NULL, count);
+            ring_head = (ring_head + count) % RING_FRAMES;
+            if (count > room) ring_tail = (ring_head + 1) % RING_FRAMES;
+            i += count - 1;
+            continue;
+        }
         /* Always mixed, drained or not: the guest reads back ENDX and the
          * sweeping volumes.  A full ring drops its oldest frame. */
         size_t next = (ring_head + 1) % RING_FRAMES;

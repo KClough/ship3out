@@ -12,6 +12,7 @@
 bool cdda_play_track(const ShipMusicPlaylist *, unsigned track);
 void cdda_stop(void);
 bool cdda_playing(void);
+unsigned cdda_seconds(void); /* played of the track */
 
 /* Disc sector of the next decoded sample, or zero when stopped. */
 uint32_t cdda_position(void);

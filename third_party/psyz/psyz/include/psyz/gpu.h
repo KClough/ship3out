@@ -17,6 +17,7 @@ extern "C" {
  * GP0 payloads are always 32-bit; ordering-table links remain native pointers. */
 void Psyz_GpuBackendGP0(unsigned int word);
 void Psyz_GpuBackendGP0List(const unsigned int *words, int count);
+void Psyz_GpuBackendGP0Words(const unsigned char *bytes, unsigned long count); /* as GP0 for each LE word */
 void Psyz_GpuBackendGP1(unsigned int word);
 unsigned int Psyz_GpuBackendRead(void);
 unsigned int Psyz_GpuBackendStatus(void);

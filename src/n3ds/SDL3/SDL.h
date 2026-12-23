@@ -26,6 +26,15 @@ typedef uint16_t Uint16;
 typedef uint8_t Uint8;
 typedef int8_t Sint8;
 
+#include <math.h>
+#define SDL_PI_F 3.14159265358979323846f
+#define SDL_round round
+#define SDL_cosf cosf
+#define SDL_sinf sinf
+#define SDL_atan2f atan2f
+#define SDL_sqrtf sqrtf
+#define SDL_fabsf fabsf
+#define SDL_clamp(x, a, b) ((x) < (a) ? (a) : (x) > (b) ? (b) : (x))
 #define SDL_arraysize(a) (sizeof(a) / sizeof((a)[0]))
 #define SDL_min(a, b) ((a) < (b) ? (a) : (b))
 #define SDL_max(a, b) ((a) > (b) ? (a) : (b))

@@ -389,6 +389,7 @@ enum {
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
     LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact scanout checkpoints. */
+    LINK_SCENE_SKIP_STEP = 1u << 6, /* 3DS: this turn's race step won't be drawn; skip its step effects and world sample. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 

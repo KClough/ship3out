@@ -1319,6 +1319,53 @@ void gpu_gp0(uint32_t word)
 }
 
 #ifndef SHIP_CLASSIC_RASTER
+/* Words as gpu_gp0 takes them, `count` little-endian words at `bytes`: a CPU-to-VRAM transfer's whole words
+ * within one row and inside VRAM are copied a run at a time (the same pixels, hooks and end). */
+void gpu_gp0_words(const uint8_t *bytes, size_t count)
+{
+    size_t i = 0;
+    while (i < count) {
+        if (!xfer_in) {
+            gpu_gp0((uint32_t)bytes[i * 4] | (uint32_t)bytes[i * 4 + 1] << 8 | (uint32_t)bytes[i * 4 + 2] << 16 |
+                    (uint32_t)bytes[i * 4 + 3] << 24);
+            ++i;
+            continue;
+        }
+        const int x = xfer_x + xfer_col, y = xfer_y + xfer_row;
+        size_t n = (size_t)(xfer_w - xfer_col) / 2;
+        if (n > count - i) n = count - i;
+        if (!n || x < 0 || y < 0 || y >= VRAM_H || x + 2 * (int)n > VRAM_W) {
+            gpu_gp0((uint32_t)bytes[i * 4] | (uint32_t)bytes[i * 4 + 1] << 8 | (uint32_t)bytes[i * 4 + 2] << 16 |
+                    (uint32_t)bytes[i * 4 + 3] << 24);
+            ++i;
+            continue;
+        }
+        uint16_t *out = &vram[y * VRAM_W + x];
+        const uint8_t *in = bytes + i * 4;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        memcpy(out, in, n * 4);
+#else
+        for (size_t k = 0; k < 2 * n; ++k) out[k] = (uint16_t)(in[k * 2] | in[k * 2 + 1] << 8);
+#endif
+        if (colour_mode == COLOUR_TRUE)
+            for (size_t k = 0; k < 2 * n; ++k) {
+                const uint16_t v = out[k];
+                uint8_t *hi = &vram_hi[(size_t)(y * VRAM_W + x + (int)k) * 3];
+                hi[0] = (uint8_t)expand5(v & 31);
+                hi[1] = (uint8_t)expand5((v >> 5) & 31);
+                hi[2] = (uint8_t)expand5((v >> 10) & 31);
+            }
+        i += n;
+        xfer_col += 2 * (int)n;
+        if (xfer_col == xfer_w) xfer_col = 0, xfer_row++;
+        if (xfer_row >= xfer_h) {
+            xfer_in = false;
+            if (gpu_texture_hook) gpu_texture_hook(vram, xfer_x, xfer_y, xfer_w, xfer_h);
+            if (gpu_hw) gpu_hw->written(vram, xfer_x, xfer_y, xfer_w, xfer_h);
+        }
+    }
+}
+
 void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;

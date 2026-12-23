@@ -342,10 +342,10 @@ void ship_game_trial_save(ShipGame *game)
         const uint32_t n = (uint32_t)count;
         ok = count <= LINK_TRIAL_MAX_POSES && n && fwrite(&n, sizeof n, 1, f) == 1;
         for (size_t i = 0; ok && i < replay->count; i++) {
-            const ShipReplayFrame *frame = &replay->frames[i];
+            const ShipReplayFrame *frame = ship_replay_frame(replay, i);
             ok = pose_write(f, &frame->ship[player].sample, &game->race, frame->clock, 0);
             for (unsigned j = 0; ok && j < frame->phases; ++j)
-                ok = pose_write(f, &replay->samples[frame->substep + j][player], &game->race, frame->clock,
+                ok = pose_write(f, &ship_replay_samples(replay, frame->substep + j)[player], &game->race, frame->clock,
                                 (j + 1) * SHIP_TRAIL_UNITS / frame->steps);
         }
     }
