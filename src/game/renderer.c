@@ -84,6 +84,7 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         p->tpage = uv[0]; p->clut = uv[1];
         memcpy(&p->u0, &uv[2], 2); memcpy(&p->u1, &uv[3], 2);
         memcpy(&p->u2, &uv[4], 2); memcpy(&p->u3, &uv[5], 2);
+        ship_renderer_depth(ctx, p, corner[0]->depth, corner[1]->depth, corner[2]->depth, corner[3]->depth, 4);
         if (bucket) ship_renderer_link(bucket, p);
         return;
     }
@@ -99,6 +100,7 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
     gte_execute(ctx->gte, 0x4a180001u);
     uint32_t xy = gte_read_data(ctx->gte, 14);
     temporary->sx = (int16_t)xy; temporary->sy = (int16_t)(xy >> 16);
+    const uint16_t temporary_sz = ctx->depth_hook ? (uint16_t)gte_read_data(ctx->gte, 19) : 0;
     unsigned u = ((uv[a + 2] & 255u) + (uv[b + 2] & 255u)) >> 1;
     unsigned v = ((uv[a + 2] >> 8) + (uv[b + 2] >> 8)) >> 1;
     const ShipTrackVertex *vertices[5] = {corner[0], corner[1], corner[2], corner[3], temporary};
@@ -120,6 +122,10 @@ static void emit_track(ShipRenderer *ctx, const ShipTrackFace *face,
         memcpy(&p->u0, &texcoords[i0], 2);
         memcpy(&p->u1, &texcoords[i1], 2);
         memcpy(&p->u2, &texcoords[i2], 2);
+        if (ctx->depth_hook) {
+            const uint16_t sz[5] = {corner[0]->depth, corner[1]->depth, corner[2]->depth, corner[3]->depth, temporary_sz};
+            ship_renderer_depth(ctx, p, sz[i0], sz[i1], sz[i2], 0, 3);
+        }
         if (bucket) ship_renderer_link(bucket, p);
     }
 }
@@ -196,7 +202,7 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
 }
 
 static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3],
-                          ShipOrderingTag *bucket, unsigned flags, uint32_t texture)
+                          ShipOrderingTag *bucket, unsigned flags, uint32_t texture, const uint16_t z[3])
 {
     switch (flags >> 6) {
     case 0: {
@@ -217,6 +223,7 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyFT3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
+        ship_renderer_depth(ctx, p, z[0], z[1], z[2], 0, 3);
         ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
@@ -239,6 +246,7 @@ static void emit_triangle(ShipRenderer *ctx, const ShipTriangleVertex *const v[3
         memcpy(&p->x0, &v[0]->sxy, 4); memcpy(&p->x1, &v[1]->sxy, 4); memcpy(&p->x2, &v[2]->sxy, 4);
         setPolyGT3(p);
         if (flags & 4) { setSemiTrans(p, 1); }
+        ship_renderer_depth(ctx, p, z[0], z[1], z[2], 0, 3);
         ship_renderer_link(bucket, p);
         ctx->packets += sizeof *p;
         break;
@@ -267,6 +275,9 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
         gte_write_data(g, i * 2 + 1, (uint16_t)v[i].z);
     }
     gte_execute(g, 0x4a280030u);
+    uint16_t sz[6] = {0};
+    if (ctx->depth_hook)
+        for (unsigned i = 0; i < 3; ++i) sz[i] = (uint16_t)gte_read_data(g, 17 + i);
     int x = (v[0].x + v[1].x) >> 1;
     int y = (v[0].y + v[1].y) >> 1;
     int z = (v[0].z + v[1].z) >> 1;
@@ -303,12 +314,15 @@ void ship_renderer_triangle(ShipRenderer *ctx, const ShipRenderTriangle *triangl
             ((uint8_t *)&v[5].color)[offset] = (uint8_t)((b[offset] + midpoint) >> 1);
         }
         for (unsigned i = 0; i < 3; ++i) v[i + 3].sxy = gte_read_data(g, 12 + i);
+        if (ctx->depth_hook)
+            for (unsigned i = 0; i < 3; ++i) sz[i + 3] = (uint16_t)gte_read_data(g, 17 + i);
     }
     const uint8_t *indices = work->indices + level * 12;
     for (unsigned i = 0; i < (1u << level); ++i, indices += 3) {
         const ShipTriangleVertex *vertices[3] = {&v[indices[0]], &v[indices[1]], &v[indices[2]]};
         if (direct) {
-            emit_triangle(ctx, vertices, &ctx->ot[depth + 20], triangle->flags, triangle->texture);
+            const uint16_t z[3] = {sz[indices[0]], sz[indices[1]], sz[indices[2]]};
+            emit_triangle(ctx, vertices, &ctx->ot[depth + 20], triangle->flags, triangle->texture, z);
         } else {
             ShipClipInput *c = ctx->clip;
             c->flags = triangle->flags;

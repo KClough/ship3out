@@ -52,6 +52,7 @@ vec3 rgb555(uint word) {
 #ifdef TRACK_SHADOWS
 layout(location = 3) in vec3 shadow_position;
 layout(location = 4) flat in uint shadow_receivers;
+layout(location = 5) flat in uint glow_mask; // local patch: from r_track.vert
 struct Shadow { vec4 u, v, caster_plane; uvec4 material; };
 struct Glow { vec4 center, across, along; uvec4 receivers, previous_receivers; };
 layout(set = 3, binding = 1, std140) uniform RoadLighting {
@@ -79,15 +80,9 @@ vec3 road_shadows(vec3 color) {
     return color;
 }
 
-bool receives_glow(uint face, uvec4 ranges) {
-    return any(lessThan(uvec4(face) - (ranges & 65535u), ranges >> 16));
-}
-
 vec3 road_glows(vec3 color) {
-    uint face = (shadow_receivers >> 16) - 1u;
-    for (uint i = 0u; i < road.glow_count; ++i) {
-        Glow glow = road.glows[i];
-        if (!receives_glow(face, glow.receivers) && !receives_glow(face, glow.previous_receivers)) continue;
+    for (uint mask = glow_mask; mask != 0u; mask &= mask - 1u) {
+        Glow glow = road.glows[findLSB(mask)];
         vec3 delta = shadow_position - glow.center.xyz;
         // The four triangles fade linearly from their shared centre.
         float falloff = 1.0 - abs(dot(delta, glow.across.xyz)) - abs(dot(delta, glow.along.xyz));
@@ -164,44 +159,7 @@ float volume_visible(float scene, float half_depth) {
 }
 
 layout(location = 12) flat in vec4 flare;
-layout(set = 3, binding = 1, std140) uniform Emitters { vec4 tap[15 * 12]; } emitters;
-
-// Quake 3 flares: the light's centre is depth tested, not the star's pixels.
-// The share of its light ball (taps on a disc at half its radius, all on
-// the centre pixel when that is smaller) that the opaque scene leaves open
-// scales the whole star. The depth source covers the whole frame even when
-// the color target is tiled. Never switch to the current fragment's depth.
-float flare_visible() {
-    ivec2 size = textureSize(scene_depth, 0);
-    // Replay exhaust: resolve visibility of the emitting face, independent
-    // of where on the halo this fragment lands. No world-space depth bias.
-    int ship = int(round(texcoord.x)) - 1;
-    if (ship >= 0 && ship < 15) {
-        int first = ship * 12;
-        float open = 0.0, total = 0.0;
-        for (int i = 0; i < 12; ++i) {
-            vec4 p = emitters.tap[first + i];
-            total += p.w;
-            if (p.w <= 0.0 || p.z < 0.0) continue;
-            ivec2 at = min(ivec2(p.xy * vec2(size)), size - 1);
-            if (texelFetch(scene_depth, at, 0).r <= p.z * 1.000001) open += p.w;
-        }
-        return total > 0.0 ? open / total : 0.0;
-    }
-    vec2 centre = (flare.xy * vec2(0.5, -0.5) + 0.5) * vec2(size);
-    float spacing = flare.w * 0.5 * float(size.y);
-    float open = 0.0, taps = 0.0;
-    for (int y = -1; y <= 1; y++)
-        for (int x = -1; x <= 1; x++) {
-            vec2 at = floor(centre + vec2(x, y) * (x * y != 0 ? 0.35355339 : 0.5) * spacing);
-            if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(size)))) continue;
-            taps += 1.0;
-            open += float(texelFetch(scene_depth, ivec2(at), 0).r <= flare.z);
-        }
-    if (taps > 0.0) return open / taps;
-    ivec2 edge = ivec2(clamp(centre, vec2(0.0), vec2(size - 1)));
-    return float(texelFetch(scene_depth, edge, 0).r <= flare.z);
-}
+layout(location = 7) flat in float flare_open; // local patch: from r_world.vert, once per flare
 #endif
 #if !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)
 layout(location = 9) flat in uint contact_range;
@@ -239,6 +197,13 @@ layout(depth_less) out float gl_FragDepth;
 #endif
 
 void main() {
+    // Local patch: whole-face rejections first, before any shading. Glyphs (bit 29) never took these tests.
+    if ((state & (1u << 29)) == 0u) {
+        if ((state & (1u << 26)) != 0u && !gl_FrontFacing) discard;
+#ifdef MODEL_BLEND
+        if (pass.blend == 0u && (state & (3u << 24)) == (2u << 24)) discard;
+#endif
+    }
 #if defined(SKY_DRAW) && defined(DEKO3D) && !defined(SKY_EARLY_Z)
     gl_FragDepth = 0.0;
 #endif
@@ -265,7 +230,7 @@ void main() {
         if (scene > 0.0) visible *= volume_visible(scene, half_depth);
     }
     if (flare.w > 0.0 && pass.blend != 0u) {
-        visible *= flare_visible();
+        visible *= flare_open;
         // Effects don't write depth, and the cockpit draws after them.
         gl_FragDepth = 1.0;
     }
@@ -384,7 +349,7 @@ void main() {
 #ifdef TRACK_SHADOWS
     color = clamp(color, 0.0, 1.0);
     if (gl_FrontFacing) color = road_shadows(color);
-    if (shadow_receivers >> 16 != 0u && !semi) color = road_glows(color);
+    if (glow_mask != 0u && !semi) color = road_glows(color);
 #endif
     float alpha = pass.blend == 1u ? 0.5 : pass.blend == 4u ? 0.25 : 1.0;
 #if !defined(MODEL_BLEND) && !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)

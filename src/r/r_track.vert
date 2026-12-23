@@ -19,6 +19,14 @@ layout(set = 1, binding = 0, std140) uniform View {
 } view;
 layout(set = 1, binding = 1, std140) uniform Tile { vec2 scale, shift; } tile;
 
+// Local patch: the ship glows that reach this face, found once per vertex instead of once per pixel.
+struct Glow { vec4 center, across, along; uvec4 receivers, previous_receivers; };
+layout(set = 1, binding = 2, std140) uniform RoadGlows { uint glow_count; Glow glows[15]; } road;
+layout(location = 5) flat out uint glow_mask;
+bool receives_glow(uint face, uvec4 ranges) {
+    return any(lessThan(uvec4(face) - (ranges & 65535u), ranges >> 16));
+}
+
 layout(location = 0) out vec2 texcoord;
 layout(location = 1) out vec3 rgb;
 layout(location = 2) flat out uint state;
@@ -43,6 +51,13 @@ void main() {
             delta_y = float(bitfieldExtract(int(fraction), 12, 20)) * (view.previous_weight / 16.0);
     } else {
         texcoord = vec2(uv & 1023u, uv >> 10) * 0.25;
+    }
+    glow_mask = 0u;
+    if (shadow_receivers >> 16 != 0u) {
+        uint face = (shadow_receivers >> 16) - 1u;
+        for (uint i = 0u; i < road.glow_count; ++i)
+            if (receives_glow(face, road.glows[i].receivers) || receives_glow(face, road.glows[i].previous_receivers))
+                glow_mask |= 1u << i;
     }
     rgb = vec3(uvec3(color, color >> 8, color >> 16) & 255u) * (1.0 / 255.0);
     if ((pulse & 32768u) != 0u && view.pal_phase != 0.0) {

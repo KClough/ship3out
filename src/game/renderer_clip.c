@@ -357,6 +357,8 @@ void ship_renderer_clip(ShipRenderer *ctx)
         prev = i;
     }
 
+    uint16_t clip_sz[32] = {0};
+#define CLIP_SZ(v) ((v) - output < 32 ? clip_sz[(v) - output] : 0)
     tx = (s32)gte_read_ctrl(ctx->gte, 5);
     ty = (s32)gte_read_ctrl(ctx->gte, 6);
     tz = (s32)gte_read_ctrl(ctx->gte, 7);
@@ -369,6 +371,8 @@ void ship_renderer_clip(ShipRenderer *ctx)
         gte_execute(ctx->gte, 0x4a180001u);
         u32 xy = gte_read_data(ctx->gte, 14);
         memcpy(&output[i].sx, &xy, sizeof xy);
+        if (ctx->depth_hook && i < (int)(sizeof clip_sz / sizeof *clip_sz))
+            clip_sz[i] = (uint16_t)gte_read_data(ctx->gte, 19);
     }
     gte_write_ctrl(ctx->gte, 5, tx);
     gte_write_ctrl(ctx->gte, 6, ty);
@@ -419,6 +423,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
             p->y3 = vb[1].sy;
             setPolyFT4(p);
             if (flags & 4) setSemiTrans(p, 1);
+            ship_renderer_depth(ctx, p, CLIP_SZ(va), CLIP_SZ(vb), CLIP_SZ(va - 1), CLIP_SZ(vb + 1), 4);
             LINK_PRIM(&ctx->ot[depth], p, depth << 2);
             ADVANCE_PRIM(p, "$5");
             break;
@@ -469,6 +474,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
             p->y3 = vb[1].sy;
             setPolyGT4(p);
             if (flags & 4) setSemiTrans(p, 1);
+            ship_renderer_depth(ctx, p, CLIP_SZ(va), CLIP_SZ(vb), CLIP_SZ(va - 1), CLIP_SZ(vb + 1), 4);
             LINK_PRIM(&ctx->ot[depth], p, depth << 2);
             ADVANCE_PRIM(p, "$5");
             break;
@@ -515,6 +521,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
             p->y2 = va[-1].sy;
             setPolyFT3(p);
             if (flags & 4) setSemiTrans(p, 1);
+            ship_renderer_depth(ctx, p, CLIP_SZ(&output[prev]), CLIP_SZ(&output[i]), CLIP_SZ(&output[prev - 1]), 0, 3);
             LINK_PRIM(&ctx->ot[depth], p, depth << 2);
             ADVANCE_PRIM(p, "$4");
             break;
@@ -558,6 +565,7 @@ void ship_renderer_clip(ShipRenderer *ctx)
             p->y2 = va[-1].sy;
             setPolyGT3(p);
             if (flags & 4) setSemiTrans(p, 1);
+            ship_renderer_depth(ctx, p, CLIP_SZ(&output[prev]), CLIP_SZ(&output[i]), CLIP_SZ(&output[prev - 1]), 0, 3);
             LINK_PRIM(&ctx->ot[depth], p, depth << 2);
             ADVANCE_PRIM(p, "$4");
             break;
@@ -565,3 +573,4 @@ void ship_renderer_clip(ShipRenderer *ctx)
         }
     }
 }
+#undef CLIP_SZ

@@ -1095,6 +1095,25 @@ int main(int argc, char **argv)
             s->values.flags &= ~LINK_SETTINGS_UPDATE_OPTION;
             split_menu_frame(0, 0, 11);
             assert(menu->targets[count - 2].w && !menu->targets[count - 1].w);
+            /* Rumble is the row before Done, and only for a gamepad with motors. */
+            s->values.input_devices = LINK_INPUT_PLAYER_BRAKES | LINK_INPUT_MAPPINGS | LINK_INPUT_ADAPTIVE_PORTS;
+            s->page = SHIP_SETTINGS_ACTION_PORT_2;
+            s->open = true;
+            s->input_menu.port_features = LINK_PORT_RUMBLE | LINK_PORT_RUMBLE_ON;
+            split_menu_frame(0, 0, 11);
+            assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_ACTION_PORT_2);
+            for (count = 0; count < LINK_MENU_TARGETS && menu->targets[count].w;) ++count;
+            s->input_menu.port_features = LINK_PORT_RUMBLE << 1 | LINK_PORT_RUMBLE_ON << 1;
+            split_menu_frame(0, 0, 11);
+            assert(menu->targets[count].w && !menu->targets[count + 1].w);
+            for (unsigned on = 0; on < 2; on++) {
+                s->changed = false;
+                split_menu_frame(0, menu->view * 256 + count, 11);
+                assert(s->input_command.op == LINK_RUMBLE_SET && s->input_command.port == 1 &&
+                       s->input_command.value == on && !s->changed);
+                s->input_command = (LinkInputCommand){0};
+                s->input_menu.port_features ^= LINK_PORT_RUMBLE_ON << 1;
+            }
             frontend_video_check();
         } else if (split_legacy) split_menu_legacy_check();
         else split_menu_check(split_eliminator);

@@ -194,6 +194,8 @@ enum { LINK_UPDATE_ENABLE = 40, LINK_UPDATE_DISABLE, LINK_UPDATE_CHECK, LINK_UPD
 enum { UPDATE_CONSENT = -1, UPDATE_DUE = -2, UPDATE_CHECKING = -3, UPDATE_INSTALLING = -4, UPDATE_FAILED = -5 };
 /* MOVE's value is a LINK_MUSIC_STEP_*, PICK's a visible row; both carry the picker revision as kind. */
 enum { LINK_MUSIC_ADD = 35, LINK_MUSIC_MOVE, LINK_MUSIC_PICK, LINK_MUSIC_BACK, LINK_MUSIC_REMOVE };
+/* port: player 0 or 1; value: whether their gamepad may rumble. */
+enum { LINK_RUMBLE_SET = 45 };
 enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN };
 enum { LINK_MUSIC_PICK_ROWS = 11, LINK_MUSIC_PICK_LABEL = 256 };
 /* Where Remove Music is: in a copy, whose files it deletes, or in a linked folder, which it takes out of the playlist. */
@@ -240,12 +242,20 @@ typedef struct {
     uint8_t op, port, kind, value; /* for PAD_CHOOSE: kind is the list revision, value is the choice */
 } LinkInputCommand;
 enum { LINK_INPUT_LABEL = 20, LINK_PAD_LABEL = 24 };
+/* Two bits each, one per port. The rumble row shows only for a gamepad with
+ * motors; recordings from before it have none of its bits set. */
+enum {
+    LINK_PORT_ADAPTIVE = 1u << 0, /* a DualSense with trigger feedback */
+    LINK_PORT_RUMBLE = 1u << 2,   /* a gamepad with motors */
+    LINK_PORT_RUMBLE_ON = 1u << 4,
+    LINK_PORT_FEATURES = 0x3f,
+};
 /* Byte-only wire format. Exact recordings store changes to this snapshot,
  * not SDL device IDs or the host's key and button codes. */
 typedef struct {
     uint8_t choice[2], active[2]; /* LINK_PAD_* or LINK_PAD_FIRST + live slot */
     uint8_t status, port, kind, action;
-    uint8_t devices_revision, adaptive_ports; /* one capability bit per assigned port */
+    uint8_t devices_revision, port_features; /* LINK_PORT_* << assigned port */
     uint8_t capture_seconds, disc;   /* seconds left to capture; LINK_DISC_* source status */
     char candidate[LINK_INPUT_LABEL];
     char devices[LINK_PAD_SLOTS][LINK_PAD_LABEL];

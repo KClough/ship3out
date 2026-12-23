@@ -1,5 +1,6 @@
 /* The startup disc browser needs no game assets. */
 #include "disc_setup.h"
+#include "port_display.h"
 #include "disc_import.h"
 #include "game/disc.h"
 #include "game/executable_data.h"
@@ -760,7 +761,7 @@ static bool open_window(Setup *s)
     s->window = SDL_CreateWindow("ship3out", 2 * WIDTH, 2 * HEIGHT, SDL_WINDOW_FULLSCREEN);
     const char *driver = NULL;
 #else
-    s->window = SDL_CreateWindow("ship3out", 2 * WIDTH, 2 * HEIGHT, SDL_WINDOW_RESIZABLE);
+    s->window = port_create_window("ship3out", 2 * WIDTH, 2 * HEIGHT, SDL_WINDOW_RESIZABLE | (SDL_getenv("SHIP3OUT_DISPLAY") ? SDL_WINDOW_FULLSCREEN : 0));
     const char *driver = NULL;
 #endif
     if (s->window) s->renderer = SDL_CreateRenderer(s->window, driver);

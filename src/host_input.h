@@ -93,6 +93,7 @@ bool host_map_conflicts(const HostInputs *in, unsigned page, unsigned row, Input
 void host_map_add(Config *cfg, const HostInputs *in, unsigned page, unsigned row, InputMapping mapping);
 /* Defaults that would conflict with another page's mappings stay unassigned. */
 void host_map_reset(Config *cfg, const HostInputs *in, unsigned page);
+bool host_pad_rumbles(const HostGamepad *pad);
 void host_input_menu(LinkInputMenu *menu, const HostInputs *in, const HostCapture *capture, uint64_t now);
 
 #endif

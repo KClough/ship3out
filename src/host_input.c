@@ -668,6 +668,11 @@ static bool adaptive_pad(SDL_Gamepad *pad)
         SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false);
 }
 
+bool host_pad_rumbles(const HostGamepad *pad)
+{
+    return SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+}
+
 static void mapping_label(char out[LINK_INPUT_LABEL], const HostInputs *in, unsigned page, unsigned row,
                           InputMapping m)
 {
@@ -716,9 +721,14 @@ void host_input_menu(LinkInputMenu *menu, const HostInputs *in, const HostCaptur
         }
         return;
     }
-    for (unsigned p = 0; p < 2; p++)
-        for (size_t i = 0; i < in->count && i < 32; i++)
-            if ((in->route->pads[p] >> i & 1) && adaptive_pad(in->pads[i].handle)) menu->adaptive_ports |= 1u << p;
+    for (unsigned p = 0; p < 2; p++) {
+        for (size_t i = 0; i < in->count && i < 32; i++) {
+            if (!(in->route->pads[p] >> i & 1)) continue;
+            if (adaptive_pad(in->pads[i].handle)) menu->port_features |= LINK_PORT_ADAPTIVE << p;
+            if (host_pad_rumbles(&in->pads[i])) menu->port_features |= LINK_PORT_RUMBLE << p;
+        }
+        if (in->cfg->rumble[p]) menu->port_features |= LINK_PORT_RUMBLE_ON << p;
+    }
     for (unsigned page = 0; page < LINK_MAP_PAGES; page++)
         for (unsigned row = 0; row < config_map_rows(page); row++)
             for (unsigned s = 0; s < LINK_MAP_SLOTS; s++)

@@ -4,6 +4,7 @@
 #include "wipe/gpu.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef __ARM_NEON
@@ -205,6 +206,7 @@ typedef struct {
     int x, y;           /* screen, after the drawing offset */
     int u, v;
     Rgb c;
+    float q;            /* Original+: 4096 / GTE SZ, 0 when unknown */
 } Vertex;
 
 typedef struct {
@@ -344,6 +346,8 @@ static ALWAYS_INLINE Rgb dither_at(ColourMode mode, int x, int y, int r, int g, 
     return (Rgb){ clamp8(r), clamp8(g), clamp8(b) };
 }
 
+static ALWAYS_INLINE void blend_store(const Pen *p, int i, Rgb fg8, uint16_t fg_bits, bool textured);
+
 /* One pixel. Callers pass the primitive's flags as constants where they can,
  * leaving no flag tests in their loops; `raw`, `depth` and `u`,`v` matter
  * only when textured, and a negative depth reads through texel(). */
@@ -382,7 +386,13 @@ static ALWAYS_INLINE void plot(const Pen *p, int x, int y, Rgb c, int u, int v,
         put_rgb(p->st, i, x, y, c, s->dither);
         return;
     }
+    blend_store(p, i, fg8, fg_bits, textured);
+}
 
+/* The semi-transparent tail of plot(): blend fg over VRAM and store. */
+static ALWAYS_INLINE void blend_store(const Pen *p, int i, Rgb fg8, uint16_t fg_bits, bool textured)
+{
+    const Style *s = &p->s;
     /* COLOUR_TRUE blends at 8 bits against the shadow; every other mode
      * blends in 5 bits exactly as the hardware does. */
     if (p->st.mode == COLOUR_TRUE) {
@@ -501,6 +511,11 @@ typedef struct {
     int left, right;
     bool short_right;
     long long dudx, dvdx, dudy, dvdy, drdx, dgdx, dbdx, drdy, dgdy, dbdy;
+    /* Original+: 1/z, u/z and v/z as planes q = q0 + qx * x + qy * y in
+     * screen pixels, and the primitive's texel box for clamping. */
+    bool persp, bilinear;
+    float q0, qx, qy, s0, sx, sy, t0, tx, ty;
+    int umin, umax, vmin, vmax;
 } Triangle;
 
 /* The row loop as one instance per combination of flags, all constants. */
@@ -550,6 +565,209 @@ static ALWAYS_INLINE void triangle_rows_as(const Triangle *t, int first, int end
     }
 }
 
+
+#ifdef SHIP_CLASSIC_RASTER
+/* ---- Original+ (local RG DS Plus patch) ---------------------------------
+ * Perspective-correct texturing from the GTE depth Classic records per packet,
+ * and optional bilinear filtering clamped to the primitive's own texels. */
+static unsigned classic_plus; /* bit 0: perspective, bit 1: bilinear */
+/* SHIP3OUT_CLASSIC_PLUS_DEBUG: counts, logged every 300 frames. */
+static bool plus_debug;
+static unsigned long plus_frames, plus_inserts, plus_polys, plus_hits, plus_persp;
+
+static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* Filtered texel at (u, v), texel centres on integers. False when the
+ * opaque taps cover less than half of the footprint (transparent). `depth`
+ * is unwrapped_depth(): >= 0 reads through texel_in(), -1 through texel(). */
+static ALWAYS_INLINE bool texel_bilinear(const Pen *p, const Triangle *t, float u, float v, int depth,
+                                         Rgb *out, uint16_t *nearest)
+{
+    const int ui = (int)(u * 256.0f + 65536.0f) - 65536, vi = (int)(v * 256.0f + 65536.0f) - 65536;
+    const int u0 = ui >> 8, v0 = vi >> 8, fu = ui & 255, fv = vi & 255;
+    const int ua = clampi(u0, t->umin, t->umax), ub = clampi(u0 + 1, t->umin, t->umax);
+    const int va = clampi(v0, t->vmin, t->vmax), vb = clampi(v0 + 1, t->vmin, t->vmax);
+    const int us[4] = {ua, ub, ua, ub}, vs[4] = {va, va, vb, vb};
+    const int w[4] = {(256 - fu) * (256 - fv), fu * (256 - fv), (256 - fu) * fv, fu * fv};
+    int r = 0, g = 0, b = 0, sum = 0, best = -1;
+    uint16_t pick = 0;
+    for (int k = 0; k < 4; ++k) {
+        if (!w[k]) continue;
+        uint16_t c;
+        if (!(depth < 0 ? texel(p, us[k], vs[k], &c) : texel_in(p, us[k], vs[k], &c, depth))) continue;
+        r += w[k] * (c & 31); g += w[k] * ((c >> 5) & 31); b += w[k] * ((c >> 10) & 31);
+        sum += w[k];
+        if (w[k] > best) { best = w[k]; pick = c; }
+    }
+    if (sum < 32768) return false;
+    /* 5-bit channels to 8 bits (<< 3, as unpack() widens), rounded. */
+    *out = (Rgb){(r * 8 + sum / 2) / sum, (g * 8 + sum / 2) / sum, (b * 8 + sum / 2) / sum};
+    *nearest = pick;
+    return true;
+}
+
+static void triangle_rows_persp(const Triangle *t, int first, int end)
+{
+    const Style *s = t->style;
+    const Pen pen = pen_as(s, STORE_ANY);
+    const bool semi = s->semi, raw = s->raw, gouraud = s->gouraud;
+    const int depth = unwrapped_depth(s);
+    const Vertex *o = t->origin;
+    const int shift = ATTRIB_SHIFT + ATTRIB_POST_SHIFT;
+    const long long half = 1LL << (shift - 1);
+    for (int i = 0; i < 2; ++i) {
+        int y = first > t->v[i]->y ? first : t->v[i]->y;
+        int limit = end < t->v[i+1]->y ? end : t->v[i+1]->y;
+        if (y >= limit) continue;
+        SpanEdge short_edge = span_edge(t->v[i], t->v[i+1], y);
+        SpanEdge long_edge = span_edge(t->v[0], t->v[2], y);
+        SpanEdge left = t->short_right ? long_edge : short_edge;
+        SpanEdge right = t->short_right ? short_edge : long_edge;
+        for (; y < limit; ++y, span_next(&left), span_next(&right)) {
+            int x = left.x > t->left ? left.x : t->left;
+            int stop = right.x < t->right ? right.x : t->right;
+            if (x >= stop) continue;
+            long long r = 0, g = 0, b = 0;
+            if (gouraud) {
+                const int dx = x - o->x, dy = y - o->y;
+                r = ((long long)o->c.r << shift) + half + t->drdx * dx + t->drdy * dy;
+                g = ((long long)o->c.g << shift) + half + t->dgdx * dx + t->dgdy * dy;
+                b = ((long long)o->c.b << shift) + half + t->dbdx * dx + t->dbdy * dy;
+            }
+            /* Exact u, v every SPAN pixels, linear in between (Quake-style). */
+            enum { SPAN = 8 };
+            float q = t->q0 + t->qx * (float)x + t->qy * (float)y;
+            float sv = t->s0 + t->sx * (float)x + t->sy * (float)y;
+            float tv = t->t0 + t->tx * (float)x + t->ty * (float)y;
+            float u = 0, v = 0, du = 0, dv = 0;
+            int next = x;
+            bool valid = false;
+            for (; x < stop; ++x, u += du, v += dv) {
+                Rgb col = t->flat;
+                if (gouraud) {
+                    col = (Rgb){(int)(r >> shift), (int)(g >> shift), (int)(b >> shift)};
+                    r += t->drdx; g += t->dgdx; b += t->dbdx;
+                }
+                if (x == next) {
+                    const int n = stop - x < SPAN ? stop - x : SPAN;
+                    const float q1 = q + t->qx * (float)n, s1 = sv + t->sx * (float)n, t1 = tv + t->tx * (float)n;
+                    valid = q > 0 && q1 > 0;
+                    if (valid) {
+                        u = sv / q; v = tv / q;
+                        du = (s1 / q1 - u) / (float)n; dv = (t1 / q1 - v) / (float)n;
+                    }
+                    q = q1; sv = s1; tv = t1;
+                    next = x + n;
+                }
+                if (!valid) continue;
+                uint16_t tex;
+                Rgb tc;
+                if (t->bilinear) {
+                    if (!texel_bilinear(&pen, t, u, v, depth, &tc, &tex)) continue;
+                } else {
+                    const int ui = clampi((int)floorf(u + 0.5f), t->umin, t->umax);
+                    const int vi = clampi((int)floorf(v + 0.5f), t->vmin, t->vmax);
+                    if (!(depth < 0 ? texel(&pen, ui, vi, &tex) : texel_in(&pen, ui, vi, &tex, depth))) continue;
+                    tc = unpack(tex);
+                }
+                const int at = vram_at(x, y);
+                Rgb fg8;
+                uint16_t fg_bits;
+                if (raw) {
+                    if (!(semi && (tex & 0x8000u))) {
+                        if (t->bilinear) store_at(pen.st, at, pack(tc.r, tc.g, tc.b), tc.r, tc.g, tc.b);
+                        else put_at(pen.st, at, tex);
+                        continue;
+                    }
+                    fg_bits = pack(tc.r, tc.g, tc.b);
+                    fg8 = tc;
+                } else {
+                    const int rr = ((tc.r >> 3) * col.r) >> 4;
+                    const int gg = ((tc.g >> 3) * col.g) >> 4;
+                    const int bb = ((tc.b >> 3) * col.b) >> 4;
+                    if (!(semi && (tex & 0x8000u))) {
+                        put_rgb(pen.st, at, x, y, (Rgb){rr, gg, bb}, s->dither);
+                        continue;
+                    }
+                    fg8 = dither_at(pen.st.mode, x, y, rr, gg, bb, s->dither);
+                    fg_bits = pack(fg8.r, fg8.g, fg8.b);
+                }
+                blend_store(&pen, at, fg8, fg_bits, true);
+            }
+        }
+    }
+}
+
+/* Planes for 1/z, u/z, v/z through the three vertices. */
+static void triangle_persp(Triangle *t, const Vertex *a, const Vertex *b, const Vertex *c)
+{
+    const float x1 = (float)(b->x - a->x), y1 = (float)(b->y - a->y);
+    const float x2 = (float)(c->x - a->x), y2 = (float)(c->y - a->y);
+    const float det = x1 * y2 - x2 * y1;
+    if (det == 0) return;
+    const float inv = 1.0f / det;
+#define PLANE(A0, A1, A2, P0, PX, PY) do { \
+        const float d1 = (A1) - (A0), d2 = (A2) - (A0); \
+        PX = (d1 * y2 - d2 * y1) * inv; \
+        PY = (d2 * x1 - d1 * x2) * inv; \
+        P0 = (A0) - PX * (float)a->x - PY * (float)a->y; } while (0)
+    PLANE(a->q, b->q, c->q, t->q0, t->qx, t->qy);
+    PLANE(a->u * a->q, b->u * b->q, c->u * c->q, t->s0, t->sx, t->sy);
+    PLANE(a->v * a->q, b->v * b->q, c->v * c->q, t->t0, t->tx, t->ty);
+#undef PLANE
+#define MIN3(a, b, c) ((a) < (b) ? ((a) < (c) ? (a) : (c)) : ((b) < (c) ? (b) : (c)))
+#define MAX3(a, b, c) ((a) > (b) ? ((a) > (c) ? (a) : (c)) : ((b) > (c) ? (b) : (c)))
+    t->umin = MIN3(a->u, b->u, c->u); t->umax = MAX3(a->u, b->u, c->u);
+    t->vmin = MIN3(a->v, b->v, c->v); t->vmax = MAX3(a->v, b->v, c->v);
+#undef MIN3
+#undef MAX3
+    t->persp = true;
+    plus_persp++;
+    /* Filter only magnified triangles (more screen pixels than texels):
+     * minified ones gain little and cost four reads a pixel. */
+    const float tu1 = (float)(b->u - a->u), tv1 = (float)(b->v - a->v);
+    const float tu2 = (float)(c->u - a->u), tv2 = (float)(c->v - a->v);
+    const float texels = fabsf(tu1 * tv2 - tu2 * tv1);
+    t->bilinear = (classic_plus & 2) && fabsf(det) > texels;
+}
+
+/* Per-packet GTE depths for the frame, keyed by the command word's address. */
+enum { DEPTH_SLOTS = 1 << 15, DEPTH_PROBES = 32 };
+static struct { const void *key; uint32_t gen; uint16_t z[4]; } depth_table[DEPTH_SLOTS];
+static uint32_t depth_gen = 1;
+static const uint32_t *command_start;
+
+static inline unsigned depth_slot(const void *key)
+{
+    return (unsigned)((((uintptr_t)key >> 2) * 2654435761u) & (DEPTH_SLOTS - 1));
+}
+
+void classic_raster_depth(const void *packet, const uint16_t *sz, unsigned count)
+{
+    if (!classic_plus || count > 4) return;
+    const void *key = packet; /* the first command word */
+    plus_inserts++;
+    for (unsigned n = 0, i = depth_slot(key); n < DEPTH_PROBES; ++n, i = (i + 1) & (DEPTH_SLOTS - 1)) {
+        if (depth_table[i].gen == depth_gen && depth_table[i].key != key) continue;
+        depth_table[i].key = key;
+        depth_table[i].gen = depth_gen;
+        for (unsigned k = 0; k < 4; ++k) depth_table[i].z[k] = k < count ? sz[k] : 0;
+        return;
+    }
+}
+
+static bool depth_lookup(const void *key, uint16_t z[4])
+{
+    for (unsigned n = 0, i = depth_slot(key); n < DEPTH_PROBES; ++n, i = (i + 1) & (DEPTH_SLOTS - 1)) {
+        if (depth_table[i].gen != depth_gen) return false;
+        if (depth_table[i].key != key) continue;
+        memcpy(z, depth_table[i].z, sizeof depth_table[i].z);
+        return true;
+    }
+    return false;
+}
+#endif
+
 /* The loop instance for the flags, the texel depth if no read wraps, and the
  * store case; `k` packs textured, gouraud, semi and raw from bit 3 down.
  * Raw texels ignore the colour and the dither, so those drop out. */
@@ -571,6 +789,9 @@ static unsigned rows_key(const Style *s, unsigned k, int *depth, int *how)
 static void triangle_rows(const void *data, int first, int end)
 {
     const Triangle *t = data;
+#ifdef SHIP_CLASSIC_RASTER
+    if (t->persp) { triangle_rows_persp(t, first, end); return; }
+#endif
     const Style *s = t->style;
     const unsigned k = s->textured << 3 | s->gouraud << 2 | s->semi << 1 | (s->textured && s->raw);
     int depth, how;
@@ -783,6 +1004,9 @@ static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_
 
     Triangle tri = {{v0, v1, v2}, tl_v, s, v0_in->c, minx, right, det > 0,
                     dudx, dvdx, dudy, dvdy, drdx, dgdx, dbdx, drdy, dgdy, dbdy};
+#ifdef SHIP_CLASSIC_RASTER
+    if (s->textured && v0->q > 0 && v1->q > 0 && v2->q > 0) triangle_persp(&tri, v0, v1, v2);
+#endif
     Draw *d = queue_draw(s, miny, end, right - minx);
     if (d) {
         d->polygon = true;
@@ -887,6 +1111,14 @@ static void draw_polygon(void)
         if (s.textured && i == 1) set_tex_page(uv >> 16);
         v[i] = vertex(xy, uv, c, s.textured);
     }
+#ifdef SHIP_CLASSIC_RASTER
+    uint16_t z[4];
+    if (classic_plus && s.textured) plus_polys++;
+    if (classic_plus && s.textured && command_start && depth_lookup(command_start, z)) {
+        plus_hits++;
+        for (int i = 0; i < verts; i++) v[i].q = z[i] ? 4096.0f / (float)z[i] : 0.0f;
+    }
+#endif
 
     s.page = page;
     style_state(&s);
@@ -1550,6 +1782,20 @@ static void compose_display(uint8_t *rgb, int stride, int x, int y)
 #ifdef SHIP_CLASSIC_RASTER
 void classic_raster_begin(uint16_t *pixels, ColourMode mode)
 {
+    static int plus = -1;
+    if (plus < 0) {
+        const char *e = getenv("SHIP3OUT_CLASSIC_PLUS");
+        plus = e ? atoi(e) : 0;
+    }
+    classic_plus = (unsigned)plus;
+    plus_debug = getenv("SHIP3OUT_CLASSIC_PLUS_DEBUG") != NULL;
+    if (plus_debug && ++plus_frames % 300 == 0) {
+        fprintf(stderr, "[original+] mode %u: 300 frames, %lu depths recorded, %lu textured polygons, %lu found, %lu perspective triangles\n",
+                classic_plus, plus_inserts, plus_polys, plus_hits, plus_persp);
+        plus_inserts = plus_polys = plus_hits = plus_persp = 0;
+    }
+    if (!++depth_gen) depth_gen = 1;
+    command_start = NULL;
     vram = pixels;
     colour_mode = mode;
     batching = gpu_parallel_rows != NULL;
@@ -1557,7 +1803,10 @@ void classic_raster_begin(uint16_t *pixels, ColourMode mode)
 
 void classic_raster_words(const uint32_t *words, unsigned count)
 {
-    for (unsigned i = 0; i < count; ++i) classic_word(words[i]);
+    for (unsigned i = 0; i < count; ++i) {
+        if (!xfer_in && !poly_active && fifo_len == 0) command_start = &words[i];
+        classic_word(words[i]);
+    }
 }
 
 void classic_raster_rgb(uint8_t *out, int pitch, int x, int y, int width, int height)

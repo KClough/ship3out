@@ -19,6 +19,14 @@ static bool SDLCALL virtual_lightbar(void *data, Uint8 red, Uint8 green, Uint8 b
     return true;
 }
 
+static bool SDLCALL virtual_rumble(void *data, Uint16 low, Uint16 high)
+{
+    (void)data; (void)low; (void)high;
+    return true;
+}
+
+static bool attach_motors; /* the next pads attached can rumble */
+
 static HostGamepad attach_pad(const char *name, unsigned vendor, unsigned product, bool lightbar)
 {
     SDL_VirtualJoystickDesc desc;
@@ -32,6 +40,7 @@ static HostGamepad attach_pad(const char *name, unsigned vendor, unsigned produc
     desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
     desc.name = name;
     if (lightbar) desc.SetLED = virtual_lightbar;
+    if (attach_motors) desc.Rumble = virtual_rumble;
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     assert(id);
     SDL_Gamepad *handle = SDL_OpenGamepad(id);
@@ -553,14 +562,39 @@ static void test_trigger_feedback(void)
     HostRoute route = {.pads = {1u << 0, 1u << 1}};
     const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 3, .route = &route};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.adaptive_ports == (1u << 1));
+    assert(menu.port_features == (LINK_PORT_ADAPTIVE << 1 | LINK_PORT_RUMBLE_ON * 3));
     route = (HostRoute){.pads = {1u << 1 | 1u << 2, 1u << 2}};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.adaptive_ports == (1u << 0));
+    assert(menu.port_features == (LINK_PORT_ADAPTIVE | LINK_PORT_RUMBLE_ON * 3));
     route = (HostRoute){.pads = {0, 1u << 2}};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(!menu.adaptive_ports);
+    assert(menu.port_features == LINK_PORT_RUMBLE_ON * 3);
     for (unsigned i = 0; i < 3; i++) {
+        SDL_CloseGamepad(pads[i].handle);
+        assert(SDL_DetachVirtualJoystick(pads[i].id));
+    }
+}
+
+static void test_rumble(void)
+{
+    attach_motors = true;
+    const HostGamepad motors = attach_pad("Pad with motors", 0x2345, 1, false);
+    attach_motors = false;
+    const HostGamepad pads[] = {motors, attach_pad("Pad without motors", 0x2345, 2, false)};
+    Config cfg;
+    config_defaults(&cfg);
+    assert(cfg.rumble[0] && cfg.rumble[1]);
+    LinkInputMenu menu;
+    const HostCapture capture = {0};
+    HostRoute route = {.pads = {1u << 0, 1u << 1}};
+    const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route};
+    host_input_menu(&menu, &in, &capture, 0);
+    assert(menu.port_features == (LINK_PORT_RUMBLE | LINK_PORT_RUMBLE_ON * 3));
+    route = (HostRoute){.pads = {1u << 1, 1u << 0}};
+    cfg.rumble[1] = false;
+    host_input_menu(&menu, &in, &capture, 0);
+    assert(menu.port_features == (LINK_PORT_RUMBLE << 1 | LINK_PORT_RUMBLE_ON));
+    for (unsigned i = 0; i < 2; i++) {
         SDL_CloseGamepad(pads[i].handle);
         assert(SDL_DetachVirtualJoystick(pads[i].id));
     }
@@ -658,6 +692,8 @@ static void test_config(const char *directory)
     assert(cfg.trigger_feedback[0] == 2 && cfg.trigger_feedback[1] == 2);
     assert(config_set(&cfg, "port-2-analog-airbrakes", "off"));
     assert(config_set(&cfg, "port-1-trigger-feedback", "light"));
+    assert(cfg.rumble[0] && cfg.rumble[1] && config_set(&cfg, "port-2-rumble", "off"));
+    assert(!config_set(&cfg, "rumble", "off") && !config_set(&cfg, "port-1-rumble", "strong"));
     assert(config_set(&cfg, "touch-overlay", "off") && config_set(&cfg, "touch-steering", "digital"));
     assert(!config_set(&cfg, "touch-overlay", "hidden") && !config_set(&cfg, "touch-steering", "stick"));
     assert(cfg.osd_mode == OSD_OFF);
@@ -780,6 +816,7 @@ static void test_config(const char *directory)
     }
     assert(loaded.analog_airbrakes[0] && !loaded.analog_airbrakes[1]);
     assert(loaded.trigger_feedback[0] == 1 && loaded.trigger_feedback[1] == 2);
+    assert(loaded.rumble[0] && !loaded.rumble[1]);
     assert(loaded.touch_overlay == TOUCH_OVERLAY_OFF && loaded.touch_digital);
     assert(loaded.osd_mode == OSD_CURRENT);
     assert(loaded.language == 2 && loaded.gpu_adapter == -1);
@@ -965,7 +1002,8 @@ static void test_replay(const char *directory)
             strcpy(menu.clear[1], "BUTTON 2");
             strcpy(menu.cancel[1], "BUTTON 4");
         }
-        if (settings.input_devices & LINK_INPUT_ADAPTIVE_PORTS) menu.adaptive_ports = 1u << 1;
+        if (settings.input_devices & LINK_INPUT_ADAPTIVE_PORTS)
+            menu.port_features = LINK_PORT_ADAPTIVE << 1 | LINK_PORT_RUMBLE * 3 | LINK_PORT_RUMBLE_ON;
         if (settings.input_devices & LINK_INPUT_SPLIT_BINDINGS) {
             menu.kind = LINK_BIND_AXIS;
             strcpy(menu.axis_labels[0][RACE_FIRE], "RIGHT X NEG");
@@ -1020,11 +1058,14 @@ static void test_replay(const char *directory)
         {.kind = LINK_BIND_MAP, .port = LINK_MAP_PAGES},
         {.kind = LINK_BIND_STICK},
         {.map_labels = {[LINK_MAP_MENU] = {[LINK_MENU_UP] = {"\xc3\xa9"}}}},
+        {.port_features = LINK_PORT_FEATURES + 1},
     };
     for (unsigned i = 0; i < sizeof unsafe / sizeof *unsafe; i++) {
         const LinkSettings settings = {
             .flags = LINK_SETTINGS_ENABLED,
-            .input_devices = LINK_INPUT_ACTION_MENU | (i ? LINK_INPUT_SPLIT_BINDINGS | LINK_INPUT_MAPPINGS : 0),
+            .input_devices = LINK_INPUT_ACTION_MENU | (i ? LINK_INPUT_SPLIT_BINDINGS | LINK_INPUT_MAPPINGS : 0) |
+                (unsafe[i].port_features ? LINK_INPUT_CONTROL_SETUP | LINK_INPUT_PLAYER_BRAKES |
+                                           LINK_INPUT_ADAPTIVE_PORTS : 0),
         };
         Demo *bad = demo_create(path);
         assert(bad && demo_record_session(bad, &settings, &(LinkOriginal){0}, NULL, 0));
@@ -1048,6 +1089,7 @@ int main(void)
     test_gamepad_capture();
     test_gamepad_labels();
     test_trigger_feedback();
+    test_rumble();
     test_video_presets();
     test_config(directory);
     test_replay(directory);

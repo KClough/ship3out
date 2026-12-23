@@ -7,6 +7,7 @@
 
 #define _GNU_SOURCE
 #include "cli.h"
+#include "port_display.h"
 #include "host_input.h"
 #ifdef SHIP_RELEASE
 #include "update/host.h"
@@ -173,6 +174,12 @@ static int unsetenv(const char *name) { return _putenv_s(name, ""); }
 
 static void gamepad_rumble(HostGamepad *pad, uint16_t motors, uint64_t now)
 {
+    static int enabled = -1; /* local RG DS Plus patch: SHIP3OUT_RUMBLE=0 turns vibration off */
+    if (enabled < 0) {
+        const char *e = SDL_getenv("SHIP3OUT_RUMBLE");
+        enabled = !e || SDL_strcmp(e, "0") != 0;
+    }
+    if (!enabled) return;
     if (!pad->handle || (motors == pad->motors && (!motors || now < pad->renew))) return;
     SDL_RumbleGamepad(pad->handle, (motors >> 8) * 257, (motors & 255) ? UINT16_MAX : 0, motors ? 100 : 0);
     pad->renew = now + 60 * SDL_NS_PER_MS;
@@ -1263,6 +1270,8 @@ static uint64_t r_present_period(RFpsMode mode, uint64_t field_period, uint64_t 
     case R_FPS_144: return SDL_NS_PER_SECOND / 144;
     case R_FPS_240: return SDL_NS_PER_SECOND / 240;
     case R_FPS_UNCAPPED: return 0;
+    /* Local RG DS Plus patch: every other refresh, so each picture shows for exactly two. */
+    case R_FPS_30: return vsync && refresh ? 2 * refresh : SDL_NS_PER_SECOND / 30;
     default: return vsync ? 0 : refresh;
     }
 }
@@ -2385,6 +2394,9 @@ static SDL_GPUDevice *create_gpu_device(bool low_power, bool hardware_only)
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_METALLIB_BOOLEAN,
                            (R_SHADER_FORMATS & SDL_GPU_SHADERFORMAT_METALLIB) != 0);
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, low_power);
+    /* Local RG DS Plus patch: Mali-G52 (PanVK) lacks shaderClipDistance, as on Android. R does not use it. */
+    if (SDL_getenv("SHIP3OUT_VULKAN"))
+        SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
     /* A software Vulkan ICD can accept the device and fail during rendering.
      * Filter it before creating the renderer, even when just reserving R for F7. */
     SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_VULKAN_REQUIRE_HARDWARE_ACCELERATION_BOOLEAN,
@@ -2418,7 +2430,11 @@ static unsigned open_gpu_adapters(GpuAdapter *out, unsigned cap, bool hardware_o
     unsigned count = 0;
     for (unsigned low_power = 0; low_power < 2 && count < cap; low_power++) {
         SDL_GPUDevice *device = create_gpu_device(low_power != 0, hardware_only);
-        if (!device) continue;
+        if (!device) {
+            /* Local RG DS Plus patch: keep SDL's reason. */
+            log_printf(stderr, LOG_WARNING, "SDL GPU device (low power %u): %s\n", low_power, SDL_GetError());
+            continue;
+        }
         const char *name = gpu_device_name(device);
         bool duplicate = false;
         for (unsigned i = 0; i < count; i++)
@@ -3059,6 +3075,8 @@ int main(int argc, char **argv)
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
     if (cli.headless) flags |= SDL_WINDOW_HIDDEN;
     if (cfg.fullscreen) flags |= SDL_WINDOW_FULLSCREEN;
+    /* Local RG DS Plus patch: SDL's KMSDRM backend presents Vulkan only to a window made for it. */
+    if (SDL_getenv("SHIP3OUT_VULKAN")) flags |= SDL_WINDOW_VULKAN;
 #ifdef __SWITCH__
     /* Follow handheld/docked output, including operation-mode changes.
      * No EGL surface beside deko3d: SDL_GPU owns the screen's NWindow. */
@@ -3075,7 +3093,7 @@ int main(int argc, char **argv)
     SDL_Window *window = window_props ? SDL_CreateWindowWithProperties(window_props) : NULL;
     SDL_DestroyProperties(window_props);
 #else
-    SDL_Window *window = SDL_CreateWindow("ship3out", win_w, win_h, flags);
+    SDL_Window *window = port_create_window("ship3out", win_w, win_h, flags);
 #endif
     if (window) set_window_title(window, machines, &cfg.view, focus);
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
@@ -3745,7 +3763,7 @@ int main(int argc, char **argv)
                 HostGamepad *pad = &gamepads[g];
                 if (!pad->handle) continue;
                 const int p = route.pads[0] >> g & 1 ? 0 : route.pads[1] >> g & 1 ? 1 : -1;
-                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p]
+                gamepad_rumble(pad, active && p >= 0 && (unsigned)p < pad_count && !keyboard_last[p] && cfg.rumble[p]
                                      ? feedback_frame->motors[p] : 0, now);
                 unsigned triggers = 0;
                 const unsigned feedback = game_only && p >= 0 && (unsigned)p < pad_count ? cfg.trigger_feedback[p] : 0;
@@ -3914,8 +3932,7 @@ int main(int argc, char **argv)
                     controllers.airbrakes |= (uint32_t)brakes << (p * 16);
                 }
                 if (in_menu && controllers.axes[p]) controllers.axes[p] = 0x80808080;
-                if (game_pad && pad && SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad->handle),
-                                                                SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false))
+                if (game_pad && pad && host_pad_rumbles(pad))
                     controllers.rumble |= 1u << p;
             }
 #ifdef SHIP_TOUCH_PAD
@@ -4265,6 +4282,10 @@ int main(int argc, char **argv)
 #else
                     if (!read_only_assets) music_setup_command(&music_setup, window, command);
 #endif
+                }
+                if (settings_available && command.op == LINK_RUMBLE_SET && command.port < 2) {
+                    cfg.rumble[command.port] = command.value != 0;
+                    config_save(&cfg);
                 }
                 if (settings_available && command.op && command.kind == LINK_BIND_MAP && command.port < LINK_MAP_PAGES &&
                     command.value < config_map_rows(command.port)) {
@@ -5114,6 +5135,17 @@ int main(int argc, char **argv)
                         h = base_h * (int)raster;
                     }
                 }
+            }
+            /* Local RG DS Plus patch: SHIP3OUT_RASTER=WxH renders Remastered at that size (Resolution Auto,
+             * no downsample) between the whole-number scales, for a GPU too slow for the window's size. */
+            if (world && !r_profile->resolution && !r_profile->box) {
+                static int raster_w = -1, raster_h = -1;
+                if (raster_w < 0) {
+                    const char *e = SDL_getenv("SHIP3OUT_RASTER");
+                    if (!e || SDL_sscanf(e, "%dx%d", &raster_w, &raster_h) != 2 || raster_w < 64 || raster_h < 64)
+                        raster_w = raster_h = 0;
+                }
+                if (raster_w) { w = SDL_min(raster_w, r_texture_limit); h = SDL_min(raster_h, r_texture_limit); }
             }
             SDL_Texture *picture = scene ? r_gpu_draw(r_gpu, &r_scene, blend, w, h, factor, r_texture_limit, r_profile->color,
                                                       source_w, source_h, horizontal)

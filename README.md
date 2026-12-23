@@ -133,7 +133,7 @@ Each renderer remembers its own settings. Adjusting a preset switches the label 
 ### Other settings
 
 - **Audio Setup**: music and sound effects volume, sound output, track selection and [custom music](#custom-music).
-- **Control Setup**: keyboard and gamepad bindings for each player, hotkeys, menu controls and, on supported devices, touch steering and trigger feedback.
+- **Control Setup**: keyboard and gamepad bindings for each player, hotkeys, menu controls and, on supported devices, touch steering, trigger feedback and rumble.
 - **Game Setup**: default camera view, opponents, weapons, checkpoints, flipped tracks and player names.
 - **Misc Setup**: race records, loading and saving, the performance overlay, automatic race recordings and skipping the intro.
 

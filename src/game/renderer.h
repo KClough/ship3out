@@ -79,6 +79,10 @@ typedef struct {
     int32_t screen, horizontal, vertical, near;
     ShipClipOrder quad_order, tri_order;
     ShipSkyProjection *defer_sky;
+    /* Local RG DS Plus "Original+": receives each textured packet's per-vertex
+     * GTE SZ (packet vertex order), keyed by its first command word, for perspective-correct Classic texturing.
+     * NULL everywhere else; it never changes a packet. */
+    void (*depth_hook)(const void *packet, const uint16_t *sz, unsigned count);
 } ShipRenderer;
 
 typedef struct {
@@ -95,6 +99,15 @@ _Static_assert(sizeof(ShipTrackFace) == 24, "track face wire layout");
 _Static_assert(sizeof(ShipTrackVertex) == 16, "track projection workspace");
 _Static_assert(sizeof(ShipTriangleVertex) == 20, "triangle workspace layout");
 _Static_assert(sizeof(ShipTriangleWorkspace) == 188, "triangle lookup layout");
+
+static inline void ship_renderer_depth(const ShipRenderer *ctx, const void *packet,
+                                       uint16_t a, uint16_t b, uint16_t c, uint16_t d, unsigned count)
+{
+    if (!ctx->depth_hook) return;
+    const uint16_t sz[4] = {a, b, c, d};
+    /* Keyed by the packet's first command word, where GP0 reads begin. */
+    ctx->depth_hook((const ShipOrderingTag *)packet + 1, sz, count);
+}
 
 static inline void ship_renderer_link(ShipOrderingTag *bucket, void *packet)
 {

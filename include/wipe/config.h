@@ -70,7 +70,7 @@ static inline bool link_race_widescreen(const LinkSettings *settings, bool retai
 }
 
 typedef enum { R_FPS_DISPLAY, R_FPS_PAL, R_FPS_60, R_FPS_120, R_FPS_144, R_FPS_240,
-               R_FPS_UNCAPPED, R_FPS_COUNT } RFpsMode;
+               R_FPS_UNCAPPED, R_FPS_30 /* local RG DS Plus patch */, R_FPS_COUNT } RFpsMode;
 typedef enum { INPUT_AUTO, INPUT_KEYBOARD, INPUT_CONTROLLER, INPUT_DEVICE_COUNT } InputDevice;
 typedef enum {
     KEY_BIND_UP, KEY_BIND_DOWN, KEY_BIND_LEFT, KEY_BIND_RIGHT, KEY_BIND_START, KEY_BIND_SELECT,
@@ -163,6 +163,7 @@ typedef struct {
     bool       music;
     bool       skip_movies;
     bool       analog_airbrakes[2];
+    bool       rumble[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
     unsigned   language;       /* 0 asks on boot; otherwise retail language index + 1 */
     int        startup_updates; /* -1 ask, 0 disabled, 1 enabled */

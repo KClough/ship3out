@@ -472,11 +472,18 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
     }
     const bool storage = factor > 1 && r->box_compute;
     const bool same_target = r->shown && w == r->w && h == r->h && storage == r->target_storage;
+    static int bench = -1; /* local patch: SHIP3OUT_BENCH redraws a paused frame, minus the parts /tmp/r_skip names */
+    if (bench < 0) bench = SDL_getenv("SHIP3OUT_BENCH") != NULL;
+    if (bench) {
+        FILE *f = fopen("/tmp/r_skip", "r");
+        if (!f || fscanf(f, "%u", &r_bench_skip) != 1) r_bench_skip = 0;
+        if (f) fclose(f);
+    }
     const uint32_t serial = scene->field.serial;
     const uint32_t generation = scene->field.head.flags & SCENE_FIELD_UI ? 0 : scene->field.generation;
     const bool same_world = generation && r->world_generation == generation &&
                             r->resource_epoch == scene->resource_epoch;
-    if (same_target && r->serial == serial && r->factor == factor && r->color == color &&
+    if (!bench && same_target && r->serial == serial && r->factor == factor && r->color == color &&
         r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->remastered.hud_clock_ms &&
         r->texture_version == scene->texture_version && r->motion_version == scene->motion_version) {
         profile->value.cache_reused = true;

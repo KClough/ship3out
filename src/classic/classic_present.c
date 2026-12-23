@@ -103,7 +103,8 @@ bool classic_present_picture(ClassicPresent **state,const DecodedScene *s,double
     for (unsigned v=0;v<s->view_count;++v) {
         Gte g={0}; ShipClipInput clip={0};
         ShipRenderer r={.gte=&g,.ot=p->ot,.shared=p->shared,.clip=&clip,.packets=p->packets,
-            .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles};
+            .quads=p->quads,.split=p->split,.triangle_workspace=&p->triangles,
+            .depth_hook=classic_raster_depth};
         classic_view_submit(p->circuit,&p->sky,s,v,blend,&p->glow.view[v],&r);
         classic_submit_ot(p->ot+SCENE_CLASSIC_BUCKETS-1);
     }

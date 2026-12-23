@@ -114,6 +114,8 @@ typedef struct {
     OverlayMap layout[R_LAYOUT_COUNT];
 } DrawView;
 
+unsigned r_bench_skip; /* local patch, SHIP3OUT_BENCH: 1 track, 2 models, 4 effects, 8 translucency, 16 sky, 32 overlays */
+
 struct RWorld {
     SDL_GPUDevice *device;
     SDL_GPUTexture *vram, *scene_depth; /* current depth sampler binding */
@@ -208,7 +210,7 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
     r->device = device;
     r->format = format;
     SDL_GPUShader *vert = r_shader_create(device, R_SHADER_CODE(r_world_vert), (SDL_GPUShaderCreateInfo){
-        .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_uniform_buffers = 2 });
+        .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_samplers = 1, .num_uniform_buffers = 3 });
     SDL_GPUShader *frag = vert ? r_shader_create(device, R_SHADER_CODE(r_world_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 2, .num_uniform_buffers = 3 }) : NULL;
     SDL_GPUShader *sky_vert = frag ? r_shader_create(device, R_SHADER_CODE(r_sky_vert), (SDL_GPUShaderCreateInfo){
@@ -216,7 +218,7 @@ RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format)
     SDL_GPUShader *sky_frag = sky_vert ? r_shader_create(device, R_SHADER_CODE(r_sky_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 1 }) : NULL;
     SDL_GPUShader *track_vert = sky_frag ? r_shader_create(device, R_SHADER_CODE(r_track_vert), (SDL_GPUShaderCreateInfo){
-        .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_storage_buffers = 2, .num_uniform_buffers = 2 }) : NULL;
+        .stage = SDL_GPU_SHADERSTAGE_VERTEX, .num_storage_buffers = 2, .num_uniform_buffers = 3 }) : NULL;
     SDL_GPUShader *track_frag = track_vert ? r_shader_create(device, R_SHADER_CODE(r_track_frag), (SDL_GPUShaderCreateInfo){
         .stage = SDL_GPU_SHADERSTAGE_FRAGMENT, .num_samplers = 1, .num_uniform_buffers = 2 }) : NULL;
     SDL_GPUShader *model_vert = track_frag ? r_shader_create(device, R_SHADER_CODE(r_model_vert), (SDL_GPUShaderCreateInfo){
@@ -1299,6 +1301,7 @@ static void bind_effects(RWorld *r, SDL_GPURenderPass *pass, SDL_GPUGraphicsPipe
         { .texture = r->vram, .sampler = r->sampler },
         { .texture = r->scene_depth, .sampler = r->sampler },
     }, 2);
+    SDL_BindGPUVertexSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){ .texture = r->scene_depth, .sampler = r->sampler }, 1);
 }
 
 static void draw_overlays(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *pass,
@@ -1570,6 +1573,8 @@ static void bind_world(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *
         SDL_PushGPUVertexUniformData(cmd, 0, &view->track_camera, sizeof view->track_camera);
         SDL_PushGPUFragmentUniformData(cmd, 1, &view->road,
             offsetof(RRoadLighting, glows) + view->road.glow_count * sizeof(RRoadGlow));
+        SDL_PushGPUVertexUniformData(cmd, 2, &view->road.glow_count,
+            offsetof(RRoadLighting, glows) - offsetof(RRoadLighting, glow_count) + view->road.glow_count * sizeof(RRoadGlow));
     } else if (geometry == R_MODEL || geometry == R_COCKPIT) {
         bind_pipeline(r, pass, r->resident[R_MODEL][blend]);
         SDL_BindGPUFragmentSamplers(pass, 0, (SDL_GPUTextureSamplerBinding[]){
@@ -1582,7 +1587,9 @@ static void bind_world(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *
     } else {
         bind_effects(r, pass, r->pipeline[blend]);
         SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){ .buffer = r->vertices }, 1);
-        SDL_PushGPUVertexUniformData(cmd, 0, &view->world_camera, sizeof view->world_camera);
+        WorldCamera camera = view->world_camera;
+        camera.pad[0] = blend == R_OPAQUE; /* local patch: solid_pass in r_world.vert */
+        SDL_PushGPUVertexUniformData(cmd, 0, &camera, sizeof camera);
     }
 }
 
@@ -1591,6 +1598,7 @@ static void draw_semis(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *
 {
     RGeometry geometry = R_TRANSIENT;
     FragmentPass material = { .blend = UINT32_MAX };
+    if (r_bench_skip & 8) return;
     for (size_t i = first; i < end; i++) {
         const SemiDraw *semi = &r->semi[i];
         if (geometry != semi->geometry || material.blend != semi->blend) {
@@ -1598,9 +1606,9 @@ static void draw_semis(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPass *
             material.blend = semi->blend;
             bind_world(r, cmd, pass, target, view, geometry, material.blend);
             if (geometry == R_FLARE)
-                SDL_PushGPUFragmentUniformData(cmd, 1, view->disk, sizeof view->disk);
+                SDL_PushGPUVertexUniformData(cmd, 2, view->disk, sizeof view->disk);
             if (geometry == R_FLARE && (target->w > target->tile_w || target->h > target->tile_h))
-                SDL_BindGPUFragmentSamplers(pass, 1, &(SDL_GPUTextureSamplerBinding){
+                SDL_BindGPUVertexSamplers(pass, 0, &(SDL_GPUTextureSamplerBinding){
                     .texture = r->probe_depth, .sampler = r->sampler }, 1);
             SDL_PushGPUFragmentUniformData(cmd, 0, &material, sizeof material);
         }
@@ -1832,7 +1840,7 @@ static void probe_backdrop(RWorld *r, SDL_GPUCommandBuffer *cmd, SDL_GPURenderPa
 
 static void draw_sky(SDL_GPURenderPass *pass, const DrawView *draw, RProfiler *profile, bool coverage)
 {
-    if (draw->sky == draw->end) return;
+    if (draw->sky == draw->end || (r_bench_skip & 16)) return;
     /* OPAQUE DIAGNOSTIC BEGIN */
     const bool measure = coverage || profile->gpu_opaque == R_OPAQUE_TIMINGS || profile->gpu_opaque == R_OPAQUE_COUNTERS;
     if (measure) r_profile_gpu_opaque_group(profile, coverage ? R_COVER_SKY_TOTAL : R_OPAQUE_SKY);
@@ -1951,7 +1959,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             /* OPAQUE DIAGNOSTIC END */
         }
         if (!probe && !sky_last) draw_sky(pass, draw, profile, coverage);
-        if (draw->track.count) {
+        if (draw->track.count && !(r_bench_skip & 1)) {
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_TRACK);
             /* OPAQUE DIAGNOSTIC END */
@@ -1973,7 +1981,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
         SDL_SetGPUScissor(pass, &clips[v]);
         SDL_PushGPUFragmentUniformData(cmd, 0, &(FragmentPass){ 0 }, sizeof(FragmentPass));
         SDL_PushGPUFragmentUniformData(cmd, 2, &draw->contacts, sizeof draw->contacts);
-        if (all.count != cockpit.count) {
+        if (all.count != cockpit.count && !(r_bench_skip & 2)) {
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_MODELS);
             /* OPAQUE DIAGNOSTIC END */
@@ -1986,7 +1994,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_GROUPS);
             /* OPAQUE DIAGNOSTIC END */
         }
-        if (draw->world != draw->sky) {
+        if (draw->world != draw->sky && !(r_bench_skip & 4)) {
             /* OPAQUE DIAGNOSTIC BEGIN */
             if (opaque_profile) r_profile_gpu_opaque_group(target->profile, R_OPAQUE_TRANSIENTS);
             /* OPAQUE DIAGNOSTIC END */
@@ -2060,7 +2068,7 @@ static void draw_tile(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *
         }
         if (draw->overlay_front != draw->overlay_end)
             SDL_BindGPUVertexBuffers(pass, 0, &(SDL_GPUBufferBinding){ .buffer = r->vertices }, 1);
-        draw_overlays(r, cmd, pass, draw->overlay_front, draw->overlay_end, draw, clip, tile, w, h, pixel_w, pixel_h);
+        if (!(r_bench_skip & 32)) draw_overlays(r, cmd, pass, draw->overlay_front, draw->overlay_end, draw, clip, tile, w, h, pixel_w, pixel_h);
     }
     SDL_EndGPURenderPass(pass);
 }

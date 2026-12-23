@@ -36,7 +36,7 @@ typedef struct {
 #define SET(group, name, value, description) OPT(group, SETTING, name, value, description)
 #define COLOR "auto|16bit|16bit-dithered|32bit"
 #define ASPECT "auto|4:3|16:9"
-#define FPS "display|pal|60|120|144|240|uncapped"
+#define FPS "display|pal|60|120|144|240|uncapped|30"
 #define BOOL "on|off"
 static const Option options[] = {
     {GENERAL, HELP, "help", "[TOPIC]", "Show common options or a topic", 'h', true},
@@ -98,6 +98,8 @@ static const Option options[] = {
     SET(INPUT, "port-2-analog-airbrakes", BOOL, "Player 2 proportional airbrakes"),
     SET(INPUT, "port-1-trigger-feedback", "off|light|strong", "Player 1 DualSense trigger resistance"),
     SET(INPUT, "port-2-trigger-feedback", "off|light|strong", "Player 2 DualSense trigger resistance"),
+    SET(INPUT, "port-1-rumble", BOOL, "Player 1 gamepad rumble"),
+    SET(INPUT, "port-2-rumble", BOOL, "Player 2 gamepad rumble"),
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__)
     SET(INPUT, "touch-overlay", "auto|on|off", "On-screen controls"),
     SET(INPUT, "touch-steering", "analog|digital", "Touch steering"),
