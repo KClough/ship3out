@@ -10,6 +10,10 @@ work in progress and has not been played from start to finish. No game data is i
 - Menus and movies are the original 4:3 ones.
 - The bottom screen shows the music: tap for the previous or next track, or to repeat one. A pick lasts for one race.
 
+## Download
+
+A ready-made `ship3out.3dsx` is on the [Releases page](https://github.com/KClough/ship3out/releases), built by GitHub Actions. You still need your own disc image, set up as below.
+
 ## What you need
 
 - A New 3DS, New 3DS XL or New 2DS XL, with custom firmware and the Homebrew Launcher.
