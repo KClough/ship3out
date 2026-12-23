@@ -25,7 +25,7 @@ static void input_label(char *out, size_t cap, const char *name)
     out[n] = '\0';
 }
 
-enum { PAD_GENERIC, PAD_PLAYSTATION, PAD_XBOX, PAD_SWITCH, PAD_GAMECUBE, PAD_STEAM };
+enum { PAD_GENERIC, PAD_PLAYSTATION, PAD_XBOX, PAD_SWITCH, PAD_GAMECUBE, PAD_STEAM, PAD_TRITON };
 
 static unsigned pad_label_family(SDL_GamepadType type)
 {
@@ -57,6 +57,27 @@ static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsi
         const unsigned label = SDL_GetGamepadButtonLabel(pad, button);
         return label < sizeof face / sizeof *face ? face[label] : NULL;
     }
+    if (family == PAD_TRITON) {
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_BACK: return "VIEW";
+        case SDL_GAMEPAD_BUTTON_START: return "MENU";
+        case SDL_GAMEPAD_BUTTON_GUIDE: return "STEAM";
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "L3";
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "R3";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return "L4";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return "R4";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return "L5";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return "R5";
+        case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "LEFT PAD";
+        case SDL_GAMEPAD_BUTTON_MISC1: return "QUICK ACCESS";
+        case SDL_GAMEPAD_BUTTON_MISC2: return "RIGHT PAD";
+        case SDL_GAMEPAD_BUTTON_MISC3:
+        case SDL_GAMEPAD_BUTTON_MISC4:
+            if (SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_MISC6)) return NULL;
+            return button == SDL_GAMEPAD_BUTTON_MISC3 ? "L2 CLICK" : "R2 CLICK";
+        default: break;
+        }
+    }
     switch (button) {
     case SDL_GAMEPAD_BUTTON_BACK:
         switch (type) {
@@ -82,6 +103,7 @@ static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsi
             [PAD_GENERIC] = {"LB", "RB"},
             [PAD_PLAYSTATION] = {"L1", "R1"}, [PAD_XBOX] = {"LB", "RB"},
             [PAD_SWITCH] = {"L", "R"}, [PAD_GAMECUBE] = {"ZL", "Z"}, [PAD_STEAM] = {"LB", "RB"},
+            [PAD_TRITON] = {"L1", "R1"},
         };
         return shoulders[family][right];
     }
@@ -111,7 +133,7 @@ static void binding_label(char out[LINK_INPUT_LABEL], unsigned kind, uint16_t co
                 static const char *const triggers[][2] = {
                     [PAD_GENERIC] = {"LT", "RT"}, [PAD_PLAYSTATION] = {"L2", "R2"},
                     [PAD_XBOX] = {"LT", "RT"}, [PAD_SWITCH] = {"ZL", "ZR"}, [PAD_GAMECUBE] = {"L", "R"},
-                    [PAD_STEAM] = {"LT", "RT"},
+                    [PAD_STEAM] = {"LT", "RT"}, [PAD_TRITON] = {"L2", "R2"},
                 };
                 strcpy(out, triggers[family][i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER]);
             } else {
@@ -166,10 +188,10 @@ void host_gamepad_opened(HostGamepad *pad, SDL_Gamepad *handle, SDL_JoystickID i
     if (SDL_GetGamepadVendor(handle) == 0x28de) {
         const Uint16 product = SDL_GetGamepadProduct(handle);
         const uint32_t stick_touch = (1u << SDL_GAMEPAD_BUTTON_MISC3) | (1u << SDL_GAMEPAD_BUTTON_MISC4);
+        pad->steam_triton = product >= 0x1302 && product <= 0x1305;
         if (product == 0x1205) {
             pad->capture_ignore = stick_touch; /* Steam Deck */
-        } else if (product >= 0x1302 && product <= 0x1305 &&
-                   SDL_GamepadHasButton(handle, SDL_GAMEPAD_BUTTON_MISC6)) {
+        } else if (pad->steam_triton && SDL_GamepadHasButton(handle, SDL_GAMEPAD_BUTTON_MISC6)) {
             /* Steam Controller (2026), with SDL's older stick/grip touch mapping.
              * Newer SDL reports touch separately and uses Misc3/4 for trigger clicks. */
             pad->capture_ignore = stick_touch | (1u << SDL_GAMEPAD_BUTTON_MISC5) | (1u << SDL_GAMEPAD_BUTTON_MISC6);
@@ -686,12 +708,14 @@ static void mapping_label(char out[LINK_INPUT_LABEL], const HostInputs *in, unsi
         return;
     }
     /* Name a button the way the first connected pad it reaches prints it. */
-    SDL_Gamepad *pad = NULL;
-    for (size_t i = 0; i < in->count && !pad; i++)
-        if (route_pad(in->cfg, in->route, &in->pads[i], m.device)) pad = in->pads[i].handle;
+    const HostGamepad *device = NULL;
+    for (size_t i = 0; i < in->count && !device; i++)
+        if (route_pad(in->cfg, in->route, &in->pads[i], m.device)) device = &in->pads[i];
+    SDL_Gamepad *pad = device ? device->handle : NULL;
     const SDL_GamepadType type = pad ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    const unsigned family = device && device->steam_triton ? PAD_TRITON : pad_label_family(type);
     const unsigned kind = stick_row(page, row) ? LINK_BIND_STICK : m.code & PAD_BIND_AXIS ? LINK_BIND_AXIS : LINK_BIND_PAD;
-    binding_label(out, kind, m.code, pad, type, pad_label_family(type));
+    binding_label(out, kind, m.code, pad, type, family);
 }
 
 void host_input_menu(LinkInputMenu *menu, const HostInputs *in, const HostCapture *capture, uint64_t now)

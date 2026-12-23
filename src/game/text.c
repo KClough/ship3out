@@ -203,9 +203,11 @@ static int fitted_string(ShipTextRenderer *ctx, ShipExtendedTextRenderer *icons,
         const unsigned char token = (unsigned char)*s;
         if (icons && token >= 1 && token <= 4) {
             const int code = 0x44 + token - 1;
-            if (style >= 0 && (!clip || (x >= clip[0] && x + icons->base.fonts[2][code].width + 2 <= clip[1])))
-                ship_text_extended(icons, code, x, y + (height - 9) / 2, 8, 0x81,
-                                   style == LINK_MENU_SELECTED || style == LINK_MENU_FRONT_SELECTED ? 7 : 8);
+            if (style >= 0 && (!clip || (x >= clip[0] && x + icons->base.fonts[2][code].width + 2 <= clip[1]))) {
+                const int mode = style == LINK_MENU_SELECTED ? SHIP_TEXT_SIDE_AMBER :
+                                 style == LINK_MENU_FRONT_NORMAL ? 8 : 7;
+                ship_text_extended(icons, code, x, y + (height - 9) / 2, 8, 0x81, mode);
+            }
             x += icons->base.fonts[2][code].width + 2;
             continue;
         }

@@ -282,6 +282,7 @@ static void ship_font_cyrillic(ShipFontLayouts *fonts, ShipTextureBatch *batch)
     static const char small[] =    "a....e.." "......o." ".c.y.x.." "........" ".";
     _Static_assert(sizeof display == 34 && sizeof capitals == 34 && sizeof small == 34, "Russian alphabet");
     unsigned slot = 0;
+    int medium_x = 88, spill_x = 176;
     for (int i = 0; i < SHIP_RU_LETTERS; ++i) {
         int code = SHIP_RU_FIRST + i;
         if (display[i] != '.') {
@@ -300,10 +301,15 @@ static void ship_font_cyrillic(ShipFontLayouts *fonts, ShipTextureBatch *batch)
         /* The accent TIM also holds the last large glyphs and two rows
          * of side labels. Reserve u=255 for the quad edge. */
         Glyph big = slot < 11 ? (Glyph){104 + 13*slot, 41, 12} : (Glyph){24 + 13*(slot-11), 237, 12};
-        Glyph medium = slot < 15 ? (Glyph){88 + 11*slot, 133, 10} : (Glyph){176 + 11*(slot-15), 204, 10};
+        /* Row 133 is also the bottom of the retail punctuation. Only
+         * share it with blank padding: Й and Ё need their full height. */
+        bool spill = i == 9 || i == 32 || medium_x + 11 > 255;
+        Glyph medium = spill ? (Glyph){spill_x, 204, 10} : (Glyph){medium_x, 133, 10};
+        if (spill) spill_x += 11;
+        else medium_x += 11;
         Glyph tiny = {6*slot, 94, 5};
         russian_stamp(batch, slot < 11 ? 5 : 24, big, i, 18, false, false, fonts->font18);
-        russian_stamp(batch, slot < 15 ? 19 : 21, medium, i, 16, false, false, fonts->font16);
+        russian_stamp(batch, spill ? 21 : 19, medium, i, 16, false, false, fonts->font16);
         russian_stamp(batch, 26, tiny, i, 8, false, false, fonts->font8);
         fonts->font18[code] = big;
         fonts->font16[code] = medium;

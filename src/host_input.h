@@ -19,6 +19,7 @@ typedef struct {
     uint16_t motors;
     unsigned adaptive;
     int8_t activity_direction[SDL_GAMEPAD_AXIS_COUNT];
+    bool steam_triton; /* Steam Controller (2026), including wireless receivers */
     bool e_digital, e_chord;
 } HostGamepad;
 

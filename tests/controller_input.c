@@ -468,6 +468,8 @@ static void test_gamepad_capture(void)
     assert(host_pad_capture(&pad, &held, LINK_BIND_STICK) == stick_axis);
 
     /* In SDL's newer mapping, Misc3 is a trigger click and Misc6 is absent. */
+    char *mapping = SDL_GetGamepadMapping(pad.handle);
+    assert(mapping);
     assert(SDL_SetGamepadMapping(pad.id, "00000000000000000000000000000000,Trigger click,misc3:b22,"));
     assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_MISC3, false));
     SDL_UpdateJoysticks();
@@ -478,6 +480,9 @@ static void test_gamepad_capture(void)
     assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_MISC3, true));
     SDL_UpdateJoysticks();
     assert(host_pad_capture(&trigger_click_pad, &held, LINK_BIND_PAD) == SDL_GAMEPAD_BUTTON_MISC3 + 1);
+    /* SDL keeps overrides by GUID even after the virtual pad detaches. */
+    assert(SDL_SetGamepadMapping(pad.id, mapping));
+    SDL_free(mapping);
     SDL_CloseGamepad(pad.handle);
     assert(SDL_DetachVirtualJoystick(pad.id));
 
@@ -488,6 +493,43 @@ static void test_gamepad_capture(void)
     assert(host_pad_capture(&other, &held, LINK_BIND_PAD) == SDL_GAMEPAD_BUTTON_MISC6 + 1);
     SDL_CloseGamepad(other.handle);
     assert(SDL_DetachVirtualJoystick(other.id));
+}
+
+static void test_steam_controller(void)
+{
+    Config cfg;
+    config_defaults(&cfg);
+    const HostGamepad pads[] = {attach_pad("Steam Controller", 0x28de, 0x1302, false),
+                                attach_pad("Steam Controller", 0x28de, 0x1304, false)};
+    HostRoute route = {0};
+    host_route(&route, &cfg, pads, 2);
+    const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route};
+    LinkInputMenu menu;
+    host_input_menu(&menu, &in, &(HostCapture){0}, 0);
+    for (unsigned p = 0; p < 2; ++p) {
+        const char (*labels)[LINK_MAP_SLOTS][LINK_INPUT_LABEL] = menu.map_labels[p];
+        assert(!strcmp(labels[RACE_BRAKE_LEFT][1], "L2") && !strcmp(labels[RACE_BRAKE_RIGHT][1], "R2"));
+        assert(!strcmp(labels[RACE_REAR_VIEW][1], "L1") && !strcmp(labels[RACE_HYPERTHRUST][1], "R1"));
+        assert(!strcmp(labels[RACE_PAUSE][1], "MENU"));
+        SDL_Joystick *stick = SDL_GetGamepadJoystick(pads[p].handle);
+        assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+        assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true));
+        assert(SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX));
+        SDL_UpdateJoysticks();
+        uint32_t axes;
+        uint16_t brakes;
+        assert(host_player_buttons(&in, p, true, true, &axes, &brakes) == (PAD_CROSS | PAD_R1));
+        assert(brakes == 255);
+    }
+    cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1] = (InputMapping){MAP_PAD_1, BUTTON_CODE(LEFT_PADDLE1)};
+    cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_OSD][1] = (InputMapping){MAP_PAD_2, BUTTON_CODE(RIGHT_PADDLE2)};
+    host_input_menu(&menu, &in, &(HostCapture){0}, 0);
+    assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1], "L4"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_OSD][1], "R5"));
+    for (unsigned p = 0; p < 2; ++p) {
+        SDL_CloseGamepad(pads[p].handle);
+        assert(SDL_DetachVirtualJoystick(pads[p].id));
+    }
 }
 
 static void test_gamepad_labels(void)
@@ -1108,6 +1150,7 @@ int main(void)
     test_keyboards();
     test_e_mode_chord();
     test_gamepad_capture();
+    test_steam_controller();
     test_gamepad_labels();
     test_trigger_feedback();
     test_rumble();
