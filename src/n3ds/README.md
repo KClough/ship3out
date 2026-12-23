@@ -5,8 +5,8 @@ work in progress and has not been played from start to finish. No game data is i
 
 - Races fill the whole top screen and are drawn from ship3out's scene data with a depth buffer. The 3D slider sets the
   depth; with it off, the picture is 800 pixels wide.
-- The game runs at its original PAL speed and moves are drawn in between, for up to 30 pictures a second. On a New 3DS XL
-  it falls to about 25 in busy places.
+- The game runs at its original PAL speed and moves are drawn in between, for up to 30 pictures a second. The longest
+  measured race in 3D on a New 3DS XL averaged about 29. Busy places can dip to about 25, with the slider up or down.
 - Menus and movies are the original 4:3 ones.
 - The bottom screen shows the music: tap for the previous or next track, or to repeat one. A pick lasts for one race.
 
