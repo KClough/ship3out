@@ -464,7 +464,7 @@ static void frontend_rows(ShipGame *game, ShipExtendedTextRenderer *text)
         int32_t color = i == page->selected ? 11 : 10;
         if (font == 8) color = i == page->selected ? 7 : 8;
         const int x = (int16_t)ship_asset_u16(item->retained + 0xd8);
-        const bool compact = (front->screen == 3 && count > 9) || (front->screen == 17 && count == 7);
+        const bool compact = front->screen == 3 && count > 9;
         const int height = font == 8 ? 10 : compact ? 16 : 18;
         const int width = ship_text_extended_string(text, item->retained, x, y, font, color, game->text_shade);
         if (front->screen != 36 && !front->save_confirm)
@@ -1196,38 +1196,17 @@ void ship_game_frontend_draw(ShipGame *game)
     case 2: rows = false; frontend_player_count(game, &draw, text); break;
     case 26: rows = false; frontend_eliminator(game, text); break;
 #ifdef SHIP_PSX
-    case 14: case 15: case 16:
+    case 14: case 15: case 16: case 17:
         rows = false;
         ship_game_frontend_draw_values(game, text);
         break;
-    case 17: {
-        static const char *const limits[PSX_FPS_COUNT] = {
-            "FPS LIMIT  25", "FPS LIMIT  30", "FPS LIMIT  50", "FPS LIMIT  60", "FPS LIMIT  UNLIMITED",
-        };
-        ShipFrontendMenuPage *page = &pages[17];
-        if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
-            static const char *const fps[PSX_FPS_COUNT] = {
-                RU_PSX_FPS_25, RU_PSX_FPS_30, RU_PSX_FPS_50, RU_PSX_FPS_60, RU_PSX_FPS_FREE,
-            };
-            ship_russian_encode(page->items[0].retained, front->card[0x10e] ? RU_PSX_VERTICAL : RU_PSX_HORIZONTAL);
-            ship_russian_encode(page->items[1].retained, front->card[0x10f] ? RU_PSX_WIDE : RU_PSX_STANDARD);
-            ship_russian_encode(page->items[2].retained, fps[psx_menu_fps]);
-            ship_russian_encode(page->items[3].retained, psx_menu_ntsc ? RU_PSX_NTSC : RU_PSX_PAL);
-            break;
-        }
-        strcpy((char *)page->items[0].retained, front->card[0x10e] ? "VERTICAL SPLIT" : "HORIZONTAL SPLIT");
-        strcpy((char *)page->items[1].retained, front->card[0x10f] ? "16:9 WIDESCREEN" : "4:3 STANDARD");
-        strcpy((char *)page->items[2].retained, limits[psx_menu_fps]);
-        strcpy((char *)page->items[3].retained, psx_menu_ntsc ? "VIDEO  NTSC 60 HZ" : "VIDEO  PAL 50 HZ");
-        break;
-    }
     case 18: {
         rows = false;
         char coords[32];
         snprintf(coords, sizeof coords, "%s   X %d   Y %d", psx_ntsc ? "NTSC" : "PAL",
                  psx_menu_position.x - 16, psx_menu_position.y - 18);
         ship_text_extended_string(text, pages[18].title + 3, 28, 65, 16, 11, game->text_shade);
-        ship_text_extended_string(text, (const uint8_t *)coords, 36, 119, 16, 11, game->text_shade);
+        ship_text_extended_string(text, (const uint8_t *)coords, 36, 119, 8, 7, game->text_shade);
         /* Equal insets from the scanned edges, not the VRAM page edges. */
         const int16_t top = psx_ntsc ? 24 : 8, bottom = 255 - top;
         const int16_t border[][2] = {{16, top}, {495, top}, {495, bottom}, {16, bottom}, {16, top}};

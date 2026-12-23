@@ -1,5 +1,6 @@
 #include "frontend_psx.h"
 #include "frontend_language.h"
+#include "psx.h"
 #include "languages/de.h"
 #include "languages/es.h"
 #include "languages/fr.h"
@@ -36,7 +37,10 @@ void ship_game_frontend_setup_pages(ShipGame *game)
     memmove(&video->items[4], &video->items[2], 3 * sizeof video->items[0]);
     ship_asset_put16(video->items[2].retained + 0xe0, 999);
     video->items[3] = video->items[2];
-    ship_asset_put16(video->items[0].retained + 0xda, 94);
+    strcpy((char *)video->items[0].retained, (const char *)game->language.strings[66]);
+    strcpy((char *)video->items[1].retained, (const char *)game->language.strings[67]);
+    strcpy((char *)video->items[2].retained, FRONTEND_TEXT(game, FPS_LIMIT));
+    strcpy((char *)video->items[3].retained, FRONTEND_LABEL(game, "VIDEO", RU_PSX_VIDEO));
     ship_asset_put16(video->title + 0x42, 7);
 }
 
@@ -164,6 +168,21 @@ static void frontend_draw_binding(ShipExtendedTextRenderer *text, uint16_t mask,
     ship_text_extended_string(text, (const uint8_t *)label, 330, y, 8, color, shade);
 }
 
+static void frontend_draw_video_value(ShipGame *game, ShipExtendedTextRenderer *text, int row, int y, int color)
+{
+    const uint8_t *card = game->host->frontend.card;
+    static const char *const limits[] = {"25", "30", "50", "60"};
+    const char *value;
+    if (row == 0) value = (const char *)game->language.strings[card[0x10e] ? 154 : 153];
+    else if (row == 1) value = card[0x10f] ? FRONTEND_LABEL(game, "16:9 WIDESCREEN", RU_PSX_WIDE)
+                                           : FRONTEND_LABEL(game, "4:3 STANDARD", RU_PSX_STANDARD);
+    else if (row == 2) value = psx_menu_fps == PSX_FPS_UNLIMITED ? FRONTEND_TEXT(game, UNCAPPED)
+                                                                 : limits[psx_menu_fps];
+    else value = psx_menu_ntsc ? FRONTEND_LABEL(game, "NTSC 60 HZ", RU_PSX_NTSC)
+                               : FRONTEND_LABEL(game, "PAL 50 HZ", RU_PSX_PAL);
+    ship_text_extended_string(text, (const uint8_t *)value, 330, y, 8, color, game->text_shade);
+}
+
 void ship_game_frontend_draw_values(ShipGame *game, ShipExtendedTextRenderer *text)
 {
     ShipFrontendRuntime *front = &game->host->frontend;
@@ -192,6 +211,8 @@ void ship_game_frontend_draw_values(ShipGame *game, ShipExtendedTextRenderer *te
                 snprintf(number, sizeof number, "%u", (unsigned)(i == 3 ? card[0x10] : ship_asset_u16(card + 8 + i * 2)));
                 value = (const uint8_t *)number;
             }
+        } else if (front->screen == 17 && i < 4) {
+            frontend_draw_video_value(game, text, i, y, color);
         }
         if (value) ship_text_extended_string(text, value, 330, y, 8, color, shade);
         y += 11;

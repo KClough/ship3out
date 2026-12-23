@@ -372,17 +372,11 @@ static const char *const russian_messages[] = {
 #define RU_IMPLEMENTATION "РЕАЛИЗАЦИЯ:"
 
 /* Настройки видео на PlayStation. */
-#define RU_PSX_FPS_25 "ЛИМИТ FPS  25"
-#define RU_PSX_FPS_30 "ЛИМИТ FPS  30"
-#define RU_PSX_FPS_50 "ЛИМИТ FPS  50"
-#define RU_PSX_FPS_60 "ЛИМИТ FPS  60"
-#define RU_PSX_FPS_FREE "БЕЗ ЛИМИТА FPS"
-#define RU_PSX_VERTICAL "ПО ВЕРТИКАЛИ"
-#define RU_PSX_HORIZONTAL "ПО ГОРИЗОНТАЛИ"
+#define RU_PSX_VIDEO "ВИДЕО"
 #define RU_PSX_WIDE "16:9 ШИРОКИЙ"
 #define RU_PSX_STANDARD "4:3 ОБЫЧНЫЙ"
-#define RU_PSX_NTSC "ВИДЕО  NTSC 60 ГЦ"
-#define RU_PSX_PAL "ВИДЕО  PAL 50 ГЦ"
+#define RU_PSX_NTSC "NTSC 60 ГЦ"
+#define RU_PSX_PAL "PAL 50 ГЦ"
 
 /* Remastered: заголовки и пункты меню — прописными, подсказки — обычным регистром. */
 
