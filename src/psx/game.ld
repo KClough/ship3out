@@ -19,7 +19,7 @@ MEMORY
     program : ORIGIN = 0x80010000, LENGTH = course_base - 0x80010000
     globals : ORIGIN = 0x8017c000, LENGTH = globals_end - 0x8017c000
     course  : ORIGIN = course_base, LENGTH = 0x8015c000 - course_base
-    extra   : ORIGIN = 0x801707b0, LENGTH = 0x80173218 - 0x801707b0
+    extra   : ORIGIN = 0x801708a0, LENGTH = 0x80173218 - 0x801708a0
 }
 SECTIONS
 {

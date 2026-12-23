@@ -34,7 +34,7 @@ layouts = generated[4:4+layout_size]
 images = generated[4+layout_size:4+layout_size+image_bytes]
 russian = generated[4+layout_size+image_bytes:]
 extra = program.with_suffix('.extra').read_bytes()
-extra_base = 0x801707b0  # .race_extra in game.ld
+extra_base = 0x801708a0  # .race_extra in game.ld
 if not extra or extra_base + len(extra) > 0x80173218:
     sys.exit('Invalid resident race code layout')
 if len(layouts) > extra_base - 0x8016f94c or russian.count(b'\0') != 346 or len(russian) > 8384:

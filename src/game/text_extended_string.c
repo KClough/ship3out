@@ -17,6 +17,9 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
     const int32_t start = (int16_t)x;
     const bool side = (font == 8 || font == 9) &&
         ((color >= 6 && color <= 9) || (color >= SHIP_TEXT_SIDE_DISABLED && color <= SHIP_TEXT_SIDE_MUTED));
+#ifdef SHIP_PSX
+    const uint8_t *codes = !side ? psx_fonts.display : font == 9 ? psx_fonts.compact : psx_fonts.side;
+#endif
     int32_t code = 0; /* Unmapped characters repeat the previous code. */
     for (;;) {
         uint8_t c = *text++;
@@ -36,16 +39,14 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
         if (c == 0)
             return (int32_t)((uint32_t)x - (uint32_t)start);
         int32_t mode = color;
-        int32_t face = font;
 #ifdef SHIP_PSX
-        if (c >= 128 && psx_fonts.display[c-128] != 0xff) {
-            code = side ? psx_fonts.side[c-128] : psx_fonts.display[c-128];
+        if (c >= 128 && codes[c-128] != 0xff) {
+            code = codes[c-128];
 #else
         int letter = ship_russian_letter(c);
         if (letter >= 0) {
             code = side ? SHIP_RU_SIDE + letter : SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
 #endif
-            if (side && font == 9) face = SHIP_TEXT_COMPACT_RU;
             goto draw;
         }
         if (c == '/')
@@ -111,7 +112,7 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
         }
     draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
-                 : ship_text_extended(ctx, code, x, y, face, shade, mode);
+                 : ship_text_extended(ctx, code, x, y, font, shade, mode);
         /* At tab size the diagonal of Л fits beneath Г's arm. */
         if (color == SHIP_TEXT_TAB && c == 0x84 && *text == 0x8c) x -= 2;
         else if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */

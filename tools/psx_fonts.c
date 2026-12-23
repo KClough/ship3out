@@ -50,6 +50,7 @@ int main(void)
     unsigned display = 64, side = 100;
     memset(out.display, 0xff, sizeof out.display);
     memset(out.side, 0xff, sizeof out.side);
+    memset(out.compact, 0xff, sizeof out.compact);
     for (unsigned i = 0; i < 128; ++i) {
         int letter = ship_russian_letter(i + 128);
         if (letter < 0) continue;
@@ -65,13 +66,17 @@ int main(void)
         }
         out.display[i] = j;
         code = SHIP_RU_SIDE + letter;
-        j = 0;
-        while (j < side && memcmp(&out.side9[j], &source.side9[code], sizeof(Glyph))) ++j;
-        if (j == side) {
-            if (j >= sizeof out.side9 / sizeof(Glyph)) abort();
-            out.side9[side++] = source.side9[code];
+        for (int compact = 0; compact <= 1; ++compact) {
+            const Glyph *g = &(compact ? source.side8 : source.side9)[code];
+            /* Codes below 100 select a different retail table at each size. */
+            j = compact ? 100 : 0;
+            while (j < side && memcmp(&out.side9[j], g, sizeof *g)) ++j;
+            if (j == side) {
+                if (j >= sizeof out.side9 / sizeof(Glyph)) abort();
+                out.side9[side++] = *g;
+            }
+            (compact ? out.compact : out.side)[i] = j;
         }
-        out.side[i] = j;
     }
     uint32_t layout_size = sizeof out;
     emit(&layout_size, sizeof layout_size);

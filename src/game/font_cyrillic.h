@@ -82,6 +82,12 @@ static int russian_texel(const u8 *tim, Glyph source, int x, int y)
     return (tim[64 + row * 2 * ship_asset_u16(tim + 60) + u/2] >> (4*(u&1))) & 15;
 }
 
+static void russian_put(u8 *row, int u, int index)
+{
+    int shift = (u & 1)*4;
+    row[u/2] = (row[u/2] & ~(15 << shift)) | (index << shift);
+}
+
 /* Display TIMs have a one-texel left bearing. The main strokes occupy
  * a square below the ascenders, including in the five-pixel face. */
 static int display_stroke(const u8 *tim, const Glyph *face, char latin, int x, int y)
@@ -264,10 +270,23 @@ static void russian_stamp(ShipTextureBatch *batch, unsigned image, Glyph g, unsi
                                            g.width*scale, body*scale, side ? 7 : stem, side ? 4 : stem);
                 index = side ? 15 - (ink*15 + 8)/16 : ink ? 0 : stem;
             }
-            int u = g.u + x;
-            u8 *pair = tim + 64 + (row + y)*stride + u/2;
-            int shift = (u & 1)*4;
-            *pair = (*pair & ~(15 << shift)) | (index << shift);
+            russian_put(tim + 64 + (row + y)*stride, g.u + x, index);
+        }
+    }
+}
+
+/* The compact Latin originals are a row too short. Sample the taller
+ * outlines at texel centres, keeping the compact advance and bearing. */
+static void russian_compact(ShipTextureBatch *batch, unsigned image, Glyph g, Glyph source)
+{
+    u8 *tim = batch->images[image];
+    int stride = 2 * ship_asset_u16(tim + 60);
+    int row = g.v + 256 - ship_asset_u16(tim + 58);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x <= g.width; ++x) {
+            int sx = (2*x + 1)*(source.width + 1) / (2*(g.width + 1));
+            russian_put(tim + 64 + (row + y)*stride, g.u + x,
+                        russian_texel(batch->images[13], source, sx, y));
         }
     }
 }
@@ -317,15 +336,28 @@ static void ship_font_cyrillic(ShipFontLayouts *fonts, ShipTextureBatch *batch)
         ++slot;
     }
     /* Side glyphs have two spare rows for descenders or a raised breve. */
-    slot = 0;
     int u = 12;
+    /* Pack after the tiny display glyphs, then into the gap between
+     * the large and side glyphs in the accent TIM. */
+    int compact = 6*slot;
+    int accent = 24 + 13*(slot-11);
+    slot = 0;
     for (int i = 0; i < 2*SHIP_RU_LETTERS; ++i) {
         bool lower = i >= SHIP_RU_LETTERS;
         int letter = i % SHIP_RU_LETTERS, code = SHIP_RU_SIDE + i;
         char latin = lower ? small[letter] : capitals[letter];
         if (latin != '.') {
             int original = latin == '3' ? 29 : lower ? latin - 'a' : latin - 'A' + 42;
-            fonts->side8[code] = fonts->side8[original];
+            int width = fonts->side8[original].width;
+            bool fits = compact + width < 255;
+            Glyph g = {fits ? compact : accent, fits ? 94 : 237, width};
+            if (fits) compact += width + 1;
+            else {
+                accent += width + 1;
+                if (accent > 191) abort();
+            }
+            russian_compact(batch, fits ? 26 : 24, g, fonts->side9[original]);
+            fonts->side8[code] = g;
             fonts->side9[code] = fonts->side9[original];
             continue;
         }

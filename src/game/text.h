@@ -80,8 +80,6 @@ void ship_text_pause_small(ShipTextRenderer *, const uint8_t *text, int32_t x, i
 enum { SHIP_TEXT_SIDE_DISABLED = 0x303, SHIP_TEXT_SIDE_AMBER, SHIP_TEXT_SIDE_AMBER_DARK, SHIP_TEXT_SIDE_MUTED };
 /* Frontend tab: dark 8-pixel display face at one screen pixel per texel. */
 enum { SHIP_TEXT_TAB = 0x307 };
-/* Use full-height side outlines with the compact face's advances. */
-enum { SHIP_TEXT_COMPACT_RU = 0x308 };
 #ifndef SHIP_PSX
 /* Host callers preconfigure raw or modulated packets. Preserve that bit in
  * GPU-ignored padding while a tinted side glyph overrides it. */
