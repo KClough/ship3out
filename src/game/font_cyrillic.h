@@ -47,12 +47,11 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
     }
     case 7: return right || top || mid || bottom; /* З */
     case 11: return right || up; /* Л */
-    case 12: return left || right || (y <= h/2 && (up || down)); /* М */
     case 15: return left || right || top; /* П */
     case 18: return center || top; /* Т */
     case 19: return up || (down && y < h/2); /* У */
-    case 20: return center || (y >= sy && y < h-sy &&
-        (left || right || y < 2*sy || y >= h-2*sy)); /* Ф */
+    case 20: /* Ф: cap-height bowl with only the central stem below it. */
+        return center || (!bottom && (left || right || top || y >= h-2*sy));
     case 22: /* Ц: the foot projects one pixel past the right stem. */
         return left || bottom || (x >= w-sx-sy && x < w-sy);
     case 23: return right || mid || (left && y < h/2); /* Ч */
@@ -170,6 +169,17 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
         return distance == 1 && bowl > 7 ? 7 : bowl;
     }
     if (y < 0 || y >= h) return -1;
+    if (lower && (letter == 12 || letter == 13)) {
+        /* Half of each seven-pixel glyph, from the left stem to the
+         * centre. Use the side TIM's coverage levels (15 is clear). */
+        static const u8 em[5][4] = {
+            {1, 2,14,15}, {0, 0, 8,15}, {0, 3, 0, 8}, {0, 4,10, 0}, {0, 4,15,15},
+        };
+        static const u8 en[5][4] = {
+            {1, 3,15,15}, {0, 4,15,15}, {0, 0, 0, 0}, {0, 4,15,15}, {1, 3,15,15},
+        };
+        return (letter == 12 ? em : en)[y][x < w/2 ? x : w-1-x];
+    }
     if (lower && letter == 16) {
         /* р: retain P's rounded shoulder and fit its stem into the x-height. */
         static const u8 rows[] = {0, 2, 3, 5, 6};
@@ -209,7 +219,6 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
     case 2: latin = 'B'; break;
     case 6: case 10: latin = 'K'; break; /* Ж, к (no Latin k ascender) */
     case 8: case 9: latin = 'N'; break;
-    case 13: latin = 'H'; break;
     case 31: latin = 'R'; break;
     case 32: latin = 'E'; break;
     default: return -1;

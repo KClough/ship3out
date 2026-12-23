@@ -36,18 +36,18 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
         if (c == 0)
             return (int32_t)((uint32_t)x - (uint32_t)start);
         int32_t mode = color;
+        int32_t face = font;
 #ifdef SHIP_PSX
         if (c >= 128 && psx_fonts.display[c-128] != 0xff) {
             code = side ? psx_fonts.side[c-128] : psx_fonts.display[c-128];
-            goto draw;
-        }
 #else
         int letter = ship_russian_letter(c);
         if (letter >= 0) {
             code = side ? SHIP_RU_SIDE + letter : SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
+#endif
+            if (side && font == 9) face = SHIP_TEXT_COMPACT_RU;
             goto draw;
         }
-#endif
         if (c == '/')
             code = 38;
         else if (c == ':')
@@ -111,7 +111,7 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
         }
     draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
-                 : ship_text_extended(ctx, code, x, y, font, shade, mode);
+                 : ship_text_extended(ctx, code, x, y, face, shade, mode);
         /* At tab size the diagonal of Л fits beneath Г's arm. */
         if (color == SHIP_TEXT_TAB && c == 0x84 && *text == 0x8c) x -= 2;
         else if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */

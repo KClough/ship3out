@@ -355,7 +355,7 @@ static void frontend_team_ratings(ShipGame *game, ShipFrontendDraw *draw, ShipEx
         ship_text_extended_string(text, frontend_message(game, 303 + i), 0x111, 0x5d + i * 0x14, 9, 8, game->text_shade);
         ship_frontend_texture(draw, front->textures[187], 0x115, 0x60 + i * 0x14, 0, 10);
         snprintf(label, sizeof label, "[%02d]", ratings[row][column[i]]);
-        ship_text_extended_string(text, (const uint8_t *)label, 0x111, 0x6a + i * 0x14, 9, 8, game->text_shade);
+        ship_text_extended_string(text, (const uint8_t *)label, 0x111, 0x68 + i * 0x14, 9, 8, game->text_shade);
     }
 }
 
