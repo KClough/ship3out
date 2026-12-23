@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [n3ds]
   workflow_dispatch:
+    inputs:
+      trap:
+        description: Also build ship3out-check.3dsx (null and alignment traps, for Azahar)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +43,15 @@ jobs:
           path: |
             ship3out.3dsx
             ship3out.3dsx.sha256
+          if-no-files-found: error
+      - name: Trap build
+        if: inputs.trap
+        run: tools/n3ds/check-build.sh
+      - uses: actions/upload-artifact@v7
+        if: inputs.trap
+        with:
+          name: ship3out-check-3dsx
+          path: build/3ds/ship3out-check.3dsx
           if-no-files-found: error
 
   release:
