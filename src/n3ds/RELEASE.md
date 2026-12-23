@@ -14,4 +14,4 @@ What's in it:
 - Menus and movies are the original 4:3 ones
 - The bottom screen shows the music: tap for the previous or next track, or to repeat one
 
-Controls, settings (`tune.txt`) and how it works are in the [README](https://github.com/KClough/ship3out/blob/n3ds/src/n3ds/README.md). This file was built by GitHub Actions and run in the Azahar emulator; the same source runs on the developer's New 3DS XL.
+Controls, settings (`tune.txt`) and how it works are in the [README](https://github.com/KClough/ship3out/blob/n3ds/src/n3ds/README.md). The speed figures come from an earlier build of this code on the developer's New 3DS XL. This file was built by GitHub Actions and has only been run in the Azahar emulator.
