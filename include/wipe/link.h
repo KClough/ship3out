@@ -197,7 +197,8 @@ enum { UPDATE_CONSENT = -1, UPDATE_DUE = -2, UPDATE_CHECKING = -3, UPDATE_INSTAL
 enum { LINK_MUSIC_ADD = 35, LINK_MUSIC_MOVE, LINK_MUSIC_PICK, LINK_MUSIC_BACK, LINK_MUSIC_REMOVE };
 /* port: player 0 or 1; value: whether their gamepad may rumble. */
 enum { LINK_RUMBLE_SET = 45 };
-enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN };
+enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN,
+       LINK_MUSIC_STEP_SCROLL_UP, LINK_MUSIC_STEP_SCROLL_DOWN };
 enum { LINK_MUSIC_PICK_ROWS = 11, LINK_MUSIC_PICK_LABEL = 256 };
 /* Where Remove Music is: in a copy, whose files it deletes, or in a linked folder, which it takes out of the playlist. */
 enum { LINK_MUSIC_REMOVE_COPY = 1, LINK_MUSIC_REMOVE_LINK };
@@ -461,7 +462,7 @@ typedef struct {
     uint32_t race_steps;      /* live solo play: 0 field-paced, 1 independent PAL, >1 subdivided */
     uint32_t music_seed;     /* G's boot playlist RNG state; 0 uses the PAL counter */
     uint32_t music_sources;  /* LINK_MUSIC_* in the low byte; source revision in the upper bits */
-    uint32_t menu_tap;        /* presented menu view << 8 | one-based target */
+    uint32_t menu_tap;        /* pointer action | presented view << 8 | one-based target */
     uint32_t race_demo;       /* LINK_RACE_* request bits */
     int32_t update;           /* live startup only, never part of a recording */
     LinkRaceResume resume;
@@ -498,6 +499,12 @@ typedef struct {
     uint8_t w, h, shape, style;
 } LinkMenuGlyph;
 enum { LINK_MENU_TARGETS = 32 };
+/* Plain taps retain their recorded encoding. Wheel actions carry a direction
+ * instead of a row; only lists advertising overflow accept them. */
+enum {
+    LINK_MENU_CLICK = 1 << 16, LINK_MENU_REVERSE = 2 << 16, LINK_MENU_WHEEL = 4 << 16,
+    LINK_MENU_SCROLLABLE = 1 << 8,
+};
 typedef struct { int16_t x, y, w, h; } LinkMenuTarget;
 
 typedef struct {

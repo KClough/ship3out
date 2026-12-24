@@ -576,11 +576,18 @@ static ShipSettingsAction music_picker_input(ShipGame *game, const ShipMenuInput
         page->music_picker_selected = picker->selected;
         page->music_picker_fields = 0;
     } else ++page->music_picker_fields;
-    const int tap = ship_menu_tapped_row(input->tap, paused ? SHIP_MENU_PAUSE_MUSIC_PICKER : SHIP_MENU_MUSIC_PICKER);
+    const unsigned view = paused ? SHIP_MENU_PAUSE_MUSIC_PICKER : SHIP_MENU_MUSIC_PICKER;
+    const int tap = ship_menu_tapped_row(input->tap, view);
     LinkInputCommand command = {.kind = picker->revision};
     unsigned sound = 7;
     if (ship_menu_input(input, 4)) {
         command.op = LINK_MUSIC_BACK;
+    } else if ((input->tap & ~255u) == (LINK_MENU_WHEEL | (view << 8))) {
+        const bool up = (input->tap & 255) == 1;
+        if (up ? !picker->first : picker->first + LINK_MUSIC_PICK_ROWS >= picker->count) return SHIP_SETTINGS_STAY;
+        command.op = LINK_MUSIC_MOVE;
+        command.value = up ? LINK_MUSIC_STEP_SCROLL_UP : LINK_MUSIC_STEP_SCROLL_DOWN;
+        sound = 22;
     } else if (tap >= 0 && picker->first + (unsigned)tap < picker->count) {
         command.op = LINK_MUSIC_PICK;
         command.value = (uint8_t)tap;
@@ -605,18 +612,42 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
     ShipPortSettings *page = &game->port_settings;
     LinkSettings *values = &page->values;
     if (section == SHIP_SETTINGS_AUDIO && page->music_picker.count) return music_picker_input(game, input, paused);
-    if (section >= SHIP_SETTINGS_BIND_KEYS_1 && section <= SHIP_SETTINGS_BIND_AXIS_2)
-        return binding_input(game, section, input);
-    if (section >= SHIP_SETTINGS_MAP_1) return map_input(game, section, input);
+    const unsigned view = (paused ? SHIP_MENU_PAUSE_SETTINGS : SHIP_MENU_SETTINGS) + section;
+    ShipMenuInput touch_input;
+    const bool binding = section >= SHIP_SETTINGS_BIND_KEYS_1 && section <= SHIP_SETTINGS_BIND_AXIS_2;
+    if (binding || section >= SHIP_SETTINGS_MAP_1) {
+        const unsigned count = binding ? BIND_ROWS + binding_extra_rows(page, action_kind(section)) :
+            map_count(section - SHIP_SETTINGS_MAP_1, values->input_devices) + 2;
+        const int target = ship_menu_tapped_row(input->tap, view);
+        if (!page->input_menu.status && (input->tap & ~255u) == (LINK_MENU_WHEEL | (view << 8))) {
+            const unsigned visible = binding ? LEGACY_BIND_VISIBLE : MAP_VISIBLE;
+            const bool up = (input->tap & 255) == 1;
+            /* Focus anchors the bottom of the scrolling window. */
+            if (count <= visible || (binding && (values->input_devices & LINK_INPUT_CONTROL_SETUP)))
+                return SHIP_SETTINGS_STAY;
+            if (up ? page->row < visible : page->row + 1 >= count) return SHIP_SETTINGS_STAY;
+            if (!up && page->row < visible) page->row = visible - 1;
+            touch_input = *input;
+            touch_input.touch_confirm = up ? 1 : 2;
+            input = &touch_input;
+        } else if (!page->input_menu.status && (unsigned)target < count) {
+            page->row = target;
+            page->map_hold = page->map_scroll_fields = 0;
+            touch_input = *input;
+            touch_input.touch_confirm = 6;
+            input = &touch_input;
+        }
+        return binding ? binding_input(game, section, input) : map_input(game, section, input);
+    }
     RosterEntry *entry = &game->entry;
     const uint8_t *rows = settings_rows(section, values);
     const bool presets = rows == preset_video_rows;
     unsigned *selection = section == SHIP_SETTINGS_OPTIONS ? &page->option_row :
                           section == SHIP_SETTINGS_GAME ? &page->game_row :
                           section == SHIP_SETTINGS_VIDEO ? &page->video_row : &page->row;
-    ShipMenuInput touch_input;
-    const unsigned view = (paused ? SHIP_MENU_PAUSE_SETTINGS : SHIP_MENU_SETTINGS) + section;
-    const int target = ship_menu_tapped_row(input->tap, view);
+    const bool reverse = input->tap & LINK_MENU_REVERSE;
+    const int target = ship_menu_tapped_row(input->tap & ~LINK_MENU_REVERSE, view);
+    bool advance = false;
     if (target >= 0 && !ship_settings_name_editor(page, section)) {
         unsigned index = 0;
         for (unsigned i = 0; ; ++i) {
@@ -624,6 +655,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
             if (!row_visible(game, section, row, paused)) continue;
             if ((presets ? i : index++) == (unsigned)target) {
                 if (!row_disabled(values, row)) {
+                    if (reverse && (row == CONTROL_RESET || row == OFFSET_RESET)) break;
                     if (*selection != (unsigned)target) {
                         page->disc_confirm = false;
                         page->pad_choosing = false;
@@ -631,7 +663,10 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
                     }
                     *selection = target;
                     touch_input = *input;
-                    touch_input.touch_confirm = 6;
+                    touch_input.touch_confirm = reverse ? 3 : 6;
+                    advance = input->tap & LINK_MENU_CLICK;
+                    if (advance && (row == MUSIC_TRACK ||
+                        (row == CONTROLLER_CHOICE && !page->pad_choosing))) touch_input.touch_confirm = 4;
                     input = &touch_input;
                 }
                 break;
@@ -837,7 +872,8 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
             effect = 6;
             goto play_sound;
         }
-        const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 : 0;
+        const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 :
+                              advance ? 1 : 0;
         const bool accept = row == OFFSET_RESET || row == CONTROL_RESET || row == PRESENTATION ||
             row == TOUCH_STEERING || row == STARTUP_UPDATES || row == LANGUAGE || row == RUMBLE ||
             (row == OVERLAY && (values->input_devices & LINK_INPUT_OSD_MASK));
@@ -1271,6 +1307,13 @@ static void binding_draw(const ShipGame *game, ShipSettingsPage section, ShipExt
     ShipTextRow rows[BIND_ROWS + BIND_SEPARATE_PITCH_AND_STEERING];
     const char *unassigned = ship_port_text(language, PORT_UNASSIGNED);
     for (unsigned i = first; i < first + visible; i++, y += dy) {
+        if (!pause || game->host->frame.pause_menu) {
+            const unsigned view = (pause ? SHIP_MENU_PAUSE_SETTINGS : SHIP_MENU_SETTINGS) + section;
+            const int top = pause ? pause->rows[0] + 33 : 89;
+            const int stride = paired ? ((pause ? 216 : 210) - top) / (int)visible : dy;
+            ship_menu_target(view | (visible < BIND_ROWS + extra ? LINK_MENU_SCROLLABLE : 0),
+                             i, x, paired ? top + (int)(i - first) * stride : y, 490 - x, stride);
+        }
         const LinkInputCommand row = binding_target(port, kind, i, extra);
         const char *label, *value = NULL;
         if (i == BIND_DONE_ROW + extra) label = message(game, 219);
@@ -1350,8 +1393,16 @@ static void map_draw(const ShipGame *game, ShipSettingsPage section, ShipExtende
     }
     rows[count] = (ShipTextRow){ship_port_text(language, PORT_INPUT_RESET_DEFAULTS), NULL, selection == count};
     rows[count + 1] = (ShipTextRow){message(game, 219), NULL, selection == count + 1};
+    const int top = pause ? pause->rows[0] + 33 : 89, bottom = pause ? 211 : 200;
     ship_text_fit_rows(fit, text, rows, total, map == LINK_MAP_MENU ? &page->map_scroll_fields : NULL,
-                       first, MAP_VISIBLE, x, pause ? pause->rows[0] + 33 : 89, 490, pause ? 211 : 200, !pause);
+                       first, MAP_VISIBLE, x, top, 490, bottom, !pause);
+    if (!pause || game->host->frame.pause_menu) {
+        const unsigned view = (pause ? SHIP_MENU_PAUSE_SETTINGS : SHIP_MENU_SETTINGS) + section;
+        const int stride = (bottom - top) / MAP_VISIBLE;
+        for (unsigned i = first; i < total && i < first + MAP_VISIBLE; ++i)
+            ship_menu_target(view | (total > MAP_VISIBLE ? LINK_MENU_SCROLLABLE : 0),
+                             i, x, top + (int)(i - first) * stride, 490 - x, stride);
+    }
     if (selection >= count) return;
     /* How to delete the focused action's newest mapping. */
     const unsigned action = map_action(map, selection);
@@ -1400,7 +1451,8 @@ static void music_picker_draw(const ShipGame *game, ShipExtendedTextRenderer *te
     for (int over = ship_text_pause_width(fit, path, height) - (path_right - x); over > 0 && *path; ++path)
         over -= ship_text_pause_width(fit, (const char[]){*path, '\0'}, height);
     ship_text_pause_clip(fit, path, x, top, path_right, height, SHIP_PAUSE_TEXT_DISABLED, !pause, 0);
-    const unsigned view = pause ? SHIP_MENU_PAUSE_MUSIC_PICKER : SHIP_MENU_MUSIC_PICKER;
+    const unsigned view = (pause ? SHIP_MENU_PAUSE_MUSIC_PICKER : SHIP_MENU_MUSIC_PICKER) |
+                          (picker->count > LINK_MUSIC_PICK_ROWS ? LINK_MENU_SCROLLABLE : 0);
     for (unsigned i = 0; i < LINK_MUSIC_PICK_ROWS && picker->first + i < picker->count; ++i) {
         const int y = top + (int)(i + 1) * stride;
         const char *label = picker->label[i];

@@ -3760,6 +3760,7 @@ int main(int argc, char **argv)
                 if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) watch_pressed |= PAD_SQUARE;
                 if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) watch_pressed |= PAD_START;
             }
+            menu_cursor_event(&ev);
             if (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST)
                 last_race_present = 0;
             if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE &&
@@ -3776,6 +3777,11 @@ int main(int argc, char **argv)
                 ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
                 menu_touch = (MenuTouch){0};
             if (ev.type == SDL_EVENT_QUIT) running = false;
+            else if (!play_path && solo_game && !record_legacy &&
+                     (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+                      ev.type == SDL_EVENT_MOUSE_WHEEL || (ev.type == SDL_EVENT_MOUSE_MOTION && menu_touch.tracking)) &&
+                     SDL_ConvertEventToRenderCoordinates(renderer, &ev))
+                menu_mouse_event(&menu_touch, &ev);
             else if (!play_path && (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_UP ||
                      ev.type == SDL_EVENT_FINGER_MOTION || ev.type == SDL_EVENT_FINGER_CANCELED)) {
                 bool overlay = false;
@@ -4374,8 +4380,11 @@ int main(int argc, char **argv)
         if (dev.on && !playing) live |= dev_live_pad(&dev, ref); /* dev: */
         /* A pad action on this field wins; never replace an existing selection. */
         const bool can_tap = last->phase == PHASE_MENU || (last->phase == PHASE_RACE && last->halt == 1);
-        if (!live && !capturing && !playing && can_tap) menu_tap = menu_touch.pending;
-        menu_touch.pending = 0;
+        if (!live && !capturing && !playing && can_tap) menu_tap = menu_pointer_take(&menu_touch);
+        else {
+            menu_touch.pending = 0;
+            menu_touch.wheel = 0;
+        }
 
         phase_split(PHASE_DBG_INPUT);
         if (profiling) perf_mark = osd_split(&osd, PERF_INPUT, perf_mark);
@@ -5987,7 +5996,10 @@ int main(int argc, char **argv)
         hint_wait += SDL_GetTicksNS() - present_start;
 #endif
         if (!presented) menu_touch.picture.view = 0;
-        if (menu_touch.picture.view != previous_menu_view) menu_touch.pressed = 0;
+        if (menu_touch.picture.view != previous_menu_view) {
+            menu_touch.pressed = 0;
+            menu_touch.wheel = 0;
+        }
         if (profiling) perf_mark = osd_split(&osd, PERF_PRESENT, perf_mark);
         if (presented) {
             const uint64_t now = SDL_GetTicksNS();

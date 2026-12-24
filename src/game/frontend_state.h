@@ -2,6 +2,7 @@
 #ifndef SHIP_GAME_FRONTEND_STATE_H
 #define SHIP_GAME_FRONTEND_STATE_H
 #include <libgte.h>
+#include "wipe/link.h"
 #include "roster_entry.h"
 #include "player_slots.h"
 #include "countdown_state.h"
@@ -25,7 +26,7 @@ void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h);
 
 static inline int ship_menu_tapped_row(uint32_t tap, unsigned view)
 {
-    return tap >> 8 == view ? (int)(tap & 255) - 1 : -1;
+    return (tap & ~LINK_MENU_CLICK) >> 8 == view ? (int)(tap & 255) - 1 : -1;
 }
 
 /* Retail 800fc888 and 80113d98. The entry argument may differ from setup. */

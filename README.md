@@ -123,6 +123,8 @@ See [comparisons and captures](BUILDING.md#comparisons-and-captures).
 
 ## Settings and files
 
+Left-click a menu item to select it or advance its value. Right-click a value to step back. Use the mouse wheel to scroll long lists. Keyboard or gamepad input hides the cursor until you use the mouse again.
+
 ### Language
 
 Choose **Русский** on the startup screen for Russian. In the native game, open **Options → Game Setup → Language** from the main menu or while paused. Left and right cycle through the languages; confirm or tap to advance. Changes take effect immediately and are saved for future launches.

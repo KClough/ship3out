@@ -252,6 +252,59 @@ static void menu_targets(void)
     event.type = SDL_EVENT_FINGER_UP;
     event.x = 190.0f / 960;
     assert(menu_touch_event(&touch, &event, 960, 640, false) && !touch.pending);
+    SDL_Event mouse = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
+                                  .x = 190, .y = 147}};
+    menu_mouse_event(&touch, &mouse);
+    assert(!menu_pointer_take(&touch));
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    menu_mouse_event(&touch, &mouse);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_CLICK | 0x404));
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    mouse.button.button = SDL_BUTTON_RIGHT;
+    menu_mouse_event(&touch, &mouse);
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    menu_mouse_event(&touch, &mouse);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_REVERSE | 0x404));
+    mouse.button.which = SDL_TOUCH_MOUSEID;
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    menu_mouse_event(&touch, &mouse);
+    assert(!touch.tracking);
+
+    SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL, .y = 1}};
+    menu_mouse_event(&touch, &wheel);
+    assert(!menu_pointer_take(&touch));
+    touch.picture.view |= LINK_MENU_SCROLLABLE;
+    wheel.wheel.y = 0.5f;
+    menu_mouse_event(&touch, &wheel);
+    assert(!menu_pointer_take(&touch));
+    menu_mouse_event(&touch, &wheel);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x401));
+    wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    wheel.wheel.y = 2;
+    menu_mouse_event(&touch, &wheel);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x402));
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x402));
+    assert(!menu_pointer_take(&touch));
+
+    assert(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy"));
+    assert(SDL_Init(SDL_INIT_VIDEO));
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_KEY_DOWN});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&mouse); /* synthetic mouse from a finger */
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_MOUSE_MOTION});
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .value = 100}});
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .value = -16000}});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&wheel);
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_MOUSE_BUTTON_DOWN});
+    assert(SDL_CursorVisible());
+    SDL_Quit();
 
     event.type = SDL_EVENT_FINGER_DOWN;
     assert(menu_touch_event(&touch, &event, 960, 640, false));

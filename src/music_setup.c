@@ -499,6 +499,16 @@ static void move(MusicSetup *setup, unsigned step)
     switch (step) {
     case LINK_MUSIC_STEP_UP: picker->selected = picker->selected ? picker->selected - 1 : last; break;
     case LINK_MUSIC_STEP_DOWN: picker->selected = picker->selected < last ? picker->selected + 1 : 0; break;
+    case LINK_MUSIC_STEP_SCROLL_UP:
+        if (!setup->top) return;
+        --setup->top;
+        --picker->selected;
+        break;
+    case LINK_MUSIC_STEP_SCROLL_DOWN:
+        if (setup->top + ROWS >= picker->count) return;
+        ++setup->top;
+        ++picker->selected;
+        break;
     case LINK_MUSIC_STEP_PAGE_UP:
         picker->selected = picker->selected > ROWS ? picker->selected - ROWS : 0;
         setup->top = setup->top > ROWS ? setup->top - ROWS : 0;

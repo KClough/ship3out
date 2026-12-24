@@ -70,8 +70,13 @@ void ship_menu_options(ShipPauseMenu *s)
     ShipRaceMenu *r = s->race;
     const ShipMenuText *m = r->text;
     static const int32_t labels[4] = {0x94, 0x95, 0x41, 0xdb};
-    const int target = ship_menu_tapped_row(r->input->tap, SHIP_MENU_PAUSE_AUDIO);
-    if (target >= 0 && target < 4) *s->option = target;
+    const uint32_t tap = r->input->tap;
+    const bool reverse = tap & LINK_MENU_REVERSE;
+    const int target = ship_menu_tapped_row(tap & ~LINK_MENU_REVERSE, SHIP_MENU_PAUSE_AUDIO);
+    if (target >= 0 && target < (reverse ? 3 : 4)) {
+        *s->option = target;
+        if (target < 3 && (reverse || (tap & LINK_MENU_CLICK))) r->input->touch_confirm = reverse ? 3 : 4;
+    }
     if (ship_menu_publishing(m)) {
         int32_t row = 1;
         for (int32_t i = 0; i < 4; ++i) {
@@ -164,7 +169,7 @@ void ship_menu_options(ShipPauseMenu *s)
     }
     ship_sound_cd_volume(r->sound, (uint8_t)(r->setup->music_volume * 255 / 100));
     ship_sound_master_volume(r->sound, (uint8_t)r->setup->sfx_volume, (uint8_t)r->setup->sfx_volume);
-    if ((target == 3 || ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)) && *s->option == 3) {
+    if (((target == 3 && !reverse) || ship_menu_input(r->input, 5) || ship_menu_input(r->input, 6)) && *s->option == 3) {
         ship_sound_effect_play(r->sound, r->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
         *r->options = 0; *r->page = 0;
     }

@@ -885,6 +885,11 @@ static void frontend_video_check(void)
     const unsigned tap = menu->view << 8;
     assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_VIDEO);
     assert(menu->targets[15].w && menu->targets[15].y + menu->targets[15].h < 213);
+    split_menu_frame(0, LINK_MENU_CLICK | (tap + 12), 11);
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    split_menu_frame(0, LINK_MENU_REVERSE | (tap + 12), 11);
+    assert(!(s->values.flags & LINK_SETTINGS_SIM_MASK));
+    split_menu_frame(0, tap + 1, 11);
     split_menu_frame(PAD_RIGHT, 0, 11);
     assert(s->changed && s->values.video_preset == VIDEO_CLASSIC);
     split_menu_frame(0, 0, 11);
@@ -936,6 +941,18 @@ static void frontend_video_check(void)
     split_menu_frame(0, (menu->view << 8) + back + 2, 11);
     split_menu_frame(PAD_LEFT, 0, 11);
     assert(!(s->values.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL));
+
+    s->page = SHIP_SETTINGS_MAP_1;
+    s->row = 0;
+    split_menu_frame(0, 0, 11);
+    assert(menu->view & LINK_MENU_SCROLLABLE);
+    const unsigned wheel = LINK_MENU_WHEEL | ((menu->view & 255) << 8);
+    split_menu_frame(0, wheel | 1, 11);
+    assert(menu->targets[0].w && !s->row);
+    split_menu_frame(0, wheel | 2, 11);
+    assert(!menu->targets[0].w && menu->targets[1].w && !s->input_command.op);
+    split_menu_frame(0, wheel | 1, 11);
+    assert(menu->targets[0].w && !s->input_command.op);
 }
 
 static void detached_action_step(unsigned phase, uint16_t held, uint32_t axes)
