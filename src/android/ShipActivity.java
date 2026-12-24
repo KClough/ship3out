@@ -173,7 +173,8 @@ public class ShipActivity extends SDLActivity {
             View pad = new View(ctx);
             pad.setBackgroundColor(Color.BLACK);
             pad.setKeepScreenOn(true);
-            pad.setOnTouchListener((v, e) -> { rearTouch(v, e); return true; });
+            boolean swap = new java.io.File(getFilesDir(), "rear_swap.txt").exists();
+            pad.setOnTouchListener((v, e) -> { rearTouch(v, e, swap); return true; });
             pc.getMethod("setPresentationView", View.class).invoke(presentation, pad);
             if (!rearStarting) return; /* ended meanwhile */
             /* Only now does the cover screen replace the inner brake zones. */
@@ -190,12 +191,11 @@ public class ShipActivity extends SDLActivity {
         }
     }
 
-    private void rearTouch(View v, MotionEvent e) {
+    private void rearTouch(View v, MotionEvent e, boolean swap) {
         int action = e.getActionMasked(), bits = 0;
         if (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) {
             boolean wide = v.getWidth() >= v.getHeight();
             float size = Math.max(1, wide ? v.getWidth() : v.getHeight());
-            boolean swap = new java.io.File(getFilesDir(), "rear_swap.txt").exists();
             for (int i = 0; i < e.getPointerCount(); ++i) {
                 if (action == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex()) continue;
                 float nx = e.getX(i) / Math.max(1, v.getWidth()), ny = e.getY(i) / Math.max(1, v.getHeight());
@@ -205,9 +205,6 @@ public class ShipActivity extends SDLActivity {
                 bits |= first != swap ? REAR_R2 : REAR_L2;
             }
         }
-        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
-            Log.i("ship3out", "rear: touch " + (int)e.getX(e.getActionIndex()) + "," + (int)e.getY(e.getActionIndex())
-                  + " of " + v.getWidth() + "x" + v.getHeight() + " -> " + bits);
         if ((bits & ~rearHeld) != 0) rearBuzz();
         rearHeld = bits;
         rearButtons(bits | (rearActive ? REAR_ON : 0));
@@ -248,7 +245,7 @@ public class ShipActivity extends SDLActivity {
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
         if (innerScreen()) startRear();
-        else if (rearActive) stopRear();
+        else stopRear();
     }
 
     @Override

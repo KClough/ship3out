@@ -478,7 +478,16 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  }
  
  static bool VULKAN_WaitForSwapchain(
-@@ -10144,6 +10211,7 @@
+@@ -10140,10 +10207,16 @@
+         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
+         SDL_assert(videoDevice);
+         SDL_assert(videoDevice->Vulkan_CreateSurface);
++        // The old swapchain must go before its surface.
++        if (!VULKAN_Wait((SDL_GPURenderer *)renderer)) {
++            return false;
++        }
++        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+         renderer->vkDestroySurfaceKHR(
                  renderer->instance,
                  windowData->surface,
                  NULL);
@@ -486,7 +495,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
          if (!videoDevice->Vulkan_CreateSurface(
                  videoDevice,
                  windowData->window,
-@@ -11254,6 +11322,7 @@
+@@ -11254,6 +11327,7 @@
      }
          CHECK(KHR_swapchain)
          else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
@@ -494,7 +503,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
      }
  
-@@ -11269,7 +11338,10 @@
+@@ -11269,7 +11343,10 @@
          supports->KHR_driver_properties +
          supports->KHR_portability_subset +
          supports->MSFT_layered_driver +
@@ -506,7 +515,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  }
  
  static inline void CreateDeviceExtensionArray(
-@@ -11287,6 +11359,9 @@
+@@ -11287,6 +11364,9 @@
      CHECK(KHR_portability_subset)
      CHECK(MSFT_layered_driver)
      CHECK(EXT_texture_compression_astc_hdr)
@@ -516,7 +525,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
  }
  
-@@ -12847,6 +12922,14 @@
+@@ -12847,6 +12927,14 @@
          renderer->props,
          SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING,
          driverVer);

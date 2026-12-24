@@ -1505,14 +1505,16 @@ static int flex_top(int oh)
 }
 
 /* Height of the game area, easing between full screen and the flex top half
- * so folding/unfolding slides the picture instead of jumping. */
+ * so folding/unfolding slides the picture instead of jumping. A resize snaps. */
 static float flex_game_height(int oh, bool *moving)
 {
     static float height;
+    static int last_oh;
     static uint64_t last_ns;
     const uint64_t now = SDL_GetTicksNS();
     const float target = flex_top(oh) ? (float)flex_top(oh) : (float)oh;
-    if (height <= 0 || height > oh) height = target;
+    if (oh != last_oh) height = target;
+    last_oh = oh;
     const float dt = last_ns ? (float)(now - last_ns) / 1e9f : 0;
     last_ns = now;
     const float k = 1 - SDL_expf(-SDL_min(dt, 0.1f) * 14.0f); /* ~0.3 s to settle */
