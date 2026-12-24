@@ -2,6 +2,38 @@
 #include "wipe/pad.h"
 #include <float.h>
 
+/* Fold cover screen (ShipActivity.rearButtons): bit 0 = L2, bit 1 = R2. */
+static SDL_AtomicInt rear_buttons;
+static SDL_AtomicInt hinge;
+
+void touch_pad_set_foldable(bool foldable)
+{
+    SDL_SetAtomicInt(&hinge, foldable);
+}
+
+#ifdef __ANDROID__
+#include <jni.h>
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_rearButtons(JNIEnv *env, jclass activity, jint buttons)
+{
+    (void)env;
+    (void)activity;
+    SDL_SetAtomicInt(&rear_buttons, buttons);
+}
+
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_foldable(JNIEnv *env, jclass activity, jboolean foldable)
+{
+    (void)env;
+    (void)activity;
+    touch_pad_set_foldable(foldable);
+}
+#endif
+
+static uint16_t rear_pad(void)
+{
+    const int bits = SDL_GetAtomicInt(&rear_buttons);
+    return (bits & 1 ? PAD_L2 : 0) | (bits & 2 ? PAD_R2 : 0);
+}
+
 enum { DIRECTIONS = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT };
 /* Positions in a 540-unit landscape height, inset from the safe edges. */
 enum { STEER, CONFIRM, BACK, PLAY, START, BRAKE_L, BRAKE_R, BOOST, FIRE, THROTTLE, VIEW, REAR, DROP, DELETE };
@@ -57,6 +89,9 @@ void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, fl
     pad->menu = menu;
     pad->digital = digital;
     pad->count = 0;
+    pad->brake_zones = !menu && height > 0 && (float)width / height < 1.5f && (float)width / height > 0.67f;
+    pad->zones[0] = (TouchControl){{0, 0}, 0, PAD_L2, BRAKE_L};
+    pad->zones[1] = (TouchControl){{0, 0}, 0, PAD_R2, BRAKE_R};
     const float layout = SDL_min(safe.h / 540.0f, safe.w / 780.0f);
     const float radius = 24 * display_scale;
     const float s = pad->scale = SDL_max(layout, radius / 27);
@@ -170,6 +205,9 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
     if (event->type == SDL_EVENT_FINGER_DOWN) {
         if (finger) return;
         const TouchControl *control = pad->visible ? control_at(pad, point) : NULL;
+        if (pad->visible && !control && pad->brake_zones && SDL_GetAtomicInt(&hinge) &&
+            !(SDL_GetAtomicInt(&rear_buttons) & 4))
+            control = &pad->zones[point.x < pad->safe.x + pad->safe.w * 0.5f ? 0 : 1];
         if (pad->visible && !control) return;
         const bool tap = !pad->visible && alone;
         if (!tap) {
@@ -178,8 +216,9 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
         }
         if (!free_slot) return;
         if (steering && control == &pad->controls[0]) control = NULL;
+        const bool slide = control && control->icon == THROTTLE && !pad->menu;
         *free_slot = (TouchFinger){.device = event->touchID, .id = event->fingerID, .down = point, .at = point,
-            .since = event->timestamp, .control = control, .active = true, .tap = tap};
+            .since = event->timestamp, .control = control, .active = true, .tap = tap, .slide = slide};
         if (control && control->button) pad->pressed |= control->button;
         else if (control && pad->digital) pad->pressed = (pad->pressed & ~DIRECTIONS) | direction(pad, free_slot);
     } else if (finger) {
@@ -190,6 +229,23 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
                 /* A drag has one current direction, not a queue of crossed directions. */
                 pad->pressed = (pad->pressed & ~DIRECTIONS) | next;
             } else finger->at = point;
+            if (finger->slide) {
+                /* Sliding from the throttle onto fire or boost presses it too, throttle kept. */
+                const TouchControl *over = NULL;
+                float nearest = FLT_MAX;
+                for (unsigned i = 1; i < pad->count; ++i) {
+                    const TouchControl *c = &pad->controls[i];
+                    if (c->icon != FIRE && c->icon != BOOST) continue;
+                    const float x = point.x - c->center.x, y = point.y - c->center.y, d = x*x + y*y;
+                    const float reach = c->radius * 1.2f;
+                    if (d <= reach * reach && d < nearest) { nearest = d; over = c; }
+                }
+                if (over && over != finger->extra) {
+                    pad->pressed |= over->button;
+                    finger->slid |= over->button;
+                }
+                finger->extra = over;
+            }
             if (finger->tap && !near(point, finger->down, 21 * pad->scale)) {
                 finger->tap = false;
                 pad->taps = 0;
@@ -200,6 +256,7 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
             finger->active = false;
             if (event->type == SDL_EVENT_FINGER_CANCELED) {
                 pad->taps = 0;
+                pad->pressed &= ~finger->slid;
                 if (finger->control) pad->pressed &= ~(finger->control->button ? finger->control->button :
                     pad->digital ? direction(pad, finger) : 0);
             } else if (tap) {
@@ -232,12 +289,14 @@ static SDL_FPoint stick(const TouchFinger *finger)
 
 TouchSample touch_pad_sample(TouchPad *pad)
 {
-    if (!pad->visible) return (TouchSample){0};
+    if (!pad->visible) return (TouchSample){.buttons = pad->menu ? 0 : rear_pad()};
     /* Releasing the stick centers it; it does not change the controller type. */
     TouchSample sample = {.buttons = pad->pressed, .axes = pad->digital ? 0 : 0x80808080u};
     pad->pressed = 0;
+    if (!pad->menu) sample.buttons |= rear_pad();
     for (unsigned i = 0; i < TOUCH_FINGERS; ++i) {
         const TouchFinger *finger = &pad->fingers[i];
+        if (finger->active && finger->extra) sample.buttons |= finger->extra->button;
         if (!finger->active || !finger->control) continue;
         sample.buttons |= finger->control->button;
         if (finger->control->button) continue;
@@ -323,6 +382,7 @@ void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer)
     uint16_t held = pad->pressed;
     for (unsigned i = 0; i < TOUCH_FINGERS; ++i) {
         const TouchFinger *f = &pad->fingers[i];
+        if (f->active && f->extra) held |= f->extra->button;
         if (!f->active || !f->control) continue;
         held |= f->control->button;
         if (!f->control->button) steer = f;

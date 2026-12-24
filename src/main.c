@@ -116,6 +116,16 @@ extern char **environ;
 #ifdef __ANDROID__
 static SDL_AtomicInt android_back;
 static SDL_AtomicInt android_display_event;
+/* Fold flex mode: half-opened with a horizontal hinge. Game above flex_top, touch controls below flex_bottom. */
+static SDL_AtomicInt android_flex_top, android_flex_bottom;
+
+JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_flexFold(JNIEnv *env, jclass activity, jint top, jint bottom)
+{
+    (void)env;
+    (void)activity;
+    SDL_SetAtomicInt(&android_flex_bottom, bottom);
+    SDL_SetAtomicInt(&android_flex_top, top);
+}
 
 JNIEXPORT void JNICALL Java_org_ship3out_game_ShipActivity_systemBack(JNIEnv *env, jclass activity)
 {
@@ -1482,6 +1492,37 @@ static void set_window_title(SDL_Window *window, const Machine *machines, const 
     SDL_SetWindowTitle(window, title);
 }
 
+#ifdef SHIP_TOUCH_PAD
+static int flex_top(int oh)
+{
+#ifdef __ANDROID__
+    const int top = SDL_GetAtomicInt(&android_flex_top);
+    return top > oh / 4 && top < oh ? top : 0;
+#else
+    (void)oh;
+    return 0;
+#endif
+}
+
+/* Height of the game area, easing between full screen and the flex top half
+ * so folding/unfolding slides the picture instead of jumping. */
+static float flex_game_height(int oh, bool *moving)
+{
+    static float height;
+    static uint64_t last_ns;
+    const uint64_t now = SDL_GetTicksNS();
+    const float target = flex_top(oh) ? (float)flex_top(oh) : (float)oh;
+    if (height <= 0 || height > oh) height = target;
+    const float dt = last_ns ? (float)(now - last_ns) / 1e9f : 0;
+    last_ns = now;
+    const float k = 1 - SDL_expf(-SDL_min(dt, 0.1f) * 14.0f); /* ~0.3 s to settle */
+    height += (target - height) * k;
+    if (SDL_fabsf(target - height) < 0.75f) height = target;
+    if (moving) *moving = height != target;
+    return height;
+}
+#endif
+
 /* Where a picture goes in a cell, which is the whole cell under ASPECT_OFF. */
 static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
 {
@@ -2487,6 +2528,15 @@ static void layout_touch_pad(TouchPad *pad, SDL_Renderer *renderer, const LinkFr
     if (!SDL_GetRenderOutputSize(renderer, &w, &h)) return;
     SDL_Rect safe;
     if (!SDL_GetRenderSafeArea(renderer, &safe)) safe = (SDL_Rect){0, 0, w, h};
+#ifdef __ANDROID__
+    if (flex_top(h)) {
+        const int bottom = SDL_max(SDL_GetAtomicInt(&android_flex_bottom), flex_top(h));
+        if (bottom < h && safe.y < bottom) {
+            safe.h = safe.y + safe.h - bottom;
+            safe.y = bottom;
+        }
+    }
+#endif
 #ifdef __EMSCRIPTEN__
     const float scale = ship_web_touch_scale();
 #else
@@ -5564,7 +5614,9 @@ int main(int argc, char **argv)
             osd_mode != OSD_CURRENT && (!paced || present_period) &&
             (!use_r || (r_scene.field.serial && !(r_scene.field.head.flags & SCENE_FIELD_UI)));
 #ifdef SHIP_TOUCH_PAD
-        if (!playing) race_window = false;
+        bool flex_moving = false;
+        const float flex_height = flex_game_height(oh, &flex_moving);
+        if (!playing || flex_top(oh) || flex_moving) race_window = false;
 #endif
         const bool defer_clear = !pattern && !announce_switch && !renderer_notice && race_window && last_race_present && presented_osd == osd_mode &&
             SDL_GetTicksNS() - last_race_present < 100 * SDL_NS_PER_MS;
@@ -5612,6 +5664,9 @@ int main(int argc, char **argv)
             if (!shown[c]) continue;
             SDL_FRect cell = focus >= 0 ? (SDL_FRect){ 0, 0, (float)ow, (float)oh }
                                         : (SDL_FRect){ c * (float)ow / cell_count, 0, (float)ow / cell_count, (float)oh };
+#ifdef SHIP_TOUCH_PAD
+            if ((focus >= 0 || cell_count == 1) && flex_height < oh) cell.h = flex_height;
+#endif
             panes[c] = cell;
             Machine *m = &machines[cfg.view.cells[c].machine];
             if (!cfg.view.cells[c].r) {

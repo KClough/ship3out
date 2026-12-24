@@ -264,9 +264,77 @@ static void menu_targets(void)
     assert(menu_touch_event(&touch, &event, 960, 640, false) && !touch.pending);
 }
 
+/* A finger that starts on the throttle presses fire when it slides onto it, throttle kept. */
+static void throttle_slide(void)
+{
+    {
+        TouchPad pad = {0};
+        const SDL_Rect safe = {0, 0, 960, 540};
+        touch_pad_configure(&pad, 960, 540, safe, 1, false, false, TOUCH_OVERLAY_ON);
+        const TouchControl *throttle = NULL, *fire = NULL;
+        for (unsigned i = 0; i < pad.count; ++i) {
+            if (pad.controls[i].button == PAD_CROSS) throttle = &pad.controls[i];
+            if (pad.controls[i].button == PAD_CIRCLE) fire = &pad.controls[i];
+        }
+        assert(throttle && fire);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 100);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, fire->center.x, fire->center.y, 150);
+        assert(touch_pad_sample(&pad).buttons == (PAD_CROSS | PAD_CIRCLE));
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, throttle->center.x, throttle->center.y, 200);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, throttle->center.x, throttle->center.y, 250);
+        assert(touch_pad_sample(&pad).buttons == 0);   /* lifting the finger releases the throttle */
+    }
+}
+
+/* Sliding only reaches fire and boost, and a cancelled finger leaves nothing queued. */
+static void throttle_slide_limits(void)
+{
+    TouchPad pad = {0};
+    touch_pad_configure(&pad, 960, 540, (SDL_Rect){0, 0, 960, 540}, 1, false, false, TOUCH_OVERLAY_ON);
+    const TouchControl *throttle = &pad.controls[1];
+    assert(throttle->button == PAD_CROSS);
+    for (unsigned i = 2; i < pad.count; ++i) {
+        const TouchControl *c = &pad.controls[i];
+        const uint16_t extra = c->button == PAD_CIRCLE || c->button == PAD_R1 ? c->button : 0;
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 100);
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, c->center.x, c->center.y, 110);
+        assert(touch_pad_sample(&pad).buttons == (PAD_CROSS | extra));
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, c->center.x, c->center.y, 120);
+        assert(!touch_pad_sample(&pad).buttons);
+        for (int back = 0; back <= 1; ++back) { /* cancelled on the button, or after sliding off it */
+            finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 200);
+            finger(&pad, SDL_EVENT_FINGER_MOTION, 1, c->center.x, c->center.y, 210);
+            if (back) finger(&pad, SDL_EVENT_FINGER_MOTION, 1, throttle->center.x, throttle->center.y, 215);
+            finger(&pad, SDL_EVENT_FINGER_CANCELED, 1, c->center.x, c->center.y, 220);
+            assert(!touch_pad_sample(&pad).buttons);
+        }
+    }
+}
+
+/* A near-square screen alone (4:3 tablet, browser) has no hidden brakes; a foldable does. */
+static void brake_zones(void)
+{
+    for (int foldable = 0; foldable <= 1; ++foldable) {
+        TouchPad pad = {0};
+        touch_pad_set_foldable(foldable);
+        touch_pad_configure(&pad, 1024, 768, (SDL_Rect){0, 0, 1024, 768}, 1, false, false, TOUCH_OVERLAY_ON);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, 400, 300, 100);
+        assert(touch_pad_sample(&pad).buttons == (foldable ? PAD_L2 : 0));
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, 400, 300, 110);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, 620, 300, 200);
+        assert(touch_pad_sample(&pad).buttons == (foldable ? PAD_R2 : 0));
+    }
+    touch_pad_set_foldable(false);
+}
+
 int main(int argc, char **argv)
 {
     steering();
+    throttle_slide();
+    throttle_slide_limits();
+    brake_zones();
     visibility();
     compact_controls();
     physical_left_gap();
