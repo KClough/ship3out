@@ -55,7 +55,6 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
     case 22: /* Ц: the foot projects one pixel past the right stem. */
         return left || bottom || (x >= w-sx-sy && x < w-sy);
     case 23: return right || mid || (left && y < h/2); /* Ч */
-    case 24: case 25: return x < 3*sx/4 || x >= w-3*sx/4 || abs(2*x+1-w) < 3*sx/4 || bottom; /* Ш Щ */
     case 26: return (top && x < 2*sx) || (x >= sx &&
         (x < 2*sx || mid || bottom || (right && y >= h/2))); /* Ъ */
     case 27: { /* Ы: leave a counter and a gap even in seven pixels. */
@@ -64,7 +63,6 @@ static bool russian_ink(unsigned letter, int x, int y, int w, int h, int sx, int
         return x < stroke || x >= w-stroke || (x < bowl &&
             (mid || bottom || (x >= bowl-stroke && y >= h/2)));
     }
-    case 28: return left || mid || bottom || (right && y >= h/2); /* Ь */
     case 30: { /* Ю */
         int stroke = w < 5*sx ? 3*sx/4 : sx;
         return x < stroke || x >= w-stroke || (mid && x < 2*stroke) ||
@@ -175,6 +173,13 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
         return distance == 1 && bowl > 7 ? 7 : bowl;
     }
     if (y < 0 || y >= h) return -1;
+    if (letter == 24 || letter == 25) { /* Ш Щ: keep both counters open. */
+        static const u8 upper_stems[] = {1, 5, 15, 10, 0};
+        static const u8 lower_stems[] = {0, 9, 14, 0};
+        int edge = x < w/2 ? x : w-1-x;
+        if (y == h-1) return edge == 0 ? 1 : 0;
+        return (lower ? lower_stems : upper_stems)[edge];
+    }
     if (lower && (letter == 12 || letter == 13)) {
         /* Half of each seven-pixel glyph, from the left stem to the
          * centre. Use the side TIM's coverage levels (15 is clear). */
@@ -186,10 +191,34 @@ static int russian_side(const u8 *tim, const Glyph *face, unsigned letter, int x
         };
         return (letter == 12 ? em : en)[y][x < w/2 ? x : w-1-x];
     }
-    if (lower && letter == 16) {
-        /* р: retain P's rounded shoulder and fit its stem into the x-height. */
+    if ((letter >= 26 && letter <= 28) || (lower && letter == 16)) {
+        /* Ъ and Ы compress the middle of Ь to make room for the arm
+         * or second stem. At x-height the counters need hand fitting. */
+        if (letter == 26) {
+            if (x < 2) return y ? 15 : 2-x;
+            if (lower && y >= 2) {
+                static const u8 bowl[3][5] = {
+                    {0, 1, 2, 4, 10}, {0, 6, 15, 6, 1}, {1, 1, 2, 4, 10},
+                };
+                return bowl[y-2][x-2];
+            }
+            if (x < 4) x -= 2;
+        } else if (letter == 27) {
+            if (lower) {
+                static const u8 yeru[5][7] = {
+                    {1, 5,15,15,15,5,1}, {0, 5,15,15,15,5,0}, {0,1,2,6,15,5,0},
+                    {0, 7,13, 0,15,5,0}, {1, 1, 2, 6,15,5,1},
+                };
+                return yeru[y][x];
+            }
+            if (x >= w-3) return x == w-3 ? 15 : x == w-2 ? 3 : 1;
+            if (x >= 2) x += 3;
+        }
+        Glyph p = face[42 + 'P' - 'A'];
+        if (letter != 16) y = h-1-y;
+        if (!lower) return russian_texel(tim, p, x, y);
         static const u8 rows[] = {0, 2, 3, 5, 6};
-        return russian_texel(tim, face[42 + 'P' - 'A'], x < 2 ? x : x+2, rows[y]);
+        return russian_texel(tim, p, x < 2 ? x : x+2, rows[y]);
     }
     if (letter == 1) {
         /* Б: keep Е's top bar and reflect Р's bowl vertically. */
