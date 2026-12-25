@@ -103,5 +103,7 @@ SECTIONS
     __heap_end = 0x801e9000;
     __stack = 0x801ffff0;
     ASSERT(__heap_end - __heap_start >= 0x10000, "not enough room for dynamic race data")
+    /* Probe metadata stays in the ELF, never in console RAM or on CD. */
+    .psx_layout.v1 0 (INFO) : { KEEP(*(.psx_layout.v1)) }
     /DISCARD/ : { *(.reginfo .MIPS.abiflags .pdr .comment .note* .eh_frame*) }
 }

@@ -172,6 +172,8 @@ List each view once in any order. `--compare auto` checks compatible views:
   P defaults to `psx/ship3out.cue` beside the desktop executable, or
   `psx/ship3out.chd` if the CUE is absent.
   `--psx-disc FILE` selects another image with its matching `ship3out.elf` alongside.
+  Rebuild older disc/ELF pairs with `make psx` if P reports missing probe
+  metadata. The desktop harness reads the game layout from that ELF.
   Set `goosestation_cpu_ram_size=8MB` in the environment to test P with
   expanded RAM. Retail E stays at 2 MiB.
   Both card slots are disconnected in runs with P. Use PAL timing for both.
@@ -182,13 +184,15 @@ List each view once in any order. `--compare auto` checks compatible views:
   pixels. The reported CRC32 identifies the matched stream across runs.
 
 ```sh
-build/ship3out --view e,p --replay tests/demos/race1.dmo
+build/ship3out --view e,p --replay tests/demos/race1.dmo --no-verify
 build/ship3out --view e,p,c,r --replay tests/demos/race1.dmo
 ```
 
 E/P checks ship positions, velocities, rotations, speed, progress, laps and
 pickup RNG by race, restart and simulation update. Missing or differing
-updates fail replay verification. Scanout hashes compare pictures separately;
+updates fail replay verification even with `--no-verify`. The first example
+skips the recording's picture checkpoints because the PSX port can output
+a different width from retail. Scanout hashes still compare the two views;
 the first same-size mismatch also produces a pixel mask. Frame timings use
 emulated cycles between display changes, not host wall time. GP0 words
 measure command traffic, not GPU busy time. Nonzero bytes in sampled RAM

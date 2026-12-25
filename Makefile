@@ -952,7 +952,7 @@ $(BUILD)/check-r-scene: tests/r_scene.c $(BUILD)/scene/scene.o Makefile
 E_MACHINE := $(BUILD)/ship3out-machine-e
 E_MACHINE_SRCS := src/emulator/e_machine.c src/emulator/e_card.c src/semantic_guest.c src/semantic_registry.c src/spu.c src/log.c
 E_MACHINE_SRCS += src/emulator/psx_guest.c src/emulator/psx_stats.c
-$(E_MACHINE): src/emulator/psx_guest.h src/emulator/psx_stats.h $(BUILD)/deps/chdr.o
+$(E_MACHINE): src/emulator/psx_guest.h src/emulator/psx_stats.h include/wipe/psx_layout.h $(BUILD)/deps/chdr.o
 $(E_MACHINE): $(E_MACHINE_SRCS) src/emulator/libretro_min.h src/emulator/e_card.h include/wipe/card_image.h include/wipe/file_replace.h include/wipe/link.h include/wipe/log.h include/wipe/spu.h include/wipe/dev.h $(SEMANTIC_HEADERS) | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CHDR_CPPFLAGS) $(CFLAGS) -o $@ $(filter %.c %.o,$^) -ldl -lm
 all: $(E_MACHINE)

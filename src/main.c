@@ -1914,35 +1914,60 @@ typedef struct {
     uint64_t pixels;
 } ClassicComparison;
 
-static void compare_pixels(ClassicComparison *stats, const Machine *m, const uint8_t *replay, const char *dir)
+static bool compare_pixels(ClassicComparison *stats, const Machine *m, const uint8_t *replay,
+                           unsigned replay_width, unsigned width, const char *dir)
 {
     const unsigned w = m->last.width, h = m->last.height;
-    const size_t bytes = (size_t)w * h * 3;
+    const size_t bytes = (size_t)width * h * 3;
     stats->compared++;
-    if (!memcmp(m->rgb, replay, bytes)) return;
+    if (width == w && width == replay_width) {
+        if (!memcmp(m->rgb, replay, bytes)) return true;
+    } else {
+        unsigned y = 0;
+        while (y < h && !memcmp(m->rgb + y * w * 3, replay + y * replay_width * 3, width * 3)) y++;
+        if (y == h) return true;
+    }
     const bool first = stats->different++ == 0;
     uint8_t *diff = first ? malloc(bytes) : NULL;
     unsigned pixels = 0;
-    for (size_t i = 0; i < bytes; i += 3) {
-        const bool changed = memcmp(m->rgb + i, replay + i, 3) != 0;
-        pixels += changed;
-        if (diff) memset(diff + i, changed ? 255 : 0, 3);
+    for (unsigned y = 0; y < h; y++) {
+        const uint8_t *a = m->rgb + y * w * 3, *b = replay + y * replay_width * 3;
+        for (unsigned x = 0; x < width; x++) {
+            const bool changed = memcmp(a + x * 3, b + x * 3, 3) != 0;
+            pixels += changed;
+            if (diff) memset(diff + (y * width + x) * 3, changed ? 255 : 0, 3);
+        }
     }
     stats->pixels += pixels;
-    if (!first) return;
+    if (!first) return false;
     const bool psx = m->kind == MACHINE_E;
     log_printf(stderr, LOG_DIFFERENCE, "%s: first difference at %c frame %u, differing pixels: %u\n",
                psx ? "E vs P" : "L vs C", tag_of(m), m->last.frame, pixels);
     const char *names[] = {psx ? "e" : "l", psx ? "p" : "c", "diff"};
     const uint8_t *images[] = {m->rgb, replay, diff};
+    const unsigned widths[] = {w, replay_width, width};
     for (unsigned i = 0; i < 3; i++) {
         char path[1024];
         if (snprintf(path, sizeof path, "%s/%s-%s-%u-%s.png", dir, names[0], names[1], m->last.frame, names[i]) >= (int)sizeof path ||
-            !images[i] || !ship_shot_png(path, w, h, 3, images[i]))
+            !images[i] || !ship_shot_png(path, widths[i], h, 3, images[i]))
             log_printf(stderr, LOG_DIFFERENCE, "cannot write %s\n", path);
         else printf("wrote %s\n", path);
     }
     free(diff);
+    return false;
+}
+
+/* Retail's PAL display range clips to 509 columns. The core fetches
+ * 508 pixels from VRAM and pads the last column with black. */
+static bool pal_scanout_pair(const Machine *e, const Machine *p)
+{
+    if (e->last.width != 509 || p->last.width != 512 ||
+        e->last.height != 256 || p->last.height != 256) return false;
+    for (unsigned y = 0; y < 256; y++) {
+        const uint8_t *edge = e->rgb + (y * 509 + 508) * 3;
+        if (edge[0] || edge[1] || edge[2]) return false;
+    }
+    return true;
 }
 
 /* Replace the previous run's capture pairs without touching other files. */
@@ -3713,6 +3738,7 @@ int main(int argc, char **argv)
     PsxComparison *psx = compare_psx ? calloc(1, sizeof *psx) : NULL;
     if (compare_psx && !psx) return 1;
     ClassicComparison psx_pixels = {0};
+    unsigned pal_scanouts = 0;
     if (semantic_any || check_classic || compare_psx) {
         if (!desync_dir) {
             if (snprintf(default_desync_dir, sizeof default_desync_dir, "%s/desync", shot_dir) >=
@@ -4599,8 +4625,15 @@ int main(int argc, char **argv)
                 devices = (LinkControllers){0};
                 race_actions = false;
             } else if (playing) {
+                /* P boots from CD and can outlast the tape's entire boot
+                 * segment. Movies need fresh button edges, not a held pad.
+                 * Stop at the first menu poll, before the settle interval. */
+                const bool skip_intro = m->kind == MACHINE_P && m->part == DEMO_BOOT &&
+                    m->settle < 0 && phase == PHASE_ELSEWHERE &&
+                    demo_part_over(played, &m->cursor) && demo_has_next_part(played, &m->cursor);
                 pad = demo_pad(played, &m->cursor, phase, m->last.screen);
                 devices = m->cursor.controllers;
+                if (skip_intro && m->last.frame % 10 < 5) pad |= PAD_START;
             }
             /* dev: the harness bits.  They are state, applied at the race
              * update itself, so unlike the pad no machine takes them late. */
@@ -5283,7 +5316,7 @@ int main(int argc, char **argv)
                 osd_add(&osd, PERF_RENDER, elapsed);
                 perf_mark += elapsed;
             }
-            compare_pixels(&classic_stats, sim, native, desync_dir);
+            compare_pixels(&classic_stats, sim, native, sim->last.width, sim->last.width, desync_dir);
         }
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
@@ -5419,17 +5452,26 @@ int main(int argc, char **argv)
                                cand->name, ref->name, ref_k);
                 }
                 if (loading) continue;
+                const bool ep = (ref->kind == MACHINE_E && cand->kind == MACHINE_P) ||
+                                (ref->kind == MACHINE_P && cand->kind == MACHINE_E);
                 bool same = ref->last.width == cand->last.width && ref->last.height == cand->last.height;
-                const char *how = same ? "a different picture" : "a different size";
-                if (same && (!verification_hash(ref) || !verification_hash(cand))) {
-                    log_printf(stderr, LOG_DIFFERENCE, "cannot verify machine scanouts at race frame %u\n", ref_k);
-                    failed = true;
-                    break;
-                }
-                same = same && ref->hash == cand->hash;
-                if (c == p_machine && !same && ref->last.width == cand->last.width &&
-                    ref->last.height == cand->last.height)
-                    compare_pixels(&psx_pixels, ref, cand->rgb, desync_dir);
+                const char *how = "a different picture";
+                if (ep) {
+                    const Machine *e = &machines[e_machine], *p = &machines[p_machine];
+                    const bool cropped = !same && pal_scanout_pair(e, p);
+                    if (cropped) pal_scanouts++;
+                    if (same || cropped)
+                        same = compare_pixels(&psx_pixels, e, p->rgb, p->last.width,
+                                              cropped ? 508 : e->last.width, desync_dir);
+                    else how = "a different size";
+                } else if (same) {
+                    if (!verification_hash(ref) || !verification_hash(cand)) {
+                        log_printf(stderr, LOG_DIFFERENCE, "cannot verify machine scanouts at race frame %u\n", ref_k);
+                        failed = true;
+                        break;
+                    }
+                    same = ref->hash == cand->hash;
+                } else how = "a different size";
                 compared[c]++;
                 if (semantic[c]) semantic_picture(semantic[c], (uint32_t)ref->seam, ref_k, same, stdout);
                 if (!same) {
@@ -5443,10 +5485,10 @@ int main(int argc, char **argv)
                         picture_diverged[c] = true;
                         desync_from[c] = ref_k;
                         desyncs[c]++;
-                        /* Pixel masks capture the first equal-size E/P mismatch.
+                        /* Pixel masks capture the first comparable E/P mismatch.
                          * A different presentation cadence can disagree every
                          * other field; don't write gigabytes of duplicate pairs. */
-                        if (c != p_machine || desyncs[c] == 1)
+                        if (!ep || desyncs[c] == 1)
                             desync_shoot(desync_dir, ++desync_episodes, ref, cand, ref_k);
                     }
                 } else if (picture_diverged[c]) {
@@ -6425,8 +6467,11 @@ int main(int argc, char **argv)
     bool semantic_ok = true;
     if (psx) {
         semantic_ok = psx_compare_report(psx, play_path && machines[REF].starts);
+        if (pal_scanouts)
+            printf("E vs P: %u PAL pictures compared at 508x256 (E: 1 black padding column, P: 4 extra columns)\n",
+                   pal_scanouts);
         if (psx_pixels.different)
-            printf("E vs P: %llu differing pixels over %u equal-size mismatching pictures\n",
+            printf("E vs P: %llu differing pixels over %u mismatching pictures\n",
                    (unsigned long long)psx_pixels.pixels, psx_pixels.different);
         free(psx);
     }

@@ -1,6 +1,7 @@
 /* Bind P's probes to the exact resident program and frontend overlay on disc.
  * src/psx/disc.py writes the former at 80010000 and the latter as MENU.BIN. */
 #include "psx_guest.h"
+#include "wipe/psx_layout.h"
 
 #include <fcntl.h>
 #include <libchdr/cdrom.h>
@@ -14,7 +15,8 @@
 
 /* The guest is always little-endian ELF32, including on hosts (macOS)
  * without a system ELF header. Only the fields used below are named. */
-enum { ET_EXEC = 2, EM_MIPS = 8, SHT_SYMTAB = 2, SHT_NOBITS = 8, SHF_EXECINSTR = 4, SHN_ABS = 0xfff1 };
+enum { ET_EXEC = 2, EM_MIPS = 8, SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_NOBITS = 8,
+       SHF_ALLOC = 2, SHF_EXECINSTR = 4, SHN_ABS = 0xfff1 };
 typedef struct {
     uint8_t e_ident[16];
     uint16_t e_type, e_machine;
@@ -149,6 +151,33 @@ static bool matches(Disc *disc, Extent file, uint32_t offset, const uint8_t *cod
     return true;
 }
 
+static bool probe_layout(Image elf, const Elf32_Ehdr *h, const Elf32_Shdr *sections, PsxLayout *layout)
+{
+    if (h->shstrndx >= h->e_shnum) return false;
+    const Elf32_Shdr *strings = sections + h->shstrndx;
+    const char *names = span(elf, strings->sh_offset, strings->sh_size);
+    if (!names || !strings->sh_size || names[strings->sh_size - 1]) return false;
+    const void *data = NULL;
+    for (unsigned i = 0; i < h->e_shnum; ++i) {
+        const Elf32_Shdr *s = sections + i;
+        if (s->name >= strings->sh_size) return false;
+        if (strcmp(names + s->name, PSX_LAYOUT_SECTION)) continue;
+        if (data || s->sh_type != SHT_PROGBITS || (s->sh_flags & SHF_ALLOC) || s->sh_size != sizeof *layout)
+            return false;
+        data = span(elf, s->sh_offset, s->sh_size);
+        if (!data) return false;
+    }
+    if (!data) return false;
+    memcpy(layout, data, sizeof *layout);
+    /* Check every access against its owning BSS object before adding its
+     * guest address. The controller bridge writes both 40-byte records. */
+    if (layout->game_size < 4 || layout->host_size < 80) return false;
+    const uint32_t last = layout->game_size - 4;
+    return layout->quit <= last && layout->random <= last && layout->playback <= last &&
+           layout->clock <= last && layout->ports <= layout->host_size - 80 &&
+           layout->screen <= layout->host_size - 4;
+}
+
 static bool symbols(PsxGuest *p, Image elf, Disc *disc)
 {
     const Elf32_Ehdr *h = span(elf, 0, sizeof *h);
@@ -156,6 +185,11 @@ static bool symbols(PsxGuest *p, Image elf, Disc *disc)
         h->e_entry != 0x80010000 || h->e_shentsize != sizeof(Elf32_Shdr) || h->e_shoff % 4) return false;
     const Elf32_Shdr *sections = span(elf, h->e_shoff, h->e_shnum * sizeof *sections);
     if (!sections) return false;
+    PsxLayout layout;
+    if (!probe_layout(elf, h, sections, &layout)) {
+        fprintf(stderr, "[P] missing or invalid " PSX_LAYOUT_SECTION " in ship3out.elf; rebuild with 'make psx'\n");
+        return false;
+    }
     const Elf32_Shdr *table = NULL;
     for (unsigned i = 0; i < h->e_shnum; ++i)
         if (sections[i].sh_type == SHT_SYMTAB) table = &sections[i];
@@ -175,7 +209,7 @@ static bool symbols(PsxGuest *p, Image elf, Disc *disc)
         unsigned size; /* zero for code; object sizes guard the member offsets below */
     } bindings[] = {
         {"psx_fps", &fps, 4},
-        {"game", &game, 66496}, {"game_host", &host, 79832},
+        {"game", &game, layout.game_size}, {"game_host", &host, layout.host_size},
         {"psx_race_view", &p->race_view, 4},
         {"psx_racing", &p->racing, 1}, {"race_phase", &p->phase, 4},
         {"race_ships", &p->ships, 4}, {"race_racers", &p->racers, 16 * 768},
@@ -223,13 +257,12 @@ static bool symbols(PsxGuest *p, Image elf, Disc *disc)
             fprintf(stderr, "[P] missing PSX symbol %s\n", bindings[i].name);
             return false;
         }
-    /* MIPS o32 offsetof(ShipGame, ...) and offsetof(ShipGameHost, ...). */
-    p->quit = game + 440;       /* session.quit */
-    p->random = game + 10736;   /* random_pickup */
-    p->playback = game + 30344; /* race.playback_mode */
-    p->clock = game + 53740;    /* race.timing.ticks, not race.frame_clock */
-    p->ports = host + 2384;     /* controller.ports[2][40] */
-    p->screen = host + 31324;   /* frontend.screen */
+    p->quit = game + layout.quit;
+    p->random = game + layout.random;
+    p->playback = game + layout.playback;
+    p->clock = game + layout.clock;
+    p->ports = host + layout.ports;
+    p->screen = host + layout.screen;
     return true;
 }
 
