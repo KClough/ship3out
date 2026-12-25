@@ -3388,7 +3388,7 @@ int main(int argc, char **argv)
     const bool capture_races = capture_native && solo_game;
     const bool indexed_session = played && demo_indexed(played);
     const bool allow_history = solo_game && (!cli.headless || dev_fifo) && !getenv("SHIP3OUT_NO_REWIND");
-    const bool time_enabled = allow_history && capture_native;
+    const bool practice_available = allow_history && capture_native;
     /* Only race tapes have an independent grid to seek from. Never replay a
      * checkpoint twice during verification or write duplicate input on copy. */
     const bool cli_viewer = allow_history && race_demo && !demo_checks && !rerecord;
@@ -3850,18 +3850,24 @@ int main(int argc, char **argv)
         }
 #endif
         uint64_t perf_mark = SDL_GetTicksNS(), decode_ns = 0;
-#ifdef SHIP_TOUCH_PAD
-        if (!play_path) layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, game_only && !record_legacy);
-#endif
         bool escape_pressed = false;
         uint16_t watch_pressed = 0;
+        const bool time_enabled = practice_available && cfg.rewind;
         const Demo *viewer = !timeline.loading && !watch_stopping && allow_history
             ? (watched ? watched : cli_viewer && !dev.live ? played : NULL) : NULL;
         if (viewer) {
+            if (!director.total) {
+                menu_touch = (MenuTouch){0};
+#ifdef SHIP_TOUCH_PAD
+                touch_pad_cancel(&touch_pad);
+#endif
+            }
             director.total = demo_words(viewer);
             director.pressed = TR_NONE;
         } else if (director.total) director = (Director){0};
 #ifdef SHIP_TOUCH_PAD
+        if (!play_path && !viewer)
+            layout_touch_pad(&touch_pad, renderer, &machines[REF].last, &cfg, game_only && !record_legacy);
         uint32_t touch_time_pressed = 0;
 #endif
         SDL_Event ev;
@@ -3883,9 +3889,8 @@ int main(int argc, char **argv)
                 if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) watch_pressed |= PAD_START;
             }
             menu_cursor_event(&ev);
-            if (director.pane.w && (!timeline.seek || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
-                ev.type == SDL_EVENT_GAMEPAD_REMOVED || ev.type == SDL_EVENT_WINDOW_FOCUS_LOST))
-                director_event(&director, renderer, &ev, machines[REF].cursor.words);
+            if (director.layout.scale)
+                director_event(&director, renderer, &ev, machines[REF].cursor.words, timeline.seek);
             if (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST)
                 last_race_present = 0;
             if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE &&
@@ -3907,7 +3912,7 @@ int main(int argc, char **argv)
                       ev.type == SDL_EVENT_MOUSE_WHEEL || (ev.type == SDL_EVENT_MOUSE_MOTION && menu_touch.tracking)) &&
                      SDL_ConvertEventToRenderCoordinates(renderer, &ev))
                 menu_mouse_event(&menu_touch, &ev);
-            else if (!play_path && (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_UP ||
+            else if (!play_path && !viewer && (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_UP ||
                      ev.type == SDL_EVENT_FINGER_MOTION || ev.type == SDL_EVENT_FINGER_CANCELED)) {
                 bool overlay = false;
 #ifdef SHIP_TOUCH_PAD
@@ -4401,7 +4406,7 @@ int main(int argc, char **argv)
             watch_pressed |= buttons & ~watch_held;
             watch_held = buttons;
             const bool *keys = SDL_GetKeyboardState(NULL);
-            const bool cancel_watch = ((buttons | watch_pressed) & PAD_START) || system_back_pending ||
+            const bool cancel_watch = director.pressed == TR_EXIT || ((buttons | watch_pressed) & PAD_START) || system_back_pending ||
                 ((escape_pressed || keys[SDL_SCANCODE_ESCAPE]) && blocked_key != SDL_SCANCODE_ESCAPE);
             if (cancel_watch && !dev.on) paused = false;
             if (cancel_watch) {
@@ -4616,6 +4621,7 @@ int main(int argc, char **argv)
             if (update_supported && settings_available)
                 settings.flags |= LINK_SETTINGS_UPDATE_OPTION | (cfg.startup_updates > 0 ? LINK_SETTINGS_STARTUP_UPDATES : 0);
 #endif
+            if (practice_available) settings.rewind_mode = cfg.rewind ? LINK_REWIND_ON : LINK_REWIND_OFF;
             if (live_solo && !capture_native) settings.flags |= LINK_SETTINGS_NO_AUTO_RECORD;
             if (manual_native) settings.input_devices |= LINK_INPUT_SIM_LOCKED;
         }
@@ -5169,6 +5175,7 @@ int main(int argc, char **argv)
                     cfg.scale = (int)edit->scale;
                     cfg.music = music = (edit->flags & LINK_SETTINGS_MUSIC) != 0;
                     cfg.skip_movies = (edit->flags & LINK_SETTINGS_SKIP_MOVIES) != 0;
+                    if (edit->rewind_mode) cfg.rewind = edit->rewind_mode == LINK_REWIND_ON;
 #ifdef SHIP_RELEASE
                     if (update_supported && ((edit->flags ^ settings.flags) & LINK_SETTINGS_STARTUP_UPDATES))
                         cfg.startup_updates = (edit->flags & LINK_SETTINGS_STARTUP_UPDATES) != 0;
@@ -6421,9 +6428,24 @@ int main(int argc, char **argv)
                                         age <= 800 ? 255 : (Uint8)((1000 - age) * 255 / 200));
             } else renderer_notice = 0;
         }
-        if (viewer && ref->entered && !watch_stopping && ref->last.phase == PHASE_RACE)
-            director_overlay(&director, renderer, panes[0], ref->cursor.words, race_view, paused);
-        else if (time_enabled) rewind_overlay(&timeline, renderer, panes[0], &machines[REF].last);
+        if (viewer && ref->entered && !watch_stopping && ref->last.phase == PHASE_RACE) {
+            SDL_FRect pane = panes[0];
+            float density = 0;
+#ifdef SHIP_TOUCH_PAD
+            SDL_Rect safe;
+            if (SDL_GetRenderSafeArea(renderer, &safe)) {
+                const SDL_FRect area = {safe.x, safe.y, safe.w, safe.h};
+                SDL_GetRectIntersectionFloat(&pane, &area, &pane);
+            }
+#ifdef __EMSCRIPTEN__
+            density = ship_web_touch_scale();
+#else
+            density = SDL_GetWindowDisplayScale(window);
+#endif
+#endif
+            director_overlay(&director, renderer, tr_layout(pane, density, watched != NULL),
+                             ref->cursor.words, race_view, paused);
+        } else if (time_enabled) rewind_overlay(&timeline, renderer, panes[0], &machines[REF].last);
 #ifdef SHIP_TOUCH_PAD
         if (!playing) touch_pad_draw(&touch_pad, renderer);
 #endif

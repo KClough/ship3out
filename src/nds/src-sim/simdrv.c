@@ -51,7 +51,8 @@ int drv_run(const char *assets, bool movies)
     (void)movies;
     ShipSimStart start;
     if (sim_start_size != sizeof start ||
-        (sim_settings_size != sizeof(LinkSettings) && sim_settings_size != offsetof(LinkSettings, race_timing)) ||
+        (sim_settings_size != sizeof(LinkSettings) && sim_settings_size != offsetof(LinkSettings, rewind_mode) &&
+         sim_settings_size != offsetof(LinkSettings, race_timing)) ||
         !sim_updates_size || sim_updates_size % sizeof current) {
         fprintf(stderr, "sim: recording does not match this build\n");
         return 1;
@@ -61,6 +62,7 @@ int drv_run(const char *assets, bool movies)
     drv_stage = "sim open";
     if (!ship_sim_open(&game, assets, NULL)) return 1;
     game.port_settings.values.race_timing = LINK_TIMING_RETAIL;
+    game.port_settings.values.rewind_mode = LINK_REWIND_UNAVAILABLE;
     memcpy(&game.port_settings.values, sim_settings_bytes, sim_settings_size);
     ship_settings_original_apply(&game, &start.setup.original);
     ship_race_demo_select(&game, &start.setup);

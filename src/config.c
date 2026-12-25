@@ -498,6 +498,7 @@ void config_defaults(Config *cfg)
     cfg->fullscreen = false;
     cfg->music = true;
     cfg->skip_movies = false;
+    cfg->rewind = false;
     cfg->language = 0;
     cfg->startup_updates = -1;
     cfg->last_update_check = 0;
@@ -886,6 +887,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);
     if (!strcmp(key, "music")) return parse_bool(value, &cfg->music);
     if (!strcmp(key, "skip-movies")) return parse_bool(value, &cfg->skip_movies);
+    if (!strcmp(key, "rewind")) return parse_bool(value, &cfg->rewind);
     if (!strcmp(key, "startup-updates")) {
         if (!strcmp(value, "ask")) cfg->startup_updates = -1;
         else {
@@ -1292,6 +1294,7 @@ static bool write_settings(const Config *cfg, FILE *f, bool print)
     const SavedSetting base_settings[] = {
         {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale},
         {"music", off_on[cfg->music]}, {"skip-movies", off_on[cfg->skip_movies]},
+        {"rewind", off_on[cfg->rewind]},
         {"overlay", osd_modes[cfg->osd_mode]},
         {"touch-overlay", touch_policies[cfg->touch_overlay]}, {"touch-steering", cfg->touch_digital ? "digital" : "analog"},
         {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
@@ -1567,6 +1570,7 @@ bool config_save(const Config *cfg)
     EDIT(scale);
     EDIT(music);
     EDIT(skip_movies);
+    EDIT(rewind);
     EDIT(osd_mode);
     EDIT(touch_overlay);
     EDIT(touch_digital);

@@ -147,7 +147,8 @@ static void print_settings(FILE *out, const LinkSettings *s)
 static void print_video_settings(FILE *out, const LinkSettings *s)
 {
     fprintf(out, " %u %u %u %u", s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
-    if (s->race_timing) fprintf(out, " %u", s->race_timing);
+    if (s->race_timing || s->rewind_mode) fprintf(out, " %u", s->race_timing);
+    if (s->rewind_mode) fprintf(out, " %u", s->rewind_mode);
     fputc('\n', out);
 }
 
@@ -1011,7 +1012,8 @@ static bool valid_settings(const LinkSettings *s)
         (inputs < 2 * LINK_INPUT_DEVICE_SELECT && p1 < INPUT_DEVICE_COUNT && p2 < INPUT_DEVICE_COUNT);
     const unsigned preset = s->video_preset & ~VIDEO_HAS_CUSTOM;
     if (s->video_preset && (preset < VIDEO_CLASSIC || preset > VIDEO_CUSTOM)) return false;
-    return s->race_timing <= LINK_TIMING_SIMULATION && (s->flags & LINK_SETTINGS_ENABLED) &&
+    return s->rewind_mode <= LINK_REWIND_ON && s->race_timing <= LINK_TIMING_SIMULATION &&
+           (s->flags & LINK_SETTINGS_ENABLED) &&
            s->scale <= max && s->aspect <= ASPECT_OFF &&
            s->dither <= COLOUR_TRUE && (s->draw_distance <= SCENE_DRAW_ALL || s->draw_distance == SCENE_DRAW_ORIGINAL) &&
            s->r_resolution <= R_SCALE_MAX && s->r_box <= R_SCALE_MAX &&
@@ -1085,9 +1087,10 @@ static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size
         if (!strncmp(text, "session ", 8)) {
             LinkSettings *s = &d->session;
             ok = !d->run_n && !s->flags && d->part_n == 1 &&
-                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
+                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
                         &s->dither, &s->draw_distance, &s->r_resolution, &s->r_box, &d->card_state,
-                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->race_timing) >= 8 &&
+                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->race_timing,
+                        &s->rewind_mode) >= 8 &&
                  valid_settings(s) &&
                  (d->card_state & DEMO_CARD_MASK) <= 2 && d->card_state <= (DEMO_CARD_AUTO | 2);
             current = *s;
@@ -1137,11 +1140,12 @@ static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size
             current.input_devices = 0;
             current.video_preset = 0;
             current.race_timing = LINK_TIMING_RETAIL;
+            current.rewind_mode = LINK_REWIND_UNAVAILABLE;
             ok = d->session.flags &&
-                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
+                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
                         &current.aspect, &current.dither, &current.draw_distance, &current.r_resolution,
                         &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices,
-                        &current.video_preset, &current.race_timing) >= 7 && valid_settings(&current);
+                        &current.video_preset, &current.race_timing, &current.rewind_mode) >= 7 && valid_settings(&current);
         } else if (!strncmp(text, "controls ", 9)) {
             ok = (current.input_devices & LINK_INPUT_ACTION_MENU) != 0 &&
                  read_input_menu(d, text + 9, &input_menu, current.input_devices);

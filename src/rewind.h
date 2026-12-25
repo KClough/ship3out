@@ -34,7 +34,10 @@ typedef struct {
 } Rewind;
 
 typedef struct {
-    SDL_FRect pane;
+    TransportLayout layout;
+    SDL_TouchID touch;
+    SDL_FingerID finger;
+    bool visible;
     enum TransportAction hover, down, pressed;
     uint64_t visible_until;
     uint32_t total, preview, request;
@@ -73,7 +76,7 @@ static void director_button(Director *d, SDL_JoystickID source, SDL_GamepadButto
     }
     if (!direction && b != SDL_GAMEPAD_BUTTON_DPAD_UP && b != SDL_GAMEPAD_BUTTON_DPAD_DOWN &&
         b != SDL_GAMEPAD_BUTTON_SOUTH) return;
-    if (d->down && (d->pad != source || d->down != TR_SEEK)) return;
+    if (d->touch || (d->down && (d->pad != source || d->down != TR_SEEK))) return;
     const uint64_t now = SDL_GetTicks();
     if (!d->pad || !d->hover) d->hover = TR_PLAY;
     d->pad = source;
@@ -100,7 +103,7 @@ static void director_keys(Director *d, uint16_t keys, uint32_t position, bool se
     if (keys & PAD_START) keys |= PAD_CROSS;
     const uint16_t changed = d->keys ^ keys;
     d->keys = keys;
-    if (!changed || !d->pane.w) return;
+    if (!changed || !d->layout.scale) return;
     static const struct { uint16_t mask; SDL_GamepadButton button; } controls[] = {
         {PAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT}, {PAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
         {PAD_UP, SDL_GAMEPAD_BUTTON_DPAD_UP}, {PAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
@@ -115,51 +118,88 @@ static void director_keys(Director *d, uint16_t keys, uint32_t position, bool se
     if (!seeking && (changed & keys & PAD_SQUARE)) d->pressed = TR_HUD;
 }
 
-/* Mouse release or gamepad confirmation commits a single seek. */
-static void director_event(Director *d, SDL_Renderer *renderer, SDL_Event *event, uint32_t position)
+/* Capture one finger through release, even if it leaves the track. SDL can
+ * also deliver the same gesture as a mouse event (and vice versa). */
+static void director_event(Director *d, SDL_Renderer *renderer, SDL_Event *event, uint32_t position, bool seeking)
 {
-    if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST || event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
+    const bool cancel = event->type == SDL_EVENT_FINGER_CANCELED && d->touch &&
+        event->tfinger.touchID == d->touch && event->tfinger.fingerID == d->finger;
+    if (cancel || event->type == SDL_EVENT_WINDOW_FOCUS_LOST || event->type == SDL_EVENT_WILL_ENTER_BACKGROUND ||
+        event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || event->type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED ||
         (event->type == SDL_EVENT_GAMEPAD_REMOVED && event->gdevice.which == d->pad)) {
+        d->touch = 0;
         d->pad = 0;
         d->direction = 0;
         d->down = d->pressed = d->hover = TR_NONE;
         return;
     }
+    if (seeking && event->type != SDL_EVENT_GAMEPAD_BUTTON_UP &&
+        event->type != SDL_EVENT_FINGER_UP && event->type != SDL_EVENT_MOUSE_BUTTON_UP) return;
     if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event->type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
         director_button(d, event->gbutton.which, event->gbutton.button,
                         event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, position);
         return;
     }
+    const bool touch = event->type == SDL_EVENT_FINGER_DOWN || event->type == SDL_EVENT_FINGER_MOTION ||
+                       event->type == SDL_EVENT_FINGER_UP;
     const bool motion = event->type == SDL_EVENT_MOUSE_MOTION;
-    if (!motion && event->type != SDL_EVENT_MOUSE_BUTTON_DOWN && event->type != SDL_EVENT_MOUSE_BUTTON_UP) return;
-    if (!motion && event->button.button != SDL_BUTTON_LEFT) return;
-    if (d->pad && d->down && event->type != SDL_EVENT_MOUSE_BUTTON_DOWN) return;
+    const bool press = event->type == SDL_EVENT_MOUSE_BUTTON_DOWN || event->type == SDL_EVENT_FINGER_DOWN;
+    const bool release = event->type == SDL_EVENT_MOUSE_BUTTON_UP || event->type == SDL_EVENT_FINGER_UP;
+    if (touch) {
+        if (event->tfinger.touchID == SDL_MOUSE_TOUCHID) return;
+        if (press ? d->touch != 0 : d->touch != event->tfinger.touchID || d->finger != event->tfinger.fingerID) return;
+    } else {
+        if (d->touch || (!motion && !press && !release)) return;
+        if (motion ? event->motion.which == SDL_TOUCH_MOUSEID :
+            event->button.which == SDL_TOUCH_MOUSEID || event->button.button != SDL_BUTTON_LEFT) return;
+    }
+    if (d->pad && d->down && !press) return;
+    if (!SDL_ConvertEventToRenderCoordinates(renderer, event)) return;
     if (d->pad) {
         d->pad = 0;
         d->direction = 0;
         d->down = TR_NONE;
     }
-    if (!SDL_ConvertEventToRenderCoordinates(renderer, event)) return;
-    float fraction;
-    d->hover = transport_hit(d->pane, motion ? event->motion.x : event->button.x,
-                             motion ? event->motion.y : event->button.y, &fraction);
     d->visible_until = SDL_GetTicks() + 2500;
-    if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN) d->pressed = d->down = d->hover;
+    if (touch && press) {
+        if (!d->visible) return; /* Reveal without activating an invisible button. */
+        d->touch = event->tfinger.touchID;
+        d->finger = event->tfinger.fingerID;
+    }
+    float fraction;
+    const float x = touch ? event->tfinger.x : motion ? event->motion.x : event->button.x;
+    const float y = touch ? event->tfinger.y : motion ? event->motion.y : event->button.y;
+    d->hover = transport_hit(d->layout, x, y, &fraction);
+    if (press) {
+        d->down = d->hover;
+        /* Steps repeat while held. Confirm switches on release so a slide
+         * off the button cancels them. */
+        if (!touch || d->down == TR_BACK || d->down == TR_NEXT) d->pressed = d->down;
+    }
     if (d->down == TR_SEEK) {
         d->preview = 1 + (uint32_t)SDL_roundf(fraction * (d->total - 1));
-        if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) d->request = d->preview;
+        if (release) d->request = d->preview;
     }
-    if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) d->down = TR_NONE;
+    if (release) {
+        if (touch) {
+            if (d->down == d->hover && (d->down == TR_PLAY || d->down == TR_CAMERA ||
+                d->down == TR_HUD || d->down == TR_EXIT)) d->pressed = d->down;
+            d->touch = 0;
+            d->hover = TR_NONE;
+        }
+        d->down = TR_NONE;
+    }
 }
 
-static void director_overlay(Director *d, SDL_Renderer *renderer, SDL_FRect pane,
+static void director_overlay(Director *d, SDL_Renderer *renderer, TransportLayout layout,
                              uint32_t position, unsigned view, bool paused)
 {
-    if (!d->pane.w) d->visible_until = SDL_GetTicks() + 2500;
-    d->pane = pane;
-    if (!paused && !d->down && SDL_GetTicks() >= d->visible_until &&
-        (d->pad || !d->hover || !SDL_CursorVisible())) return;
-    transport_draw(renderer, pane, d->down == TR_SEEK ? d->preview : position, d->total, paused,
+    if (!d->layout.scale) d->visible_until = SDL_GetTicks() + 2500;
+    d->layout = layout;
+    d->visible = paused || d->down || SDL_GetTicks() < d->visible_until ||
+                 (!d->pad && d->hover && SDL_CursorVisible());
+    if (!d->visible) return;
+    transport_draw(renderer, layout, d->down == TR_SEEK ? d->preview : position, d->total, paused,
                    view & LINK_RACE_DIRECTOR, !(view & LINK_RACE_HIDE_HUD),
                    d->down ? d->down : d->hover);
 }

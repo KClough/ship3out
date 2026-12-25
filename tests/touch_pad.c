@@ -1,5 +1,6 @@
 #include "../src/touch_pad.h"
 #include "../src/menu_touch.h"
+#include "../src/transport.h"
 #include "wipe/pad.h"
 
 #include <assert.h>
@@ -454,6 +455,31 @@ static void brake_zones(void)
     touch_pad_set_foldable(false);
 }
 
+static void director_targets(void)
+{
+    /* Portrait phone and landscape tablet, both with a safe-area inset. */
+    const SDL_FRect panes[] = {{0, 72, 1080, 2088}, {80, 0, 1600, 880}};
+    for (int i = 0; i < 2; ++i) {
+        const float density = i ? 2 : 3;
+        const TransportLayout row = tr_layout(panes[i], density, true);
+        float fraction;
+        for (int a = TR_BACK; a <= TR_EXIT; ++a) {
+            const SDL_FPoint c = tr_centre(row, a);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                const float x = row.x + c.x*row.scale + sign*20*density;
+                const float y = row.y + c.y*row.scale + sign*20*density;
+                assert(SDL_PointInRectFloat(&(SDL_FPoint){x, y}, &panes[i]));
+                assert(transport_hit(row, x, y, &fraction) == (enum TransportAction)a);
+            }
+        }
+        const float y = row.y + row.track*row.scale;
+        assert(transport_hit(row, row.x, y + 16*density, &fraction) == TR_SEEK && fraction == 0.5f);
+        /* A captured scrub can move beyond either end and off the bar. */
+        assert(transport_hit(row, panes[i].x, 0, &fraction) == TR_NONE && fraction == 0);
+        assert(transport_hit(row, panes[i].x + panes[i].w, 0, &fraction) == TR_NONE && fraction == 1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     steering();
@@ -463,6 +489,7 @@ int main(int argc, char **argv)
     visibility();
     compact_controls();
     time_controls();
+    director_targets();
     physical_left_gap();
     menu_targets();
     render(argc > 1 ? argv[1] : NULL);

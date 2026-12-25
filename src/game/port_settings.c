@@ -23,6 +23,7 @@ enum {
     INPUT_DEVICE, KEYBOARD_PAGE, KEY_BUTTON, KEY_CAPTURE, KEY_RESET, CONTROL_RESET, NAME_COLUMN,
     CONTROLLERS_PAGE, ACTION_PORT_1, ACTION_PORT_2, CONTROLLER_CHOICE, BIND_KEYS, BIND_PAD, BIND_AXIS,
     PRESET, PRESENTATION, ANALOG_AIRBRAKES, ADAPTIVE_AIRBRAKES, RUMBLE, TOUCH_OVERLAY, TOUCH_STEERING,
+    REWIND,
     MAPPINGS_PAGE, HOTKEYS_PAGE, MENU_CONTROLS_PAGE, DISC_FILES, ADD_MUSIC, REMOVE_MUSIC, STARTUP_UPDATES, LANGUAGE, DONE,
     GAME_FIRST, CONTROL_FIRST = GAME_FIRST + SHIP_GAME_OPTION_COUNT,
 };
@@ -65,7 +66,7 @@ static const uint8_t keyboard_rows[] = {KEY_BUTTON, KEY_CAPTURE, KEY_RESET, DONE
 static const uint8_t name_rows[] = {
     NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, NAME_COLUMN, DONE,
 };
-static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, DONE};
+static const uint8_t misc_rows[] = {RECORDS, LOAD_SAVE, OVERLAY, AUTO_RECORD, SKIP_MOVIES, STARTUP_UPDATES, REWIND, DONE};
 static const uint8_t action_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, GAME_PAGE, MISC_PAGE, CONTROLLERS_PAGE, DISC_FILES, DONE};
 static const uint8_t control_setup_options_rows[] = {AUDIO_PAGE, VIDEO_PAGE, CONTROLLERS_PAGE, GAME_PAGE, MISC_PAGE, DISC_FILES, DONE};
 static const uint8_t action_game_rows[] = {
@@ -285,6 +286,7 @@ static bool row_visible(const ShipGame *game, ShipSettingsPage section, unsigned
         (values->flags & LINK_SETTINGS_FULLSCREEN)) return false;
     if ((row == WINDOW || row == SCALE) && (values->input_devices & LINK_INPUT_FIXED_DISPLAY)) return false;
     if ((row == TOUCH_OVERLAY || row == TOUCH_STEERING) && !(values->input_devices & LINK_INPUT_TOUCH)) return false;
+    if (row == REWIND) return !paused && values->rewind_mode != LINK_REWIND_UNAVAILABLE;
     if (row == SKIP_MOVIES && !(values->flags & LINK_SETTINGS_MOVIE_OPTION)) return false;
     if (row == LANGUAGE)
         return (values->input_devices & LINK_INPUT_PLAYER_BRAKES) && (values->flags & LINK_SETTINGS_LANGUAGE_OPTION);
@@ -877,6 +879,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         const int direction = ship_menu_input(input, 2) ? -1 : ship_menu_input(input, 3) ? 1 :
                               advance ? 1 : 0;
         const bool accept = row == OFFSET_RESET || row == CONTROL_RESET || row == PRESENTATION ||
+            row == REWIND ||
             row == TOUCH_STEERING || row == STARTUP_UPDATES || row == LANGUAGE || row == RUMBLE ||
             (row == OVERLAY && (values->input_devices & LINK_INPUT_OSD_MASK));
         if (row_disabled(values, row) || (!direction && !(accept && confirm))) return action;
@@ -997,6 +1000,9 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
                 break;
             }
             values->flags ^= LINK_SETTINGS_AUTO_RECORD;
+            break;
+        case REWIND:
+            values->rewind_mode = values->rewind_mode == LINK_REWIND_ON ? LINK_REWIND_OFF : LINK_REWIND_ON;
             break;
         case SKIP_MOVIES: values->flags ^= LINK_SETTINGS_SKIP_MOVIES; break;
         case STARTUP_UPDATES: values->flags ^= LINK_SETTINGS_STARTUP_UPDATES; break;
@@ -1199,6 +1205,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
             return ship_port_text(language, v->input_devices & LINK_INPUT_RECORDING_OFF ? PORT_OFF :
                                   v->flags & LINK_SETTINGS_AUTO_RECORD ? PORT_AUTOSAVED : PORT_ENABLED);
         return ship_port_text(language, v->flags & LINK_SETTINGS_AUTO_RECORD ? PORT_ON : PORT_OFF);
+    case REWIND: return ship_port_text(language, v->rewind_mode == LINK_REWIND_ON ? PORT_ON : PORT_OFF);
     case SKIP_MOVIES: return ship_port_text(language, v->flags & LINK_SETTINGS_SKIP_MOVIES ? PORT_ON : PORT_OFF);
     case STARTUP_UPDATES: return ship_port_text(language, v->flags & LINK_SETTINGS_STARTUP_UPDATES ? PORT_ON : PORT_OFF);
     case LANGUAGE: return ship_port_text(language, PORT_LANGUAGE_NAME);
@@ -1499,6 +1506,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
         [FPS] = PORT_FPS_LIMIT, [VSYNC] = PORT_VSYNC, [ADAPTER] = PORT_ADAPTER,
         [SIM_RATE] = PORT_SIM_RATE, [INPUT_LAG] = PORT_INPUT_LAG, [TURBO] = PORT_TURBO,
         [OVERLAY] = PORT_OSD, [TOUCH_OVERLAY] = PORT_TOUCH_OVERLAY, [TOUCH_STEERING] = PORT_TOUCH_STEERING,
+        [REWIND] = PORT_INPUT_REWIND,
         [AUTO_RECORD] = PORT_RECORDING, [SKIP_MOVIES] = PORT_SKIP_MOVIES, [STARTUP_UPDATES] = PORT_STARTUP_UPDATES,
         [LANGUAGE] = PORT_LANGUAGE,
         [ANALOG_AIRBRAKES] = PORT_ANALOG_BRAKES, [ADAPTIVE_AIRBRAKES] = PORT_FEEDBACK,

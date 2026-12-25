@@ -175,6 +175,7 @@ typedef struct {
     bool       fullscreen;
     bool       music;
     bool       skip_movies;
+    bool       rewind;
     bool       analog_airbrakes[2];
     bool       rumble[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */

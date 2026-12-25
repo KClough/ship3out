@@ -82,6 +82,7 @@ static const Option options[] = {
     SET(GRAPHICS, "overlay", "off|fps|graph|detailed", "Performance overlay (F1)"),
     OPT(GAME, LANGUAGE, "language", "ask|de|fr|en|it|es|ru", "Startup language"),
     OPT(GAME, SKIP, "skip-movies", "[on|off]", "Skip startup movies and logo"),
+    SET(GAME, "rewind", BOOL, "Live race rewind and practice controls (default off)"),
     SET(GAME, "music", BOOL, "CD music and movie sound"),
     SET(GAME, "music-volume", "0..100", "Soundtrack volume"),
     SET(GAME, "sfx-volume", "0..100", "Effects volume"),

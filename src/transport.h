@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 enum TransportAction {
-    TR_NONE, TR_BACK, TR_PLAY, TR_NEXT, TR_REWIND, TR_FAST, TR_CAMERA, TR_HUD, TR_SEEK
+    TR_NONE, TR_BACK, TR_PLAY, TR_NEXT, TR_REWIND, TR_FAST, TR_CAMERA, TR_HUD, TR_EXIT, TR_SEEK
 };
 
 static const SDL_FColor tr_panel = {0.025f, 0.065f, 0.095f, 0.91f};
@@ -180,85 +180,104 @@ static inline void transport_notice(SDL_Renderer *renderer, SDL_FRect pane, cons
 
 /* Coordinates in the control row's local space, with play at the origin.
  * Keep pointer tests and ink on the same transform, including pane offsets. */
-static const int tr_centres[TR_SEEK] = {
-    [TR_REWIND] = -104, [TR_BACK] = -52, [TR_PLAY] = 0, [TR_NEXT] = 52, [TR_FAST] = 104,
-    [TR_CAMERA] = 206, [TR_HUD] = 304,
-};
-enum { TR_TRACK_HALF = 348, TR_TRACK_Y = -40 };
+typedef struct {
+    float x, y, scale, half, track;
+    bool compact, exit;
+} TransportLayout;
 
-typedef struct { float x, y, scale; } TransportLayout;
-
-static inline TransportLayout tr_layout(SDL_FRect pane)
+static inline TransportLayout tr_layout(SDL_FRect pane, float density, bool exit)
 {
-    const float s = SDL_min(pane.w / 768, SDL_min(pane.h / 144, SDL_max(1, pane.h / 720)));
-    return (TransportLayout){pane.x + pane.w/2, pane.y + pane.h - 50*s, s};
+    /* Wrap the counter and switches above the shuttle on narrow touch screens
+     * rather than shrinking the five adjacent buttons to half a fingertip. */
+    const bool compact = pane.w < 680*density;
+    const float scale = SDL_max(density, SDL_max(1, pane.h / 720));
+    const float s = SDL_min(scale, SDL_min(pane.w / (compact ? 360 : 768), pane.h / (compact ? 186 : 144)));
+    return (TransportLayout){pane.x + pane.w/2, pane.y + pane.h - 50*s, s,
+                             compact ? 158 : 348, compact ? -98 : -42, compact, exit};
 }
 
-static inline enum TransportAction transport_hit(SDL_FRect pane, float x, float y, float *fraction)
+static inline SDL_FPoint tr_centre(TransportLayout row, enum TransportAction action)
 {
-    const TransportLayout row = tr_layout(pane);
+    static const int centres[] = {[TR_REWIND] = -104, [TR_BACK] = -52, [TR_PLAY] = 0,
+                                  [TR_NEXT] = 52, [TR_FAST] = 104, [TR_CAMERA] = 206, [TR_HUD] = 304};
+    if (action >= TR_CAMERA && (row.compact || row.exit))
+        return (SDL_FPoint){row.half - 30 - 68*(TR_EXIT - action), row.compact ? -52 : 0};
+    return (SDL_FPoint){centres[action], 0};
+}
+
+static inline enum TransportAction transport_hit(TransportLayout row, float x, float y, float *fraction)
+{
     if (row.scale <= 0) {
         *fraction = 0;
         return TR_NONE;
     }
     x = (x - row.x) / row.scale;
     y = (y - row.y) / row.scale;
-    *fraction = SDL_clamp((x + TR_TRACK_HALF) / (2*TR_TRACK_HALF), 0, 1);
-    if (SDL_fabsf(y - TR_TRACK_Y) <= 14 && SDL_fabsf(x) <= TR_TRACK_HALF + 12) return TR_SEEK;
-    if (SDL_fabsf(y) <= 24) {
-        for (int a = TR_BACK; a < TR_SEEK; ++a)
-            if (SDL_fabsf(x - tr_centres[a]) <= (a >= TR_CAMERA ? 44 : 24)) return (enum TransportAction)a;
+    *fraction = SDL_clamp((x + row.half) / (2*row.half), 0, 1);
+    if (SDL_fabsf(y - row.track) <= 18 && SDL_fabsf(x) <= row.half + 12) return TR_SEEK;
+    for (int a = TR_BACK; a <= (row.exit ? TR_EXIT : TR_HUD); ++a) {
+        const SDL_FPoint c = tr_centre(row, a);
+        const float radius = a < TR_CAMERA ? 25 : row.compact || row.exit ? 33 : 44;
+        if (SDL_fabsf(y - c.y) < 24 && SDL_fabsf(x - c.x) <= radius) return (enum TransportAction)a;
     }
     return TR_NONE;
 }
 
-static inline void transport_draw(SDL_Renderer *renderer, SDL_FRect pane, uint32_t position, uint32_t total,
+static inline void transport_draw(SDL_Renderer *renderer, TransportLayout row, uint32_t position, uint32_t total,
                                   bool paused, bool camera, bool hud, enum TransportAction hover)
 {
-    const TransportLayout row = tr_layout(pane);
     const float s = row.scale, x = row.x, y = row.y;
     if (s <= 0) return;
     SDL_BlendMode prior;
     SDL_GetRenderDrawBlendMode(renderer, &prior);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-    tr_box(renderer, x, y - 14*s, 736*s, 88*s, 14*s, tr_panel);
+    tr_box(renderer, x, y + (row.track/2 + 6)*s, (row.half*2 + 36)*s, (48 - row.track)*s, 14*s, tr_panel);
 
     /* Input indices are one-based, including the seek preview. */
     const float fraction = total > 1 && position ? SDL_min(1, (float)(position-1) / (total-1)) : 0;
-    const float left = x - TR_TRACK_HALF*s, track = y + TR_TRACK_Y*s;
-    const float end = left + 2*TR_TRACK_HALF*s*fraction;
+    const float left = x - row.half*s, track = y + row.track*s;
+    const float end = left + 2*row.half*s*fraction;
     const float radius = hover == TR_SEEK ? 8*s : 6*s;
-    tr_box(renderer, x, track, 2*TR_TRACK_HALF*s, 5*s, 2.5f*s, (SDL_FColor){0.26f, 0.34f, 0.39f, 1});
+    tr_box(renderer, x, track, 2*row.half*s, 5*s, 2.5f*s, (SDL_FColor){0.26f, 0.34f, 0.39f, 1});
     if (end > left) tr_box(renderer, (left + end)/2, track, end-left + 5*s, 5*s, 2.5f*s, tr_teal);
     tr_box(renderer, end, track, 2*radius, 2*radius, radius, tr_light);
 
     static const char *const hints[] = {
         [TR_NONE] = "Inputs", [TR_BACK] = "Step back", [TR_PLAY] = "Pause", [TR_NEXT] = "Step forward",
         [TR_REWIND] = "Hold to rewind", [TR_FAST] = "Hold to fast-forward", [TR_CAMERA] = "Director camera",
-        [TR_HUD] = "Toggle HUD", [TR_SEEK] = "Scrub inputs",
+        [TR_HUD] = "Toggle HUD", [TR_EXIT] = "Exit replay", [TR_SEEK] = "Scrub inputs",
     };
     const char *hint = hover == TR_PLAY && paused ? "Play" : hints[hover];
-    tr_text(renderer, hint, left, y - 10*s, 1.1f*s, tr_teal);
+    const float info = y - (row.compact ? 52*s : 0);
+    const float available = row.compact ? 116 : 202;
+    tr_text(renderer, hint, left, info - 10*s, SDL_min(1.1f, available/tr_width(hint))*s, tr_teal);
     char now[11], limit[14];
     SDL_snprintf(now, sizeof now, "%u", (unsigned)position);
     SDL_snprintf(limit, sizeof limit, " / %u", (unsigned)total);
     const int digits = tr_width(now);
-    const float unit = SDL_min(1.4f, 202.0f / (digits + tr_width(limit))) * s;
-    tr_text(renderer, now, left, y + 10*s, unit, tr_light);
-    tr_text(renderer, limit, left + digits*unit, y + 10*s, unit, tr_dim);
+    const float unit = SDL_min(1.4f, available / (digits + tr_width(limit))) * s;
+    tr_text(renderer, now, left, info + 10*s, unit, tr_light);
+    tr_text(renderer, limit, left + digits*unit, info + 10*s, unit, tr_dim);
 
-    for (int a = TR_BACK; a < TR_SEEK; ++a) {
+    for (int a = TR_BACK; a <= (row.exit ? TR_EXIT : TR_HUD); ++a) {
         const enum TransportAction action = (enum TransportAction)a;
-        const float cx = x + tr_centres[a]*s;
+        const SDL_FPoint centre = tr_centre(row, action);
+        const float cx = x + centre.x*s, cy = y + centre.y*s;
         const bool hot = action == hover;
         const SDL_FColor highlight = {0.16f, 0.29f, 0.33f, 1};
-        if (action == TR_CAMERA || action == TR_HUD) {
-            const bool active = action == TR_CAMERA ? camera : hud;
+        if (action >= TR_CAMERA) {
+            const bool active = action == TR_CAMERA ? camera : action == TR_HUD && hud;
             const SDL_FColor fill = active ? (SDL_FColor){0.05f, 0.24f, 0.24f, 1} : (SDL_FColor){0.10f, 0.16f, 0.20f, 1};
-            tr_box(renderer, cx, y, 88*s, 36*s, 8*s, hot ? highlight : fill);
-            tr_box(renderer, cx - 26*s, y, 8*s, 8*s, 4*s, active ? tr_teal : tr_dim);
-            if (!active) tr_box(renderer, cx - 26*s, y, 5*s, 5*s, 2.5f*s, hot ? highlight : fill);
-            tr_text(renderer, action == TR_CAMERA ? "CAM" : "HUD", cx - 8*s, y, 1.2f*s, active ? tr_teal : tr_light);
+            const char *label = action == TR_CAMERA ? "CAM" : action == TR_HUD ? "HUD" : "EXIT";
+            const bool small = row.compact || row.exit;
+            tr_box(renderer, cx, cy, (small ? 62 : 88)*s, 36*s, 8*s, hot ? highlight : fill);
+            if (action != TR_EXIT) {
+                const float dot = cx - (small ? 20 : 26)*s;
+                tr_box(renderer, dot, cy, 8*s, 8*s, 4*s, active ? tr_teal : tr_dim);
+                if (!active) tr_box(renderer, dot, cy, 5*s, 5*s, 2.5f*s, hot ? highlight : fill);
+            }
+            const float offset = action == TR_EXIT ? 0 : 7*s;
+            tr_text(renderer, label, cx + offset - tr_width(label)*0.6f*s, cy, 1.2f*s, active ? tr_teal : tr_light);
         } else {
             const bool play = action == TR_PLAY;
             if (play) tr_box(renderer, cx, y, 44*s, 44*s, 22*s, hot ? tr_light : tr_teal);

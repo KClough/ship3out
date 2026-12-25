@@ -90,6 +90,11 @@ These are defaults that can be remapped:
 
 ### Race practice
 
+Enable **Misc Setup → Rewind** (or `--rewind on`) to use these controls.
+The default is off. Watching and seeking recordings works either way.
+Turning it on or saving a slot does not invalidate a race. Going back,
+loading a slot or changing the simulation rate mid-race makes it practice.
+
 - **F2** saves the current race. **F3** loads it here or from the front end.
   **F10** cycles three slots. Saves in `states/` are playable native race
   recordings. Loading uses a recent checkpoint when possible. Otherwise
@@ -117,6 +122,10 @@ Click play/pause, step either way, or hold rewind or fast-forward. Drag
 the progress bar and release to seek. The counter shows recorded inputs,
 not video frames. A jump outside recent history runs the missing inputs
 without presenting intermediate frames. Seeking never edits the recording.
+
+On Android and web, tap the picture to reveal the controls. Tap a button,
+hold a step or shuttle button to repeat, or drag the timeline and lift to
+seek. Tap **Exit** to return to the recording list or race results.
 
 On a gamepad, use **D-pad Left/Right** to select a control and **Cross/A**
 to activate it. Hold for rewind, fast-forward or repeated steps. **Up**

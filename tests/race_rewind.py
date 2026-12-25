@@ -30,7 +30,7 @@ class RaceRewind(unittest.TestCase):
         script = self.root / 'commands'
         script.write_text('until phase 1\n' + commands + 'quit\n')
         result = subprocess.run([GAME, '--isolated', '--data-dir', self.root, '--headless', '--turbo',
-                                 '--skip-movies', 'on', '--view', 'c', '--dev', script],
+                                 '--skip-movies', 'on', '--rewind', 'on', '--view', 'c', '--dev', script],
                                 text=True, capture_output=True, timeout=12)
         output = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, output)
@@ -118,7 +118,9 @@ class RaceRewind(unittest.TestCase):
         self.assertEqual(result.returncode, 0, output)
         points = re.findall(r'timeline \d+\.\.(\d+) clock (\d+) phase (\d+) state (\w+)', output)
         self.assertEqual(len(points), 3, output)
-        self.assertEqual(points, [points[0]] * 3, output)
+        self.assertEqual(points[0][0], '0', output)  # No live history by default.
+        self.assertEqual(points[1], points[2], output)
+        self.assertNotEqual(points[1][0], '0', output)
         finish = re.search(r'finish 1600: met at frame (\d+)', output)
         self.assertIsNotNone(finish, output)
         self.assertGreater(int(re.findall(r'\[G\] frame (\d+) phase 2', output)[-1]), int(finish[1]), output)

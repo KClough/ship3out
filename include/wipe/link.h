@@ -29,7 +29,7 @@
 /* The wire layout of every link and scene (wipe/scene.h) structure. Bump it
  * whenever one changes, so a machine built from another tree is refused at the
  * hello rather than misread. */
-#define LINK_PROTOCOL 2
+#define LINK_PROTOCOL 3
 
 typedef struct {
     uint8_t kind;     /* LINK_GAME_HELLO or LINK_EMULATOR_HELLO, read on its own first */
@@ -303,7 +303,9 @@ typedef struct {
     uint32_t input_devices;   /* control layout and per-port brake settings, or legacy input selectors */
     uint32_t video_preset;    /* VideoPreset | VIDEO_HAS_CUSTOM; zero keeps the recorded pre-preset layout */
     uint32_t race_timing;     /* Versioned input and clock policy, zero in original tapes */
+    uint32_t rewind_mode;     /* Zero keeps the original menu in older recordings. */
 } LinkSettings;
+enum { LINK_REWIND_UNAVAILABLE, LINK_REWIND_OFF, LINK_REWIND_ON };
 
 enum {
     LINK_TIMING_RETAIL,       /* filtered sticks and SDK timing */
