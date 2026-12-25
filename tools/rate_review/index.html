@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src 'self' data: file:; style-src 'unsafe-inline'">
+<title>Ship3out — Rate Review</title>
+<style>
+:root{color-scheme:dark;--pal:#ffba78;--other:#58e7dc;--muted:#a9b9cc;--line:#324154;font:15px/1.4 system-ui,sans-serif;font-variant-numeric:tabular-nums;background:#090f17;color:#edf4ff}
+*{box-sizing:border-box}body,figure,p{margin:0}main{max-width:1560px;margin:auto;padding:clamp(8px,1.6vw,26px);display:grid;gap:14px}button,select{font:inherit;font-weight:600;min-height:40px;border-radius:8px;border:1px solid var(--line);background:#182332;color:inherit;padding:6px 13px;cursor:pointer;touch-action:manipulation;min-width:0}button:hover,select:hover{border-color:#748599}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--other)}[aria-pressed=true],#play{background:#e6eefc;color:#0d1724}button:disabled{opacity:.45;cursor:default}header,nav,.row,.tools,.info{display:flex;align-items:center;gap:8px}header select{flex:1;max-width:520px}header small{margin-left:auto}small,.muted{color:var(--muted)}.pal,#key{color:var(--pal)}.other,#save{color:var(--other)}.label,figcaption{font-size:12px;font-weight:750;text-transform:uppercase;letter-spacing:1.15px}nav{flex-wrap:wrap}#status{margin-left:auto;color:var(--other)}
+#views{position:relative;display:grid;gap:6px;grid-template-columns:minmax(0,1fr);cursor:pointer;user-select:none}#views[data-mode=both]{grid-template-columns:repeat(2,minmax(0,1fr))}#views[data-mode=other] #pal,#views[data-mode=pal] #other{display:none}figure{position:relative;overflow:hidden;border-radius:10px;background:#04070b}canvas{display:block;width:100%;height:auto;max-height:clamp(260px,calc(100vh - 400px),780px);object-fit:contain}figcaption,#banner{position:absolute;top:0;left:0;padding:7px 12px;background:#090f17e8;border-radius:0 0 9px 0}#banner{top:13%;left:50%;transform:translateX(-50%);white-space:nowrap;border-radius:7px}#banner:empty{display:none}
+#panel{display:grid;gap:10px}.info{background:#111c2a;border:1px solid var(--line);border-radius:10px;padding:12px 16px;gap:24px}#comment{flex:1;min-width:0;overflow-wrap:anywhere}.row{justify-content:space-between}#metrics{flex:1;display:grid;grid-template-columns:auto repeat(3,1fr);text-align:right;gap:4px 10px}#metrics b{text-align:left}#metrics small{white-space:nowrap}.event{color:#ff9389}.slide{color:var(--pal)}#pad{color:var(--muted);margin-top:6px;font-size:13px}#timeline{position:relative;height:34px;margin:0 7px}input{position:absolute;inset:0 -7px;width:calc(100% + 14px);height:32px;margin:0;accent-color:#edf4ff;cursor:pointer;touch-action:none}#marks i{width:3px;height:10px;position:absolute;top:0;border-radius:2px;background:var(--other)}#marks i.pal{background:var(--pal);top:23px}#marks i.pin{height:28px;top:2px}#clock{font:15px monospace;flex:1}#save,#key{background:none;border:none;padding:0 5px;min-height:30px}.tools{justify-content:center}.tools button{min-width:85px}#play{min-width:96px}#help{position:fixed;inset:0;background:#090f17fa;z-index:2;overflow:auto;padding:24px}article{max-width:640px;margin:auto}article p{margin:14px 0;color:#ccd8e8;overflow-wrap:anywhere}#close{float:right}footer{font-size:12px;color:var(--muted);text-align:center}
+@media(max-width:850px){main{gap:8px}header small,header strong,footer{display:none}header select{max-width:none}.info{display:grid;gap:6px;padding:8px 12px}button,select{padding:5px 8px;font-size:14px}#panel{gap:5px}.tools button,#play{min-width:0;flex:1;padding:5px 2px;white-space:nowrap}.tools{gap:4px}#status{font-size:10px}#clock{font-size:13px}.label,figcaption{font-size:10px}.info{font-size:14px}#pad{margin-top:2px}nav{gap:5px}nav button{padding:5px 7px}#metrics{gap:1px 5px}}
+@media(orientation:portrait) and (max-width:850px){#views[data-mode=both]{grid-template-columns:1fr}#views[data-mode=both] canvas{height:clamp(115px,calc((100vh - 415px)/2),54vw)}#status{display:none}nav button{flex:1}figcaption{padding:4px 6px}#full{display:none}}
+@media(orientation:landscape) and (max-height:560px){main{grid-template-columns:1fr minmax(320px,40%);padding:5px;gap:6px}header{grid-column:1;grid-row:1}nav{grid-column:2;grid-row:1}#views{grid-column:1;grid-row:2;align-self:center}#panel{grid-column:2;grid-row:2;align-self:center}#views[data-mode=both]{grid-template-columns:1fr}#views[data-mode=both] canvas{height:calc(50vh - 36px)}canvas{max-height:calc(100vh - 70px)}.tools button,#play{min-width:0;padding:3px;flex:1}#full,footer,#status,header strong,header small{display:none}.info{display:grid;padding:7px;gap:4px}#panel{gap:2px}nav button{flex:1}button,select{min-height:34px;font-size:13px;padding:4px}#metrics{font-size:13px;gap:2px}.tools{gap:4px}}
+</style></head><body>
+<main>
+<header><strong class="label">Rate <span class="other">//</span> Review</strong><select id="course" aria-label="Choose comparison"></select><small id="source"></small><button id="full">Fullscreen</button><button id="notes">Notes</button></header>
+<nav><button id="tour">Tour</button><button id="soloPal">PAL</button><button id="soloOther">Detached</button><button id="both">Compare</button><span id="status" class="label"></span></nav>
+<div id="views" data-mode="pal" role="button" tabindex="0" aria-label="Play or pause">
+<figure id="pal"><canvas width="960" height="540"></canvas><figcaption class="pal">Stock PAL · 25 Hz</figcaption></figure>
+<figure id="other"><canvas width="960" height="540"></canvas><figcaption class="other"></figcaption></figure><div id="banner" class="label"></div></div>
+<section id="panel">
+<div class="info"><div id="comment"><p id="annotation"></p><p id="pad"></p></div>
+<div id="metrics"><small></small><small>Speed</small><small>Wall loss</small><small>Contact</small>
+<b class="pal">PAL</b><span id="palSpeed"></span><span id="palLoss"></span><span id="palState"></span>
+<b id="otherRate" class="other"></b><span id="otherSpeed"></span><span id="otherLoss"></span><span id="otherState"></span></div></div>
+<div class="row"><span id="clock"></span><button id="save">Snapshot</button><button id="key">Key moment</button></div>
+<div id="timeline"><div id="marks"></div><input type="range" min="0" step="1" id="seek" aria-label="Time relative to snapshot"></div>
+<div class="tools"><button id="back">−40 ms</button><button id="play">Pause</button><button id="forward">+40 ms</button><button id="speed">½ speed</button><button id="again">Replay</button><button id="next">Next ›</button></div></section>
+<footer>Space · play / pause &nbsp; ← → · step &nbsp; S · snapshot &nbsp; K · key moment &nbsp; 1 / 2 · switch views &nbsp; C · compare &nbsp; T · tour</footer>
+</main>
+<section id="help" hidden><article><button id="close">Close</button><h2>One save, two outcomes</h2><p id="detail"></p>
+<p>Tour follows Stock PAL to the teal marker, saves the entire game process, then plays the marked moment. It rewinds to the save, switches rate, replays the same inputs and stops on a matched pair. The orange marker is the selected moment. Short ticks mark wall damage.</p>
+<p>These are offline captures of the native game, not emulator footage or a live simulation. Each PAL controller sample was held for a full 40 ms on both paths. The harness checked the decoded commands on every substep, the saved game, clock and fleet records at both restores, and a repeat PAL run including its final picture.</p>
+<p>Speed is velocity magnitude in game units. Gap is horizontal separation. Wall loss is cumulative shield damage from walls since the save. Contact describes the preceding 40 ms. Hit 3/8 means the first damage was on substep three. A slide did not cost shield in that interval. A fixed input tape cannot correct a changed line.</p></article></section>
+<script>
+'use strict';
+const clips=@@CLIPS@@;
+const images=@@IMAGES@@;
+const $=id=>document.getElementById(id), text=(id,value)=>$(id).textContent=value;
+const sides=['pal','other'], ctx=Object.fromEntries(sides.map(s=>[s,$(s).querySelector('canvas').getContext('2d',{alpha:false})]));
+let index,c,k,last,mode,stage,playing,delay,rate=.5,previous=0,request=0,loading=false;
+const cache=new Map();
+function image(side,j){
+ const file=c.id+'/'+(j<=c.save?'pal':side)+'-'+j+'.jpg';
+ if(!cache.has(file)){
+  const im=new Image();im.src=images ? images[file] : file;
+  cache.set(file,im);if(cache.size>36)cache.delete(cache.keys().next().value);
+ }
+ return cache.get(file);
+}
+function controls(){
+ text('play',playing?'Pause':'Play');
+ for(const [i,id] of ['tour','soloPal','soloOther','both'].entries())$(id).setAttribute('aria-pressed',String(stage==='manual'?mode===['','pal','other','both'][i]:i===0));
+}
+function draw(){
+ const ticket=++request,visible=mode==='both'?sides:[mode],frames=visible.map(s=>image(s,k));
+ loading=true;controls();
+ function show(){
+  if(ticket!==request||!frames.every(im=>im.complete))return;
+  loading=false;
+  if(frames.some(im=>!im.naturalWidth)){playing=false;controls();text('banner','Missing capture');return;}
+  visible.forEach((s,i)=>ctx[s].drawImage(frames[i],0,0));$('views').dataset.mode=mode;
+  for(const s of sides){
+   const data=c[s],state=data.state[k];
+   text(s+'Speed',data.speed[k].toLocaleString('en-US'));text(s+'Loss',data.loss[k].toFixed(2));
+   const sub=s==='other'&&k>c.save&&c.rate>1?' '+data.phase[k]+'/'+c.rate:'';
+   text(s+'State',['Clear','Slide','Hit'+sub][state]);$(s+'State').className=['muted','slide','event'][state];
+  }
+  const ms=(k-c.save)*40,flags=c.inputs[k],fast=c.rate+'×';
+  text('clock','#'+(c.start+k)+'  '+(ms>0?'+':'')+ms+' ms');$('seek').value=k;
+  const steering=flags&32?'Right':flags&128?'Left':c.steer[k]!==128?'Steer '+c.steer[k]:'Straight';
+  text('pad',steering+(flags&3072?' + airbrake':'')+'  ·  Gap '+c.gap[k].toLocaleString('en-US')+' u');
+  $('other').querySelector('figcaption').textContent=k<=c.save?'Shared PAL':fast+' · '+25*c.rate+' Hz';
+  text('status',stage==='rewind'?'Rewind':k<c.save?'PAL approach':k===c.save?'Same state':k===c.mark?'Key moment':mode==='both'?'Matched pair':mode==='pal'?'Stock PAL':'Detached '+fast);
+  text('banner',stage==='rewind'?'Rewind to #'+(c.start+c.save):k===c.save?(stage==='other'?'Restored':'Snapshot')+' · #'+(c.start+k):'');
+  text('annotation',k===c.save?'Both paths start at this exact state. '+(stage==='other'?'Replaying at '+fast+'.':''):c.note);
+  for(let j=1;j<=4;j++)for(const s of visible){const f=k+(stage==='rewind'?-j:j);if(f>=0&&f<=last)image(s,f);}
+ }
+ for(const im of frames)if(!im.complete)im.onload=im.onerror=show;
+ show();
+}
+function chapter(j){
+ index=j;c=clips[j];last=c.gap.length-1;k=0;mode=stage='pal';playing=true;delay=600;
+ $('course').value=j;$('seek').max=last;text('soloOther',c.rate+'×');text('otherRate',c.rate+'×');
+ text('source',c.donor+'  /  save #'+(c.start+c.save));
+ text('detail',c.donor+' · Snapshot #'+(c.start+c.save)+' · Witness '+c.witness+' · '+(last-c.save)+' PAL samples checked against '+(last-c.save)*c.rate+' detached steps.');
+ $('marks').replaceChildren();
+ function mark(f,cls){const el=document.createElement('i');el.style.left=100*f/last+'%';el.className=cls;$('marks').append(el);}
+ mark(c.save,'pin');mark(c.mark,'pin pal');for(const s of sides)for(let f=c.save+1;f<=last;f++)if(c[s].state[f]===2)mark(f,s);
+ draw();
+}
+function manual(view,frame,resume=false){stage='manual';mode=view;k=Math.max(0,Math.min(last,frame));playing=resume;delay=0;draw();}
+function toggle(){if(!playing&&stage==='manual'&&k===last)k=0;playing=!playing;draw();}
+function advance(){
+ if(stage==='manual'){if(k===last)playing=false;else k++;}
+ else if(stage==='pal'&&k===last)stage='rewind';
+ else if(stage==='rewind'){k=Math.max(c.save,k-2);if(k===c.save){mode=stage='other';delay=1000;}}
+ else if(stage==='other'&&k===last){stage='result';mode='both';k=c.mark;delay=3200;}
+ else if(stage==='result'){if(index+1<clips.length)chapter(index+1);else manual('both',k);return;}
+ else{k++;if(k===c.save||k===c.mark)delay=950;else if(k===last)delay=450;}
+ draw();
+}
+function loop(now){
+ if(playing&&!loading&&!document.hidden){delay-=Math.min(85,now-previous);if(delay<=0){delay+=stage==='rewind'?52:40/rate;advance();}}
+ previous=now;requestAnimationFrame(loop);
+}
+clips.forEach((clip,j)=>$('course').add(new Option(`${j+1}  ${clip.track}  ·  ${clip.rate}×`,j)));
+$('course').onchange=e=>chapter(Number(e.target.value));$('next').onclick=()=>chapter((index+1)%clips.length);$('next').hidden=clips.length===1;
+$('again').onclick=$('tour').onclick=()=>chapter(index);$('play').onclick=$('views').onclick=toggle;
+$('seek').oninput=e=>manual(mode,Number(e.target.value));$('key').onclick=()=>manual('both',c.mark);$('save').onclick=()=>manual('both',c.save);
+$('back').onclick=()=>manual(mode,k-1);$('forward').onclick=()=>manual(mode,k+1);
+$('speed').onclick=()=>{rate=rate===.5?1:rate===1?.25:.5;text('speed',rate===1?'1× speed':rate===.25?'¼ speed':'½ speed');};
+['soloPal','soloOther','both'].forEach((id,i)=>$(id).onclick=()=>manual(['pal','other','both'][i],k,playing));
+$('notes').onclick=()=>{playing=false;controls();$('help').hidden=false;};$('close').onclick=()=>$('help').hidden=true;
+$('full').hidden=!document.fullscreenEnabled;$('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();
+document.onfullscreenchange=()=>text('full',document.fullscreenElement?'Exit fullscreen':'Fullscreen');
+window.onkeydown=e=>{
+ if(e.key==='Escape')$('help').hidden=true;
+ if(!$('help').hidden||e.altKey||e.ctrlKey||e.metaKey||e.target.matches('select'))return;
+ const id={ArrowLeft:'back',ArrowRight:'forward',' ':'play',s:'save',k:'key',c:'both',t:'tour','1':'soloPal','2':'soloOther'}[e.key];
+ if(id){e.preventDefault();$(id).click();}
+};
+chapter(0);requestAnimationFrame(loop);
+</script></body></html>

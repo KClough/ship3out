@@ -221,6 +221,34 @@ saves the final frame of the focused view (first view when split).
 the window and silences audio; Remastered still needs graphics support.
 Use explicit output paths to keep captures after an isolated session.
 
+### Rewind lab
+
+On Linux with the desktop build dependencies, game data, Python 3 and
+Pillow, run `python3 tools/rate_review/review.py serve tests/demos/race1.dmo`.
+Pass additional single-player Stock PAL `.dmo` files to offer more recordings.
+The local editor lists wall contacts. Pick one or enter a tick, set the save
+point and compare with 2×, 4× or 8×. Ticks count race updates
+from 1, including the countdown. Keep the window within player control.
+
+The lab replays the same PAL controller sample for each 40 ms interval,
+not new reactions at higher rates. It verifies a repeat PAL run, both
+snapshot restores, decoded controls and matching scene IDs before adding
+the clip to `build/rate-review/clips`. Use **Save HTML** to share one
+comparison offline or **Export tour** for the whole library.
+
+```sh
+python3 tools/rate_review/review.py scan tests/demos/race1.dmo
+python3 tools/rate_review/review.py capture tests/demos/race1.dmo --save 1537 --key 1541 --length 20 --rate 8
+python3 tools/rate_review/review.py list
+python3 tools/rate_review/review.py export build/review.html
+python3 tools/rate_review/review.py export build/review.apk
+```
+
+Append clip IDs after the output path to choose tour order. APK export uses
+`ANDROID_HOME` (default `/opt/android-sdk`), platform 36, build tools 35.0.0,
+a JDK and `zip`/`unzip`. Keep `build/rate-review/review.p12` to update an
+installed lab APK. This local test key is not for release builds.
+
 For scheduling analysis, capture one view at a time. Each CSV row covers
 one present interval. `g_physics_ms` and `g_visit_ms` measure simulation;
 `g_draw_ms`, `g_raster_ms` and `g_scene_ms` measure worker presentation.
