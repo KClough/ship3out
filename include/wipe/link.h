@@ -8,9 +8,10 @@
  * (wipe/scene.h) and new decoded video rows if present. The link uses
  * fixed-width fields so the layout does not depend on pointer width.
  *
- * Before the first frame the machine sends one hello byte: LINK_EMULATOR_HELLO
- * from E, LINK_GAME_HELLO from G. Only semantic runs attach probes and send
- * semantic samples. Between frames the machine is blocked on the next ask. */
+ * Before the first frame the machine sends a LinkHello: kind LINK_EMULATOR_HELLO
+ * from E, LINK_GAME_HELLO from G, and the LINK_PROTOCOL it was built with.
+ * Only semantic runs attach probes and send semantic samples. Between frames
+ * the machine is blocked on the next ask. */
 #ifndef WIPE_LINK_H
 #define WIPE_LINK_H
 
@@ -20,8 +21,22 @@
 
 #define LINK_FD 3
 #define LINK_RATE 44100
-#define LINK_GAME_HELLO 'M' /* fixed wire byte */
-#define LINK_EMULATOR_HELLO 'E'
+#define LINK_GAME_HELLO 'g' /* fixed wire bytes */
+#define LINK_EMULATOR_HELLO 'e'
+/* Machines from before LINK_PROTOCOL sent only this byte, then waited. */
+#define LINK_GAME_HELLO_UNVERSIONED 'M'
+#define LINK_EMULATOR_HELLO_UNVERSIONED 'E'
+/* The wire layout of every link and scene (wipe/scene.h) structure. Bump it
+ * whenever one changes, so a machine built from another tree is refused at the
+ * hello rather than misread. */
+#define LINK_PROTOCOL 2
+
+typedef struct {
+    uint8_t kind;     /* LINK_GAME_HELLO or LINK_EMULATOR_HELLO, read on its own first */
+    uint8_t reserved; /* zero */
+    uint16_t protocol;
+} LinkHello;
+_Static_assert(sizeof(LinkHello) == 4, "LinkHello is a 4-byte wire record");
 
 #define LINK_RAM_BYTES    0x200000u
 

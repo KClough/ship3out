@@ -1327,8 +1327,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     }
     if (!game_stack_start(game_main)) return 1;
     ship_psyz_field_boundary(field_boundary);
-    char hello = LINK_GAME_HELLO;
-    if (!transfer(&hello, 1, true)) return 1;
+    LinkHello hello = { .kind = LINK_GAME_HELLO, .protocol = LINK_PROTOCOL };
+    if (!transfer(&hello, sizeof hello, true)) return 1;
     raster_worker_start();
 
     LinkAsk ask;

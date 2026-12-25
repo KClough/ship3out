@@ -953,16 +953,26 @@ static bool start_machine(Machine *m, const char *exe, const Config *cfg, bool q
 #endif
     m->settle = -1;
 
-    char byte;
-    const bool got = io_full(m, &byte, 1, false);
-    if (m->kind == MACHINE_G) {
-        if (got && byte == LINK_GAME_HELLO) return true;
-        log_printf(stderr, LOG_DIFFERENCE, "[G] game did not start\n");
+    /* The kind byte alone first: an older machine sends nothing after it. */
+    LinkHello hello;
+    const bool game = m->kind == MACHINE_G;
+    const bool got = io_full(m, &hello.kind, 1, false);
+    if (got && hello.kind == (game ? LINK_GAME_HELLO_UNVERSIONED : LINK_EMULATOR_HELLO_UNVERSIONED)) {
+        log_printf(stderr, LOG_DIFFERENCE, "[%c] %s predates link protocol %u: rebuild it with this window\n",
+                   tag_of(m), exe, (unsigned)LINK_PROTOCOL);
         return false;
     }
-    if (got && byte == LINK_EMULATOR_HELLO) return true;
-    log_printf(stderr, LOG_DIFFERENCE, "[%c] emulator machine did not start\n", tag_of(m));
-    return false;
+    if (!got || hello.kind != (game ? LINK_GAME_HELLO : LINK_EMULATOR_HELLO) ||
+        !io_full(m, &hello.reserved, sizeof hello - 1, false)) {
+        log_printf(stderr, LOG_DIFFERENCE, "[%c] %s did not start\n", tag_of(m), game ? "game" : "emulator machine");
+        return false;
+    }
+    if (hello.protocol != LINK_PROTOCOL) {
+        log_printf(stderr, LOG_DIFFERENCE, "[%c] %s speaks link protocol %u, this window %u: rebuild both from one tree\n",
+                   tag_of(m), exe, (unsigned)hello.protocol, (unsigned)LINK_PROTOCOL);
+        return false;
+    }
+    return true;
 }
 
 /* Scaled pixels are for presentation only. Read the native feedback page

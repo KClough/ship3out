@@ -1072,8 +1072,8 @@ int main(int argc, char **argv)
         core_set_pc_probe(at_pc, NULL, pcs, sizeof pcs / sizeof *pcs);
     }
 
-    char hello = LINK_EMULATOR_HELLO;
-    if (!transfer(&hello, 1, true)) return 1;
+    LinkHello hello = { .kind = LINK_EMULATOR_HELLO, .protocol = LINK_PROTOCOL };
+    if (!transfer(&hello, sizeof hello, true)) return 1;
 
     LinkAsk ask;
     while (!shutdown_requested && transfer(&ask, sizeof ask, false)) {
