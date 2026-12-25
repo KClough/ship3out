@@ -163,6 +163,16 @@ static const unsigned entity_count[SEM_OWNER_GLOBAL] = {
 #undef COUNT
 };
 
+static FILE *hash_out;
+static bool hash_detail;
+static SemBoundary hash_boundary; /* the sample being written */
+
+void semantic_native_hash_to(FILE *out, bool detail)
+{
+    hash_out = out;
+    hash_detail = out && detail;
+}
+
 static void word(uint32_t value)
 {
     if (sn.overflow) return;
@@ -178,6 +188,12 @@ static void item(SemObs obs, unsigned entity, SemStatus status, const int32_t *v
     word((uint32_t)status | n << 8);
     for (unsigned i = 0; i < n; ++i) word((uint32_t)values[i]);
     ++sn.items;
+    if (hash_detail) {
+        fprintf(hash_out, "%u %u %u %u %s %u %u", (unsigned)hash_boundary, sn.session, sn.start,
+                sn.update, SEM_REGISTRY[obs].name, entity, (unsigned)status);
+        for (unsigned i = 0; i < n; ++i) fprintf(hash_out, " %08x", (uint32_t)values[i]);
+        fputc('\n', hash_out);
+    }
 }
 
 static bool in_range(const void *pointer, size_t bytes, const void *base, size_t size)
@@ -592,6 +608,7 @@ void semantic_native_sample_at(const ShipGame *game, SemBoundary boundary, uint3
     }
     sn.sample_at = sn.used;
     sn.items = 0;
+    hash_boundary = boundary;
     word(SEM_MAGIC); word(boundary); word(sn.session); word(sn.start); word(sn.update); word(0); word(0);
     int32_t v[2] = {(int32_t)(field - sn.session_field), 0};
     if (SEM_REGISTRY[SEM_LIFECYCLE_FIELD_SESSION].boundaries & SEM_AT_BIT(boundary))
@@ -613,6 +630,12 @@ void semantic_native_sample_at(const ShipGame *game, SemBoundary boundary, uint3
     if (!sn.overflow) {
         sem_put32(sn.bytes + sn.sample_at + 20, sn.items);
         sem_put32(sn.bytes + sn.sample_at + 24, (uint32_t)((sn.used - sn.sample_at) / 4 - SEM_HEADER_WORDS));
+    }
+    if (hash_out) {
+        uint64_t hash = 14695981039346656037u;
+        for (size_t i = sn.sample_at; i < sn.used; ++i) hash = (hash ^ sn.bytes[i]) * 1099511628211u;
+        fprintf(hash_out, "%u %u %u %u %016llx%s\n", (unsigned)boundary, sn.session, sn.start, sn.update,
+                (unsigned long long)hash, sn.overflow ? " overflow" : "");
     }
     if (boundary == SEM_AT_UPDATE) ++sn.update;
 }

@@ -63,6 +63,8 @@ static const MachineLink *thread_link; /* NULL in a process of its own */
 static LinkPhase phase;
 static bool semantic_enabled;
 static bool sample_game;
+/* Samples go to E only when it asked for them, not for the sim hash. */
+static bool send_samples;
 static uint32_t race_view;
 static uint32_t boot_music_seed;
 static LinkRaceSetup race_to_play, race_to_record;
@@ -1279,6 +1281,20 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     semantic_enabled = strcmp(argv[4], "semantic") == 0;
     /* Comparing two G views must not select E's director or SPU capture. */
     sample_game = semantic_enabled || strcmp(argv[4], "mirror") == 0;
+    send_samples = sample_game;
+    /* dev: tools/sim_invariance.sh compares these across views. */
+    const char *sim_hash = getenv("SHIP3OUT_SIM_HASH");
+    if (sim_hash && *sim_hash) {
+        FILE *out = fopen(sim_hash, "w");
+        if (!out) {
+            fprintf(stderr, "[G] cannot write %s\n", sim_hash);
+            return 1;
+        }
+        setvbuf(out, NULL, _IOLBF, 0); /* complete lines even if the window stops G */
+        const char *detail = getenv("SHIP3OUT_SIM_HASH_DETAIL");
+        semantic_native_hash_to(out, detail && *detail && strcmp(detail, "0"));
+        sample_game = true;
+    }
     spu_write_reg_hook = capture_spu_reg;
     spu_write_ram_hook = capture_spu_ram;
     log_install();
@@ -1727,8 +1743,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             xa_pcm[i] = (int16_t)(xa_pcm[i] * volume / 0x4000);
         ship_cpu_enter(before_audio);
         const uint8_t *semantic = NULL;
-        if (sample_game)
-            frame.semantic_bytes = (uint32_t)semantic_native_take(&semantic);
+        const size_t sampled = sample_game ? semantic_native_take(&semantic) : 0;
+        if (send_samples) frame.semantic_bytes = (uint32_t)sampled;
         SceneReply reply = {0};
         if (ship_scene_on) scene_reply(&stream, &reply, &frame, scene_flags, frame.race_tick != 0);
         skipped_display = reply.skipped_draw;

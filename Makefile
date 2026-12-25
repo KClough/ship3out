@@ -924,6 +924,14 @@ $(BUILD)/game/check-classic-camera: tests/classic_camera.c src/classic/classic_c
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/classic $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
 $(BUILD)/game/check-classic-camera: $(wildcard tests/classic_*.inc)
 
+# Not part of check-game: it needs the retail assets (ASSETS=DIR, else the
+# configured ones). Replays each recording (DEMOS, default tests/demos) in every
+# presentation and checks G's simulation is the same (tools/sim_invariance.sh).
+.PHONY: check-sim-invariance
+check-sim-invariance: $(BUILD)/ship3out
+	@status=0; for demo in $(or $(DEMOS),$(wildcard tests/demos/*.dmo)); do echo "$$demo:"; \
+	    SHIP3OUT=$(BUILD)/ship3out tools/sim_invariance.sh "$$demo" $(ASSETS) || status=1; done; exit $$status
+
 .PHONY: check-r-scene
 check-r-scene: $(BUILD)/check-r-scene
 	$(BUILD)/check-r-scene

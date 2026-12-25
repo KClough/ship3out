@@ -309,6 +309,49 @@ int main(void)
     assert(sample_size == 4 && sem_get32(sample) == SEM_OVERFLOW);
     capture(SEM_AT_UPDATE);
     assert(sample_size > SEM_HEADER_WORDS * 4 && sem_get32(sample) == SEM_MAGIC);
-    puts("native semantic identities, invalid owners, restart and overflow: ok");
+
+    /* The sim-invariance hash: one keyed line per sample, its FNV-1a over the
+     * sample's encoding, a different hash for different state, and in detail
+     * one keyed line per observation. */
+    FILE *hashes = tmpfile();
+    assert(hashes);
+    semantic_native_hash_to(hashes, false);
+    capture(SEM_AT_UPDATE);
+    uint64_t want = 14695981039346656037u;
+    for (size_t i = 0; i < sample_size; ++i) want = (want ^ sample[i]) * 1099511628211u;
+    game.race.laps[3].pos = -8;
+    capture(SEM_AT_UPDATE);
+    game.race.laps[3].pos = -7;
+    semantic_native_hash_to(hashes, true);
+    capture(SEM_AT_UPDATE);
+    semantic_native_hash_to(NULL, false);
+    capture(SEM_AT_UPDATE);
+    rewind(hashes);
+    static char line[1 << 16]; /* an observation can carry hundreds of words */
+    unsigned boundary, session, start, update[2];
+    unsigned long long hash[2];
+    for (unsigned k = 0; k < 2; ++k) {
+        assert(fgets(line, sizeof line, hashes));
+        assert(sscanf(line, "%u %u %u %u %llx", &boundary, &session, &start, &update[k], &hash[k]) == 5);
+        assert(boundary == SEM_AT_UPDATE && session == 0 && start == 1 && !strstr(line, "overflow"));
+    }
+    assert(hash[0] == want && hash[1] != hash[0] && update[1] == update[0] + 1);
+    unsigned details = 0;
+    bool lap = false;
+    while (fgets(line, sizeof line, hashes)) {
+        char name[128];
+        unsigned entity, status;
+        if (sscanf(line, "%u %u %u %u %127s %u %u", &boundary, &session, &start, &update[0], name, &entity,
+                   &status) == 7) {
+            ++details;
+            lap |= strstr(line, " fffffff9") && entity == 3;
+            continue;
+        }
+        assert(sscanf(line, "%u %u %u %u %llx", &boundary, &session, &start, &update[0], &hash[0]) == 5);
+        assert(update[0] == update[1] + 1 && !fgets(line, sizeof line, hashes));
+    }
+    assert(details > 1 && lap);
+    fclose(hashes);
+    puts("native semantic identities, invalid owners, restart, overflow and sim hashes: ok");
     return 0;
 }
