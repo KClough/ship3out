@@ -104,9 +104,11 @@ static void (*core_spu_registers)(uint16_t *, uint32_t);
 static uint32_t (*core_spu_ram)(uint8_t *, uint32_t);
 static void (*core_bios_rand)(uint32_t *, uint32_t *);
 static void (*core_set_pc_probe)(void (*)(uint32_t, void *), void *, const uint32_t *, uint32_t);
+#ifdef SHIP_LAB
 static size_t (*core_serialize_size)(void);              /* dev: snapshots */
 static bool (*core_serialize)(void *, size_t);           /* dev: */
 static bool (*core_unserialize)(const void *, size_t);   /* dev: */
+#endif
 
 static const char *system_dir = ".";
 static const char *save_dir = "build/goose-save";
@@ -603,6 +605,7 @@ static void race_view_update(void)
         poke(0x8017f9a0u, 0);
 }
 
+#ifdef SHIP_LAB
 /* --- dev: harness autopilot and snapshots (wipe/dev.h) ------------------- */
 #define DEV_PLAYER 0x8019be44u /* the primary racer: its ship is DAT_801d7038[it] */
 static uint32_t dev_bits;
@@ -739,7 +742,7 @@ static void dev_load(unsigned slot)
     memcpy(queued_loading, s->queued_loading, sizeof queued_loading);
     shown_loading = s->shown_loading;
 }
-/* --- end dev ------------------------------------------------------------- */
+#endif
 
 /* Both programs use the same 364-byte Ship ABI (semantic_fields.h).
  * Count entries to the update loop, including updates with a stopped clock. */
@@ -852,9 +855,11 @@ static void at_pc(uint32_t pc, void *context)
             race_view.cockpit = 0;
         }
     }
+#ifdef SHIP_LAB
     /* dev: after the update's sample, as G grants after its own */
     if (pc == SEM_PC_UPDATE && (dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits))) dev_autopilot();
     if (pc == SEM_PC_UPDATE && dev_bits & DEV_RESCUE) dev_rescue();
+#endif
 }
 
 static bool load_core(const char *path)
@@ -890,9 +895,11 @@ static bool load_core(const char *path)
     *(void **)(&core_spu_ram) = dlsym(core, "retro_goose_spu_ram");
     *(void **)(&core_bios_rand) = dlsym(core, "retro_goose_bios_rand");
     *(void **)(&core_set_pc_probe) = dlsym(core, "retro_goose_set_pc_probe");
+#ifdef SHIP_LAB
     *(void **)(&core_serialize_size) = dlsym(core, "retro_serialize_size"); /* dev: */
     *(void **)(&core_serialize) = dlsym(core, "retro_serialize");           /* dev: */
     *(void **)(&core_unserialize) = dlsym(core, "retro_unserialize");       /* dev: */
+#endif
     return true;
 }
 
@@ -1083,10 +1090,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "[E] director camera and HUD controls require a core with PC probes\n");
             return 1;
         }
+#ifdef SHIP_LAB
         dev_bits = ask.dev;                                       /* dev: */
         if (ask.dev & (DEV_SAVE | DEV_LOAD) && DEV_SLOT(ask.dev) >= DEV_SLOTS) abort(); /* dev: */
         if (ask.dev & DEV_SAVE) dev_save(DEV_SLOT(ask.dev));     /* dev: */
         if (ask.dev & DEV_LOAD) dev_load(DEV_SLOT(ask.dev));     /* dev: */
+#endif
         if (!second_pad && (held >> 16 || ask.controllers.axes[1] || ask.dev & DEV_UNPLUG(1))) {
             fprintf(stderr, "[E] port 1 input without a second pad\n");
             abort();

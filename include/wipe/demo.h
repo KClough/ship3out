@@ -136,7 +136,7 @@ bool demo_list_races(const char *path, FILE *out, char *err, size_t len);
 /* Both leave the completed recording available for publication. */
 bool demo_index_race(Demo *session, Demo *race);
 Demo *demo_play_copy(Demo *race, char *err, size_t len);
-/* Number of input requests in a loaded native tape, including repeated holds. */
+/* Input requests in a native tape or writer, including a pending hold. */
 uint32_t demo_words(const Demo *d);
 /* Apply the viewer's profile without changing recorded controls or boot state. */
 void demo_apply_profile(Demo *d, const LinkSettings *profile);
@@ -220,7 +220,8 @@ void demo_record_dev(Demo *d, uint32_t bits);
 bool demo_record_mark_fast(Demo *d, DemoMark *mark);
 bool demo_record_mark(Demo *d, DemoMark *mark);
 bool demo_record_rewind(Demo *d, const DemoMark *mark);
-bool demo_record_copy(Demo *d, const char *path);
+/* Lab builds also accept loaded races, before any viewer profile overrides. */
+bool demo_record_copy(const Demo *d, const char *path);
 
 /* Moves the cursor to the recording's next part of this kind. */
 void     demo_enter(const Demo *d, DemoCursor *c, DemoPart part);

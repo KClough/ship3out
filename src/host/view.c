@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
-#include "harness.h"
+#ifdef SHIP_LAB
+#include "../lab/harness.h"
+#endif
 #include "receive.h"
 #include "stages.h"
 #include "window.h"
@@ -8,7 +10,6 @@
 
 TurnResult host_select_view(Host *host, HostTurn *turn)
 {
-    HostPlayback *player = &host->player;
     HostTiming *timing = &host->timing;
     HostDisplay *display = &host->display;
     HostDiagnostics *diag = &host->diag;
@@ -115,12 +116,13 @@ TurnResult host_select_view(Host *host, HostTurn *turn)
     }
     turn->scene_capture = turn->independent || turn->switchable || display->r_traced;
     if (display->r_gpu) r_gpu_profile_enable(display->r_gpu, turn->profiling && turn->use_r);
-    if (host->dev->on && !player->timeline.seek) /* dev: */
+#ifdef SHIP_LAB
+    HostPlayback *player = &host->player;
+    if (host->dev->on && !player->timeline.seek)
         dev_turn(host->dev, host->machines, host->topology.count, player->recording, diag->semantic, &host->cfg.view,
-                 display->classic_picture, /* dev: */
-                 &diag->semantic_any, diag->shot_dir, turn->use_r ? display->r_gpu : NULL,
-                 diag->r_drawn_frame, /* dev: */
-                 diag->different, turn->switchable ? &display->requested_r : NULL, &host->paused, &host->step,
-                 &host->running); /* dev: */
+                 display->classic_picture, &diag->semantic_any, diag->shot_dir, turn->use_r ? display->r_gpu : NULL,
+                 diag->r_drawn_frame, diag->different, turn->switchable ? &display->requested_r : NULL, &host->paused,
+                 &host->step, &host->running);
+#endif
     return host->running ? TURN_PROCEED : TURN_STOP;
 }

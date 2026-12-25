@@ -188,13 +188,17 @@ static uint32_t history_first(void)
     return history.count > 1 ? history_at(1)->word : 0;
 }
 
-static bool history_seek(uint32_t word, bool watching)
+static bool history_seek(uint32_t word, uint32_t race_demo)
 {
     if (!history_first() || word < history_first() || word > history.latest) return false;
     unsigned end = history.count;
     while (history_at(end - 1)->word > word) --end;
-    if (!watching) {
-        /* Only a driver can replace the future with different inputs. */
+    bool keep_future = (race_demo & LINK_RACE_BLIND) != 0;
+#ifdef SHIP_LAB
+    if (race_demo & LINK_RACE_BRANCH) keep_future = false;
+#endif
+    if (!keep_future) {
+        /* A driver or an explicit lab fork replaces the subsequent inputs. */
         while (history.count > end) image_release(history_at(--history.count));
         history.latest = word;
     }

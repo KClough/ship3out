@@ -6,7 +6,10 @@
 
 #define _GNU_SOURCE
 #include "host/audio.h"
-#include "host/harness.h"
+#ifdef SHIP_LAB
+#include "lab/harness.h"
+#include "lab/bookmark_controls.h"
+#endif
 #include "host/stages.h"
 #include <SDL3/SDL_main.h>
 
@@ -36,7 +39,9 @@ static bool host_exchange(Host *host, HostTurn *turn)
         host_receive(host, turn, pass);
     }
     if (!host->running) return false;
+#ifdef SHIP_LAB
     dev_received(host->dev, host->machines, host->topology.count);
+#endif
     return true;
 }
 
@@ -51,12 +56,13 @@ static TurnResult host_advance(Host *host, HostTurn *turn)
     host_route_inputs(host, turn);
     if (!host_exchange(host, turn)) return TURN_STOP;
     if (turn->replay.rewind_word) {
-        if (host_restore_playback(&host->player, turn->ref, &turn->replay, host->dev->on)) return TURN_PROCEED;
+        if (host_restore_playback(&host->player, turn->ref, &turn->replay, HOST_DEV(host, on))) return TURN_PROCEED;
         host->failed = true;
         return TURN_STOP;
     }
     if (!host_sync(host, turn) || !host_compare(host, turn)) return TURN_STOP;
-    if (!host_record(&host->player, turn->ref, &turn->field, &host->cfg, host->topology.pad_count, host->dev->loads)) {
+    if (!host_record(&host->player, turn->ref, &turn->field, &host->cfg, host->topology.pad_count,
+                     HOST_DEV(host, loads))) {
         host->failed = true;
         return TURN_STOP;
     }
@@ -74,6 +80,9 @@ static void host_run(Host *host)
         const TurnResult view = host_select_view(host, &turn);
         if (view == TURN_STOP) break;
         if (view == TURN_SKIP) continue;
+#ifdef SHIP_LAB
+        if (host->dev->on) bookmark_commands(host, &turn);
+#endif
         if (!host_playback_controls(host, &turn) || !host_menu(host, &turn)) break;
         host_feedback(host, &turn);
         host_schedule(host, &turn);

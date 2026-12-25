@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
-#include "capture.h"
-#include "comparison.h"
+#include "../host/capture.h"
+#include "../host/comparison.h"
 #include "harness.h"
-#include "window.h"
+#include "../host/window.h"
 #include "wipe/dev.h"
 #include "wipe/pad.h"
 #include "wipe/platform.h"
@@ -329,6 +329,10 @@ void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Semantic 
         } else if (!strcmp(word, "practice") && n == 2) {
             SDL_strlcpy(dev->practice, arg, sizeof dev->practice);
             dev->time_key = LINK_HOTKEY_QUICK_LOAD;
+            break;
+        } else if (!strcmp(word, "review") || !strcmp(word, "bookmark")) {
+            dev->review = !strcmp(word, "review");
+            dev->bookmark = !dev->review;
             break;
         } else if (!strcmp(word, "seek") && n == 2) {
             dev->seek = (unsigned)strtoul(arg, NULL, 0);

@@ -85,11 +85,8 @@
  * load stops semantic comparison (its state is not snapshotted); pictures and
  * demo checks continue.
  *
- * To remove it: delete this header, src/dev.c (and its WINDOW_SRCS entry in
- * the Makefile), tools/dev.sh and .omp/tools/ship3out_dev.ts (the agent's
- * tool over it), then every line or block `grep -rn 'dev:' src include`
- * finds, the `dev` fields of LinkAsk/LinkFrame and DemoCursor, and the
- * `--dev` text in README.md and docs/native64-todo.md.
+ * Build with `make lab` and run build/ship3out-lab. The normal game
+ * retains the disconnect bits for recorded controller input only.
  */
 #ifndef WIPE_DEV_H
 #define WIPE_DEV_H

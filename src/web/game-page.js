@@ -64,9 +64,7 @@ missing.addEventListener('submit', event => {
     supplyFile(missing.querySelector('input').files[0]);
 });
 document.querySelector('#cancel-file').addEventListener('click', () => supplyFile(null));
-const commands = [];
 const query = new URLSearchParams(location.search);
-const dev = query.has('dev');
 const ready = runtimeReady && crossOriginIsolated;
 let session;
 let assets;
@@ -86,7 +84,6 @@ if (!localFiles) musicStatus.textContent = 'Adding music needs browser file stor
 if (runtimeReady) status.textContent = '';
 if (!crossOriginIsolated)
     status.textContent = 'The game needs HTTPS (or localhost) and cross-origin isolation headers: serve it with tools/serve_web.py.';
-if (dev) window.ship3outCommand = text => { commands.push(text); };
 
 function updateControls() {
     start.disabled = !ready || launching || transferring || importing || savingMusic;
@@ -113,7 +110,6 @@ async function createSession() {
         }],
         print: text => console.log(text),
         printErr: text => console.error(text),
-        devCommand: () => commands.shift(),
         presentationFrame: () => paint,
         musicSources: () => musicState,
         chooseMusic: openMusicDialog,
@@ -191,7 +187,6 @@ launch.addEventListener('submit', async event => {
             await assets.prepare(fs);
             fs.chdir(saveRoot);
             const args = [root];
-            if (dev) args.push('--dev', 'browser');
             const options = query.getAll('arg');
             if (!options.some(arg => /^--(view|preset|renderer)(=|$)/.test(arg)) &&
                 !await navigator.gpu?.requestAdapter({powerPreference: 'high-performance'}).catch(() => null))

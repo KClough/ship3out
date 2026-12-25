@@ -1,5 +1,7 @@
 #define _GNU_SOURCE
-#include "harness.h"
+#ifdef SHIP_LAB
+#include "../lab/harness.h"
+#endif
 #include "input.h"
 #include "profile.h"
 #include "stages.h"
@@ -60,7 +62,9 @@ bool host_menu(Host *host, HostTurn *turn)
             SDL_strlcpy(turn->adapter_prompt.names[a], display->adapters[a].name, LINK_ADAPTER_NAME);
     }
     turn->text_was = controls->text_mode;
-    const bool text_next = turn->replay.settings_available && (turn->replay.last->game_flags & LINK_GAME_TEXT);
+    const bool text_next = HOST_LAB_ACTIVE(&host->player)
+                               ? HOST_LAB(&host->player, editing)
+                               : turn->replay.settings_available && (turn->replay.last->game_flags & LINK_GAME_TEXT);
     if (text_next != controls->text_mode) {
         if (text_next) SDL_StartTextInput(display->window);
         else SDL_StopTextInput(display->window);
@@ -213,7 +217,9 @@ void host_sample_input(Host *host, HostTurn *turn)
     }
     controls->system_back_pending = false;
     controls->capture_consumed = false;
+#ifdef SHIP_LAB
     if (host->dev->on && !turn->replay.playing) turn->live |= dev_live_pad(host->dev, turn->ref); /* dev: */
+#endif
     /* A pad action on this field wins; never replace an existing selection. */
     const bool can_tap = turn->replay.last->phase == PHASE_MENU ||
                          (turn->replay.last->phase == PHASE_RACE && turn->replay.last->halt == 1);

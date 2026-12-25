@@ -129,7 +129,7 @@ uint32_t rewind_find(const Rewind *r, const LinkFrame *f, uint64_t target, unsig
     return found;
 }
 
-bool rewind_restore(Rewind *r, Machine *m, Demo *race, Demo *session, uint32_t word, bool viewing)
+static bool restore_point(const Rewind *r, Machine *m, uint32_t word)
 {
     const RacePoint *p = &r->points[word % LINK_HISTORY_WORDS];
     if (p->word != word || m->last.history_word != word || p->witness != m->last.history_witness ||
@@ -141,6 +141,21 @@ bool rewind_restore(Rewind *r, Machine *m, Demo *race, Demo *session, uint32_t w
     }
     m->race_k = p->race_k;
     m->tex_display = 0;
+    return true;
+}
+
+static void restore_delay(const RacePoint *p, Machine *m)
+{
+    m->input_delay = p->delay;
+    m->delayed_controllers = p->devices;
+    m->delayed_race_actions = p->actions;
+    m->unplug_delay = p->unplug;
+}
+
+bool rewind_restore(Rewind *r, Machine *m, Demo *race, Demo *session, uint32_t word, bool viewing)
+{
+    if (!restore_point(r, m, word)) return false;
+    const RacePoint *p = &r->points[word % LINK_HISTORY_WORDS];
     if (viewing) {
         m->cursor = p->cursor;
         return true;
@@ -154,10 +169,7 @@ bool rewind_restore(Rewind *r, Machine *m, Demo *race, Demo *session, uint32_t w
     }
     for (unsigned i = 0; i < STATE_SLOTS; ++i)
         if (r->saved[i] > word) r->saved[i] = 0;
-    m->input_delay = p->delay;
-    m->delayed_controllers = p->devices;
-    m->delayed_race_actions = p->actions;
-    m->unplug_delay = p->unplug;
+    restore_delay(p, m);
     r->rate = p->rate == 1 ? 0 : p->rate;
     r->practice = true;
     return true;
@@ -224,3 +236,57 @@ void rewind_overlay(const Rewind *r, SDL_Renderer *renderer, SDL_FRect pane, con
     else return;
     transport_notice(renderer, pane, text, r->held);
 }
+
+#ifdef SHIP_LAB
+uint32_t rewind_review_word(const Rewind *r, uint32_t word)
+{
+    /* Pauses and the grid can offset the tape relative to the worker ring. */
+    const RacePoint *p = &r->points[word % LINK_HISTORY_WORDS];
+    uint32_t position;
+    memcpy(&position, p->marks[0] + offsetof(DemoMark, words), sizeof position);
+    return position;
+}
+
+uint32_t rewind_review_next(const Rewind *r, uint32_t word, uint32_t origin)
+{
+    while (word < origin) {
+        ++word;
+        const RacePoint *p = &r->points[word % LINK_HISTORY_WORDS];
+        if (word == origin || (p->word == word && p->sample)) return word;
+    }
+    return 0;
+}
+
+bool rewind_review_restore(const Rewind *r, Machine *m, uint32_t word)
+{
+    if (!restore_point(r, m, word)) return false;
+    restore_delay(&r->points[word % LINK_HISTORY_WORDS], m);
+    return true;
+}
+
+/* Fast A/B: restore only after comparing the native inputs up to the fork.
+ * Never carry a menu/resume pointer into a different tape. Complex prefixes
+ * fall back to playing the new tape from its own grid, as headless audits do. */
+uint32_t rewind_branch(Rewind *r, const Machine *m, const Demo *old, const Demo *next, unsigned fork, uint32_t witness,
+                       unsigned span)
+{
+    const uint32_t word = rewind_cached(r, &m->last, (int64_t)m->last.history_word + fork - m->cursor.words);
+    if (!word || demo_race_setup(old)->ghost_bytes ||
+        memcmp(demo_race_setup(old), demo_race_setup(next), sizeof(LinkRaceSetup)))
+        return 0;
+    RacePoint *point = &r->points[word % LINK_HISTORY_WORDS];
+    if (point->cursor.words != fork || point->witness != witness) return 0;
+    DemoCursor a = {.settings = demo_settings(old)}, b = {.settings = demo_settings(next)};
+    for (unsigned i = 0; i < fork; ++i) {
+        demo_pad(old, &a, PHASE_RACE, UINT32_MAX);
+        demo_pad(next, &b, PHASE_RACE, UINT32_MAX);
+        if (a.resume || a.input_menu || memcmp(&a, &b, sizeof a)) return 0;
+    }
+    if (b.words != fork) return 0;
+    point->cursor = b;
+    /* Only the case window can contain a previously watched future. */
+    for (unsigned i = 1; i < SDL_min(span, LINK_HISTORY_WORDS); ++i)
+        r->points[(word + i) % LINK_HISTORY_WORDS].word = 0;
+    return word;
+}
+#endif

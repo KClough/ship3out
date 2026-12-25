@@ -20,7 +20,17 @@
 #endif
 #include "devices.h"
 #include "gpu_types.h"
-#include "harness_types.h"
+#include "wipe/dev.h"
+#ifdef SHIP_LAB
+#include "../lab/harness_types.h"
+#define HOST_DEV(host, field) ((host)->dev->field)
+#define HOST_LAB_ACTIVE(player) ((player)->lab != NULL)
+#define HOST_LAB(player, field) (HOST_LAB_ACTIVE(player) && (player)->lab->field)
+#else
+#define HOST_DEV(host, field) 0
+#define HOST_LAB_ACTIVE(player) 0
+#define HOST_LAB(player, field) 0
+#endif
 #include "capture_types.h"
 
 enum { REF = 0, MAX_MACHINES = MACHINE_COUNT };
@@ -228,7 +238,9 @@ typedef struct {
     VideoProfile *profile;
     bool turbo;
 
+#ifdef SHIP_LAB
     Dev *dev;
+#endif
     char exe[1024];
     Machine machines[MAX_MACHINES + 1];
     HostTopology topology;

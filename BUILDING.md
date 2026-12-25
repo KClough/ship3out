@@ -160,6 +160,10 @@ Windows, Android, Switch and web builds run G as a thread without E.
 
 ## Comparisons and captures
 
+For interactive rate comparisons and the `--dev FIFO` console, run `make lab`.
+This builds a separate `build/ship3out-lab` executable. See [Director Lab](DIRECTOR_LAB.md)
+for generating and reviewing cases. The normal game needs neither the tools nor the case packs.
+
 `--view` selects pictures, not workers. Use `emulator` (`e`) for E. G provides
 `legacy` (`l`) framebuffer scanout, `classic` (`c`) and `remastered` (`r`).
 List each view once in any order. `--compare auto` checks compatible views:

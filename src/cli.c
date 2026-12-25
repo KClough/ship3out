@@ -26,7 +26,10 @@ typedef enum {
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
     RENDERER, BACKEND, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
     REPLAY, REPLAY_RACE, LIST_RACES, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
-    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, DEV, VIDEO_SIZE
+    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, VIDEO_SIZE,
+#ifdef SHIP_LAB
+    DEV, LAB, LAB_TRACE,
+#endif
 } Kind;
 
 typedef struct {
@@ -141,7 +144,7 @@ static const Option options[] = {
 #endif
 #ifdef SHIP_PROCESSES
     OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, psx, legacy, classic, remastered (e,p,l,c,r); p with l/c/r requires e"),
-    OPT(DEBUG, PROCESS, "g-process", NULL, "Run G separately for harness save/load"),
+    OPT(DEBUG, PROCESS, "g-process", NULL, "Run G in a separate process"),
     SET(DEBUG, "disc", "FILE", "Retail disc image for e"),
     OPT(DEBUG, PSX_DISC, "psx-disc", "PATH", "Disc for p (default: psx/ship3out.cue or .chd beside launcher)"),
     SET(DEBUG, "bios", "PATH", "Emulator BIOS file or directory"),
@@ -156,7 +159,11 @@ static const Option options[] = {
     SET(DEBUG, "c-aspect", ASPECT, "Classic aspect override"),
     SET(DEBUG, "r-aspect", ASPECT, "Remastered aspect override"),
     OPT(DEBUG, DESYNC, "desync-dir", "DIR", "Comparison captures (default: screenshots/desync)"),
+#ifdef SHIP_LAB
+    OPT(DEBUG, LAB, "lab", "DIR", "Review a Director Lab case pack"),
+    OPT(DEBUG, LAB_TRACE, "lab-trace", "FILE", "Write race telemetry for case generation"),
     OPT(DEBUG, DEV, "dev", "FIFO", "Developer control channel"),
+#endif
     SET(DEBUG, "video-driver", "NAME", "SDL video backend"),
     SET(DEBUG, "audio-driver", "NAME", "SDL audio backend"),
 #ifndef __EMSCRIPTEN__
@@ -481,10 +488,25 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         case DESYNC: cli->desync_dir = v; break;
         case PROCESS: cli->g_process = true; break;
         case PSX_DISC: cli->psx_disc = v; break;
+#ifdef SHIP_LAB
+        case LAB: cli->lab = v; break;
+        case LAB_TRACE: cli->lab_trace = v; break;
         case DEV: cli->dev_fifo = v; break;
+#endif
         default: count++; break;
         }
     }
+#ifdef SHIP_LAB
+    if (cli->lab) {
+        if (cli->record || cli->replay || cli->import_image || cli->lab_trace || cli->frames ||
+            cli->dev_fifo || cli->print_config || cli->list_adapters)
+            return error("--lab opens a case pack instead of a regular session");
+        cli->no_save = true;
+    }
+    if (cli->lab_trace && (!cli->replay || cli->record || cli->dev_fifo || cli->frames || !cli->headless ||
+                           cli->shot || cli->range_count || list_races))
+        return error("--lab-trace requires an uninterrupted --headless --replay without screenshots");
+#endif
     if (cli->replay_race && !cli->replay) return error("--replay-race requires --replay");
     if (cli->replay_race && cli->record && !strcmp(cli->record, cli->replay))
         return error("--replay-race requires a different --record file to preserve the session");

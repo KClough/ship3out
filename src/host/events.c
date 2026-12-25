@@ -7,6 +7,9 @@
 #include "platform.h"
 #include "stages.h"
 #include "window.h"
+#ifdef SHIP_LAB
+#include "../lab/bookmark_controls.h"
+#endif
 #include "wipe/log.h"
 #include "wipe/pad.h"
 #include <limits.h>
@@ -104,6 +107,15 @@ static void layout_touch_pad(TouchPad *pad, SDL_Renderer *renderer, const LinkFr
 }
 #endif
 
+static uint32_t viewer_position(const Host *host)
+{
+    const uint32_t word = host->machines[REF].cursor.words;
+#ifdef SHIP_LAB
+    if (host->player.lab) return lab_elapsed(host->player.lab, word) + 1;
+#endif
+    return word;
+}
+
 bool host_poll_events(Host *host, HostTurn *turn)
 {
     HostPlayback *player = &host->player;
@@ -139,9 +151,10 @@ bool host_poll_events(Host *host, HostTurn *turn)
     turn->escape_pressed = false;
     turn->watch_pressed = 0;
     turn->replay.time_enabled = player->practice_available && host->cfg.rewind;
-    turn->replay.viewer = !player->timeline.loading && !player->watch_stopping && player->allow_history
+    turn->replay.viewer = !player->timeline.loading && !player->watch_stopping && player->allow_history &&
+                                  !HOST_LAB(player, driving)
                               ? (player->watched                          ? player->watched
-                                 : player->cli_viewer && !host->dev->live ? player->played
+                                 : player->cli_viewer && !HOST_DEV(host, live) ? player->played
                                                                           : NULL)
                               : NULL;
 
@@ -152,7 +165,11 @@ bool host_poll_events(Host *host, HostTurn *turn)
             touch_pad_cancel(&controls->touch_pad);
 #endif
         }
-        player->director.total = demo_words(turn->replay.viewer);
+#ifdef SHIP_LAB
+        if (player->lab) player->director.total = player->lab->cases[player->lab->index].duration_ms + 1;
+        else
+#endif
+            player->director.total = demo_words(turn->replay.viewer);
         player->director.pressed = TR_NONE;
     } else if (player->director.total) player->director = (Director){0};
 #ifdef SHIP_TOUCH_PAD
@@ -172,6 +189,9 @@ bool host_poll_events(Host *host, HostTurn *turn)
 #ifndef __EMSCRIPTEN__
         if (music_setup_event(&host->music_setup, &ev)) continue;
 #endif
+#ifdef SHIP_LAB
+        if (!player->lab && bookmark_input(host, turn, &ev)) continue;
+#endif
         /* Spectator input is physical, independent of menu bindings
          * and of the controller stream supplied to the recorded race. */
         if (player->watched && ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
@@ -179,10 +199,12 @@ bool host_poll_events(Host *host, HostTurn *turn)
             if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_WEST) turn->watch_pressed |= PAD_SQUARE;
             if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_START) turn->watch_pressed |= PAD_START;
         }
+#ifdef SHIP_LAB
+        if (player->lab && !player->timeline.seek && lab_event(player->lab, display->renderer, &ev)) continue;
+#endif
         menu_cursor_event(&ev);
         if (player->director.layout.scale)
-            director_event(&player->director, display->renderer, &ev, host->machines[REF].cursor.words,
-                           player->timeline.seek);
+            director_event(&player->director, display->renderer, &ev, viewer_position(host), player->timeline.seek);
         if (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST) diag->last_race_present = 0;
         if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE && !ev.key.repeat &&
             controls->blocked_key != SDL_SCANCODE_ESCAPE && !controls->capture.target.op)
@@ -338,9 +360,13 @@ void host_hotkeys(Host *host, HostTurn *turn)
                                 .watching_recording = player->watched != NULL,
                                 .director = turn->replay.viewer != NULL};
 
+    bool captured = HOST_LAB_ACTIVE(player) && (controls->text_mode || HOST_LAB(player, browsing));
+#ifdef SHIP_LAB
+    captured |= player->bookmarks.editing;
+#endif
     if (turn->replay.viewer)
-        director_keys(&player->director, host_menu_buttons(&turn->inputs, true, false),
-                      host->machines[REF].cursor.words, player->timeline.seek);
+        director_keys(&player->director, captured ? 0 : host_menu_buttons(&turn->inputs, true, false),
+                      viewer_position(host), player->timeline.seek);
     if (player->director.direction && !player->timeline.seek && SDL_GetTicks() >= player->director.repeat) {
         director_move(&player->director, player->director.direction);
         player->director.repeat = SDL_GetTicks() + (player->director.down == TR_SEEK ? 50 : 140);
@@ -353,7 +379,8 @@ void host_hotkeys(Host *host, HostTurn *turn)
     const uint32_t time_buttons = 0;
 #endif
     for (unsigned h = 0; h < LINK_HOTKEYS; h++) {
-        const bool down = (time_buttons & (1u << h)) || host_map_held(&turn->inputs, LINK_MAP_HOTKEYS, h);
+        const bool down = !captured &&
+                          ((time_buttons & (1u << h)) || host_map_held(&turn->inputs, LINK_MAP_HOTKEYS, h));
         if (!down) controls->hotkey_release &= ~(1u << h);
         const bool held = down && !(controls->hotkey_release >> h & 1);
         turn->hotkey[h] = held && !controls->hotkey_held[h];

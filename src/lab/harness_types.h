@@ -2,7 +2,7 @@
 #define SHIP_HOST_HARNESS_TYPES_H
 
 #include "wipe/dev.h"
-#include "machine.h"
+#include "../host/machine.h"
 
 /* --- dev: the harness's window side (wipe/dev.h) ------------------------- */
 enum { DEV_MACHINES = MACHINE_COUNT }; /* main's MAX_MACHINES; the reference is machine 0 */
@@ -37,6 +37,7 @@ typedef struct {
     DevSlot   slot[DEV_SLOTS];
     uint32_t  loads;                  /* snapshots loaded: a race demo being recorded ends at one */
     unsigned back, time_key, seek;
+    bool review, bookmark;
     char practice[300];
 } Dev;
 

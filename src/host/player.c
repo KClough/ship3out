@@ -9,7 +9,9 @@
 #include "wipe/log.h"
 #include "wipe/pad.h"
 #include "wipe/pal.h"
-#include <limits.h>
+#ifdef SHIP_LAB
+#include "../lab/playback.h"
+#endif
 #include <stdio.h>
 #include <sys/stat.h>
 
@@ -60,18 +62,48 @@ bool host_playback_controls(Host *host, HostTurn *turn)
     HostDisplay *display = &host->display;
 
     turn->replay.last = &turn->ref->last;
+    turn->replay.rewind_word = 0;
+    turn->replay.restore_start = false;
+    turn->replay.viewing = turn->replay.viewer && turn->ref->entered && turn->replay.last->phase == PHASE_RACE;
+    turn->replay.restart_viewer = false;
+    const unsigned back = HOST_DEV(host, back);
+#ifdef SHIP_LAB
     if (host->dev->time_key) {
         turn->hotkey[host->dev->time_key] = true;
         host->dev->time_key = 0;
     }
-    turn->replay.rewind_word = 0;
-    turn->replay.rewind_start = 0;
-    turn->replay.restore_start = false;
-    turn->replay.viewing = turn->replay.viewer && turn->ref->entered && turn->replay.last->phase == PHASE_RACE;
     if (host->dev->seek && turn->replay.viewing)
         player->director.request = SDL_min(host->dev->seek, player->director.total);
     host->dev->seek = 0;
-    turn->replay.restart_viewer = false;
+    host->dev->back = 0;
+    turn->replay.branch = false;
+    if (player->lab && !lab_playback_controls(host, turn)) return false;
+    const bool toggle = player->review_toggle;
+    player->review_toggle = false;
+    if (player->review && (toggle || !host->paused)) {
+        player->review = false;
+        player->timeline.held = false;
+        controls->hotkey_release = UINT32_MAX;
+        turn->replay.rewind_word = player->review_origin;
+    } else if (toggle && host->paused && turn->replay.time_enabled && !player->timeline.held &&
+               player->race_rec && !player->watched && !player->played && !player->lab) {
+        const LinkFrame *f = turn->replay.last;
+        const uint32_t origin = rewind_cached(&player->timeline, f, f->history_word);
+        if (origin && !f->halt && !f->loading && f->phase == PHASE_RACE &&
+            (f->game_flags & (LINK_GAME_DRIVING_1 | LINK_GAME_DRIVING_2))) {
+            player->review = true;
+            player->review_origin = origin;
+            player->review_word = player->review_end = rewind_review_word(&player->timeline, origin);
+        } else rewind_notice(&player->timeline, "Review history unavailable");
+    }
+    if (player->review_origin) {
+        /* A review has no writable slots, rate changes or live frame advances. */
+        turn->hotkey[LINK_HOTKEY_STATE_SLOT] = turn->hotkey[LINK_HOTKEY_QUICK_SAVE] = false;
+        turn->hotkey[LINK_HOTKEY_QUICK_LOAD] = turn->hotkey[LINK_HOTKEY_STATE_RATE] = false;
+        turn->hotkey[LINK_HOTKEY_REPLAY_CAMERA] = turn->hotkey[LINK_HOTKEY_TOGGLE_HUD] = false;
+        if (!player->review) turn->replay.time_enabled = false;
+    }
+#endif
     const bool time_keys = turn->replay.time_enabled && !player->watched && !controls->capture.target.op &&
                            !controls->capture_consumed &&
                            !(turn->replay.last->game_flags & (LINK_GAME_ACTION_MENU | LINK_GAME_TEXT));
@@ -96,22 +128,30 @@ bool host_playback_controls(Host *host, HostTurn *turn)
         (turn->replay.racing_now || turn->replay.last->phase == PHASE_MENU)) {
         const uint32_t word =
             rewind_cached(&player->timeline, turn->replay.last, player->timeline.saved[player->timeline.slot]);
-        if (!host->dev->practice[0] && turn->replay.racing_now && word && word <= turn->replay.last->history_word) {
+        const char *source = NULL;
+#ifdef SHIP_LAB
+        if (*host->dev->practice) source = host->dev->practice;
+#endif
+        if (!source && turn->replay.racing_now && word && word <= turn->replay.last->history_word) {
             turn->replay.rewind_word = word;
             rewind_notice(&player->timeline, "Loaded - practice");
         } else if (player->manual_native) {
             rewind_notice(&player->timeline, "Cannot import into a session tape");
         } else {
-            player->watched =
-                rewind_open(&player->timeline, player->states, *host->dev->practice ? host->dev->practice : NULL);
+            player->watched = rewind_open(&player->timeline, player->states, source);
+#ifdef SHIP_LAB
             *host->dev->practice = 0;
+#endif
             if (player->watched) {
-                Demo *branch = demo_rerecord(player->watched);
-                if (branch) {
+                Demo *practice_tape = demo_rerecord(player->watched);
+                if (practice_tape) {
                     demo_close(player->race_rec);
-                    player->race_rec = branch;
+                    player->race_rec = practice_tape;
+#ifdef SHIP_LAB
+                    player->bookmarks = (Bookmarks){0};
+#endif
                     player->race_paused = false;
-                    player->race_loads = host->dev->loads;
+                    player->race_loads = HOST_DEV(host, loads);
                     rewind_begin(&player->timeline, turn->ref, player->watched);
                     player->timeline.seek = demo_words(player->watched);
                     turn->replay.restore_start = player->timeline.loading = true;
@@ -153,10 +193,9 @@ bool host_playback_controls(Host *host, HostTurn *turn)
         if (clock > player->timeline.target)
             turn->replay.rewind_word =
                 rewind_find(&player->timeline, turn->replay.last, player->timeline.target, 0, turn->replay.viewing);
-    } else if (can_step && !holding_time &&
-               (host->dev->back || (host->paused && turn->hotkey[LINK_HOTKEY_STEP_BACK]))) {
-        turn->replay.rewind_word = rewind_find(&player->timeline, turn->replay.last, 0,
-                                               host->dev->back ? host->dev->back : 1, turn->replay.viewing);
+    } else if (can_step && !holding_time && (back || (host->paused && turn->hotkey[LINK_HOTKEY_STEP_BACK]))) {
+        turn->replay.rewind_word =
+            rewind_find(&player->timeline, turn->replay.last, 0, back ? back : 1, turn->replay.viewing);
         if (!turn->replay.rewind_word && !turn->replay.viewing) rewind_notice(&player->timeline, "Start of history");
     } else if (can_step && !holding_time && host->paused && turn->hotkey[LINK_HOTKEY_STEP_FORWARD]) {
         ++controls->keyboard_steps;
@@ -168,6 +207,15 @@ bool host_playback_controls(Host *host, HostTurn *turn)
         /* Regenerate the paused picture at the same input, with the new view. */
         turn->replay.rewind_word = turn->replay.last->history_word;
     }
+#ifdef SHIP_LAB
+    if (player->review_origin) {
+        if (player->review && controls->keyboard_steps && !holding_time && !turn->replay.rewind_word)
+            turn->replay.rewind_word =
+                rewind_review_next(&player->timeline, turn->replay.last->history_word, player->review_origin);
+        controls->keyboard_steps = 0;
+    }
+    if (player->lab && turn->replay.rewind_word) lab_limit_rewind(player, &turn->replay);
+#endif
     if (turn->replay.viewing && turn->replay.rewind_word &&
         (!turn->replay.last->history_first || turn->replay.rewind_word < turn->replay.last->history_first)) {
         player->director.request = rewind_position(&player->timeline, turn->replay.rewind_word);
@@ -200,9 +248,10 @@ bool host_playback_controls(Host *host, HostTurn *turn)
                                 turn->hotkey[LINK_HOTKEY_REPLAY_CAMERA] || turn->hotkey[LINK_HOTKEY_TOGGLE_HUD])) {
         player->director.visible_until = SDL_GetTicks() + 2500;
     }
-    host->dev->back = 0;
     if (turn->replay.rewind_word) {
+#ifdef SHIP_LAB
         turn->replay.rewind_start = SDL_GetTicksNS();
+#endif
         timing->ticket.ready = false;
         host->step = true;
         clear_sound(host->machines, host->topology.count);
@@ -257,6 +306,9 @@ bool host_playback_controls(Host *host, HostTurn *turn)
         if (demo_recording_path(path, sizeof path, player->recordings, turn->ref->recording_name) && !stat(path, &st) &&
             S_ISREG(st.st_mode)) {
             player->watched = demo_load(path, error, sizeof error);
+#ifdef SHIP_LAB
+            player->bookmarks.count = 0;
+#endif
             if (!player->watched) log_printf(stderr, LOG_WARNING, "%s\n", error);
             else if (!demo_race_setup(player->watched)) {
                 demo_close(player->watched);
@@ -270,7 +322,7 @@ bool host_playback_controls(Host *host, HostTurn *turn)
         clear_sound(host->machines, host->topology.count);
     }
     if (player->watched && !player->timeline.loading) {
-        uint16_t buttons = host->dev->on ? host->dev->pad : 0;
+        uint16_t buttons = HOST_DEV(host, on) ? HOST_DEV(host, pad) : 0;
 #ifdef SHIP_TOUCH_PAD
         buttons |= touch_pad_sample(&controls->touch_pad).buttons;
 #endif
@@ -281,7 +333,7 @@ bool host_playback_controls(Host *host, HostTurn *turn)
             player->director.pressed == TR_EXIT || ((buttons | turn->watch_pressed) & PAD_START) ||
             controls->system_back_pending ||
             ((turn->escape_pressed || keys[SDL_SCANCODE_ESCAPE]) && controls->blocked_key != SDL_SCANCODE_ESCAPE);
-        if (cancel_watch && !host->dev->on) host->paused = false;
+        if (cancel_watch && !HOST_DEV(host, on)) host->paused = false;
         if (cancel_watch) {
             player->director = (Director){0};
             player->timeline.seek = 0;
@@ -302,9 +354,8 @@ bool host_playback_controls(Host *host, HostTurn *turn)
     if ((player->watched && (turn->watch_pressed & PAD_SQUARE)) ||
         (race_hotkeys && turn->hotkey[LINK_HOTKEY_TOGGLE_HUD]))
         player->race_view ^= LINK_RACE_HIDE_HUD;
-    turn->replay.playback = player->watched   ? player->watched
-                            : host->dev->live ? NULL
-                                              : player->played; /* dev: live after the CLI demo */
+    const bool live = HOST_DEV(host, live) || HOST_LAB(player, driving);
+    turn->replay.playback = player->watched ? player->watched : live ? NULL : player->played;
     turn->replay.playing = turn->replay.playback != NULL;
     turn->replay.settings_available = !turn->replay.playing && !player->record_legacy && host->topology.solo_game;
     return true;
@@ -333,6 +384,12 @@ TurnResult host_finish_playback(Host *host, HostTurn *turn)
             rewind_point(&player->timeline, turn->ref, player->race_rec,
                          player->manual_native ? player->recording : NULL, turn->replay.viewer != NULL);
     }
+#ifdef SHIP_LAB
+    if (player->lab && !lab_verify_playback(player, turn->ref, host->cli.headless)) {
+        host->failed = true;
+        return TURN_STOP;
+    }
+#endif
     if (player->timeline.seek) {
         if (!turn->ref->entered || turn->ref->cursor.words < player->timeline.seek ||
             (demo_frame_hidden(turn->replay.playback, true, &turn->ref->last) &&
@@ -372,17 +429,19 @@ TurnResult host_finish_playback(Host *host, HostTurn *turn)
         player->timeline.loading = false;
         return TURN_PROCEED;
     }
-    turn->demo_finished = host->cli.replay && !host->dev->on && demo_over(player->played, &turn->ref->cursor);
+    turn->demo_finished = host->cli.replay && !HOST_LAB_ACTIVE(player) && !HOST_DEV(host, on) &&
+                          demo_over(player->played, &turn->ref->cursor);
     if (turn->demo_finished) {
         turn->final_frame = true;
         if (host->cli.shot) turn->classic_raster = classic_scale(host->classic->resolution);
         else if (!turn->capture_frame) host->running = false;
     }
-    if (host->cli.replay && demo_over(player->played, &turn->ref->cursor) && host->dev->on &&
-        !host->dev->live) { /* dev: */
+#ifdef SHIP_LAB
+    if (host->cli.replay && host->dev->on && !host->dev->live && demo_over(player->played, &turn->ref->cursor)) {
         host->dev->live = host->paused = true;
         dev_say("%s is used up at frame %u; paused, taking live input\n", host->cli.replay, turn->ref->last.frame);
     }
+#endif
 
     if (host->running && !turn->demo_finished &&
         (!host->paused ||
@@ -425,12 +484,39 @@ TurnResult host_finish_playback(Host *host, HostTurn *turn)
 
 bool host_restore_playback(HostPlayback *player, Machine *ref, const PlaybackTurn *replay, bool report)
 {
+#ifdef SHIP_LAB
+    if (player->review_origin) {
+        if (!rewind_review_restore(&player->timeline, ref, replay->rewind_word)) return false;
+        player->review_word = rewind_review_word(&player->timeline, replay->rewind_word);
+        if (!player->review) player->review_origin = 0;
+        if (report)
+            dev_say("review word %u/%u state %08x\n", player->review_word, player->review_end,
+                    ref->last.history_witness);
+        return true;
+    }
+#endif
     if (!rewind_restore(&player->timeline, ref, player->race_rec, player->manual_native ? player->recording : NULL,
                         replay->rewind_word, replay->viewing))
         return false;
     player->race_paused = false;
+#ifdef SHIP_LAB
+    if (!replay->viewing) {
+        Bookmarks *b = &player->bookmarks;
+        b->extend_at = 0;
+        unsigned kept = 0;
+        for (unsigned i = 0; i < b->count; ++i)
+            if (player->race_rec && b->words[i] <= demo_words(player->race_rec)) b->words[kept++] = b->words[i];
+        b->count = kept;
+    }
+    if (replay->branch) {
+        if (ref->cursor.words < player->timeline.seek) return true;
+        player->timeline.seek = 0;
+    }
     if (report)
         dev_say("rewound to %u state %08x in %llu us\n", replay->rewind_word, ref->last.history_witness,
                 (unsigned long long)((SDL_GetTicksNS() - replay->rewind_start) / 1000));
+#else
+    (void)report;
+#endif
     return true;
 }

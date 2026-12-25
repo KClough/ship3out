@@ -37,5 +37,12 @@ bool rewind_restore(Rewind *r, Machine *m, Demo *race, Demo *session, uint32_t w
 bool rewind_save(Rewind *r, const char *directory, Demo *race, const Machine *m);
 Demo *rewind_open(Rewind *r, const char *directory, const char *source);
 void rewind_overlay(const Rewind *r, SDL_Renderer *renderer, SDL_FRect pane, const LinkFrame *f);
+#ifdef SHIP_LAB
+uint32_t rewind_review_word(const Rewind *r, uint32_t word);
+uint32_t rewind_review_next(const Rewind *r, uint32_t word, uint32_t origin);
+bool rewind_review_restore(const Rewind *r, Machine *m, uint32_t word);
+uint32_t rewind_branch(Rewind *r, const Machine *m, const Demo *old, const Demo *next, unsigned fork, uint32_t witness,
+                       unsigned span);
+#endif
 
 #endif

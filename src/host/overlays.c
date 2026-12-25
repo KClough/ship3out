@@ -5,6 +5,9 @@
 #include "rewind.h"
 #include "window.h"
 #include <stdio.h>
+#ifdef SHIP_LAB
+#include "../lab/bookmark_controls.h"
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include "../web/window.h"
@@ -177,10 +180,29 @@ void host_overlays(Host *host, const HostTurn *turn, int cell_count, const SDL_F
         density = SDL_GetWindowDisplayScale(display->window);
 #endif
 #endif
-        director_overlay(&player->director, display->renderer, tr_layout(pane, density, player->watched != NULL),
-                         turn->ref->cursor.words, player->race_view, host->paused);
+        TransportLayout layout = tr_layout(pane, density, player->watched != NULL);
+        uint32_t position = turn->ref->cursor.words;
+#ifdef SHIP_LAB
+        if (player->lab) {
+            layout.marker = player->lab->cases[player->lab->index].pair[player->lab->recorded].event_ms + 1;
+            position = lab_elapsed(player->lab, position) + 1;
+        } else {
+            layout.bookmarks = player->bookmarks.words;
+            layout.bookmark_count = player->bookmarks.count;
+        }
+#endif
+        director_overlay(&player->director, display->renderer, layout, position, player->race_view, host->paused);
+#ifdef SHIP_LAB
+        if (player->lab && player->lab->browsing) lab_browser_draw(player->lab, display->renderer, pane);
+        else if (player->lab) lab_panel_draw(player->lab, display->renderer, pane, density, turn->ref->cursor.words);
+    } else if (player->lab && player->lab->driving) {
+        transport_notice(display->renderer, panes[0], "Practice  /  D or click to return", false);
+#endif
     } else if (turn->replay.time_enabled)
         rewind_overlay(&player->timeline, display->renderer, panes[0], &host->machines[REF].last);
+#ifdef SHIP_LAB
+    if (!player->lab) bookmark_overlay(host, panes[0]);
+#endif
 #ifdef SHIP_TOUCH_PAD
     if (!turn->replay.playing) touch_pad_draw(&host->controls.touch_pad, display->renderer);
 #endif

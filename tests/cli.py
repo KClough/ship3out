@@ -44,6 +44,7 @@ class CliTests(unittest.TestCase):
                     '--c-resolution=4', '--c-resolution=17x', '--c-resolution=0x', '--c-resolution=auto',
                     '--aspect=off', '--c-color=truecolor', '--color=on', '--overlay=dev',
                     '--music=yes', '--turbo=false', '--skip-movies=1', '--sim-rate=2',
+                    '--dev=fifo', '--lab=cases', '--lab-trace=trace.csv',
                     '--quiet', '-q']:
             with self.subTest(arg=arg):
                 self.launch('--no-config', '--print-config', arg, status=2)

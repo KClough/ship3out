@@ -55,9 +55,9 @@ void host_feedback(Host *host, HostTurn *turn)
     HostControls *controls = &host->controls;
     HostDisplay *display = &host->display;
 
-    /* Turbo also runs the harness's and the keyboard's steps while paused. */
+    /* Turbo also runs single steps while paused. */
     turn->shuttling =
-        player->director.down == TR_FAST && !player->timeline.held && turn->ref->cursor.words < player->director.total;
+        player->director.down == TR_FAST && !player->timeline.held && turn->ref->cursor.words < host_viewer_end(player);
 
     turn->fast = player->timeline.seek || turn->shuttling ||
                  ((!host->paused || host->step) &&

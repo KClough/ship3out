@@ -3,6 +3,9 @@
 #include "storage.h"
 #include "wipe/card_image.h"
 #include "wipe/log.h"
+#ifdef SHIP_LAB
+#include "../lab/export.h"
+#endif
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,8 +183,9 @@ int host_prepare_storage(Host *host)
     }
     player->capture_races = player->capture_native && host->topology.solo_game;
     player->indexed_session = player->played && demo_indexed(player->played);
-    player->allow_history =
-        host->topology.solo_game && (!host->cli.headless || host->cli.dev_fifo) && !getenv("SHIP3OUT_NO_REWIND");
+    player->allow_history = host->topology.solo_game &&
+                            (!host->cli.headless || HOST_DEV(host, on) || HOST_LAB_ACTIVE(player)) &&
+                            !getenv("SHIP3OUT_NO_REWIND");
     player->practice_available = player->allow_history && player->capture_native;
     /* Only race tapes have an independent grid to seek from. Never replay a
      * checkpoint twice during verification or write duplicate input on copy. */
@@ -191,6 +195,14 @@ int host_prepare_storage(Host *host)
                               getenv("SHIP3OUT_HISTORY_STATS") && !getenv("SHIP3OUT_NO_REWIND");
 
     player->timeline.rate = -1;
+#ifdef SHIP_LAB
+    if (player->lab) player->timeline.seek = player->lab->cases[0].fork;
+    else if (player->cli_viewer && !host->cli.replay_race) {
+        const uint32_t word = event_marker(host->cli.replay);
+        if (word && word <= demo_words(player->played))
+            player->bookmarks.words[player->bookmarks.count++] = word;
+    }
+#endif
     unsetenv("SHIP3OUT_RECORDINGS");
     if (player->capture_races && !player->manual_native) setenv("SHIP3OUT_RECORDINGS", player->recordings, 1);
 

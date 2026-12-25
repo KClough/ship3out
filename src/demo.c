@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L /* mingw's localtime_r */
 #endif
 #include "wipe/demo.h"
+#include "wipe/dev.h"
 #include "wipe/config.h"
 #include "wipe/scene.h"
 #include "wipe/pal.h"
@@ -55,6 +56,9 @@ typedef struct { size_t part; uint32_t k; uint64_t hash; } Check;
 
 struct Demo {
     FILE    *out;
+#ifdef SHIP_LAB
+    FILE *source;             /* Original race, independent of the viewer profile. */
+#endif
     bool indexed;
     FILE *index;              /* Loaded session's opaque race blocks, for rerecording only. */
     LinkSettings session;
@@ -702,8 +706,11 @@ static bool copy_stream(FILE *in, FILE *out)
 }
 
 /* Copy the anonymous or explicit recording, including its pending hold. */
-static bool copy_recording(Demo *d, FILE *out)
+static bool copy_recording(const Demo *d, FILE *out)
 {
+#ifdef SHIP_LAB
+    if (!d->out) return d->source && copy_stream(d->source, out);
+#endif
     return copy_stream(d->out, out) && (!d->count || write_hold(out, d));
 }
 
@@ -727,7 +734,7 @@ bool demo_index_race(Demo *session, Demo *race)
     return fputs(INDEX_END, out) >= 0 && !ferror(out);
 }
 
-static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
+static bool save_recording(const Demo *d, char *tmp, const char *path, bool replace)
 {
     int fd = mkstemp(tmp);
     if (fd < 0) return false;
@@ -748,7 +755,7 @@ static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
     return ok;
 }
 
-bool demo_record_copy(Demo *d, const char *path)
+bool demo_record_copy(const Demo *d, const char *path)
 {
     /* --replay and --record may name the same file. */
     char tmp[1100];
@@ -782,6 +789,9 @@ void demo_close(Demo *d)
         fclose(d->out);
     }
     if (d->index) fclose(d->index);
+#ifdef SHIP_LAB
+    if (d->source) fclose(d->source);
+#endif
     free(d->card);
     free(d->ghost);
     free(d->runs);
@@ -1038,6 +1048,9 @@ static bool skip_race(FILE *f, FILE *index, LinkRaceSetup *setup)
 
 static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size_t len)
 {
+#ifdef SHIP_LAB
+    const off_t start = ftello(f);
+#endif
     Demo *d = calloc(1, sizeof *d);
     bool ok = d && add_part(d, DEMO_BOOT);
     uint32_t screen = NO_SCREEN, line = 0, words = 0;
@@ -1190,6 +1203,15 @@ static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size
         } else if (sscanf(text, "pads %u", &a) == 1 && (a == 1 || a == 2)) {
             d->pads = a;
         } else if (sscanf(text, "dev %x", &a) == 1) { /* dev: */
+#ifndef SHIP_LAB
+            /* A controller disconnect is ordinary input. State injections
+             * require the harness; ignoring them would silently change the race. */
+            if (a & ~DEV_UNPLUG_MASK) {
+                snprintf(err, len, "%s:%u: recording requires the developer build", path, n);
+                demo_close(d);
+                return NULL;
+            }
+#endif
             dev = a;
         } else if (!strncmp(text, "menu-tap ", 9)) {
             char extra;
@@ -1315,6 +1337,22 @@ static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size
         demo_close(d);
         return NULL;
     }
+#ifdef SHIP_LAB
+    if (d->race.mode) {
+        const off_t end = ftello(f);
+        d->source = ship_tmpfile();
+        bool saved = d->source && start >= 0 && end >= 0 && !fseeko(f, start, SEEK_SET);
+        while (saved && fgets(buffer, sizeof buffer, f)) {
+            if (embedded && !strcmp(buffer, INDEX_END)) break;
+            saved = fputs(buffer + (embedded ? 2 : 0), d->source) >= 0;
+        }
+        if (!saved || ferror(f) || ftello(f) != end || fflush(d->source)) {
+            snprintf(err, len, "cannot retain race from %s", path);
+            demo_close(d);
+            return NULL;
+        }
+    }
+#endif
     d->words = words;
     return d;
 }

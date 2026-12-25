@@ -28,7 +28,9 @@ void host_route_inputs(Host *host, HostTurn *turn)
         if (host->machines[i].race_k < lowest_k) lowest_k = host->machines[i].race_k;
     memset(turn->dispatch.parked, 0, sizeof turn->dispatch.parked);
     memset(turn->dispatch.holding, 0, sizeof turn->dispatch.holding);
+#ifdef SHIP_LAB
     if (player->watched && host->dev->on && host->dev->pad_turns > 0 && !--host->dev->pad_turns) host->dev->pad = 0;
+#endif
     for (int i = 0; i < host->topology.count; i++) {
         Machine *m = &host->machines[i];
         m->asked = m->seam <= turn->dispatch.met;
@@ -80,14 +82,19 @@ void host_route_inputs(Host *host, HostTurn *turn)
             devices = m->cursor.controllers;
             if (skip_intro && m->last.frame % 10 < 5) pad |= PAD_START;
         }
-        /* dev: the harness bits.  They are state, applied at the race
-         * update itself, so unlike the pad no machine takes them late. */
-        uint32_t dev_bits = m->catch_up     ? m->sent_dev
-                            : turn->replay.playing ? (turn->replay_rate || m->part == DEMO_RACE ? m->cursor.dev : 0)
-                                            : (host->dev->autopilot ? DEV_AUTOPILOT | DEV_WARP_BITS(host->dev->warp)
-                                                                    : DEV_PICKUP_BITS(host->dev->pickup)) |
-                                                  (host->dev->rescue ? DEV_RESCUE : 0) |
-                                                  (m->part == DEMO_RACE ? host->dev->unplugged * DEV_UNPLUG(0) : 0);
+        /* Recorded race state applies on the same update for every machine.
+         * Only unplug events follow the pad delay below. */
+        uint32_t dev_bits = 0;
+        if (m->catch_up) dev_bits = m->sent_dev;
+        else if (turn->replay.playing) dev_bits = turn->replay_rate || m->part == DEMO_RACE ? m->cursor.dev : 0;
+#ifdef SHIP_LAB
+        else {
+            const Dev *dev = host->dev;
+            dev_bits = dev->autopilot ? DEV_AUTOPILOT | DEV_WARP_BITS(dev->warp) : DEV_PICKUP_BITS(dev->pickup);
+            if (dev->rescue) dev_bits |= DEV_RESCUE;
+            if (m->part == DEMO_RACE) dev_bits |= dev->unplugged * DEV_UNPLUG(0);
+        }
+#endif
         /* Live decoupled race: G's pad, stamped with G's clock, is held
          * back so G's picture answers it when E's does (to be validated).
          * Measured input-to-picture lag: E averages 120.7 ms across its
@@ -184,6 +191,12 @@ void host_route_inputs(Host *host, HostTurn *turn)
     turn->dispatch.scene_publish =
         !seeking &&
         (display->r_diagnostic || (turn->independent && !turn->field.blind_idle && !host->topology.no_renderer));
+#ifdef SHIP_LAB
+    if (host->cli.lab_trace) {
+        turn->dispatch.skip_view = true;
+        turn->dispatch.scene_publish = false;
+    }
+#endif
     /* Acknowledge a hotkey on the existing picture before changing banks. */
     if (turn->switchable && turn->dispatch.capture_classic != turn->use_classic) display->changing_bank = true;
     const bool need_hash = host->cli.record || player->demo_checks || diag->audit;
@@ -275,7 +288,7 @@ bool host_send(Host *host, HostTurn *turn, int pass)
                                          ? 0
                                          : m->sent_dev & (DEV_AUTOPILOT | DEV_RESCUE | DEV_WARP_BITS(15) |
                                                           DEV_PICKUP_BITS(15) | DEV_UNPLUG_MASK)
-                                   : m->sent_dev | host->dev->ask[i], /* dev: */
+                                   : m->sent_dev | HOST_DEV(host, ask[i]),
             .hold = pass && turn->dispatch.holding[i] && !turn->dispatch.release[i],
             .e_digital = m->kind != MACHINE_G ? turn->e_digital : 0,
             .scene_distance = turn->scene_capture && i == display->scene_machine
@@ -325,11 +338,22 @@ bool host_send(Host *host, HostTurn *turn, int pass)
         /* Explicit recordings and playback must not draw local track
          * metadata. Background race capture leaves live play alone. */
         if (host->cli.record || host->cli.replay || player->watched) ask.race_demo |= LINK_RACE_HIDE_MUSIC_TITLE;
-        if (player->profile_history || turn->replay.time_enabled || turn->replay.viewer)
-            ask.race_demo |= LINK_RACE_HISTORY;
+        bool history = player->profile_history || turn->replay.time_enabled || turn->replay.viewer;
+#ifdef SHIP_LAB
+        host->dev->ask[i] = 0;
+        if (player->lab || host->cli.lab_trace) ask.race_demo |= LINK_RACE_LAB;
+        if (turn->replay.branch) ask.race_demo |= LINK_RACE_BRANCH;
+        /* Keep the future and race eligibility. history_input replaces BLIND
+         * with the original live flags before executing the stored requests. */
+        if (player->review_origin && ask.rewind) ask.race_demo |= LINK_RACE_BLIND;
+        /* A case can't seek behind its fork. Keep only enough lead-in
+         * for two complete PAL checkpoint intervals and scene refill. */
+        if (player->lab)
+            history = turn->replay.viewer && m->cursor.words + 64 >= player->lab->cases[player->lab->index].fork;
+#endif
+        if (history) ask.race_demo |= LINK_RACE_HISTORY;
         if (turn->replay.restore_start || (!turn->replay.playing && player->timeline.practice))
             ask.race_demo |= LINK_RACE_PRACTICE;
-        host->dev->ask[i] = 0; /* dev: */
         memcpy(ask.text, turn->replay.playing ? m->cursor.text : turn->field.text, sizeof ask.text);
         const bool enter = (ask.race_demo & LINK_RACE_ENTER) != 0;
         const LinkRaceSetup *setup = player->watched ? demo_race_setup(player->watched) : player->race_setup;

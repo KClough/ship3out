@@ -3,6 +3,7 @@
 #include "profile.h"
 #include "stages.h"
 #include "window.h"
+#include <limits.h>
 #include <stdio.h>
 #ifdef __ANDROID__
 #include "../android/perf_hint.h"
@@ -66,9 +67,13 @@ void host_schedule(Host *host, HostTurn *turn)
     turn->advance = turn->force_present || player->timeline.seek || turn->shuttling ||
                     (!host->paused && !turn->dragging &&
                      (!turn->paced || hiding || timing->ticket.ready || turn->turn_ns >= timing->next_frame_ns));
+#ifdef SHIP_LAB
+    if (player->review_origin) turn->advance = turn->replay.rewind_word != 0;
+#endif
 
-    if (turn->replay.viewing && host->paused && turn->ref->cursor.words == player->director.total &&
-        !turn->replay.rewind_word && !player->watch_stopping) {
+    if (turn->replay.viewing && host->paused && !player->timeline.seek && !turn->replay.rewind_word &&
+        !player->watch_stopping &&
+        turn->ref->cursor.words >= host_viewer_end(player)) {
         controls->keyboard_steps = 0;
         turn->advance = false;
     }
@@ -82,7 +87,7 @@ void host_schedule(Host *host, HostTurn *turn)
     /* Sparse captures still need native draws for page feedback and glow
      * history. Only rasterize extra samples for pictures we actually save. */
     turn->sparse_classic =
-        host->cli.headless && !host->dev->on && !diag->perf.file && (host->cli.range_count || host->cli.shot);
+        host->cli.headless && !HOST_DEV(host, on) && !diag->perf.file && (host->cli.range_count || host->cli.shot);
     turn->classic_limit = turn->sparse_classic ? 0 : display->r_texture_limit;
     turn->classic_raster = turn->sparse_classic ? 1 : classic_scale(host->classic->resolution);
     turn->sample_ns = 0;
@@ -101,7 +106,7 @@ void host_schedule(Host *host, HostTurn *turn)
                 timing->event_ns = 0;
             }
             turn->sample_ns = timing->next_frame_ns;
-            timing->next_frame_ns += timing->field_period;
+            timing->next_frame_ns += timing->field_period * (HOST_LAB(player, slow) ? 2 : 1);
         }
     }
     host->step = false;
@@ -329,7 +334,7 @@ void host_pace(Host *host, HostTurn *turn)
             SDL_DelayNS(timing->next_frame_ns - now);
 #endif
         } else if (now - timing->next_frame_ns > 4 * timing->field_period) timing->next_frame_ns = now;
-        timing->next_frame_ns += timing->field_period;
+        timing->next_frame_ns += timing->field_period * (HOST_LAB(&host->player, slow) ? 2 : 1);
     }
     phase_split(PHASE_DBG_PRESENT);
 #ifdef __ANDROID__

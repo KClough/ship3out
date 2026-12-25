@@ -76,6 +76,16 @@ typedef struct {
 struct ShipGame;
 typedef void (*ShipDrawAudit)(const struct ShipGame *, const char *stage, bool entering);
 
+#ifdef SHIP_LAB
+/* Optional native replay trace, sampled after pad selection and calibration. */
+typedef struct {
+    uint64_t pad[2];
+    uint32_t brakes;
+    int32_t polls;
+    unsigned latch;
+} ShipInputAudit;
+#endif
+
 /* Supplied by the interactive application. The simulator has no host. */
 typedef struct {
     ShipDisplay display;
@@ -104,6 +114,9 @@ typedef struct {
     ShipFullEffects full_storage;
 #endif
     ShipDrawAudit audit;
+#ifdef SHIP_LAB
+    ShipInputAudit *input_audit;
+#endif
 } ShipGameHost;
 
 typedef struct ShipGame {

@@ -14,7 +14,10 @@ typedef struct {
     const char *config, *data_dir, *recordings_dir;
     const char *r_backend;
     const char *import_image, *play_image, *psx_disc, *record, *replay;
-    const char *shot, *shot_dir, *desync_dir, *perf_csv, *dev_fifo;
+#ifdef SHIP_LAB
+    const char *lab, *lab_trace, *dev_fifo;
+#endif
+    const char *shot, *shot_dir, *desync_dir, *perf_csv;
     FrameRange *ranges;
     size_t range_count;
     unsigned long frames;

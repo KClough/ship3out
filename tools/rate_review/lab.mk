@@ -1,5 +1,8 @@
 # Loaded after the desktop Makefile. Neither link wrapper enters a game binary.
-REVIEW := $(BUILD)/rate-review
+ifneq ($(SHIP_LAB),1)
+$(error rate-review requires the Lab harness; build via tools/rate_review/capture.py)
+endif
+REVIEW := $(patsubst %/lab,%,$(BUILD))
 LAB := tools/rate_review
 HOST_HOOKS := dev_command demo_over demo_pad send r_gpu_draw r_gpu_shot
 GAME_HOOKS := fork ship_game_race_controls ship_game_race_integrate ship_game_race_frame \

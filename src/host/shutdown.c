@@ -3,7 +3,9 @@
 #include "capture.h"
 #include "comparison.h"
 #include "gpu.h"
-#include "harness.h"
+#ifdef SHIP_LAB
+#include "../lab/harness.h"
+#endif
 #include "input.h"
 #include "platform.h"
 #include "player.h"
@@ -127,7 +129,7 @@ int host_finish(Host *host)
                diag->physics_steps, diag->physics_ns);
     }
     bool replay_ok = true;
-    if (host->cli.replay) {
+    if (host->cli.replay && !HOST_LAB_ACTIVE(player)) {
         for (int i = 0; i < host->topology.count; i++) {
             const uint32_t reached = diag->checks_seen[i] + diag->checks_menu[i];
             if (reached != player->demo_checks || !demo_over(player->played, &host->machines[i].cursor))
@@ -175,6 +177,9 @@ int host_finish(Host *host)
         }
     }
     demo_close(player->played);
+#ifdef SHIP_LAB
+    lab_close(player->lab);
+#endif
     demo_close(player->watched);
     rewind_reset(&player->timeline);
     demo_close(player->recording);
@@ -185,7 +190,9 @@ int host_finish(Host *host)
     disc_session_stop(&host->disc);
 #endif
 
+#ifdef SHIP_LAB
     dev_close(host->dev); /* dev: */
+#endif
     for (int i = 0; i <= host->topology.count; i++) {
         if (host->machines[i].thread) stop_thread(&host->machines[i], host->failed);
 #ifdef SHIP_PROCESSES

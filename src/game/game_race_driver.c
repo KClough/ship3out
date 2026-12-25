@@ -72,6 +72,19 @@ static void publish_pickups(ShipSceneSignals *scene)
 static void sample_pads(ShipGame *game, ShipRaceInput *input,
                         uint8_t samples[2][8], bool substep);
 
+#ifdef SHIP_LAB
+static void audit_input(ShipInputAudit *audit, const ShipRaceInput *input, unsigned latch)
+{
+    audit->latch = latch;
+    audit->polls = input->polls;
+    audit->brakes = input->brakes[0] | ((uint32_t)input->brakes[1] << 16);
+    for (unsigned i = 0; i < 2; ++i) {
+        const uint8_t *pad = input->pad[i];
+        if (pad && !pad[0]) memcpy(&audit->pad[i], pad, pad[1] == 0x41 ? 4 : 8);
+    }
+}
+#endif
+
 bool ship_game_race_substep(ShipGame *game, unsigned phase)
 {
     /* Original holds the controls latched at the start of this update.
@@ -80,6 +93,9 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     ShipRaceInput input = {0};
     if (game->immediate_race_input) {
         sample_pads(game, &input, samples, true);
+#ifdef SHIP_LAB
+        if (game->host->input_audit) audit_input(game->host->input_audit, &input, 2);
+#endif
     }
     const bool advanced = ship_game_race_integrate(game, phase, game->immediate_race_input ? &input : NULL);
     publish_pickups(game->race.signals->scene);
@@ -134,6 +150,9 @@ bool ship_game_race_frame_input(ShipGame *game)
             input.brakes[port] = game->poll.current_airbrakes[port];
         }
     }
+#ifdef SHIP_LAB
+    if (game->host->input_audit) audit_input(game->host->input_audit, &input, 1);
+#endif
 #ifdef DRV_RECORD_RACE
     /* DS measurement: the renderer-free replay feeds these back. */
     extern void drv_record_controls(const ShipRaceInput *input);

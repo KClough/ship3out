@@ -70,6 +70,19 @@ int host_configure(Host *host, int argc, char **argv)
     config_local_directory(player->states, sizeof player->states, "states");
     diag->shot_dir = host->cli.shot_dir ? host->cli.shot_dir : diag->screenshots;
 
+#ifdef SHIP_LAB
+    if (host->cli.lab) {
+        player->lab = lab_open(host->cli.lab);
+        if (!player->lab) return 1;
+        host->cli.replay = player->lab->path;
+        host->cli.no_verify = true;
+    }
+    if (host->cli.lab_trace) {
+        host->cli.no_verify = true;
+        setenv("SHIP3OUT_LAB_TRACE", host->cli.lab_trace, 1);
+    } else unsetenv("SHIP3OUT_LAB_TRACE");
+#endif
+
     diag->desync_dir = host->cli.desync_dir;
 
     host->classic = &host->cfg.video[TIMING_C];
@@ -140,6 +153,7 @@ int host_plan_session(Host *host)
         demo_close(player->played);
         return 2;
     }
+#ifdef SHIP_LAB
     /* dev: the harness */
     static Dev harness;
     host->dev = &harness;
@@ -148,6 +162,7 @@ int host_plan_session(Host *host)
         log_printf(stderr, LOG_DIFFERENCE, "cannot listen on %s\n", host->cli.dev_fifo);
         return 1;
     }
+#endif
 
     if (!machine_path(host->exe, sizeof host->exe)) {
         log_printf(stderr, LOG_DIFFERENCE, "cannot find the machines beside this program\n");
@@ -175,6 +190,17 @@ int host_plan_session(Host *host)
     display->focus = host->cfg.view.cell_count > 1 ? -1 : 0;
     host->topology.game_only = host->topology.count == 1 && host->machines[REF].kind == MACHINE_G;
     host->topology.solo_game = host->topology.game_only && host->cfg.view.cell_count == 1;
+#ifdef SHIP_LAB
+    if ((player->lab || host->cli.lab_trace) &&
+        (!host->topology.solo_game || !player->race_demo || (player->lab && getenv("SHIP3OUT_NO_REWIND")))) {
+        fprintf(stderr, "Director lab requires a native race and a single classic or remastered view with history\n");
+        return 2;
+    }
+    if (player->lab && demo_words(player->played) < lab_word(player->lab, UINT_MAX)) {
+        fprintf(stderr, "Truncated case tape: %s\n", player->lab->path);
+        return 1;
+    }
+#endif
     player->manual_native = host->cli.record && !host->cli.legacy && !host->cli.replay && host->topology.solo_game;
     player->record_legacy = host->cli.record && !player->manual_native && !player->rerecord;
     /* Live solo game keeps both ports connected for menu mode changes.
@@ -182,7 +208,11 @@ int host_plan_session(Host *host)
     host->topology.pad_count = player->played                                       ? demo_pads(player->played)
                                : host->topology.solo_game && !player->record_legacy ? 2
                                                                                     : host->cfg.pads;
-    if (player->exact_playback && !host->cli.recorded) {
+    bool keep_profile = host->cli.recorded != NULL;
+#ifdef SHIP_LAB
+    keep_profile |= player->lab != NULL || host->cli.lab_trace != NULL;
+#endif
+    if (player->exact_playback && !keep_profile) {
         const bool remastered = host->cfg.view.cells[0].r;
         const LinkSettings launch = game_settings(&host->cfg, remastered ? R_SCALE_MAX : 0, host->cfg.osd_mode,
                                                   host->turbo, remastered, true, true, host->topology.pad_count);
@@ -272,14 +302,14 @@ int host_plan_session(Host *host)
      * attach the consumers only on requested fields. No screenshots means
      * no renderer at all, not even an offscreen SDL GPU device. */
     host->topology.sparse_mirror = host->topology.game_only && host->topology.check_mirror && !diag->check_classic &&
-                                   host->cli.headless && host->turbo && host->cli.no_verify && !host->dev->on &&
+                                   host->cli.headless && host->turbo && host->cli.no_verify && !HOST_DEV(host, on) &&
                                    !host->cli.record && !host->cli.perf_csv && !display->r_diagnostic &&
                                    !host->cli.shot && getenv("SHIP3OUT_SPARSE_REPLAY");
 
     host->topology.no_renderer = host->topology.sparse_mirror && !host->cli.range_count;
     /* Consumer stress diagnostic: cycle draws per new race picture. The
      * worker, page feedback and checkpoint paths never see the pattern. */
-    diag->pattern = host->topology.solo_game && player->played && host->cli.headless && host->turbo && !host->dev->on &&
+    diag->pattern = host->topology.solo_game && player->played && host->cli.headless && host->turbo && !HOST_DEV(host, on) &&
                             !host->cli.record && !host->cli.perf_csv && !display->r_diagnostic && !host->cli.shot &&
                             !host->cli.range_count
                         ? getenv("SHIP3OUT_PRESENT_PATTERN")

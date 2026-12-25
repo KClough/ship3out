@@ -706,6 +706,9 @@ enum {
     LINK_RACE_HISTORY = 8192, LINK_RACE_PRACTICE = 16384,
     LINK_RACE_HIDE_MUSIC_TITLE = 32768,
     LINK_RACE_KEEP_GRID = 65536, LINK_RACE_FROM_GRID = 131072,
+#ifdef SHIP_LAB
+    LINK_RACE_LAB = 262144, LINK_RACE_BRANCH = 524288,
+#endif
 };
 /* Includes VBlank requests between detached physics steps. */
 enum { LINK_HISTORY_WORDS = 10000 };

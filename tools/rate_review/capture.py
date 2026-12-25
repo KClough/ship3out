@@ -21,6 +21,7 @@ RATES = (2, 4, 8)
 
 def build():
     subprocess.run(['make', '-s', '-j8', '-f', 'Makefile', '-f', 'tools/rate_review/lab.mk',
+                    'BUILD=build/rate-review', 'SHIP_LAB=1',
                     'AUTO_UPDATE=0', 'MUSIC_CODECS=0', 'rate-review'], cwd=ROOT, check=True)
     LIBRARY.mkdir(exist_ok=True)
 

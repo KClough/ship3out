@@ -11,7 +11,6 @@ typedef struct {
     const Demo *viewer;
     const LinkFrame *last;
     uint32_t rewind_word;
-    uint64_t rewind_start;
     bool restore_start;
     bool viewing;
     bool restart_viewer;
@@ -20,6 +19,10 @@ typedef struct {
     const Demo *playback;
     bool playing;
     bool settings_available;
+#ifdef SHIP_LAB
+    uint64_t rewind_start;
+    bool branch;
+#endif
 } PlaybackTurn;
 
 /* The input sent to G and the values needed to record that same field. */

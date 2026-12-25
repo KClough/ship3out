@@ -23,12 +23,14 @@ void host_receive(Host *host, HostTurn *turn, int pass)
     HostTiming *timing = &host->timing;
     HostDisplay *display = &host->display;
     HostDiagnostics *diag = &host->diag;
+    const bool slow = HOST_LAB(player, slow);
 
     for (int i = 0; host->running && i < host->topology.count; i++) {
         if (!(pass ? turn->dispatch.release[i] || turn->dispatch.holding[i] : host->machines[i].asked)) continue;
         const bool latch_delay = !host->machines[i].last.race_tick;
-        const Route sound =
-            player->timeline.seek || turn->shuttling ? ROUTE_MUTE : route_for(&host->cfg.view, display->focus, i);
+        const Route sound = player->timeline.seek || turn->shuttling || slow
+                                ? ROUTE_MUTE
+                                : route_for(&host->cfg.view, display->focus, i);
         if (!receive(&host->machines[i], sound, turn->replay.playback, turn->race_sync && !R_VSYNC_REQUIRED,
                      host->cfg.music, diag->perf.file ? &host->osd : NULL)) {
             host->running = false;
@@ -223,9 +225,10 @@ void host_receive(Host *host, HostTurn *turn, int pass)
         host->player_substeps += f->race_tick > LINK_RACE_CHECKPOINT;
         if (turn->race_steps && turn->sample_ns) {
             if (f->next_event_ticks) {
+                const uint64_t second_ns = slow ? 2000000000ull : 1000000000ull;
                 const uint64_t ticks = ((uint64_t)f->instructions_hi << 32) | f->instructions_lo;
                 if (timing->event_ns && ticks >= timing->event_ticks) {
-                    turn->sample_ns = timing->event_ns + (ticks - timing->event_ticks) * 1000000000ull / PSX_CPU_HZ;
+                    turn->sample_ns = timing->event_ns + (ticks - timing->event_ticks) * second_ns / PSX_CPU_HZ;
                 } else {
                     /* A field-only reply doesn't schedule the first detached event.
                      * Start that clock at the request that actually reached it. */
@@ -234,7 +237,7 @@ void host_receive(Host *host, HostTurn *turn, int pass)
                 }
                 timing->event_ns = turn->sample_ns;
                 timing->event_ticks = ticks;
-                timing->next_frame_ns = turn->sample_ns + (uint64_t)f->next_event_ticks * 1000000000ull / PSX_CPU_HZ;
+                timing->next_frame_ns = turn->sample_ns + f->next_event_ticks * second_ns / PSX_CPU_HZ;
             } else {
                 timing->event_ns = 0;
             }

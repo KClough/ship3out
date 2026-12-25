@@ -3,10 +3,21 @@
 
 #include "director.h"
 #include "rewind.h"
+#ifdef SHIP_LAB
+#include "../lab/bookmarks.h"
+#include "../lab/lab.h"
+#endif
 
 typedef struct {
     char recordings[1024];
     char states[1024];
+#ifdef SHIP_LAB
+    Lab *lab;
+    Bookmarks bookmarks;
+    bool review, review_toggle;
+    uint32_t review_origin; /* history request, retained through the return seek */
+    uint32_t review_word, review_end; /* native race tape positions */
+#endif
 
     Demo *played;
     Demo *recording;
@@ -43,5 +54,13 @@ typedef struct {
 
     unsigned recording_steps;
 } HostPlayback;
+
+static inline uint32_t host_viewer_end(const HostPlayback *player)
+{
+#ifdef SHIP_LAB
+    if (player->lab) return lab_word(player->lab, UINT32_MAX);
+#endif
+    return player->director.total;
+}
 
 #endif

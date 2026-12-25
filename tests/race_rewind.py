@@ -70,6 +70,22 @@ class RaceRewind(unittest.TestCase):
                 self.assertNotEqual(before[3], branch[3], output)
                 self.assertEqual(output.count('rewound to'), 3, output)
 
+    def test_review_keeps_recorded_future(self):
+        self.drive(8)
+        start = f'practice {self.demo}\npad 4000 80\nstep 40\ntimeline\n'
+        end = 'pad 4080 60\nstep 31\ntimeline\n'
+        control, _ = self.run_game(start + end)
+        points, output = self.run_game(start + 'review\nback 20\ntimeline\nbookmark\nreview\ntimeline\n' + end)
+        self.assertEqual(len(points), 4, output)
+        self.assertLess(int(points[1][0]), int(points[0][0]))
+        self.assertEqual(points[0], points[2])
+        self.assertEqual(points[2:], control, output)
+        marker, = self.root.rglob('event.tsv')
+        selected, original = re.search(r'review word (\d+)/(\d+)', output).groups()
+        self.assertEqual(marker.read_text().split('\t')[0], selected)
+        self.assertLess(int(selected), int(original))
+        self.assertTrue(marker.with_name('race.dmo').is_file())
+
     def test_director_seek(self):
         # Revisit the middle of a run, cross its boundary, then return from
         # before the first usable checkpoint. The tape must remain read-only.
@@ -82,11 +98,12 @@ class RaceRewind(unittest.TestCase):
                 middle = 420 + 210 * rate - 20
                 script = self.root / 'commands'
                 script.write_text(
-                    f'until phase 2\nseek {middle}\ntimeline\nstep 40\ntimeline\n'
+                    f'until phase 2\nseek {middle}\ntimeline\nbookmark\nstep 40\ntimeline\n'
                     f'seek {middle - 200}\nstep 200\ntimeline\nstep 40\ntimeline\nback 1\ntimeline\n'
                     f'seek {middle - 150}\nseek {middle}\ntimeline\n'
                     f'seek 1\nseek {middle}\ntimeline\nstep 40\ntimeline\nstep 160\nquit\n')
                 result = subprocess.run([GAME, '--isolated', '--headless', '--turbo', '--view', 'c',
+                                         '--data-dir', self.root,
                                          '--replay', self.demo, '--replay-settings', '--dev', script],
                                         text=True, capture_output=True, timeout=12)
                 output = result.stdout + result.stderr
@@ -98,6 +115,14 @@ class RaceRewind(unittest.TestCase):
                 self.assertEqual(points[0:2], points[6:8], output)
                 self.assertLess(int(points[4][0]), int(points[3][0]), output)
                 self.assertEqual(self.demo.read_bytes(), original)
+                marker, = self.root.rglob('event.tsv')
+                self.assertEqual(int(marker.read_text().split('\t')[0]), middle)
+                exported = marker.with_name('race.dmo')
+                replay = subprocess.run([GAME, '--isolated', '--headless', '--turbo', '--view', 'c',
+                                         '--replay', exported, '--replay-settings', '--no-verify'],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(replay.returncode, 0, replay.stderr)
+                marker.unlink()
 
     def test_results_replay(self):
         # With saves off, replay the live inputs and return without the

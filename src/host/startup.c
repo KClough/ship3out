@@ -263,8 +263,9 @@ int host_start_runtime(Host *host)
     start_services(host);
     if (!start_comparisons(host)) return 1;
 
-    timing->pipeline =
-        host->topology.solo_game && !host->dev->on && !diag->pattern && !getenv("SHIP3OUT_SERIAL_PRESENT");
+    timing->pipeline = host->topology.solo_game && !HOST_LAB_ACTIVE(&host->player) &&
+                       !HOST_DEV(host, on) && !diag->pattern &&
+                       !getenv("SHIP3OUT_SERIAL_PRESENT");
     if (host->cli.perf_csv && !(diag->perf.file = fopen(host->cli.perf_csv, "w"))) {
         log_printf(stderr, LOG_DIFFERENCE, "cannot open %s for performance capture: %s\n", host->cli.perf_csv,
                    strerror(errno));

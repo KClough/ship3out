@@ -41,6 +41,12 @@ SDL_LIBS   := $(shell pkg-config --libs sdl3)
 GLSLC ?= glslc
 
 BUILD ?= build
+# Lab changes both host and game state. Never reuse either variant's objects
+# or process workers in the other, even when building both goals together.
+ifeq ($(SHIP_LAB),1)
+override BUILD := $(BUILD)/lab
+override CFLAGS += -DSHIP_LAB=1
+endif
 
 MUSIC_CODECS ?= 1
 ifneq ($(MUSIC_CODECS),0)
@@ -75,8 +81,15 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # extraction reads its field table. The window renders sound effects with
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
-WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
 HOST_SRCS := $(wildcard src/host/*.c)
+ifeq ($(SHIP_LAB),1)
+LAB_SRCS := $(wildcard src/lab/*.c)
+HOST_SRCS += $(LAB_SRCS)
+$(LAB_SRCS:src/%.c=$(BUILD)/%.o): | $(BUILD)/lab
+$(BUILD)/lab:
+	mkdir -p $@
+endif
 HOST_OBJS := $(HOST_SRCS:src/%.c=$(BUILD)/%.o)
 WINDOW_SRCS += $(HOST_SRCS)
 $(HOST_OBJS): | $(BUILD)/host
@@ -899,9 +912,17 @@ $(BUILD)/check-demo-actions: tests/demo_actions.c $(BUILD)/demo.o Makefile
 check-demo-roundtrip: $(BUILD)/ship3out tests/demo_roundtrip.py
 	python3 tests/demo_roundtrip.py $(BUILD)/ship3out
 
-.PHONY: check-race-rewind
-check-race-rewind: $(BUILD)/ship3out tests/race_rewind.py
-	python3 tests/race_rewind.py $(BUILD)/ship3out
+# The symlink keeps worker and renderer lookup beside the Lab executable.
+.PHONY: lab check-lab check-race-rewind
+lab:
+	+$(MAKE) SHIP_LAB=1 AUTO_UPDATE=0 $(BUILD)/lab/ship3out machines
+	ln -sfn lab/ship3out $(BUILD)/ship3out-lab
+
+check-lab: lab tests/director_lab.py
+	python3 tests/director_lab.py $(BUILD)/ship3out-lab
+
+check-race-rewind: lab tests/race_rewind.py
+	python3 tests/race_rewind.py $(BUILD)/ship3out-lab
 
 .PHONY: check-osd
 check-osd: $(BUILD)/check-osd

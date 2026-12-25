@@ -2,6 +2,9 @@
 #include "receive.h"
 #include "stages.h"
 #include "wipe/log.h"
+#ifdef SHIP_LAB
+#include "../lab/export.h"
+#endif
 #include <stdio.h>
 
 bool host_record(HostPlayback *player, Machine *ref, FieldInput *field, const Config *cfg, unsigned pad_count,
@@ -40,6 +43,10 @@ bool host_record(HostPlayback *player, Machine *ref, FieldInput *field, const Co
      * drops it unpublished. */
     if (player->capture_races && ref->asked && !player->watched) {
         if (ref->last.phase == PHASE_MENU || ref->last.race_setup || loads != player->race_loads) {
+#ifdef SHIP_LAB
+            player->bookmarks.count = 0;
+            player->bookmarks.extend_at = 0;
+#endif
             demo_close(player->completed_race);
             player->completed_race = NULL;
             player->save_status = 0;
@@ -58,6 +65,14 @@ bool host_record(HostPlayback *player, Machine *ref, FieldInput *field, const Co
                 demo_record_field(player->race_rec, ref->sent, ref->controllers, ref->sent_dev, &field->settings, NULL);
             player->race_paused = ref->last.halt == 1;
             const bool completed = ref->last.finishes != field->finishes;
+#ifdef SHIP_LAB
+            if (player->bookmarks.extend_at &&
+                (completed || rewind_ticks(&ref->last) >= player->bookmarks.extend_at)) {
+                player->bookmarks.extend_at = 0;
+                if (!event_extend(player->race_rec))
+                    log_printf(stderr, LOG_WARNING, "Event saved without additional race input\n");
+            }
+#endif
             if (completed) {
                 if (player->manual_native) {
                     if (!demo_index_race(player->recording, player->race_rec)) {

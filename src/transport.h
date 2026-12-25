@@ -183,6 +183,11 @@ static inline void transport_notice(SDL_Renderer *renderer, SDL_FRect pane, cons
 typedef struct {
     float x, y, scale, half, track;
     bool compact, exit;
+#ifdef SHIP_LAB
+    uint32_t marker; /* One-based event on a millisecond timeline, zero for input tapes. */
+    const uint32_t *bookmarks;
+    unsigned bookmark_count;
+#endif
 } TransportLayout;
 
 static inline TransportLayout tr_layout(SDL_FRect pane, float density, bool exit)
@@ -193,7 +198,7 @@ static inline TransportLayout tr_layout(SDL_FRect pane, float density, bool exit
     const float scale = SDL_max(density, SDL_max(1, pane.h / 720));
     const float s = SDL_min(scale, SDL_min(pane.w / (compact ? 360 : 768), pane.h / (compact ? 186 : 144)));
     return (TransportLayout){pane.x + pane.w/2, pane.y + pane.h - 50*s, s,
-                             compact ? 158 : 348, compact ? -98 : -42, compact, exit};
+                             compact ? 158 : 348, compact ? -98 : -42, compact, .exit = exit};
 }
 
 static inline SDL_FPoint tr_centre(TransportLayout row, enum TransportAction action)
@@ -240,6 +245,18 @@ static inline void transport_draw(SDL_Renderer *renderer, TransportLayout row, u
     const float radius = hover == TR_SEEK ? 8*s : 6*s;
     tr_box(renderer, x, track, 2*row.half*s, 5*s, 2.5f*s, (SDL_FColor){0.26f, 0.34f, 0.39f, 1});
     if (end > left) tr_box(renderer, (left + end)/2, track, end-left + 5*s, 5*s, 2.5f*s, tr_teal);
+#ifdef SHIP_LAB
+    if (row.marker && total > 1) {
+        const float mark = left + 2*row.half*s*(row.marker-1)/(total-1);
+        tr_box(renderer, mark, track, 3*s, 17*s, s, (SDL_FColor){1, 0.74f, 0.32f, 1});
+    }
+    for (unsigned i = 0; i < row.bookmark_count && total > 1; ++i) {
+        const uint32_t word = row.bookmarks[i];
+        if (!word || word > total) continue;
+        const float mark = left + 2*row.half*s*(word-1)/(total-1);
+        tr_box(renderer, mark, track, 3*s, 17*s, s, (SDL_FColor){1, 0.74f, 0.32f, 1});
+    }
+#endif
     tr_box(renderer, end, track, 2*radius, 2*radius, radius, tr_light);
 
     static const char *const hints[] = {
@@ -248,10 +265,16 @@ static inline void transport_draw(SDL_Renderer *renderer, TransportLayout row, u
         [TR_HUD] = "Toggle HUD", [TR_EXIT] = "Exit replay", [TR_SEEK] = "Scrub inputs",
     };
     const char *hint = hover == TR_PLAY && paused ? "Play" : hints[hover];
+#ifdef SHIP_LAB
+    if (row.marker && (hover == TR_NONE || hover == TR_SEEK)) hint = "Time (ms)";
+#endif
     const float info = y - (row.compact ? 52*s : 0);
     const float available = row.compact ? 116 : 202;
     tr_text(renderer, hint, left, info - 10*s, SDL_min(1.1f, available/tr_width(hint))*s, tr_teal);
     char now[11], limit[14];
+#ifdef SHIP_LAB
+    if (row.marker) { if (position) --position; --total; }
+#endif
     SDL_snprintf(now, sizeof now, "%u", (unsigned)position);
     SDL_snprintf(limit, sizeof limit, " / %u", (unsigned)total);
     const int digits = tr_width(now);
