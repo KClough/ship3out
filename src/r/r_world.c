@@ -3,6 +3,7 @@
 #include "r_world.h"
 #include "r_track.h"
 #include "r_models.h"
+#include "r_gl.h"
 #include "r_shader.h"
 #include "r_add_vert.h"
 #include "r_glow.h"
@@ -78,17 +79,6 @@ typedef struct {
     RDisk disk[SCENE_SHIP_COUNT];
 } RGlowProbe;
 
-typedef struct {
-    float center[4], across[4], along[4];
-    uint32_t receivers[2][4]; /* low half: first face; high half: face count */
-} RRoadGlow;
-
-typedef struct {
-    RShadowProjection shadows[SCENE_SHIP_COUNT];
-    uint32_t glow_count, pad[3];
-    RRoadGlow glows[SCENE_SHIP_COUNT];
-} RRoadLighting;
-
 enum { R_LAYOUT_PROJECTED = SCENE_LAYOUT_COUNT, R_LAYOUT_COUNT };
 typedef struct { float sx, sy, x, y; } OverlayMap;
 
@@ -150,6 +140,7 @@ struct RWorld {
     RTrack *track;
     RModels *models;
     SDL_GPUBuffer *vertices;
+    Vertex *cpu_vertices;
     SDL_GPUTransferBuffer *vertex_upload, *vram_upload;
     uint32_t vertex_cap;
     SemiDraw *semi;
@@ -157,6 +148,7 @@ struct RWorld {
     OverlayDraw *overlays;
     size_t overlay_cap;
     uint64_t uploaded;
+    DrawView gl_views[]; /* Only GL retains prepared views across the frame fence. */
 };
 
 static SDL_GPUGraphicsPipeline *make_pipeline(RWorld *r, SDL_GPUShader *vert, SDL_GPUShader *frag,
@@ -340,6 +332,7 @@ void r_world_destroy(RWorld *r)
             if (r->resident[g][i]) SDL_ReleaseGPUGraphicsPipeline(r->device, r->resident[g][i]);
     r_track_destroy(r->track);
     r_models_destroy(r->models);
+    free(r->cpu_vertices);
     free(r->semi);
     free(r->overlays);
     free(r);
@@ -350,6 +343,13 @@ static bool prepare_vertices(RWorld *r, uint32_t vertices)
     if (vertices > r->vertex_cap) {
         uint32_t cap = r->vertex_cap ? r->vertex_cap : 4096;
         while (cap < vertices) cap *= 2;
+        if (!r->device) {
+            Vertex *data = realloc(r->cpu_vertices, cap * sizeof *data);
+            if (!data) return SDL_OutOfMemory();
+            r->cpu_vertices = data;
+            r->vertex_cap = cap;
+            return true;
+        }
         if (r->vertices) SDL_ReleaseGPUBuffer(r->device, r->vertices);
         r->vertices = SDL_CreateGPUBuffer(r->device, &(SDL_GPUBufferCreateInfo){
             .usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = cap * sizeof(Vertex) });
@@ -1711,18 +1711,12 @@ static void vram_rows(const DecodedScene *scene, uint64_t uploaded, uint32_t *fi
     *end = high;
 }
 
-bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const DecodedScene *scene, RSample sample, int width, int height, float horizontal)
+static bool prepare_draws(RWorld *r, const DecodedScene *scene, bool coverage)
 {
-    r->sample = sample;
-    const double blend = sample.blend;
-    RProfiler *profile = target->profile;
-    uint64_t started = r_profile_clock(profile);
     const size_t effect_faces = scene->remastered.effect_faces + scene->remastered.step_effect_faces;
     const size_t faces = scene->remastered.model_semis + effect_faces + scene->remastered.world_semis;
     const size_t capacity = scene->remastered.sky_vertices + (effect_faces + scene->remastered.overlay_quads) * 6;
     /* OPAQUE DIAGNOSTIC BEGIN */
-    const bool coverage = r->coverage && profile->gpu_opaque == R_OPAQUE_COVERAGE;
     if (!prepare_vertices(r, (uint32_t)capacity + SCENE_VIEWS_MAX * 3 + (coverage ? 3 : 0)))
         return false;
     /* OPAQUE DIAGNOSTIC END */
@@ -1741,6 +1735,155 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
         r->overlays = overlays;
         r->overlay_cap = cap;
     }
+    return true;
+}
+
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+RWorld *r_gl_world_create(void)
+{
+    RWorld *r = calloc(1, sizeof *r + SCENE_VIEWS_MAX * sizeof *r->gl_views);
+    if (!r) { SDL_OutOfMemory(); return NULL; }
+    r->track = r_track_create(NULL);
+    r->models = r_models_create(NULL);
+    if (r->track && r->models) return r;
+    r_world_destroy(r);
+    return NULL;
+}
+
+/* Transients already have camera-space positions. Move particle quads to
+ * the front of their volume without changing their projected size. The
+ * compatibility pass uses ordinary depth testing rather than sampling Z. */
+static void gl_transients(RGL *gl, const Vertex *vertices, uint32_t first, uint32_t end, const RGLFade *fade)
+{
+    _Static_assert(offsetof(Vertex, volume) == sizeof(RGLVertex), "shared vertex prefix");
+    for (uint32_t i = first; i < end; i += 3) {
+        RGLVertex triangle[3];
+        for (unsigned k = 0; k < 3; ++k) {
+            const Vertex *src = &vertices[i + k];
+            memcpy(&triangle[k], src, sizeof triangle[k]);
+            if (src->volume[3] >= 0 && src->volume[2] > 0) {
+                const float scale = 1 - src->volume[2] * 0.5f;
+                for (unsigned a = 0; a < 3; ++a) triangle[k].xyz[a] *= scale;
+            }
+        }
+        r_gl_triangle(gl, triangle, fade);
+    }
+}
+
+static void gl_overlays(RWorld *r, RGL *gl, const DrawView *view, size_t first, size_t end,
+                        int w, int h, int width, int height)
+{
+    for (size_t i = first; i < end; ++i) {
+        const OverlayDraw *draw = &r->overlays[i];
+        r_gl_pass(gl, draw->field ? NULL : &view->clip, NULL, RGL_FLAT, draw->blend);
+        const OverlayMap *map = &view->layout[draw->layout];
+        const float sx = w * map->sx / width, sy = h * map->sy / height;
+        r_gl_overlay_grid(gl, sx, sy, (1 - map->sx + map->x) * (w * 0.5f) + draw->raster_phase * sx,
+                          (1 - map->sy - map->y) * (h * 0.5f));
+        const RGLFade fade = { draw->fade_material, draw->fade_uv, draw->fade_weight };
+        gl_transients(gl, r->cpu_vertices, draw->first, draw->first + draw->count,
+                      draw->blend == R_FADE ? &fade : NULL);
+    }
+}
+
+static void gl_visible(RWorld *r, RGL *gl, const DecodedScene *scene, const DrawView *view,
+                       RGeometry kind, uint32_t first, uint32_t count, RGaps gaps)
+{
+    const uint32_t end = first + count;
+    for (uint32_t i = 0; first < end; ++i) {
+        const uint32_t next = i == gaps.count ? end : SDL_min(end, gaps.items[i].first);
+        if (first < next) {
+            if (kind == R_TRACK)
+                r_gl_track(gl, r->track, scene, &view->track_camera, first, next - first);
+            else
+                r_gl_models(gl, r->models, scene, &view->model_camera, &view->contacts, first, next - first);
+        }
+        if (next == end) break;
+        first = SDL_max(first, gaps.items[i].end);
+    }
+}
+
+const uint8_t *r_gl_world_prepare(RWorld *r, const DecodedScene *scene, RSample sample,
+                                  int w, int h, int width, int height, float horizontal, RProfiler *profile)
+{
+    const uint64_t start = r_profile_clock(profile);
+    r->sample = sample;
+    if (!prepare_draws(r, scene, false) || !r_track_prepare(r->track, scene) ||
+        !r_models_prepare(r->models, scene)) return NULL;
+    r_profile_cpu(profile, R_CPU_PREPARE, start);
+    memset(r->gl_views, 0, SCENE_VIEWS_MAX * sizeof *r->gl_views);
+    emit(r, scene, r->cpu_vertices, r->gl_views, sample.blend, w, h, width, height, horizontal, profile);
+    return r->gl_views[0].attachment_clear;
+}
+
+void r_gl_world_draw(RWorld *r, RGL *gl, const DecodedScene *scene,
+                     int w, int h, int width, int height, RProfiler *profile)
+{
+    const uint64_t encode = r_profile_clock(profile);
+    for (unsigned v = 0; v < scene->view_count; ++v) {
+        const DrawView *d = &r->gl_views[v];
+        if (!d->clip.w) continue;
+        const float *projection = d->track_camera.projection;
+        if (d->clear != d->first) {
+            r_gl_pass(gl, &d->clip, NULL, RGL_FLAT, R_OPAQUE);
+            gl_transients(gl, r->cpu_vertices, d->first, d->clear, NULL);
+        }
+        gl_overlays(r, gl, d, d->overlay_first, d->overlay_front, w, h, width, height);
+        if (d->track.count) {
+            const RGaps visible = r_gl_track_stage(gl, r->track, scene, &d->track_camera, v, d->track_gaps);
+            r_gl_pass(gl, &d->clip, projection, RGL_WORLD, R_OPAQUE);
+            gl_visible(r, gl, scene, d, R_TRACK, d->track.first, d->track.count, visible);
+            r_gl_road_lighting(gl, r->track, scene, &d->track_camera, &d->road, &d->clip, d->track, d->track_gaps);
+        }
+        const RModelRange all = d->models.all, cockpit = d->models.cockpit;
+        r_gl_pass(gl, &d->clip, projection, RGL_WORLD, R_OPAQUE);
+        const uint32_t before = cockpit.count ? cockpit.first - all.first : all.count;
+        gl_visible(r, gl, scene, d, R_MODEL, all.first, before, d->models.gaps);
+        gl_visible(r, gl, scene, d, R_MODEL, cockpit.first + cockpit.count,
+                   all.count - before - cockpit.count, d->models.gaps);
+        gl_transients(gl, r->cpu_vertices, d->world, d->sky, NULL);
+
+        /* At cleared depth the sky fills only holes left by opaque geometry.
+         * Keep its authored order and draw it before any transparency. */
+        if (d->end != d->sky) {
+            r_gl_pass(gl, &d->clip, d->sky_camera.projection, RGL_SKY, R_OPAQUE);
+            gl_transients(gl, r->cpu_vertices, d->sky, d->end, NULL);
+        }
+
+        /* compare_depth puts cockpit translucent faces last. Insert the
+         * opaque cockpit immediately before them, even when there are none. */
+        size_t i = d->semi_first;
+        for (unsigned layer = 0; layer < (cockpit.count ? 2u : 1u); ++layer) {
+            const RGLDepth depth = layer ? RGL_COCKPIT : RGL_WORLD;
+            if (layer) {
+                r_gl_pass(gl, &d->clip, projection, depth, R_OPAQUE);
+                r_gl_models(gl, r->models, scene, &d->model_camera, &d->contacts, cockpit.first, cockpit.count);
+            }
+            for (; i < d->semi_end; ++i) {
+                const SemiDraw *s = &r->semi[i];
+                if (!layer && s->geometry == R_COCKPIT) break;
+                r_gl_pass(gl, &d->clip, projection, depth, s->blend);
+                if (s->geometry == R_TRANSIENT || s->geometry == R_FLARE)
+                    gl_transients(gl, r->cpu_vertices, s->first, s->first + s->count, NULL);
+                else
+                    gl_visible(r, gl, scene, d, s->geometry, s->first, s->count, (RGaps){0});
+            }
+        }
+        gl_overlays(r, gl, d, d->overlay_front, d->overlay_end, w, h, width, height);
+    }
+    r_profile_cpu(profile, R_CPU_ENCODE, encode);
+}
+#endif
+
+bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
+                  const DecodedScene *scene, RSample sample, int width, int height, float horizontal)
+{
+    r->sample = sample;
+    const double blend = sample.blend;
+    RProfiler *profile = target->profile;
+    uint64_t started = r_profile_clock(profile);
+    const bool coverage = r->coverage && profile->gpu_opaque == R_OPAQUE_COVERAGE;
+    if (!prepare_draws(r, scene, coverage)) return false;
     r_profile_cpu(profile, R_CPU_PREPARE, started);
     started = r_profile_clock(profile);
     const bool update_vram = r->uploaded != scene->texture_version;

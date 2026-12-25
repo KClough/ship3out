@@ -76,6 +76,12 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+ifeq ($(or $(findstring emcc,$(CC)),$(findstring aarch64-none-elf,$(CC))),)
+GL_SRCS := src/r/r_gl.c src/r/r_gl_shader.c src/r/r_gl_atlas.c
+WINDOW_SRCS += $(GL_SRCS)
+$(GL_SRCS:src/%.c=$(BUILD)/%.o): WARN += $(SDL_CFLAGS)
+$(GL_SRCS:src/%.c=$(BUILD)/%.o): | $(BUILD)/r
+endif
 WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
 WINDOW_SRCS += src/psx_compare.c
 $(BUILD)/cli.o $(BUILD)/video-cli.o: WARN += $(SDL_CFLAGS)

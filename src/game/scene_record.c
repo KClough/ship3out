@@ -49,9 +49,12 @@ static SceneBuffer open_scene, waiting[SCENE_WAITING];
  * queued view may still need it on reset. A wave carries its own vertices. */
 enum { TRACK_USE = UINT16_MAX };
 typedef struct {
-    SceneMesh mesh;
+    int32_t xyz[4][3];
     SceneDraw draw;
 } TrackTemplate;
+/* Most track uses repeat. Scan the stamps without fetching the vertices
+ * and material of every template on both recording and publication. */
+typedef struct { uint32_t id, revision; } TrackStamp;
 typedef struct {
     uint32_t slot;
     uint16_t bank, pulse;
@@ -68,6 +71,7 @@ typedef struct {
 typedef struct StaticWorld {
     unsigned refs;
     TrackTemplate *track;
+    TrackStamp *stamps;
     SceneEffect *billboards;
     SceneBuffer models;
     uint32_t offsets[INT16_MAX];
@@ -80,6 +84,7 @@ static void release_world(StaticWorld *w)
 {
     if (w && !--w->refs) {
         free(w->track);
+        free(w->stamps);
         free(w->billboards);
         free(w->models.bytes);
         free(w);
@@ -120,10 +125,12 @@ static bool check_projection;
 static Gte projection_gte;
 #ifdef SHIP_DS
 /* The DS never records scenes for a window: keep the capture state tiny. */
-static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[1];
+enum { SENT_MESH_COUNT = 1 };
 #else
-static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
+enum { SENT_MESH_COUNT = SCENE_MESH_LIMIT };
 #endif
+static struct { uint32_t revision, last_scene; } sent_meshes[SENT_MESH_COUNT];
+static int32_t sent_xyz[SENT_MESH_COUNT][4][3];
 static uint16_t track_pulses[SCENE_MESH_BATCH / 2];
 static bool sent_banks[SCENE_TRACK_BANKS];
 static SceneBuffer publication;
@@ -364,14 +371,14 @@ void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
     StaticWorld *w = open_scene.resident;
     if (w && !w->track) {
         w->track = calloc(count, sizeof *w->track);
-        if (!w->track) abort();
+        w->stamps = calloc(count, sizeof *w->stamps);
+        if (!w->track || !w->stamps) abort();
     }
     TrackTemplate local;
     TrackTemplate *base = w ? &w->track[slot] : &local;
-    if (!w || !base->mesh.revision) {
-        base->mesh = (SceneMesh){.head = {SCENE_MESH, 0, sizeof(SceneMesh)},
-            .id = id, .generation = generation, .revision = revision};
-        memcpy(base->mesh.xyz, xyz, sizeof base->mesh.xyz);
+    if (!w || !w->stamps[slot].revision) {
+        if (w) w->stamps[slot] = (TrackStamp){id, revision};
+        memcpy(base->xyz, xyz, sizeof base->xyz);
         base->draw = face ? (SceneDraw){.corners = 4, .flags = SCENE_DRAW_TEXTURED |
             (face->flags & 1 ? SCENE_DRAW_FLOOR : 0)} : *triangle;
         if (!face && !ship_scene_classic) base->draw.batch_flags = 0;
@@ -382,8 +389,8 @@ void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
         ship_scene_draw(id, xyz, track_draw(base, &key));
         return;
     }
-    const size_t extra = revision != base->mesh.revision &&
-        memcmp(base->mesh.xyz, xyz, sizeof base->mesh.xyz) ? sizeof base->mesh.xyz : 0;
+    const size_t extra = revision != w->stamps[slot].revision &&
+        memcmp(base->xyz, xyz, sizeof base->xyz) ? sizeof base->xyz : 0;
     TrackUse *use = scene_append(&open_scene, sizeof *use + extra);
     if (!use) return;
     *use = (TrackUse){.head = {TRACK_USE, 0, sizeof *use + extra}, .key = key, .revision = revision};
@@ -1607,19 +1614,19 @@ static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t *
                 SceneDraw expanded;
                 if (use) {
                     base = &scene->resident->track[use->key.slot];
-                    const unsigned id = base->mesh.id;
-                    SceneMesh *known = &sent_meshes[id].mesh;
-                    if (known->revision != use->revision) {
+                    const unsigned id = scene->resident->stamps[use->key.slot].id;
+                    if (sent_meshes[id].revision != use->revision) {
                         const void *xyz = use->head.bytes == sizeof *use ?
-                            (const void *)base->mesh.xyz : (const void *)(use + 1);
-                        if (!known->generation || memcmp(known->xyz, xyz, sizeof known->xyz)) {
-                            *known = base->mesh;
-                            known->revision = use->revision;
-                            memcpy(known->xyz, xyz, sizeof known->xyz);
-                            void *out = scene_append(&publication, sizeof *known);
+                            (const void *)base->xyz : (const void *)(use + 1);
+                        if (!sent_meshes[id].last_scene || memcmp(sent_xyz[id], xyz, sizeof sent_xyz[id])) {
+                            SceneMesh *out = scene_append(&publication, sizeof *out);
                             if (!out) break;
-                            memcpy(out, known, sizeof *known);
-                        } else known->revision = use->revision;
+                            *out = (SceneMesh){.head = {SCENE_MESH, 0, sizeof *out}, .id = id,
+                                .generation = scene->generation, .revision = use->revision};
+                            memcpy(out->xyz, xyz, sizeof out->xyz);
+                            memcpy(sent_xyz[id], xyz, sizeof sent_xyz[id]);
+                        }
+                        sent_meshes[id].revision = use->revision;
                     }
                     sent_meshes[id].last_scene = scene->serial;
                 }
@@ -1639,22 +1646,23 @@ static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t *
                 }
                 if (head->type == SCENE_MESH) {
                     const SceneMesh *mesh = (const void *)head;
-                    SceneMesh *known = &sent_meshes[mesh->id].mesh;
+                    uint32_t *revision = &sent_meshes[mesh->id].revision;
                     uint32_t *last_scene = &sent_meshes[mesh->id].last_scene;
-                    if (known->generation) {
-                        if (memcmp(known->xyz, mesh->xyz, sizeof mesh->xyz) == 0) {
-                            known->revision = mesh->revision;
+                    if (*last_scene) {
+                        if (memcmp(sent_xyz[mesh->id], mesh->xyz, sizeof mesh->xyz) == 0) {
+                            *revision = mesh->revision;
                             *last_scene = scene->serial;
                             continue;
                         }
-                        if (known->revision >= mesh->revision || *last_scene == scene->serial) {
+                        if (*revision >= mesh->revision || *last_scene == scene->serial) {
                             failed = true;
                             snprintf(failure, sizeof failure, "mesh %u changed without a new revision", mesh->id);
                             continue;
                         }
                     }
                     *last_scene = scene->serial;
-                    *known = *mesh;
+                    *revision = mesh->revision;
+                    memcpy(sent_xyz[mesh->id], mesh->xyz, sizeof mesh->xyz);
                 }
                 if (head->type == SCENE_SKY && ship_scene_classic && !sent_classic_sky) {
                     void *bank = scene_append(&publication,sizeof(SceneClassicSkyBank));

@@ -1,6 +1,4 @@
-/* R's drawing in the window (docs/r-design.md): SDL GPU on the device the
- * window's GPU renderer draws with, into R's own target, which the R cell
- * shows through the renderer. */
+/* Remastered renders into a texture shared with the window's SDL renderer. */
 #ifndef WIPE_R_GPU_H
 #define WIPE_R_GPU_H
 
@@ -14,8 +12,8 @@
 
 typedef struct RGpu RGpu;
 
-/* `renderer` came from SDL_CreateGPURenderer. */
-RGpu *r_gpu_create(SDL_Renderer *renderer);
+/* SDL GPU or GL renderer. Reports the available render target limit. */
+RGpu *r_gpu_create(SDL_Renderer *renderer, int *texture_limit);
 void r_gpu_destroy(RGpu *r);
 SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal);

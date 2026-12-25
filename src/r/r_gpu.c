@@ -6,6 +6,8 @@
 #include "../shot_png.h"
 #include "r_shader.h"
 #include "r_world.h"
+#include "r_gl.h"
+#include <string.h>
 #include "r_box_vert.h"
 #include "r_box_frag.h"
 #include "r_box_compute.h"
@@ -27,6 +29,7 @@
 struct RGpu {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
+    RGL *gl;
     SDL_GPUTextureFormat format;
     SDL_GPUTexture *target;          /* R's picture, w x h */
     SDL_GPUFence *previous_draw;
@@ -163,7 +166,7 @@ static SDL_GPUTexture *texture(RGpu *r, int w, int h, SDL_GPUTextureUsageFlags u
     });
 }
 
-RGpu *r_gpu_create(SDL_Renderer *renderer)
+RGpu *r_gpu_create(SDL_Renderer *renderer, int *texture_limit)
 {
     RGpu *r = calloc(1, sizeof *r);
     if (!r) {
@@ -171,6 +174,17 @@ RGpu *r_gpu_create(SDL_Renderer *renderer)
         return NULL;
     }
     r->renderer = renderer;
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    const char *name = SDL_GetRendererName(renderer);
+    if (!strcmp(name, "opengl") || !strcmp(name, "opengles2")) {
+        r->gl = r_gl_create(renderer, texture_limit);
+        if (r->gl) return r;
+        free(r);
+        return NULL;
+    }
+#endif
+    *texture_limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
     r->device = SDL_GetGPURendererDevice(renderer);
     r->format = SDL_GetGPUTextureFormatFromPixelFormat(SDL_PIXELFORMAT_RGBA32);
     if (!r->device) {
@@ -197,6 +211,13 @@ const RProfile *r_gpu_profile(const RGpu *r)
 void r_gpu_destroy(RGpu *r)
 {
     if (!r) return;
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r_gl_destroy(r->gl);
+        free(r);
+        return;
+    }
+#endif
     if (r->previous_draw) SDL_ReleaseGPUFence(r->device, r->previous_draw);
     r_world_destroy(r->world);
     SDL_DestroyTexture(r->shown);
@@ -462,13 +483,13 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int 
                         ColourMode color, int width, int height, float horizontal)
 {
     RProfiler *profile = &r->profile;
-    r_profile_frame(profile, SDL_GetGPUDeviceDriver(r->device));
+    r_profile_frame(profile, r->gl ? SDL_GetRendererName(r->renderer) : SDL_GetGPUDeviceDriver(r->device));
     const uint64_t prepared = r_profile_clock(profile);
     if (!scene->field.serial || w <= 0 || h <= 0 || width <= 0 || height <= 0) {
         SDL_SetError("invalid R scene or target size %dx%d", w, h);
         return NULL;
     }
-    if (factor > 1 && !r->box_compute_checked) {
+    if (!r->gl && factor > 1 && !r->box_compute_checked) {
         r->box_compute = create_box_compute(r);
         r->box_compute_checked = true;
     }
@@ -498,6 +519,22 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int 
         }
         return r->shown;
     }
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r->shown = r_gl_draw(r->gl, scene, sample, w, h, factor, color, width, height, horizontal, profile);
+        if (!r->shown) return NULL;
+        r->w = w;
+        r->h = h;
+        r->tile_w = w * factor;
+        r->tile_h = h * factor;
+        profile->value.output_w = w;
+        profile->value.output_h = h;
+        profile->value.raster_w = profile->value.tile_w = r->tile_w;
+        profile->value.raster_h = profile->value.tile_h = r->tile_h;
+        profile->value.tiles = 1;
+        goto submitted;
+    }
+#endif
     if (!target_size(r, w, h, storage)) return NULL;
     if (!r->world) r->world = r_world_create(r->device, r->format);
     if (!r->world) return NULL;
@@ -583,6 +620,9 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int 
     }
     r->previous_draw = draw;
     r_profile_cpu(profile, R_CPU_SUBMIT, encoded);
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+submitted:
+#endif
     if (profile->value.enabled) profile->value.submissions++;
     r->factor = factor;
     r->color = color;
@@ -601,7 +641,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int 
 SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int width, int height, int pitch)
 {
     RProfiler *profile = &r->profile;
-    r_profile_frame(profile, SDL_GetGPUDeviceDriver(r->device));
+    r_profile_frame(profile, r->gl ? SDL_GetRendererName(r->renderer) : SDL_GetGPUDeviceDriver(r->device));
     const uint64_t prepared = r_profile_clock(profile);
     if (r->shown && !r->serial && r->video_version == version) {
         profile->value.cache_reused = true;
@@ -614,6 +654,20 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
         r_profile_finish(profile);
         return r->shown;
     }
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r->shown = r_gl_video(r->gl, rgb, width, height, pitch);
+        if (!r->shown) return NULL;
+        r->serial = 0;
+        r->video_version = version;
+        profile->value.output_w = profile->value.raster_w = profile->value.tile_w = width;
+        profile->value.output_h = profile->value.raster_h = profile->value.tile_h = height;
+        profile->value.tiles = 1;
+        r_profile_cpu(profile, R_CPU_UPLOAD, prepared);
+        r_profile_finish(profile);
+        return r->shown;
+    }
+#endif
     if (!target_size(r, width, height, false)) return NULL;
     if (!r->upload) {
         r->upload = SDL_CreateGPUTransferBuffer(r->device, &(SDL_GPUTransferBufferCreateInfo){
@@ -661,6 +715,9 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
 
 static bool read_target(RGpu *r, const char *path, uint32_t *crc)
 {
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) return r_gl_read(r->gl, path, crc);
+#endif
     if (!r->target) return SDL_SetError("R has drawn nothing yet");
     const Uint32 bytes = (Uint32)r->w * (Uint32)r->h * 4;
     SDL_GPUTransferBuffer *download = SDL_CreateGPUTransferBuffer(r->device, &(SDL_GPUTransferBufferCreateInfo){

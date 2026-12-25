@@ -1440,6 +1440,13 @@ static int r_raster_limit(int width, int height, int texture_limit)
     return SDL_clamp(texture_limit / SDL_max(width, height), 1, R_SCALE_MAX);
 }
 
+/* SDL GPU can resolve a tiled raster; GL needs a single renderbuffer. */
+static int r_box_limit(int grid, int height, int texture_limit, bool tiled)
+{
+    const int scale = r_raster_limit(grid, height, texture_limit);
+    return tiled ? SDL_min(R_SCALE_MAX, 2 * scale) : scale;
+}
+
 /* -1 shows every cell side by side, the first machine heard on the left;
  * else that cell alone, with its machine's sound. */
 static Route route_for(const ViewList *view, int focus, int index)
@@ -1548,14 +1555,14 @@ static SDL_FRect fit(SDL_FRect cell, AspectMode aspect)
 }
 
 static unsigned r_view_box_limit(SDL_Renderer *renderer, AspectMode aspect, int width, int height, int texture_limit,
-                                 SDL_FRect *viewport)
+                                 bool tiled, SDL_FRect *viewport)
 {
     int w, h;
     if (!SDL_GetRenderOutputSize(renderer, &w, &h) || w <= 0 || h <= 0) return 1;
     const SDL_FRect at = fit((SDL_FRect){0, 0, w, h}, aspect);
     if (viewport) *viewport = at;
     const int grid = r_grid_width(width, (4 * at.h) / (3 * at.w), texture_limit);
-    return SDL_min(R_SCALE_MAX, 2 * r_raster_limit(grid, height, texture_limit));
+    return r_box_limit(grid, height, texture_limit, tiled);
 }
 
 /* GooseStation's FMV Zoom 16:9: center-crop 24-bit scanout in picture
@@ -1883,7 +1890,7 @@ static bool check_retained(RetainedProbe *probe, SDL_Renderer *renderer, int lim
     if (w <= 0 || h <= 0) return SDL_SetError("invalid retained viewport");
     const uint32_t inputs = retained_inputs(scene);
     ClassicPresent *present = NULL;
-    RGpu *gpu = classic ? NULL : r_gpu_create(renderer);
+    RGpu *gpu = classic ? NULL : r_gpu_create(renderer, &limit);
     const size_t bytes = (size_t)w * h * 3;
     uint8_t *rgb = classic ? malloc(bytes) : NULL;
     bool ok = classic ? rgb != NULL : gpu != NULL;
@@ -2810,15 +2817,13 @@ static bool open_r_renderer(SDL_Window *window, SDL_GPUDevice *device,
         return false;
     }
     SDL_Renderer *new_renderer = SDL_CreateGPURenderer(device, window);
-    RGpu *new_r = new_renderer ? r_gpu_create(new_renderer) : NULL;
+    RGpu *new_r = new_renderer ? r_gpu_create(new_renderer, texture_limit) : NULL;
     if (!new_renderer || !new_r) {
         if (new_r) r_gpu_destroy(new_r);
         if (new_renderer) SDL_DestroyRenderer(new_renderer);
         return false;
     }
     SDL_strlcpy(name, gpu_device_name(device), GPU_ADAPTER_NAME_MAX);
-    *texture_limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(new_renderer),
-        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
     SDL_SetRenderVSync(new_renderer, R_VSYNC_REQUIRED);
     *renderer = new_renderer;
     *r_gpu = new_r;
@@ -3557,7 +3562,9 @@ int main(int argc, char **argv)
 #endif
     if (window && !no_renderer && r_machine >= 0) {
         const bool first_gpu_choice = cfg.gpu_adapter < 0;
-        adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX, !cli.headless);
+        const bool force_gpu = cli.r_backend && !strcmp(cli.r_backend, "gpu");
+        if (!cli.r_backend || force_gpu)
+            adapter_count = open_gpu_adapters(adapters, GPU_ADAPTERS_MAX, !(force_gpu && cli.headless));
         int wanted = -1;
         if (adapter_count && cfg.gpu_adapter >= 0) {
             if ((unsigned)cfg.gpu_adapter < adapter_count) wanted = cfg.gpu_adapter;
@@ -3601,7 +3608,34 @@ int main(int argc, char **argv)
                 config_save(&cfg);
             }
         }
-        if (!r_gpu && solo_game && (!solo_r || !cli.headless)) {
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+        if (!opened && !force_gpu) {
+            destroy_gpu_adapters(adapters, &adapter_count);
+#if defined(__arm__) || defined(__aarch64__) || defined(__ANDROID__)
+            const char *drivers[] = { "opengles2", "opengl" };
+#else
+            const char *drivers[] = { "opengl", "opengles2" };
+#endif
+            for (size_t i = 0; i < SDL_arraysize(drivers); ++i) {
+                if (cli.r_backend && strcmp(cli.r_backend, drivers[i])) continue;
+#if defined(__linux__) && (defined(__arm__) || defined(__aarch64__))
+                /* X11's GLX ES profile lacks EGL's cross-context fences on VC4. */
+                if (!strcmp(drivers[i], "opengles2"))
+                    SDL_SetHintWithPriority(SDL_HINT_OPENGL_ES_DRIVER, "1", SDL_HINT_DEFAULT);
+#endif
+                renderer = SDL_CreateRenderer(window, drivers[i]);
+                if (renderer) r_gpu = r_gpu_create(renderer, &r_texture_limit);
+                if (r_gpu) {
+                    log_printf(stdout, LOG_NEUTRAL, "R GPU: %s\n", SDL_GetRendererName(renderer));
+                    break;
+                }
+                log_printf(stderr, LOG_WARNING, "Remastered %s unavailable: %s\n", drivers[i], SDL_GetError());
+                if (renderer) SDL_DestroyRenderer(renderer);
+                renderer = NULL;
+            }
+        }
+#endif
+        if (!r_gpu && solo_game && (!solo_r || (!cli.headless && !cli.r_backend))) {
             if (solo_r) {
                 log_printf(stderr, LOG_WARNING, "Remastered unavailable: %s; using Classic\n", SDL_GetError());
                 config_fallback_classic(&cfg);
@@ -4139,7 +4173,8 @@ int main(int argc, char **argv)
             }
         } else if (use_r && (hotkey[LINK_HOTKEY_BOX] || resolution_step)) {
             SDL_FRect viewport = {0};
-            const unsigned limit = r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, &viewport);
+            const unsigned limit = r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h,
+                                                    r_texture_limit, gpu != NULL, &viewport);
             if (hotkey[LINK_HOTKEY_BOX]) {
                 r_profile->box = r_next_box(r_profile->box, limit);
                 if (r_profile->box && r_profile->resolution)
@@ -4570,7 +4605,7 @@ int main(int argc, char **argv)
         LinkSettings settings = {0};
         if (settings_available || (watched && watch_stopping)) {
             const unsigned box_limit = use_r
-                ? r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
+                ? r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, gpu != NULL, NULL) : 0;
             settings = game_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_game && r_gpu, pad_count);
             if (live_solo && profile->steps != race_steps) {
@@ -6175,7 +6210,7 @@ int main(int argc, char **argv)
             const bool cropped = video && movie_crop(&m->last, still_aspect, &source);
             if (world && source_w && source_h && (r_profile->resolution || r_profile->box)) {
                 const int box_w = r_profile->box ? r_grid_width(source_w, horizontal, r_texture_limit) : 0;
-                const int box_limit = box_w ? SDL_min(R_SCALE_MAX, 2 * r_raster_limit(box_w, source_h, r_texture_limit)) : 0;
+                const int box_limit = box_w ? r_box_limit(box_w, source_h, r_texture_limit, gpu != NULL) : 0;
                 if (r_profile->box && r_profile->box <= (unsigned)box_limit / 2) {
                     const unsigned output = r_profile->box;
                     unsigned raster = r_profile->resolution;
@@ -6451,7 +6486,7 @@ int main(int argc, char **argv)
                 }
             } else if (use_r && r_drawn && !recreated) {
                 r_gpu_destroy(r_gpu);
-                r_gpu = r_gpu_create(renderer);
+                r_gpu = r_gpu_create(renderer, &r_texture_limit);
                 if (!r_gpu) {
                     log_printf(stderr, LOG_DIFFERENCE, "[R] cannot recreate renderer: %s\n", SDL_GetError());
                     failed = true;

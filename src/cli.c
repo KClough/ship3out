@@ -18,7 +18,7 @@ static const char *const topics[] = {"general", "graphics", "game", "input", "re
 typedef enum {
     SETTING, VIDEO, REMASTERED, BINDING, HELP, ALL, VERSION, CONFIG, NO_CONFIG, NO_SAVE,
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
-    RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
+    RENDERER, BACKEND, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
     REPLAY, REPLAY_RACE, LIST_RACES, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
     SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, DEV, VIDEO_SIZE
 } Kind;
@@ -59,6 +59,9 @@ static const Option options[] = {
 #endif
     {GRAPHICS, PRESET, "preset", "NAME", "classic, improved, modern, remastered, ridiculous", 0, true},
     {GRAPHICS, RENDERER, "renderer", "classic|remastered", "Keep the renderer's saved settings", 0, true},
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    OPT(GRAPHICS, BACKEND, "r-backend", "auto|gpu|opengl|opengles2", "Remastered graphics API (auto prefers SDL GPU)"),
+#endif
     {GRAPHICS, FULLSCREEN, "fullscreen", NULL, "Start fullscreen", 'f', true},
     {GRAPHICS, WINDOWED, "windowed", NULL, "Start windowed", 'w', true},
     SET(GRAPHICS, "window-scale", "1..4", "Window size in multiples of 512x384"),
@@ -416,6 +419,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         case RENDERER:
             renderer = v;
             break;
+        case BACKEND: cli->r_backend = strcmp(v, "auto") ? v : NULL; break;
         case PRESET:
             preset = 0;
             for (size_t p = 1; p < COUNT(presets); p++) if (!strcmp(v, presets[p])) preset = (VideoPreset)p;

@@ -37,8 +37,10 @@ No container, target emulator or system-wide cross toolchain is needed.
 The binaries target Debian's armhf baseline: ARMv7-A with VFPv3-D16, no NEON
 required. On Debian Bookworm or newer (including 32-bit Raspberry Pi OS on a
 Pi 3B) with `libatomic1`, unpack the archive and run
-`ship3out-armhf/ship3out --view classic`. Classic and Legacy don't require
-Vulkan. The archive includes both workers but no game data.
+`ship3out-armhf/ship3out --view r --resolution 1x`. Remastered tries hardware
+SDL GPU first and then OpenGL ES 2.0 or desktop OpenGL. To select a specific
+backend, use `--r-backend opengles2`, `--r-backend opengl` or `--r-backend gpu`.
+Classic and Legacy don't require Vulkan. The archive includes both workers but no game data.
 
 **Icons**
 
