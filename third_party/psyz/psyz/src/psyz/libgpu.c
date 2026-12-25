@@ -6,6 +6,7 @@
 #include "../internal.h"
 #ifdef PSYZ_RAW_GPU
 #include "pal.h"
+#include "psyz_memory.h"
 #include "asset.h"
 #include <stddef.h>
 #endif
@@ -54,6 +55,16 @@ static void GPU_read_image() { NOT_IMPLEMENTED; }
 
 static int queue_len = 0;
 static PsyzGpuWord queue_buf[0x4000];
+
+#ifdef PSYZ_RAW_GPU
+bool ship_psyz_gp0_memory(ShipPsyzVisit visit, void *ctx)
+{
+    return visit(ctx, gpu_controls, sizeof gpu_controls) &&
+           visit(ctx, &dma_busy, sizeof dma_busy) &&
+           visit(ctx, &queue_len, sizeof queue_len) &&
+           visit(ctx, queue_buf, sizeof queue_buf);
+}
+#endif
 
 #ifndef PSYZ_RAW_GPU
 typedef struct {

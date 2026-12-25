@@ -5,6 +5,7 @@
 #include "wipe/spu.h"
 #include "pal.h"
 #include "libspu_private.h"
+#include "psyz_memory.h"
 
 static unsigned short voice_read(unsigned int offset)
 {
@@ -44,6 +45,20 @@ u16 _spu_voice_centerNote[24] = {
     0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000,
     0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000, 0xc000
 };
+
+bool ship_psyz_voice_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* The allocation records live in game memory. All SDK register accesses
+     * and callbacks run on the suspended machine thread. */
+#define SAVE(name) do { if (!visit(ctx, (void *)&_spu_##name, sizeof _spu_##name)) return false; } while (0)
+    SAVE(keystat); SAVE(env); SAVE(RQmask); SAVE(RQvoice); SAVE(RQ);
+    SAVE(voice_centerNote); SAVE(rev_flag); SAVE(rev_reserve_wa); SAVE(rev_offsetaddr);
+    SAVE(rev_attr); SAVE(AllocBlockNum); SAVE(AllocLastNum); SAVE(tsa);
+    SAVE(transMode); SAVE(trans_mode); SAVE(inTransfer); SAVE(EVdma); SAVE(isCalled);
+    SAVE(transferCallback); SAVE(IRQCallback);
+#undef SAVE
+    return true;
+}
 
 /* Retain SDK address rounding and halfword narrowing, without a host pointer
  * disguised as an SPU byte address. This is spu.c's _spu_FsetRXXa contract;

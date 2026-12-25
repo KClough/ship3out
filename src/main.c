@@ -476,6 +476,8 @@ typedef struct {
     uint32_t    unplug_delay;        /* dev: non-E DEV_UNPLUG bits from the previous field */
 } Machine;
 
+#include "rewind.h"
+
 enum {
     PERF_INPUT, PERF_MACHINE, PERF_DECODE, PERF_ANALYSIS, PERF_RENDER, PERF_COMPOSE, PERF_PRESENT, PERF_PACE,
     PERF_GAME = 8, PERF_VISIT = PERF_GAME + 7, PERF_ASK_WAIT, PERF_HEADER_WAIT, PERF_SCENE_TRANSFER,
@@ -2024,6 +2026,8 @@ typedef struct {
     int       saving[DEV_MACHINES];   /* the slot its DEV_SAVE fills, or -1 */
     DevSlot   slot[DEV_SLOTS];
     uint32_t  loads;                  /* snapshots loaded: a race demo being recorded ends at one */
+    unsigned back, time_key;
+    char practice[300];
 } Dev;
 
 #ifdef SHIP_PROCESSES
@@ -2338,6 +2342,21 @@ static void dev_turn(Dev *dev, Machine *machines, int count, Demo *recording, Se
                 dev_say("wrote %s/c-%u.png\n", dir, classic_picture->last.frame);
             if (r_gpu && r_drawn_frame && write_r_shot(r_gpu, dir, r_drawn_frame))
                 dev_say("wrote %s/r-%u.png\n", dir, r_drawn_frame);
+        } else if (!strcmp(word, "practice") && n == 2) {
+            SDL_strlcpy(dev->practice, arg, sizeof dev->practice);
+            dev->time_key = LINK_HOTKEY_QUICK_LOAD;
+            break;
+        } else if (!strcmp(word, "back") || !strcmp(word, "quick-save") ||
+                   !strcmp(word, "quick-load") || !strcmp(word, "state-slot") || !strcmp(word, "state-rate")) {
+            if (!strcmp(word, "back")) dev->back = n == 2 ? (unsigned)strtoul(arg, NULL, 0) : 1;
+            else dev->time_key = !strcmp(word, "quick-save") ? LINK_HOTKEY_QUICK_SAVE :
+                !strcmp(word, "quick-load") ? LINK_HOTKEY_QUICK_LOAD :
+                !strcmp(word, "state-slot") ? LINK_HOTKEY_STATE_SLOT : LINK_HOTKEY_STATE_RATE;
+            break;
+        } else if (!strcmp(word, "timeline")) {
+            const LinkFrame *f = &machines[0].last;
+            dev_say("timeline %u..%u clock %u phase %u state %08x\n", f->history_first,
+                    f->history_word, f->race_clock, f->race_tick, f->history_witness);
         } else if (!strcmp(word, "save") && n == 2) {
 #ifndef SHIP_PROCESSES
             dev_say("fork-based snapshots need Linux or macOS\n");
@@ -2618,6 +2637,7 @@ static LinkSettings game_settings(const Config *cfg, unsigned box_limit, OsdMode
                          LINK_SETTINGS_INPUT_LAG |
                          (profile->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = profile->aspect, .dither = profile->color,
+        .pal_snapshot = live,
         .draw_distance = cfg->view.cells[0].classic || box_limit ? profile->draw_distance : 0,
         .r_resolution = cfg->view.cells[0].classic ? classic_scale(profile->resolution) : profile->resolution,
         .r_box = profile->box,
@@ -3012,6 +3032,8 @@ int main(int argc, char **argv)
     config_local_directory(screenshots, sizeof screenshots, "screenshots");
     if (cli.recordings_dir) SDL_strlcpy(recordings, cli.recordings_dir, sizeof recordings);
     else config_local_directory(recordings, sizeof recordings, "recordings");
+    char states[1024];
+    config_local_directory(states, sizeof states, "states");
     const char *shot = cli.shot, *shot_dir = cli.shot_dir ? cli.shot_dir : screenshots;
     const char *record_path = cli.record, *play_path = cli.replay;
     const char *perf_path = cli.perf_csv, *desync_dir = cli.desync_dir, *dev_fifo = cli.dev_fifo;
@@ -3313,6 +3335,11 @@ int main(int argc, char **argv)
         }
     }
     const bool capture_races = capture_native && solo_game && !manual_native;
+    const bool time_enabled = solo_game && capture_native && (!cli.headless || dev_fifo) &&
+                              !getenv("SHIP3OUT_NO_REWIND");
+    const bool profile_history = solo_game && play_path && race_demo &&
+                                 getenv("SHIP3OUT_HISTORY_STATS") && !getenv("SHIP3OUT_NO_REWIND");
+    Rewind timeline = {.rate = -1};
     unsetenv("SHIP3OUT_RECORDINGS");
     if (capture_races) setenv("SHIP3OUT_RECORDINGS", recordings, 1);
     Demo *watched = NULL;
@@ -3742,6 +3769,9 @@ int main(int argc, char **argv)
 #endif
         bool escape_pressed = false;
         uint16_t watch_pressed = 0;
+#ifdef SHIP_TOUCH_PAD
+        uint32_t touch_time_pressed = 0;
+#endif
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
 #ifdef __ANDROID__
@@ -3794,11 +3824,14 @@ int main(int argc, char **argv)
                     menu_touch_event(&menu_touch, &ev.tfinger, w, h, overlay)) continue;
 #ifdef SHIP_TOUCH_PAD
                 touch_pad_event(&touch_pad, &ev.tfinger);
+                if (ev.type == SDL_EVENT_FINGER_DOWN) touch_time_pressed |= touch_pad_time(&touch_pad);
+                if (ev.type == SDL_EVENT_FINGER_CANCELED) touch_time_pressed = 0;
 #endif
             }
 #ifdef SHIP_TOUCH_PAD
             else if (ev.type == SDL_EVENT_WINDOW_FOCUS_LOST || ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
                 touch_pad_cancel(&touch_pad);
+                touch_time_pressed = 0;
                 if (ev.type == SDL_EVENT_WILL_ENTER_BACKGROUND) clear_sound(machines, count);
             } else if (!play_path && (ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
                        ev.type == SDL_EVENT_WINDOW_SAFE_AREA_CHANGED)) {
@@ -3887,8 +3920,13 @@ int main(int argc, char **argv)
                              .keyboards = &keyboards, .keys = SDL_GetKeyboardState(NULL), .blocked = blocked_key,
                              .text = text_mode, .watching_recording = watched != NULL};
         bool hotkey[LINK_HOTKEYS];
+#ifdef SHIP_TOUCH_PAD
+        const uint32_t time_buttons = touch_time_pressed | touch_pad_time(&touch_pad);
+#else
+        const uint32_t time_buttons = 0;
+#endif
         for (unsigned h = 0; h < LINK_HOTKEYS; h++) {
-            const bool down = host_map_held(&inputs, LINK_MAP_HOTKEYS, h);
+            const bool down = (time_buttons & (1u << h)) || host_map_held(&inputs, LINK_MAP_HOTKEYS, h);
             if (!down) hotkey_release &= ~(1u << h);
             const bool held = down && !(hotkey_release >> h & 1);
             hotkey[h] = held && !hotkey_held[h];
@@ -4037,15 +4075,120 @@ int main(int argc, char **argv)
         }
         const bool scene_capture = independent || switchable || r_traced;
         if (r_gpu) r_gpu_profile_enable(r_gpu, profiling && use_r);
-        if (dev.on) /* dev: */
+        if (dev.on && !timeline.loading) /* dev: */
             dev_turn(&dev, machines, count, recording, semantic, &cfg.view, classic_picture, /* dev: */
                      &semantic_any, shot_dir, use_r ? r_gpu : NULL, r_drawn_frame, /* dev: */
                      different, switchable ? &requested_r : NULL, &paused, &step, &running); /* dev: */
         if (!running) break;
         Machine *const replay_host = &machines[REF];
         const LinkFrame *last = &replay_host->last;
-        const bool watch_requested = capture_races && (last->game_flags & LINK_GAME_PLAY_RECORDING);
-        if (watched && (last->game_flags & LINK_GAME_RECORDING_BROWSER) && !watch_requested) {
+        if (dev.time_key) {
+            hotkey[dev.time_key] = true;
+            dev.time_key = 0;
+        }
+        uint32_t rewind_word = 0;
+        uint64_t rewind_start = 0;
+        bool restore_start = false;
+        const bool time_keys = time_enabled && !watched && !capture.target.op && !capture_consumed &&
+                               !(last->game_flags & (LINK_GAME_ACTION_MENU | LINK_GAME_TEXT));
+        const bool racing_now = time_keys && last->phase == PHASE_RACE && !last->halt &&
+            !last->loading && (last->game_flags & (LINK_GAME_DRIVING_1 | LINK_GAME_DRIVING_2));
+        if (time_keys && hotkey[LINK_HOTKEY_STATE_SLOT]) {
+            timeline.slot = (timeline.slot + 1) % STATE_SLOTS;
+            rewind_notice(&timeline, "Selected");
+        }
+        if (racing_now && hotkey[LINK_HOTKEY_QUICK_SAVE]) {
+            if (manual_native) {
+                timeline.saved[timeline.slot] = last->history_word;
+                rewind_notice(&timeline, "Session bookmark (recent history only)");
+            } else {
+                bool saved = rewind_save(&timeline, states, race_rec, replay_host);
+                rewind_notice(&timeline, saved ? "Saved" : "Could not save race");
+            }
+        }
+        if (time_keys && hotkey[LINK_HOTKEY_QUICK_LOAD] && (racing_now || last->phase == PHASE_MENU)) {
+            const uint32_t word = timeline.saved[timeline.slot];
+            if (!dev.practice[0] && racing_now && timeline.points && last->history_first &&
+                word >= last->history_first && word <= last->history_word &&
+                timeline.points[word % LINK_HISTORY_WORDS].word == word) {
+                rewind_word = word;
+                rewind_notice(&timeline, "Loaded - practice");
+            } else if (manual_native) {
+                rewind_notice(&timeline, "Cannot import into a session tape");
+            } else {
+                watched = rewind_open(&timeline, states, *dev.practice ? dev.practice : NULL);
+                *dev.practice = 0;
+                if (watched) {
+                    Demo *branch = demo_rerecord(watched);
+                    if (branch) {
+                        demo_close(race_rec);
+                        race_rec = branch;
+                        race_paused = false;
+                        race_loads = dev.loads;
+                        rewind_reset(&timeline);
+                        restore_start = timeline.loading = true;
+                        timeline.was_paused = paused;
+                        paused = false;
+                        replay_host->entered = false;
+                        replay_host->cursor = (DemoCursor){.settings = demo_settings(watched)};
+                        clear_sound(machines, count);
+                        ticket.ready = false;
+                    } else {
+                        demo_close(watched);
+                        watched = NULL;
+                    }
+                }
+                if (!watched) rewind_notice(&timeline, "Empty or invalid save");
+            }
+        }
+        const bool holding_time = racing_now && !watched && hotkey_held[LINK_HOTKEY_REWIND];
+        if (holding_time && !timeline.held) {
+            timeline.was_paused = paused;
+            timeline.start = timeline.next = SDL_GetTicksNS();
+            timeline.target = timeline.origin = rewind_ticks(last);
+            paused = true;
+            clear_sound(machines, count);
+        } else if (!holding_time && timeline.held) {
+            paused = timeline.was_paused;
+            next_frame_ns = SDL_GetTicksNS();
+        }
+        timeline.held = holding_time;
+        if (holding_time && SDL_GetTicksNS() >= timeline.next) {
+            const uint64_t now = SDL_GetTicksNS();
+            const unsigned speed = hotkey_held[LINK_HOTKEY_REWIND_FAST] ? 4 : 1;
+            const uint64_t delta = (now - timeline.start) * speed / 1000 * PSX_CPU_HZ / 1000000;
+            timeline.start = now;
+            timeline.next = now + 16 * SDL_NS_PER_MS;
+            const uint64_t clock = rewind_ticks(last);
+            timeline.target = timeline.target > delta ? timeline.target - delta : 0;
+            if (clock > timeline.target) rewind_word = rewind_find(&timeline, last, timeline.target, 0);
+        } else if (racing_now && (dev.back || (paused && hotkey[LINK_HOTKEY_STEP_BACK]))) {
+            rewind_word = rewind_find(&timeline, last, 0, dev.back ? dev.back : 1);
+            if (!rewind_word) rewind_notice(&timeline, "Start of history");
+        } else if (racing_now && paused && hotkey[LINK_HOTKEY_STEP_FORWARD]) {
+            ++keyboard_steps;
+        }
+        dev.back = 0;
+        if (rewind_word) {
+            rewind_start = SDL_GetTicksNS();
+            ticket.ready = false;
+            step = true;
+            clear_sound(machines, count);
+            r_scene.sample_ns = r_scene.span_ns = event_ns = 0;
+            next_frame_ns = SDL_GetTicksNS();
+        }
+        if (racing_now && hotkey[LINK_HOTKEY_STATE_RATE]) {
+            const int old = timeline.rate >= 0 ? timeline.rate : (int)profile->steps;
+            timeline.rate = old < 2 ? 2 : old < 4 ? 4 : old < 8 ? 8 : 0;
+            timeline.practice = true;
+            char label[48];
+            if (timeline.rate) snprintf(label, sizeof label, "PAL %dx", timeline.rate);
+            else SDL_strlcpy(label, "Stock PAL", sizeof label);
+            rewind_notice(&timeline, label);
+        }
+        const bool watch_requested = restore_start || (capture_races && (last->game_flags & LINK_GAME_PLAY_RECORDING));
+        if (watched && !timeline.loading && !watch_requested &&
+            ((last->game_flags & LINK_GAME_RECORDING_BROWSER) || (watch_stopping && last->phase == PHASE_MENU))) {
             demo_close(watched);
             watched = NULL;
             watch_stopping = false;
@@ -4055,7 +4198,7 @@ int main(int argc, char **argv)
             replay_host->cursor = (DemoCursor){0};
             menu_route.port = -1; /* a held Cancel must not close the browser too */
         }
-        if (watch_requested && replay_host->recording_name[0]) {
+        if (!restore_start && watch_requested && replay_host->recording_name[0]) {
             char path[sizeof recordings + LINK_RECORDING_NAME], error[256];
             struct stat st;
             if (demo_recording_path(path, sizeof path, recordings, replay_host->recording_name) &&
@@ -4074,7 +4217,7 @@ int main(int argc, char **argv)
                 clear_sound(machines, count);
             }
         }
-        if (watched) {
+        if (watched && !timeline.loading) {
             uint16_t buttons = dev.on ? dev.pad : 0;
 #ifdef SHIP_TOUCH_PAD
             buttons |= touch_pad_sample(&touch_pad).buttons;
@@ -4147,7 +4290,7 @@ int main(int argc, char **argv)
             (machines[REF].kind == MACHINE_E && last->phase == PHASE_MENU && last->screen == 7));
         const bool capturing = capture.target.op && !capture.conflict;
         /* Turbo also runs the harness's and the keyboard's steps while paused. */
-        const bool fast = (!paused || step) && (turbo || (!capturing && hotkey_held[LINK_HOTKEY_FAST_FORWARD]));
+        const bool fast = timeline.loading || ((!paused || step) && (turbo || (!capturing && hotkey_held[LINK_HOTKEY_FAST_FORWARD])));
         if (game_only || e_machine >= 0) {
             const LinkFrame *feedback_frame = e_machine >= 0 ? &machines[e_machine].last : last;
             const bool active = !watched && !paused && !fast && (game_only || !play_path) && feedback_frame->phase == PHASE_RACE &&
@@ -4181,7 +4324,8 @@ int main(int argc, char **argv)
         /* A native recording's settings hold the rate each request went with;
          * its last word paces the window, and each request takes its own. */
         const bool replay_rate = playing && (exact_playback || watched);
-        const unsigned race_steps = live_solo || live_decoupled ? (manual_native ? recording_steps : profile->steps)
+        const unsigned race_steps = live_solo && timeline.rate >= 0 ? (unsigned)timeline.rate :
+            live_solo || live_decoupled ? (manual_native ? recording_steps : profile->steps)
             : replay_rate && sim_machine >= 0
             ? (machines[sim_machine].cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
         /* A detached race runs on G's own deadlines in either presentation. */
@@ -4273,8 +4417,8 @@ int main(int argc, char **argv)
                 ? r_view_box_limit(renderer, r_profile->aspect, race_source_w, race_source_h, r_texture_limit, NULL) : 0;
             settings = game_settings(&cfg, box_limit, osd_mode, turbo, live_solo_r || (watched && use_r && requested_r),
                                        live_solo || watched, solo_game && r_gpu, pad_count);
-            if (manual_native && profile->steps != recording_steps) {
-                settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) | (recording_steps << LINK_SETTINGS_SIM_SHIFT);
+            if (live_solo && profile->steps != race_steps) {
+                settings.flags = (settings.flags & ~LINK_SETTINGS_SIM_MASK) | (race_steps << LINK_SETTINGS_SIM_SHIFT);
                 settings.video_preset = VIDEO_CUSTOM;
             }
 #ifdef SHIP_RELEASE
@@ -4429,6 +4573,7 @@ int main(int argc, char **argv)
                 devices = m->cursor.controllers;
                 if (rerecord && !watched && i == REF)
                     recorded_word = demo_rerecord_field(recording, &m->cursor);
+                if (timeline.loading) demo_rerecord_field(race_rec, &m->cursor);
             } else if (m->catch_up) {
                 pad = m->sent;
                 devices = m->controllers;
@@ -4451,8 +4596,8 @@ int main(int argc, char **argv)
             /* Live decoupled race: G's pad, stamped with G's clock, is held
              * back so G's picture answers it when E's does (to be validated).
              * Measured input-to-picture lag: E averages 120.7 ms across its
-             * 40 ms update. Reduced: R 20/9/13/13 ms at 1×/2×/4×/8×, classic
-             * G 20/18/37/29. Original reads once per update, so it holds a
+             * 40 ms update. Reduced: R 9/13/13 ms at 2×/4×/8×, classic
+             * G 18/37/29. Original reads once per update, so it holds a
              * field plus whole updates: with the stock field's delay R answers
              * 70.5 ms before E (held 100, 9.5 late), Classic 40.2 (held 60). */
             const bool held_back = live_decoupled && race_steps && i == sim_machine && phase == PHASE_RACE;
@@ -4464,8 +4609,8 @@ int main(int argc, char **argv)
             if (held_back) {
                 const uint64_t now = (uint64_t)m->last.instructions_hi << 32 | m->last.instructions_lo;
                 const uint64_t held_ms = profile->input_lag_original ? (r_machine >= 0 ? 100 : 60)
-                                       : r_machine >= 0 ? (race_steps == 1 ? 101 : race_steps == 2 ? 112 : 108)
-                                                        : (race_steps <= 2 ? 101 : 88);
+                                       : r_machine >= 0 ? (race_steps == 2 ? 112 : 108)
+                                                        : (race_steps == 2 ? 101 : 88);
                 const uint64_t lag = held_ms * PSX_CPU_HZ / 1000;
                 const unsigned first = held_n > HELD_PADS ? held_n - HELD_PADS : 0;
                 unsigned k = held_n - 1;
@@ -4631,10 +4776,14 @@ int main(int argc, char **argv)
                                 .original = original,
                                 .race_demo = watch_command ? watch_command : race_demo && playing
                                     ? m->entered ? LINK_RACE_BLIND : m->last.ok ? 0 : LINK_RACE_ENTER
-                                    : capture_races && !playing && cfg.recording != RECORD_OFF ? LINK_RACE_CAPTURE | save_status : 0,
+                                    : capture_races && !playing && (time_enabled || cfg.recording != RECORD_OFF)
+                                        ? LINK_RACE_CAPTURE | save_status : 0,
+                                .rewind = rewind_word,
                                 .resume = playing && m->cursor.resume ? *m->cursor.resume : (LinkRaceResume){0},
                                 .adapters = adapter_prompt };
                 ask.race_demo |= race_view;
+                if (profile_history || (time_enabled && (!watched || timeline.loading))) ask.race_demo |= LINK_RACE_HISTORY;
+                if (restore_start || (!playing && timeline.practice)) ask.race_demo |= LINK_RACE_PRACTICE;
                 dev.ask[i] = 0; /* dev: */
                 memcpy(ask.text, playing ? m->cursor.text : text, sizeof ask.text);
                 const bool enter = (ask.race_demo & LINK_RACE_ENTER) != 0;
@@ -4994,6 +5143,16 @@ int main(int argc, char **argv)
         }
         if (!running) break;
         dev_received(&dev, machines, count); /* dev: */
+        if (rewind_word) {
+            if (!rewind_branch(&timeline, ref, manual_native ? recording : race_rec, rewind_word)) {
+                failed = true;
+                break;
+            }
+            race_paused = false;
+            if (dev.on) dev_say("rewound to %u state %08x in %llu us\n", rewind_word, ref->last.history_witness,
+                                (unsigned long long)((SDL_GetTicksNS() - rewind_start) / 1000));
+            goto present;
+        }
         for (int i = 0; i < count; i++) {
             Machine *m = &machines[i];
             if (!m->asked || m->last.starts == m->starts) continue;
@@ -5308,7 +5467,7 @@ int main(int argc, char **argv)
          * (or restart) to its finish. Quitting, restarting or a dev load
          * drops it unpublished. */
         if (capture_races && ref->asked && !watched) {
-            if (cfg.recording == RECORD_OFF || ref->last.phase == PHASE_MENU || ref->last.race_setup || dev.loads != race_loads) {
+            if ((!time_enabled && cfg.recording == RECORD_OFF) || ref->last.phase == PHASE_MENU || ref->last.race_setup || dev.loads != race_loads) {
                 demo_close(completed_race);
                 completed_race = NULL;
                 save_status = 0;
@@ -5326,12 +5485,15 @@ int main(int argc, char **argv)
                 race_paused = ref->last.halt == 1;
                 const bool completed = ref->last.finishes != finishes;
                 if (completed) {
-                    completed_race = race_rec;
-                    save_status = LINK_RACE_SAVE_READY;
+                    if (cfg.recording == RECORD_OFF) demo_close(race_rec);
+                    else {
+                        completed_race = race_rec;
+                        save_status = LINK_RACE_SAVE_READY;
+                    }
                     race_rec = NULL;
                 }
             }
-            if (completed_race && ((cfg.recording == RECORD_AUTOSAVED && save_status == LINK_RACE_SAVE_READY) ||
+            if (cfg.recording != RECORD_OFF && completed_race && ((cfg.recording == RECORD_AUTOSAVED && save_status == LINK_RACE_SAVE_READY) ||
                                    (ref->last.game_flags & LINK_GAME_SAVE_RECORDING))) {
                 char path[1100];
                 if (SDL_CreateDirectory(recordings) && demo_publish(completed_race, recordings, path, sizeof path)) {
@@ -5344,7 +5506,7 @@ int main(int argc, char **argv)
                     save_status = LINK_RACE_SAVE_ERROR;
                 }
             }
-            if (cfg.recording != RECORD_OFF && ref->last.race_setup && (settings.flags & LINK_SETTINGS_ENABLED)) {
+            if ((time_enabled || cfg.recording != RECORD_OFF) && ref->last.race_setup && (settings.flags & LINK_SETTINGS_ENABLED)) {
                 race_rec = demo_create(NULL);
                 if (race_rec && demo_record_race(race_rec, &settings, &ref->race_setup, ref->race_ghost)) {
                     demo_record_pads(race_rec, pad_count);
@@ -5457,6 +5619,51 @@ int main(int argc, char **argv)
             /* The clock each machine reached the line with is pre-race state,
              * so its difference is part of the pre-race reporting. */
         }
+        if (time_enabled && ref->asked) {
+            if (ref->last.race_setup || (timeline.points && !ref->last.history_word)) rewind_reset(&timeline);
+            if (timeline.loading && ref->entered) {
+                /* Native tapes store consumed inputs, not the live host's
+                 * delay queue. Seed it before indexing the restored point. */
+                const bool saved = timeline.from_slot && demo_over(watched, &ref->cursor);
+                ref->input_delay = saved ? timeline.delay : ref->sent;
+                ref->unplug_delay = saved ? timeline.unplug : ref->sent_dev & DEV_UNPLUG_MASK;
+                ref->delayed_controllers = saved ? timeline.devices : ref->controllers;
+                ref->delayed_race_actions = saved ? timeline.actions != 0 : ref->cursor.race_actions;
+            }
+            if (!watched || (timeline.loading && ref->entered))
+                rewind_point(&timeline, ref, manual_native ? recording : race_rec);
+        }
+        if (timeline.loading) {
+            if (!ref->entered || !demo_over(watched, &ref->cursor)) {
+                if (restore_start) goto present;
+                continue;
+            }
+            if ((timeline.from_slot && timeline.expected != ref->last.history_witness) ||
+                ref->last.phase != PHASE_RACE || !ref->last.history_word) {
+                log_printf(stderr, LOG_DIFFERENCE, "Saved race did not reproduce: %08x vs %08x\n",
+                           timeline.expected, ref->last.history_witness);
+                watch_stopping = true;
+                demo_close(race_rec);
+                race_rec = NULL;
+                rewind_reset(&timeline);
+                rewind_notice(&timeline, "Incompatible save");
+            } else {
+                timeline.rate = (ref->cursor.settings.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
+                /* Reproduce old tapes exactly, then resume live practice at Stock PAL. */
+                if (timeline.rate == 1) timeline.rate = 0;
+                timeline.practice = true;
+                demo_close(watched);
+                watched = NULL;
+                ref->cursor = (DemoCursor){0};
+                ref->entered = false;
+                paused = timeline.was_paused;
+                clear_sound(machines, count);
+                rewind_notice(&timeline, "Loaded - practice");
+            }
+            timeline.loading = false;
+            next_frame_ns = SDL_GetTicksNS();
+            goto present;
+        }
         demo_finished = play_path && !dev.on && demo_over(played, &ref->cursor);
         if (demo_finished) {
             final_frame = true;
@@ -5479,7 +5686,8 @@ int main(int argc, char **argv)
         if (keyboard_step) {
             /* A VBlank may precede the next physics event. Service its pad,
              * audio and textures, but don't spend the key press on it. */
-            if (seek_sample && !race_sample && sim->last.next_event_ticks && !sim->last.halt &&
+            if (((seek_sample && !race_sample && sim->last.next_event_ticks) ||
+                 (time_enabled && !race_steps && racing_now && !sim->last.physics_steps && sim->last.phase == PHASE_RACE)) && !sim->last.halt &&
                 frames + 1 != frames_wanted) {
                 ++frames;
                 if (profiling) osd_split(&osd, PERF_ANALYSIS, perf_mark);
@@ -5982,6 +6190,7 @@ int main(int argc, char **argv)
                                         age <= 800 ? 255 : (Uint8)((1000 - age) * 255 / 200));
             } else renderer_notice = 0;
         }
+        if (time_enabled) rewind_overlay(&timeline, renderer, panes[0], &machines[REF].last);
 #ifdef SHIP_TOUCH_PAD
         if (!playing) touch_pad_draw(&touch_pad, renderer);
 #endif
@@ -6268,6 +6477,7 @@ int main(int argc, char **argv)
     }
     demo_close(played);
     demo_close(watched);
+    rewind_reset(&timeline);
     demo_close(recording);
     demo_close(race_rec);
     demo_close(completed_race);

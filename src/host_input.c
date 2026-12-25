@@ -125,7 +125,8 @@ static void binding_label(char out[LINK_INPUT_LABEL], unsigned kind, uint16_t co
     if (!code) {
         strcpy(out, "UNASSIGNED");
     } else if (kind == LINK_BIND_KEY) {
-        input_label(out, LINK_INPUT_LABEL, SDL_GetScancodeName((SDL_Scancode)code));
+        if (code == SDL_SCANCODE_BACKSLASH) strcpy(out, "BACKSLASH");
+        else input_label(out, LINK_INPUT_LABEL, SDL_GetScancodeName((SDL_Scancode)code));
     } else {
         const unsigned i = (code & PAD_BIND_CODE) - 1;
         if (code & PAD_BIND_AXIS) {
@@ -592,13 +593,6 @@ bool host_capture_pads(HostCapture *capture, Config *cfg, const HostInputs *in)
     return false;
 }
 
-/* Race mappings and menu mappings never meet; hotkeys meet both. */
-static bool same_domain(unsigned a, unsigned b)
-{
-    if (a == LINK_MAP_HOTKEYS || b == LINK_MAP_HOTKEYS) return true;
-    return (a == LINK_MAP_MENU) == (b == LINK_MAP_MENU);
-}
-
 static bool devices_overlap(const HostInputs *in, unsigned a, unsigned b)
 {
     if (a == b) return true;
@@ -635,10 +629,12 @@ static bool mappings_overlap(const HostInputs *in, unsigned page_a, unsigned row
 static bool conflicts(const HostInputs *in, unsigned page, unsigned row, InputMapping mapping, bool other_pages)
 {
     for (unsigned p = 0; p < LINK_MAP_PAGES; p++) {
-        if (!same_domain(page, p) || (other_pages && p == page)) continue;
-        for (unsigned r = 0; r < config_map_rows(p); r++)
+        if (other_pages && p == page) continue;
+        for (unsigned r = 0; r < config_map_rows(p); r++) {
+            if (!config_map_same_domain(page, row, p, r)) continue;
             for (unsigned s = 0; s < LINK_MAP_SLOTS && !(p == page && r == row); s++)
                 if (mappings_overlap(in, page, row, mapping, p, r, in->cfg->map[p][r][s])) return true;
+        }
     }
     return false;
 }
@@ -651,8 +647,8 @@ bool host_map_conflicts(const HostInputs *in, unsigned page, unsigned row, Input
 void host_map_add(Config *cfg, const HostInputs *in, unsigned page, unsigned row, InputMapping mapping)
 {
     for (unsigned p = 0; p < LINK_MAP_PAGES; p++) {
-        if (!same_domain(page, p)) continue;
         for (unsigned r = 0; r < config_map_rows(p); r++) {
+            if (!config_map_same_domain(page, row, p, r)) continue;
             InputMapping *slots = cfg->map[p][r];
             bool removed = false;
             for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {

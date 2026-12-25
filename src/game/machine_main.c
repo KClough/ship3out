@@ -104,6 +104,8 @@ static bool immediate_race_input;
 static uint32_t race_sample, race_motion_serial;
 static SceneRaceMotion race_anchor, race_motion;
 static bool race_tick_busy;
+static bool practice, practice_enter;
+#include "race_history.h"
 
 /* GP0 executes a whole list synchronously; queued SDK draws can dispatch
  * here from outside the game-side draw scope. */
@@ -506,7 +508,9 @@ static void race_wait_tick(void)
         race_motion_serial = 0;
         game.motion_step = (ShipMotionStep){0};
         game.presentation_steps = 0;
-        game.immediate_race_input = false;
+        /* Keep PAL poll counts and frame timing, but sample controls like fixed 1×. */
+        game.immediate_race_input = game.race.playback_mode == 1 && immediate_race_input &&
+                                    game.port_settings.values.pal_snapshot;
         game.fixed_race = false;
         return;
     }
@@ -590,6 +594,30 @@ static uint64_t draw_hash(uint64_t hash, const void *data, size_t bytes)
     }
     while (bytes--) hash = (hash ^ *p++) * UINT64_C(1099511628211);
     return hash;
+}
+
+/* No pointers, presentation state or host time. Compare the whole field,
+ * not just the player's camera or the frame number. */
+static uint32_t race_witness(void)
+{
+    const uint32_t seeds[] = {game.random_master, game.random_pickup, game.random_query,
+                              game.race.frame_clock, race_racer_count};
+    uint64_t hash = draw_hash(0, seeds, sizeof seeds);
+    for (unsigned i = 0; i < race_racer_count; ++i) {
+        const Ship *s = &race_ships[i];
+        const int32_t fields[] = {s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
+            s->angle[0], s->angle[1], s->angle[2], s->speed, s->flags, s->pickup, s->boost,
+            s->lap_number, s->race_time, game.race.wander[i]};
+        hash = draw_hash(hash, fields, sizeof fields);
+    }
+    for (unsigned i = 0; game.assets.weapons && i < 30; ++i) {
+        const CallbackRecord *r = &game.assets.weapons[i];
+        if (r->active <= 0) continue;
+        const int32_t fields[] = {i, r->kind, r->target_ship, r->active, r->x, r->y, r->z,
+                                  r->vel_x, r->vel_y, r->vel_z};
+        hash = draw_hash(hash, fields, sizeof fields);
+    }
+    return (uint32_t)(hash ^ (hash >> 32));
 }
 
 #ifdef __linux__
@@ -754,7 +782,11 @@ static bool race_main(bool park, bool late)
     draw_checks = 0;
     bool finished = false;
     bool reload = false;
-    for (uint32_t update = 0;; ++update) {
+    for (uint32_t update = history.entering ? history.update : 0;; ++update) {
+        if (history.entering) {
+            history.entering = false;
+            goto resume_update;
+        }
         const uint32_t second = update == 1 ? race_second : LINK_SECOND_NONE;
         if (second == LINK_SECOND_SAMPLE) ship_psyz_advance_to(ship_psyz_clock()->next_field);
         if (sample_game) semantic_native_sample(&game, SEM_AT_UPDATE);
@@ -778,6 +810,9 @@ static bool race_main(bool park, bool late)
             ship_game_race_exit(&game, false);
             break;
         }
+        if (!finished && !game.frontend_result && game.race.playback_mode == 1)
+            history_checkpoint(update);
+    resume_update:
         live_race_projection();
         if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && game.fixed_race) dev_autopilot(); /* dev: */
         if (dev_bits & DEV_RESCUE && game.fixed_race) dev_rescue(); /* dev: */
@@ -789,6 +824,7 @@ static bool race_main(bool park, bool late)
         }
         if (!finished && tick.finished) {
             finished = true;
+            history_clear();
             race_finishes += tick.classified;
         }
         ship_cpu_enter(before_physics);
@@ -833,6 +869,7 @@ static bool race_main(bool park, bool late)
             race_trace_sample(LINK_RACE_CHECKPOINT); /* dev: */
         }
         if (restart) {
+            history_clear();
             game.fixed_race = false;
             if (capture_race && race_to_record.mode && game.race.playback_mode == 1) {
                 reload = true;
@@ -869,7 +906,7 @@ static bool race_main(bool park, bool late)
     return reload;
 }
 
-static void watch_begin(void)
+static void keep_progress(void)
 {
     watch_live.profile = player_profile;
     watch_live.code = frontend_code_state;
@@ -885,9 +922,16 @@ static void watch_begin(void)
     memcpy(watch_live.tallies, game.challenge_tallies, sizeof game.challenge_tallies);
     memcpy(watch_live.league, game.league, sizeof game.league);
     memcpy(watch_live.rewards, ship_executable_at(&game.executable, 0x80175eec, 2), 2);
+}
+
+static void watch_begin(void)
+{
+    keep_progress();
     race_cheat_flags = (RaceFlags){0};
     ship_settings_original_apply(&game, &race_to_play.original);
-    game.race_menu.watching = true;
+    game.race_menu.practice = practice = practice_enter;
+    practice_enter = false;
+    game.race_menu.watching = !practice;
 }
 
 static void watch_end(void)
@@ -908,6 +952,7 @@ static void watch_end(void)
     memcpy(ship_executable_at(&game.executable, 0x80175eec, 2), watch_live.rewards, 2);
     game.race_menu.watching = false;
     race_browser_stop = false;
+    game.race_menu.practice = practice = false;
 }
 
 static void race_demo_select(void)
@@ -923,6 +968,10 @@ static void race_demo_select(void)
 static void game_main(void)
 {
     bool enter = race_to_play.mode != 0;
+    if (history.entering) {
+        enter = false;
+        goto restored_race;
+    }
     ship_game_boot(&game, boot_music_seed);
     if (!enter) {
         ship_game_movie(&game, 2);
@@ -987,6 +1036,7 @@ static void game_main(void)
         ship_game_frontend_end(&game);
         ship_game_race_session(&game);
         bool restart = false;
+        if (!game.race_menu.watching && !practice) keep_progress();
         for (;;) {
             const LinkSettings *settings = &game.port_settings.values;
             if (link_video_v3(settings->input_devices))
@@ -1034,7 +1084,9 @@ static void game_main(void)
             line_park();
             if (sample_game) semantic_native_sample(&game, SEM_AT_START);
             if (!begun) phase = PHASE_RACE;
-            restart = race_main(begun, late);
+        restored_race:
+            restart = history.entering ? race_main(false, false) : race_main(begun, late);
+            history_clear();
             if (sample_game) semantic_native_sample(&game, SEM_AT_SESSION_EXIT);
             phase = PHASE_ELSEWHERE;
             if (restart) {
@@ -1044,8 +1096,12 @@ static void game_main(void)
                 ship_game_race_exit(&game, false);
             }
             ship_game_race_unload(&game);
-            if (game.race_menu.watching) {
+            if (game.race_menu.watching || practice) {
                 watch_end();
+                break;
+            }
+            if (race_browser_enter) {
+                race_browser_stop = false;
                 break;
             }
             if (restart) {
@@ -1296,6 +1352,37 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             if (!transfer(&hash, sizeof hash, true)) break;
             continue;
         }
+        if (ask.rewind) {
+            if (!history_seek(ask.rewind)) {
+                LinkFrame error = {.detail = "Race rewind point unavailable"};
+                transfer(&error, sizeof error, true);
+                break;
+            }
+            game.race_menu.practice = practice = true;
+            phase = PHASE_RACE;
+            game_stack_stop();
+            if (!game_stack_start(game_main)) break;
+            ship_scene_rewind();
+            race_motion_serial = 0;
+            stream = (SceneStream){0};
+            xa_tick = ship_psyz_clock()->ticks;
+            xa_remainder = 0;
+        } else if ((ask.race_demo & LINK_RACE_HISTORY) && !history.disabled &&
+                   (phase == PHASE_RACE || at_line) && !game.frontend_result && !game.race_menu.watching) {
+            if (!history.words) history.words = calloc(LINK_HISTORY_WORDS, sizeof *history.words);
+            if (history.words) {
+                ++history.word;
+                while (history.count && history.word - history_at(0)->word >= LINK_HISTORY_WORDS) {
+                    image_release(history_at(0));
+                    history.first = (history.first + 1) % HISTORY_COUNT;
+                    --history.count;
+                }
+            }
+        }
+    replay_word:
+        if (history.word) history_input(&ask);
+        if ((ask.race_demo & LINK_RACE_PRACTICE) && !(ask.race_demo & LINK_RACE_ENTER) &&
+            phase == PHASE_RACE) game.race_menu.practice = practice = true;
         ++input_words;
         ShipRecordingBrowser *browser = &game.host->frontend.recordings;
         if (ask.race_demo & LINK_RACE_REJECT) browser->notice = PORT_FE_INVALID_RECORDING;
@@ -1327,11 +1414,13 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                 race_ghost = NULL;
                 browser->notice = PORT_FE_INVALID_GHOST;
             } else if (from_browser) {
+                practice_enter = (ask.race_demo & LINK_RACE_PRACTICE) != 0;
+                if (practice_enter && phase == PHASE_RACE) race_browser_stop = true;
                 race_browser_enter = true;
                 race_browser_second_pad = (ask.race_demo & LINK_RACE_SECOND_PAD) != 0;
             }
         }
-        if ((ask.race_demo & LINK_RACE_STOP) && (game.race_menu.watching || race_browser_enter))
+        if ((ask.race_demo & LINK_RACE_STOP) && (practice || game.race_menu.watching || race_browser_enter))
             race_browser_stop = true;
         ship_cpu_begin((ask.scene_flags & LINK_SCENE_PROFILE) != 0);
         gpu_list_profile = ship_cpu_profile.enabled ? profile_raster : NULL;
@@ -1497,6 +1586,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             .spu_writes = spu_write_count, .spu_uploads = spu_uploads,
             .spu_state_bytes = semantic_enabled && ask.spu_state ? (uint32_t)spu_state_size() : 0,
             .race_tick = race_sample, .next_event_ticks = until,
+            .history_word = history.word, .history_first = history_first(),
+            .history_witness = history.word && shown == PHASE_RACE ? race_witness() : 0,
             .physics_steps = game.physics_steps,
             .display_serial = ship_psyz_display_puts(),
             .starts = race_starts, .restarts = race_restarts, .halt = race_countdown_state.halt,
@@ -1544,12 +1635,12 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             }
         }
         /* `kept` is set at startup; only changes after it are the player's. */
-        if ((ask.original.present & LINK_ORIGINAL_KEEP) && settings->kept.present) {
+        if (!practice && (ask.original.present & LINK_ORIGINAL_KEEP) && settings->kept.present) {
             LinkOriginal now;
             ship_settings_original_read(&game, &now);
             if (memcmp(&now, &settings->kept, sizeof now)) settings->kept = frame.original = now;
         }
-        if (!game.race_menu.watching && !ship_game_autosave(&game))
+        if (!practice && !game.race_menu.watching && !ship_game_autosave(&game))
             log_printf(stderr, LOG_WARNING, "[G] cannot save the game on the card\n");
         const ShipFrontendRuntime *front = &game.host->frontend;
         const bool paused = phase == PHASE_RACE && frame.halt == 1 && !race_countdown_state.run_on;
@@ -1620,6 +1711,16 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         SceneReply reply = {0};
         if (ship_scene_on) scene_reply(&stream, &reply, &frame, scene_flags, frame.race_tick != 0);
         skipped_display = reply.skipped_draw;
+        if (history.target) {
+            if (history.word < history.target && frame.ok) {
+                ++history.word;
+                gpu_discard_scanout();
+                ship_cpu_finish(&frame.cpu_profile);
+                goto replay_word;
+            }
+            history.target = 0;
+            frame.spu_frames = frame.xa_frames = 0;
+        }
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
         frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :
@@ -1695,7 +1796,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         }
     }
     raster_worker_stop();
-    if (!game.race_menu.watching && !ship_game_autosave(&game))
+    history_clear();
+    if (!practice && !game.race_menu.watching && !ship_game_autosave(&game))
         log_printf(stderr, LOG_WARNING, "[G] cannot save the game on the card\n");
     ship_psyz_field_boundary(NULL);
     ship_video_close();

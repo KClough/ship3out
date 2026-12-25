@@ -79,7 +79,7 @@ enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSI
        SCENE_FIELD_WORLD = 1u << 3, SCENE_FIELD_FULL = 1u << 4, SCENE_FIELD_RETAIL = 1u << 5 };
 
 enum { SCENE_HUD_PRECISE = 1, SCENE_HUD_RACE_RUNNING = 2, SCENE_HUD_CHECK_RUNNING = 4 };
-/* Detached 1X still advances the game's clocks by four hundredths per tick. */
+/* Legacy 1× recordings advance the game's clocks by four hundredths per tick. */
 enum { SCENE_HUD_TICK_MS = 40 };
 
 typedef struct {

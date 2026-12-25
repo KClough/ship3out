@@ -956,6 +956,21 @@ void ship_scene_reset(void)
     sent_generation = 0;
 }
 
+bool ship_scene_memory(bool (*visit)(void *, void *, size_t), void *ctx)
+{
+    return visit(ctx, mirror, sizeof mirror);
+}
+
+void ship_scene_rewind(void)
+{
+    /* Keep monotonic serials and immutable models, never reuse a draw or
+     * interpolate a camera from the abandoned future. */
+    ship_scene_discard();
+    waiting_clear();
+    classic_ot = NULL;
+    ship_scene_reset();
+}
+
 void ship_scene_classic_mark(const ShipOrderingTag *ot)
 {
     if (classic_ot != ot) return;

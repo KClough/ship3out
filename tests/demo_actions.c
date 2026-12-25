@@ -204,6 +204,10 @@ int main(void)
     assert(d && demo_record_race(d, &initial, &race, NULL));
     demo_record_field(d, 0, neutral, 0, &initial, NULL);
     demo_record_resume(d, &resume);
+    /* Branch away from a recorded pause exit. The resumed branch inherits it exactly once. */
+    assert(demo_record_mark_fast(d, &mark));
+    demo_record_field(d, PAD_UP, neutral, 0, &initial, NULL);
+    assert(demo_record_rewind(d, &mark));
     demo_record_field(d, 0, neutral, 0, &initial, NULL);
     demo_record_field(d, 0, neutral, 0, &initial, NULL);
     demo_record_race_field(d, PAD_TRIANGLE, neutral, 0, &initial, NULL);

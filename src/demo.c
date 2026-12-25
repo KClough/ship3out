@@ -147,7 +147,8 @@ static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *or
     d->music_seed = music_seed;
     fputs("session ", d->out);
     print_settings(d->out, s);
-    fprintf(d->out, " %u %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
+    fprintf(d->out, " %u %u %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices, s->video_preset,
+            s->pal_snapshot);
     if (music_seed) fprintf(d->out, "music-seed %08" PRIx32 "\n", music_seed);
     fputs("# Native driving: actions MASK REQUESTS [AXES1 AXES2 RUMBLE AIRBRAKES]; "
           "MASK is a RaceAction bitset per player.\n", d->out);
@@ -479,6 +480,8 @@ void demo_record_dev(Demo *d, uint32_t bits)
 }
 
 /* The snapshot bytes each controls layout records. */
+enum { OLD_MAP_ROWS = 15 };
+
 static size_t input_menu_size(uint32_t inputs)
 {
     if (inputs & LINK_INPUT_MAPPINGS) return sizeof(LinkInputMenu);
@@ -501,13 +504,24 @@ void demo_record_input_menu(Demo *d, const LinkInputMenu *menu)
     static const char digits[] = "0123456789abcdef";
     const unsigned char *bytes = (const unsigned char *)menu;
     char hex[2 * sizeof *menu + 1];
+    const bool legacy = (d->session.input_devices & LINK_INPUT_MAPPINGS) && menu->legacy_hotkeys;
     const size_t size = input_menu_size(d->session.input_devices);
+    size_t used = 0;
     for (size_t i = 0; i < size; i++) {
-        hex[2 * i] = digits[bytes[i] >> 4];
-        hex[2 * i + 1] = digits[bytes[i] & 15];
+        unsigned char value = bytes[i];
+        if (legacy) {
+            /* Keep old tapes byte-for-byte: omit the extra rows from each
+             * page and don't serialize the decoder's layout marker. */
+            if (i == offsetof(LinkInputMenu, legacy_hotkeys)) value = 0;
+            if (i >= offsetof(LinkInputMenu, map_labels) &&
+                (i - offsetof(LinkInputMenu, map_labels)) % sizeof menu->map_labels[0] >=
+                    OLD_MAP_ROWS * sizeof menu->map_labels[0][0]) continue;
+        }
+        hex[used++] = digits[value >> 4];
+        hex[used++] = digits[value & 15];
     }
-    hex[2 * size] = '\n';
-    fwrite(hex, 1, 2 * size + 1, d->out);
+    hex[used++] = '\n';
+    fwrite(hex, 1, used, d->out);
 }
 
 static void record_settings(Demo *d, const LinkSettings *settings)
@@ -517,8 +531,8 @@ static void record_settings(Demo *d, const LinkSettings *settings)
         d->session = *settings;
         fputs("port ", d->out);
         print_settings(d->out, settings);
-        fprintf(d->out, " %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
-                settings->video_preset);
+        fprintf(d->out, " %u %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
+                settings->video_preset, settings->pal_snapshot);
     }
 }
 
@@ -585,16 +599,21 @@ uint32_t demo_record_race_field(Demo *d, uint32_t pad, LinkControllers controlle
     return record_field(d, pad, true, controllers, dev, text, 0);
 }
 
-/* dev: a place in the recording to come back to. */
-bool demo_record_mark(Demo *d, DemoMark *mark)
+bool demo_record_mark_fast(Demo *d, DemoMark *mark)
 {
-    if (fflush(d->out)) return false;
-    long at = ftell(d->out);
+    /* The stream position includes buffered output. Flush only when branching. */
+    if (ferror(d->out)) return false;
+    const long at = ftell(d->out);
     if (at < 0) return false;
     *mark = (DemoMark){ at, d->rec_part, d->screen, d->screen_written, d->idle_pending,
                         d->race_actions, d->pad, d->idle, d->count, d->dev, d->words,
-                        d->session, d->controllers, d->input_menu };
+                        d->session, d->controllers, d->input_menu, d->resume };
     return true;
+}
+
+bool demo_record_mark(Demo *d, DemoMark *mark)
+{
+    return !fflush(d->out) && demo_record_mark_fast(d, mark);
 }
 
 bool demo_record_rewind(Demo *d, const DemoMark *mark)
@@ -614,6 +633,7 @@ bool demo_record_rewind(Demo *d, const DemoMark *mark)
     d->session = mark->settings;
     d->controllers = mark->controllers;
     d->input_menu = mark->input_menu;
+    d->resume = mark->resume;
     return true;
 }
 
@@ -853,11 +873,21 @@ static bool read_input_menu(Demo *d, const char *text, uint32_t *current, uint32
     LinkInputMenu menu = {0};
     const size_t size = input_menu_size(inputs);
     const bool mappings = inputs & LINK_INPUT_MAPPINGS;
-    if (len != 2 * size || !hex_bytes(&text, (uint8_t *)&menu, size) ||
-        menu.status > LINK_CAPTURE_CONFLICT || menu.port >= (mappings ? LINK_MAP_PAGES : 2) ||
+    /* The first mapping layout had 15 rows per page. Decode each page at
+     * its own stride and preserve the old Reset/Done positions on replay. */
+    const size_t prefix = offsetof(LinkInputMenu, map_labels);
+    const size_t old_page = OLD_MAP_ROWS * sizeof menu.map_labels[0][0];
+    if (mappings && len == 2 * (prefix + LINK_MAP_PAGES * old_page)) {
+        if (!hex_bytes(&text, (uint8_t *)&menu, prefix)) return false;
+        for (unsigned p = 0; p < LINK_MAP_PAGES; ++p)
+            if (!hex_bytes(&text, (uint8_t *)menu.map_labels[p], old_page)) return false;
+        menu.legacy_hotkeys = 1;
+    } else if (len != 2 * size || !hex_bytes(&text, (uint8_t *)&menu, size)) return false;
+    if (menu.status > LINK_CAPTURE_CONFLICT || menu.port >= (mappings ? LINK_MAP_PAGES : 2) ||
         (mappings ? menu.kind && menu.kind != LINK_BIND_MAP :
          menu.kind >= (inputs & LINK_INPUT_UNIFIED_BINDINGS ? LINK_BIND_COMMAND_KINDS : LINK_BIND_KINDS)) ||
-        menu.action >= (mappings ? LINK_MAP_ROWS : RACE_ACTIONS) || !valid_input_label(menu.candidate, sizeof menu.candidate))
+        menu.action >= (mappings ? (menu.legacy_hotkeys ? OLD_MAP_ROWS : LINK_MAP_ROWS) : RACE_ACTIONS) ||
+        !valid_input_label(menu.candidate, sizeof menu.candidate))
         return false;
     for (unsigned page = 0; page < LINK_MAP_PAGES; page++)
         for (unsigned row = 0; row < LINK_MAP_ROWS; row++)
@@ -909,7 +939,7 @@ static bool valid_settings(const LinkSettings *s)
         (inputs < 2 * LINK_INPUT_DEVICE_SELECT && p1 < INPUT_DEVICE_COUNT && p2 < INPUT_DEVICE_COUNT);
     const unsigned preset = s->video_preset & ~VIDEO_HAS_CUSTOM;
     if (s->video_preset && (preset < VIDEO_CLASSIC || preset > VIDEO_CUSTOM)) return false;
-    return (s->flags & LINK_SETTINGS_ENABLED) && s->scale <= max && s->aspect <= ASPECT_OFF &&
+    return s->pal_snapshot <= 1 && (s->flags & LINK_SETTINGS_ENABLED) && s->scale <= max && s->aspect <= ASPECT_OFF &&
            s->dither <= COLOUR_TRUE && (s->draw_distance <= SCENE_DRAW_ALL || s->draw_distance == SCENE_DRAW_ORIGINAL) &&
            s->r_resolution <= R_SCALE_MAX && s->r_box <= R_SCALE_MAX &&
            s->r_fps < R_FPS_COUNT && s->r_box_limit <= R_SCALE_MAX &&
@@ -950,9 +980,10 @@ Demo *demo_load(const char *path, char *err, size_t len)
         if (!strncmp(text, "session ", 8)) {
             LinkSettings *s = &d->session;
             ok = !d->run_n && !s->flags && d->part_n == 1 &&
-                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
+                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
                         &s->dither, &s->draw_distance, &s->r_resolution, &s->r_box, &d->card_state,
-                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset) >= 8 && valid_settings(s) &&
+                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->pal_snapshot) >= 8 &&
+                 valid_settings(s) &&
                  (d->card_state & DEMO_CARD_MASK) <= 2 && d->card_state <= (DEMO_CARD_AUTO | 2);
             current = *s;
         } else if (!strncmp(text, "music-seed ", 11)) {
@@ -1000,11 +1031,12 @@ Demo *demo_load(const char *path, char *err, size_t len)
             current.r_box_limit = 0;
             current.input_devices = 0;
             current.video_preset = 0;
+            current.pal_snapshot = 0;
             ok = d->session.flags &&
-                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
+                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
                         &current.aspect, &current.dither, &current.draw_distance, &current.r_resolution,
                         &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices,
-                        &current.video_preset) >= 7 && valid_settings(&current);
+                        &current.video_preset, &current.pal_snapshot) >= 7 && valid_settings(&current);
         } else if (!strncmp(text, "controls ", 9)) {
             ok = (current.input_devices & LINK_INPUT_ACTION_MENU) != 0 &&
                  read_input_menu(d, text + 9, &input_menu, current.input_devices);

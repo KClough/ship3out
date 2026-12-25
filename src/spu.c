@@ -4,6 +4,7 @@
  * supply decoded CD audio explicitly. */
 
 #include "wipe/spu.h"
+#include "psyz/psyz_memory.h"
 #include "spu_gauss.h"
 
 #include <stdbool.h>
@@ -169,6 +170,20 @@ void spu_reset(void)
 size_t spu_state_size(void) { return 0 SPU_STATE(STATE_SIZE); }
 
 void spu_state_save(uint8_t *out) { SPU_STATE(STATE_SAVE) }
+
+bool ship_spu_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* A race update can start after a field minted samples but before
+     * the worker drained them. Preserve that prefix and the mixer mask. */
+#define STATE_VISIT(v) if (!visit(ctx, &v, sizeof v)) return false;
+    SPU_STATE(STATE_VISIT)
+    STATE_VISIT(mix_voices)
+    STATE_VISIT(ring_head)
+    STATE_VISIT(ring_tail)
+    STATE_VISIT(ring)
+#undef STATE_VISIT
+    return true;
+}
 
 void spu_state_load(const uint8_t *in)
 {

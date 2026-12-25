@@ -49,7 +49,7 @@ typedef struct {
     bool retain_feedback;
     bool classic_pal; /* Keep the original draw packets even with detached physics. */
     bool fast_menu, menu_flipped, pause_menu;
-    bool defer_race_flip; /* Detached 1X Original: show on VBlank, but don't wait */
+    bool defer_race_flip; /* Legacy 1× recordings with original lag: show on VBlank, but don't wait */
     /* Observation only, for the host's picture comparison: the loading word
      * (retail 80178350) as each display command queued, and that of the
      * picture vblank last flipped to. For R (scene_record.h) the same for

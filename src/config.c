@@ -39,7 +39,7 @@ static const VideoProfile video_presets[VIDEO_CUSTOM] = {
         .vsync = true, .draw_distance = SCENE_DRAW_ORIGINAL,
     },
     [VIDEO_REMASTERED] = {
-        .fps = R_FPS_DISPLAY, .steps = 1, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
+        .fps = R_FPS_DISPLAY, .steps = 0, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
         .vsync = true, .draw_distance = SCENE_DRAW_ALL,
     },
     [VIDEO_RIDICULOUS] = {
@@ -78,6 +78,7 @@ static const char *const action_names[LINK_MAP_PLAYER_ACTIONS] = {
 static const char *const hotkey_names[LINK_HOTKEYS] = {
     "pause", "frame-advance", "turbo", "fast-forward", "switch-renderer", "osd", "fullscreen", "screenshot",
     "replay-camera", "toggle-hud", "cycle-box", "resolution-down", "resolution-up",
+    "quick-save", "quick-load", "rewind", "rewind-fast", "step-back", "step-forward", "state-slot", "state-rate",
 };
 static const char *const menu_names[LINK_MENU_ACTIONS] = {
     "up", "down", "left", "right", "confirm", "back", "start", "cancel", "delete", "previous", "next",
@@ -140,6 +141,10 @@ static const InputMapping hotkey_defaults[LINK_HOTKEYS][LINK_MAP_SLOTS] = {
     [LINK_HOTKEY_OSD] = {KEY(F1)}, [LINK_HOTKEY_FULLSCREEN] = {KEY(F11)}, [LINK_HOTKEY_SCREENSHOT] = {KEY(F12)},
     [LINK_HOTKEY_REPLAY_CAMERA] = {KEY(F8)}, [LINK_HOTKEY_TOGGLE_HUD] = {KEY(F9)},
     [LINK_HOTKEY_BOX] = {KEY(F4)}, [LINK_HOTKEY_RESOLUTION_DOWN] = {KEY(F5)}, [LINK_HOTKEY_RESOLUTION_UP] = {KEY(F6)},
+    [LINK_HOTKEY_QUICK_SAVE] = {KEY(F2)}, [LINK_HOTKEY_QUICK_LOAD] = {KEY(F3)},
+    [LINK_HOTKEY_REWIND] = {KEY(R)}, [LINK_HOTKEY_REWIND_FAST] = {KEY(LSHIFT)},
+    [LINK_HOTKEY_STEP_BACK] = {KEY(LEFT)}, [LINK_HOTKEY_STEP_FORWARD] = {KEY(RIGHT)},
+    [LINK_HOTKEY_STATE_SLOT] = {KEY(F10)}, [LINK_HOTKEY_STATE_RATE] = {KEY(BACKSLASH)},
 };
 static const InputMapping menu_defaults[LINK_MENU_ACTIONS][LINK_MAP_SLOTS] = {
     [LINK_MENU_UP] = {KEY(UP), PAD(DPAD_UP), PAD_AXIS(LEFTY, PAD_BIND_NEGATIVE)},
@@ -819,7 +824,8 @@ static bool set_video(VideoProfile *profile, unsigned renderer, const char *key,
         char *end;
         const long steps = strtol(value, &end, 10);
         if (end == value || *end || steps < 0 || steps > LINK_RACE_MAX_STEPS) return false;
-        profile->steps = (unsigned)steps;
+        /* Older profiles stored 1 for a separate single-step scheduler. */
+        profile->steps = steps == 1 ? 0 : (unsigned)steps;
         return true;
     }
     if (!strcmp(key, "draw-distance")) {
@@ -1090,6 +1096,24 @@ static char *trim(char *s)
     return s;
 }
 
+/* An older profile may already drive or activate a hotkey with R, F2, etc.
+ * Only an implicit new default gives way; explicit bindings always win. */
+static bool default_key_taken(const Config *cfg, unsigned hotkey)
+{
+    const uint16_t key = hotkey_defaults[hotkey][0].code;
+    for (unsigned p = 0; p < LINK_MAP_PAGES; ++p) {
+        for (unsigned r = 0; r < config_map_rows(p); ++r) {
+            if ((p == LINK_MAP_HOTKEYS && r == hotkey) || !config_map_same_domain(LINK_MAP_HOTKEYS, hotkey, p, r))
+                continue;
+            for (unsigned s = 0; s < LINK_MAP_SLOTS; ++s) {
+                const InputMapping m = cfg->map[p][r][s];
+                if (m.code == key && config_map_keyboard(cfg, m.device)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool load_config(Config *cfg, const char *path, bool required)
 {
     FILE *f = fopen(path, "r");
@@ -1132,6 +1156,9 @@ static bool load_config(Config *cfg, const char *path, bool required)
         fprintf(stderr, "%s: %s\n", path, strerror(errno));
         return false;
     }
+    for (unsigned h = LINK_HOTKEY_QUICK_SAVE; h < LINK_HOTKEYS; ++h)
+        if (!cfg->map_set[LINK_MAP_HOTKEYS][h] && default_key_taken(cfg, h))
+            cfg->map[LINK_MAP_HOTKEYS][h][0] = (InputMapping){0};
     return true;
 }
 

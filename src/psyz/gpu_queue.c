@@ -4,6 +4,7 @@
  * see src/game/UPSTREAM_NOTICE for the reconstructed-code notice. */
 #include "libgpu_private.h"
 #include "pal.h"
+#include "psyz_memory.h"
 #include <libetc.h>
 #include <assert.h>
 #include <string.h>
@@ -18,6 +19,14 @@ typedef struct {
 
 static QueueEntry queue[64];
 static unsigned head, tail;
+
+bool ship_psyz_queue_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* Queued race packets refer to the fixed race arenas or the entry's
+     * own inline copy. Keep the DMA continuation, not just the FIFO. */
+    return visit(ctx, &head, sizeof head) && visit(ctx, &tail, sizeof tail) &&
+           visit(ctx, queue, sizeof queue);
+}
 
 static void DrainInterrupt(void)
 {

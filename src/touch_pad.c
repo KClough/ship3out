@@ -36,13 +36,68 @@ static uint16_t rear_pad(void)
 
 enum { DIRECTIONS = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT };
 /* Positions in a 540-unit landscape height, inset from the safe edges. */
-enum { STEER, CONFIRM, BACK, PLAY, START, BRAKE_L, BRAKE_R, BOOST, FIRE, THROTTLE, VIEW, REAR, DROP, DELETE };
+enum { STEER, CONFIRM, BACK, PLAY, START, BRAKE_L, BRAKE_R, BOOST, FIRE, THROTTLE, VIEW, REAR, DROP, DELETE, CLOCK };
+
+static const struct { const char *label; uint32_t keys; } time_keys[TOUCH_TIME_KEYS] = {
+    {"SAVE", 1u << LINK_HOTKEY_QUICK_SAVE},
+    {"SLOT", 1u << LINK_HOTKEY_STATE_SLOT},
+    {"LOAD", 1u << LINK_HOTKEY_QUICK_LOAD},
+    {"RATE", 1u << LINK_HOTKEY_STATE_RATE},
+    {"<<<", (1u << LINK_HOTKEY_REWIND) | (1u << LINK_HOTKEY_REWIND_FAST)},
+    {"<<", 1u << LINK_HOTKEY_REWIND},
+    {"|<", 1u << LINK_HOTKEY_STEP_BACK},
+    {"II", 1u << LINK_HOTKEY_PAUSE},
+    {">|", 1u << LINK_HOTKEY_STEP_FORWARD},
+};
+
+enum { RACE_DRIVE = 6, RACE_TOP = 4 };
+
+static void layout_time_keys(TouchPad *pad)
+{
+    TouchControl *clock = &pad->controls[RACE_DRIVE];
+    const float gap = 2 * pad->scale;
+    const float cell = clock->radius * 2 + gap;
+    float left = pad->safe.x, right = left + pad->safe.w;
+    const float center = (left + right) * 0.5f;
+    const float y = clock->center.y + clock->radius + gap;
+    float bottom = y + cell;
+    /* Keep the strip clear of the driving controls, including on a short
+     * landscape canvas where the shoulder buttons sit just below the clock. */
+    for (unsigned i = 0; i < RACE_DRIVE; ++i) {
+        const TouchControl *c = &pad->controls[i];
+        if (c->icon == STEER || c->icon == FIRE || c->icon == THROTTLE)
+            bottom = SDL_min(bottom, c->center.y - c->radius);
+    }
+    for (unsigned i = 0; i < RACE_DRIVE; ++i) {
+        const TouchControl *c = &pad->controls[i];
+        if (c->center.y - c->radius >= bottom || c->center.y + c->radius <= y) continue;
+        if (c->center.x < center) left = SDL_max(left, c->center.x + c->radius);
+        else right = SDL_min(right, c->center.x - c->radius);
+    }
+    /* On narrow screens borrow only the four utility buttons while open.
+     * Steering, airbrakes, fire, boost and throttle remain in place. */
+    pad->time_folded = right - left < TOUCH_TIME_KEYS * cell;
+    const unsigned first = pad->time_folded ? RACE_TOP : 0;
+    for (unsigned i = 0; i < first; ++i) {
+        const TouchControl *c = &pad->controls[RACE_DRIVE + 1 + i];
+        pad->time_keys[i] = (SDL_FRect){c->center.x - cell/2, c->center.y - cell/2, cell, cell};
+    }
+    const unsigned n = TOUCH_TIME_KEYS - first;
+    const float w = SDL_min(cell, (right - left) / n);
+    const float x = SDL_clamp(center - n*w/2, left, right - n*w);
+    for (unsigned i = 0; i < n; ++i)
+        pad->time_keys[first + i] = (SDL_FRect){x + i*w, y, w, bottom - y};
+    const TouchControl *brake = &pad->controls[RACE_DRIVE - 1];
+    if (SDL_fabsf(clock->center.x - brake->center.x) < clock->radius + brake->radius)
+        clock->center.y = SDL_min(clock->center.y, brake->center.y - brake->radius - clock->radius);
+}
 
 void touch_pad_cancel(TouchPad *pad)
 {
     SDL_zeroa(pad->fingers);
     pad->pressed = 0;
     pad->taps = 0;
+    pad->time_open = false;
 }
 
 static void set_visible(TouchPad *pad, bool visible)
@@ -111,6 +166,7 @@ void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, fl
         pad->controls[pad->count++] = (TouchControl){{right_controls - 105*s, bottom - 183*s}, 28*s, PAD_R1, BOOST};
         pad->controls[pad->count++] = (TouchControl){{right_controls - 48*s, bottom - 235*s}, 26*s, PAD_R2, BRAKE_R};
         pad->controls[pad->count++] = (TouchControl){{left_controls + 59*s, bottom - 222*s}, 26*s, PAD_L2, BRAKE_L};
+        pad->controls[pad->count++] = (TouchControl){{center - 136*s, top + 40*s}, 21*s, 0, CLOCK};
         pad->controls[pad->count++] = (TouchControl){{center - 82*s, top + 40*s}, 21*s, PAD_TRIANGLE, VIEW};
         pad->controls[pad->count++] = (TouchControl){{center - 28*s, top + 40*s}, 21*s, PAD_L1, REAR};
         pad->controls[pad->count++] = (TouchControl){{center + 28*s, top + 40*s}, 21*s, PAD_SQUARE, DROP};
@@ -124,6 +180,7 @@ void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, fl
             {left + 61*d, bottom - 45*d}, {right - 36*d, bottom - 36*d},
             {right - 126*d, bottom - 61*d}, {right - 81*d, top + 77*d},
             {right - 28*d, top + 72*d}, {left + 27*d, top + 72*d},
+            {center - 125*d, top + 24*d},
             {center - 75*d, top + 26*d}, {center - 25*d, top + 26*d},
             {center + 25*d, top + 26*d}, {center + 75*d, top + 26*d},
         };
@@ -145,6 +202,7 @@ void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, fl
         c->center.x = SDL_clamp(c->center.x, left + c->radius, right - c->radius);
         c->center.y = SDL_clamp(c->center.y, top + c->radius, bottom - c->radius);
     }
+    if (!menu) layout_time_keys(pad);
 }
 
 static bool near(SDL_FPoint a, SDL_FPoint b, float radius)
@@ -164,11 +222,33 @@ static uint16_t direction(const TouchPad *pad, const TouchFinger *finger)
     return SDL_fabsf(x) > SDL_fabsf(y) ? horizontal : vertical;
 }
 
+static unsigned visible_controls(const TouchPad *pad)
+{
+    return pad->time_open && pad->time_folded ? pad->count - RACE_TOP : pad->count;
+}
+
+static uint32_t time_at(const TouchPad *pad, SDL_FPoint point)
+{
+    if (pad->time_open)
+        for (unsigned i = 0; i < TOUCH_TIME_KEYS; ++i)
+            if (SDL_PointInRectFloat(&point, &pad->time_keys[i])) return time_keys[i].keys;
+    return 0;
+}
+
+uint32_t touch_pad_time(const TouchPad *pad)
+{
+    if (!pad->time_open) return 0;
+    uint32_t keys = 0;
+    for (unsigned i = 0; i < TOUCH_FINGERS; ++i)
+        if (pad->fingers[i].active) keys |= pad->fingers[i].time_keys;
+    return keys;
+}
+
 static const TouchControl *control_at(const TouchPad *pad, SDL_FPoint point)
 {
     const TouchControl *control = NULL;
     float nearest = FLT_MAX;
-    for (unsigned i = 0; i < pad->count; ++i) {
+    for (unsigned i = 0; i < visible_controls(pad); ++i) {
         const TouchControl *candidate = &pad->controls[i];
         const float x = point.x - candidate->center.x, y = point.y - candidate->center.y;
         const float distance = x*x + y*y;
@@ -182,8 +262,9 @@ static const TouchControl *control_at(const TouchPad *pad, SDL_FPoint point)
 
 bool touch_pad_over_control(const TouchPad *pad, const SDL_TouchFingerEvent *event)
 {
-    return pad->visible && event->touchID != SDL_MOUSE_TOUCHID &&
-           control_at(pad, (SDL_FPoint){event->x * pad->width, event->y * pad->height}) != NULL;
+    if (!pad->visible || event->touchID == SDL_MOUSE_TOUCHID) return false;
+    const SDL_FPoint point = {event->x * pad->width, event->y * pad->height};
+    return control_at(pad, point) || time_at(pad, point);
 }
 
 void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
@@ -205,10 +286,11 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
     if (event->type == SDL_EVENT_FINGER_DOWN) {
         if (finger) return;
         const TouchControl *control = pad->visible ? control_at(pad, point) : NULL;
-        if (pad->visible && !control && pad->brake_zones && SDL_GetAtomicInt(&hinge) &&
+        const uint32_t keys = control ? 0 : time_at(pad, point);
+        if (pad->visible && !control && !keys && pad->brake_zones && SDL_GetAtomicInt(&hinge) &&
             !(SDL_GetAtomicInt(&rear_buttons) & 4))
             control = &pad->zones[point.x < pad->safe.x + pad->safe.w * 0.5f ? 0 : 1];
-        if (pad->visible && !control) return;
+        if (pad->visible && !control && !keys) return;
         const bool tap = !pad->visible && alone;
         if (!tap) {
             pad->taps = 0;
@@ -218,7 +300,13 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
         if (steering && control == &pad->controls[0]) control = NULL;
         const bool slide = control && control->icon == THROTTLE && !pad->menu;
         *free_slot = (TouchFinger){.device = event->touchID, .id = event->fingerID, .down = point, .at = point,
-            .since = event->timestamp, .control = control, .active = true, .tap = tap, .slide = slide};
+            .since = event->timestamp, .control = control, .time_keys = keys, .active = true, .tap = tap, .slide = slide};
+        if (control && control->icon == CLOCK) {
+            pad->time_open = !pad->time_open;
+            if (!pad->time_open)
+                for (unsigned i = 0; i < TOUCH_FINGERS; ++i) pad->fingers[i].time_keys = 0;
+            return;
+        }
         if (control && control->button) pad->pressed |= control->button;
         else if (control && pad->digital) pad->pressed = (pad->pressed & ~DIRECTIONS) | direction(pad, free_slot);
     } else if (finger) {
@@ -257,8 +345,8 @@ void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event)
             if (event->type == SDL_EVENT_FINGER_CANCELED) {
                 pad->taps = 0;
                 pad->pressed &= ~finger->slid;
-                if (finger->control) pad->pressed &= ~(finger->control->button ? finger->control->button :
-                    pad->digital ? direction(pad, finger) : 0);
+                if (finger->control) pad->pressed &= ~finger->control->button;
+                if (finger->control == &pad->controls[0] && pad->digital) pad->pressed &= ~direction(pad, finger);
             } else if (tap) {
                 if (!pad->taps || event->timestamp - pad->tap_since > SDL_MS_TO_NS(660) ||
                     !near(point, pad->tap_at, 42 * pad->scale)) {
@@ -299,7 +387,7 @@ TouchSample touch_pad_sample(TouchPad *pad)
         if (finger->active && finger->extra) sample.buttons |= finger->extra->button;
         if (!finger->active || !finger->control) continue;
         sample.buttons |= finger->control->button;
-        if (finger->control->button) continue;
+        if (finger->control != &pad->controls[0]) continue;
         if (pad->digital) sample.buttons |= direction(pad, finger);
         else {
             const SDL_FPoint value = stick(finger);
@@ -357,6 +445,38 @@ static void strokes(SDL_Renderer *renderer, SDL_FPoint origin, float scale, floa
     SDL_RenderGeometry(renderer, NULL, vertices, 4*count, indices, 6*count);
 }
 
+static void draw_time_keys(const TouchPad *pad, SDL_Renderer *renderer)
+{
+    const uint32_t held = touch_pad_time(pad);
+    SDL_FColor prior;
+    float sx, sy;
+    SDL_GetRenderDrawColorFloat(renderer, &prior.r, &prior.g, &prior.b, &prior.a);
+    SDL_GetRenderScale(renderer, &sx, &sy);
+    for (unsigned i = 0; i < TOUCH_TIME_KEYS; ++i) {
+        SDL_FRect r = pad->time_keys[i];
+        const bool down = (held & time_keys[i].keys) == time_keys[i].keys;
+        r.x += pad->scale;
+        r.y += pad->scale;
+        r.w -= 2 * pad->scale;
+        r.h -= 2 * pad->scale;
+        if (SDL_RectEmptyFloat(&r)) continue;
+        if (down) SDL_SetRenderDrawColor(renderer, 28, 110, 148, 220);
+        else SDL_SetRenderDrawColor(renderer, 0, 15, 25, 155);
+        SDL_RenderFillRect(renderer, &r);
+        SDL_SetRenderDrawColor(renderer, 163, 226, 255, 185);
+        SDL_RenderRect(renderer, &r);
+        const char *label = time_keys[i].label;
+        const float glyph = SDL_min(r.w / (i < RACE_TOP ? 4.6f : 3.6f), r.h / 3);
+        const float zoom = glyph / SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
+        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 240);
+        SDL_SetRenderScale(renderer, sx * zoom, sy * zoom);
+        SDL_RenderDebugText(renderer, (r.x + (r.w - SDL_strlen(label)*glyph)/2) / zoom,
+                            (r.y + (r.h - glyph)/2) / zoom, label);
+        SDL_SetRenderScale(renderer, sx, sy);
+    }
+    SDL_SetRenderDrawColorFloat(renderer, prior.r, prior.g, prior.b, prior.a);
+}
+
 void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer)
 {
     if (!pad->visible || !pad->count) return;
@@ -375,6 +495,7 @@ void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer)
                       {-10,8,-5,8},{-10,8,-10,3},{10,8,5,8},{10,8,10,3}}},
         [REAR] = {4, {{-9,1,9,1},{9,1,9,8},{-9,1,-3,-5},{-9,1,-3,7}}},
         [DROP] = {3, {{0,-10,0,9},{0,9,-7,2},{0,9,7,2}}},
+        [CLOCK] = {2, {{0,-14,0,0},{0,0,10,6}}},
     };
     const SDL_FColor light = {0.93f, 0.99f, 1.0f, 0.30f}, ice = {0.53f, 0.89f, 1.0f, 0.30f},
         gold = {1.0f, 0.82f, 0.52f, 0.30f};
@@ -385,16 +506,17 @@ void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer)
         if (f->active && f->extra) held |= f->extra->button;
         if (!f->active || !f->control) continue;
         held |= f->control->button;
-        if (!f->control->button) steer = f;
+        if (f->control == &pad->controls[0]) steer = f;
     }
     SDL_BlendMode prior = SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(renderer, &prior);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     const float s = pad->scale;
-    for (unsigned i = 1; i < pad->count; ++i) {
+    if (pad->time_open) draw_time_keys(pad, renderer);
+    for (unsigned i = 1; i < visible_controls(pad); ++i) {
         const TouchControl *c = &pad->controls[i];
-        const bool down = (held & c->button) != 0;
-        const SDL_FColor color = c->icon == BOOST || c->icon == THROTTLE ? gold : ice;
+        const bool down = c->icon == CLOCK ? pad->time_open : (held & c->button) != 0;
+        const SDL_FColor color = c->icon == BOOST || c->icon == THROTTLE || c->icon == CLOCK ? gold : ice;
         ring(renderer, c->center, c->radius, s * (down ? 6 : 2.5f), down ? light : color);
         strokes(renderer, c->center, c->radius / 25, s * 2.7f, light, icons[c->icon].segments, icons[c->icon].count);
     }

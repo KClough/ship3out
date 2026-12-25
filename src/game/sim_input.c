@@ -226,7 +226,8 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_
     const uint32_t flags = input->settings.flags;
     if (input->native && !input->update) input->early = ship_race_early_flip(flags);
     input->steps = can_step ? (flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
-    input->immediate = input->steps && (flags & LINK_SETTINGS_INPUT_LAG) && !(flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL);
+    input->immediate = (input->steps || (can_step && input->settings.pal_snapshot)) &&
+                       (flags & LINK_SETTINGS_INPUT_LAG) && !(flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL);
     if (input->steps) {
         /* The step clock starts at phase zero; the PAL bus keeps the
          * recorded phase. The two can differ by one CPU tick. When the

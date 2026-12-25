@@ -78,6 +78,15 @@ class CliTests(unittest.TestCase):
         r = self.settings('--renderer', 'remastered', '--resolution=32x', '--downsample', '2x')
         self.assertEqual((r['r-resolution'], r['r-box']), ('32x', '2x'))
 
+    def test_single_step_uses_stock_pal(self):
+        cfg = self.root / 'legacy.cfg'
+        cfg.write_text('c-sim-steps = 1\nr-sim-steps = 1\n')
+        saved = self.settings('--config', cfg)
+        self.assertEqual((saved['c-sim-steps'], saved['r-sim-steps']), ('0', '0'))
+        for rate in ('stock', '1x'):
+            profile = self.settings('--preset', 'remastered', '--sim-rate', rate)
+            self.assertEqual((profile['r-preset'], profile['r-sim-steps']), ('remastered', '0'))
+
     def test_resolution_per_renderer(self):
         cfg = self.root / 'settings.cfg'
         cfg.write_text('c-resolution = 4x\nr-resolution = 8x\n')

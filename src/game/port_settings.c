@@ -103,7 +103,7 @@ static const char *binding_action_label(unsigned kind, unsigned action, bool con
 
 /* LINK_INPUT_MAPPINGS pages: rows are the page's actions, then RESET DEFAULTS and DONE. */
 enum { MAP_HOLD_FRAMES = 30, MAP_VISIBLE = 12, MAP_TEXT = LINK_MAP_SLOTS * (LINK_INPUT_LABEL + 3),
-       MAP_ROWS = LINK_MAP_PLAYER_ACTIONS + 2 };
+       MAP_ROWS = LINK_MAP_ROWS + 2 };
 static const uint8_t map_player_order[LINK_MAP_PLAYER_ACTIONS] = {
     RACE_UP, RACE_DOWN, LINK_MAP_PITCH, RACE_LEFT, RACE_RIGHT, LINK_MAP_STEER, RACE_PAUSE,
     RACE_ACCELERATE, RACE_FIRE, RACE_VIEW, RACE_DROP, RACE_BRAKE_LEFT, RACE_BRAKE_RIGHT,
@@ -114,6 +114,8 @@ static const ShipPortText map_hotkey_labels[LINK_HOTKEYS] = {
     PORT_INPUT_SWITCH_RENDERER, PORT_INPUT_CYCLE_OSD, PORT_FULLSCREEN, PORT_INPUT_SCREENSHOT,
     PORT_INPUT_REPLAY_CAMERA, PORT_INPUT_TOGGLE_HUD, PORT_INPUT_CYCLE_BOX,
     PORT_INPUT_RESOLUTION_DOWN, PORT_INPUT_RESOLUTION_UP,
+    PORT_INPUT_QUICK_SAVE, PORT_INPUT_QUICK_LOAD, PORT_INPUT_REWIND, PORT_INPUT_REWIND_FAST,
+    PORT_INPUT_STEP_BACK, PORT_INPUT_STEP_FORWARD, PORT_INPUT_STATE_SLOT, PORT_INPUT_STATE_RATE,
 };
 /* Compact menus omit ALTERNATE and both triggers. */
 static const ShipPortText legacy_map_menu_labels[] = {
@@ -121,13 +123,13 @@ static const ShipPortText legacy_map_menu_labels[] = {
     PORT_INPUT_START, PORT_INPUT_CANCEL, PORT_INPUT_DELETE, PORT_INPUT_ALTERNATE, PORT_INPUT_PREVIOUS,
     PORT_INPUT_NEXT, PORT_INPUT_LEFT_TRIGGER, PORT_INPUT_RIGHT_TRIGGER,
 };
-_Static_assert((int)LINK_HOTKEYS <= (int)LINK_MAP_PLAYER_ACTIONS && (int)LINK_MENU_ACTIONS <= (int)LINK_MAP_PLAYER_ACTIONS &&
-               sizeof legacy_map_menu_labels / sizeof *legacy_map_menu_labels <= LINK_MAP_PLAYER_ACTIONS,
+_Static_assert(sizeof legacy_map_menu_labels / sizeof *legacy_map_menu_labels <= LINK_MAP_ROWS,
                "map pages fit MAP_ROWS");
 
-static unsigned map_count(unsigned map, uint32_t devices)
+static unsigned map_count(unsigned map, const ShipPortSettings *page)
 {
-    if (map == LINK_MAP_MENU && !(devices & LINK_INPUT_COMPACT_MENU))
+    if (map == LINK_MAP_HOTKEYS && page->input_menu.legacy_hotkeys) return LINK_HOTKEY_QUICK_SAVE;
+    if (map == LINK_MAP_MENU && !(page->values.input_devices & LINK_INPUT_COMPACT_MENU))
         return sizeof legacy_map_menu_labels / sizeof *legacy_map_menu_labels;
     return map <= LINK_MAP_PLAYER_2 ? LINK_MAP_PLAYER_ACTIONS : map == LINK_MAP_HOTKEYS ? LINK_HOTKEYS : LINK_MENU_ACTIONS;
 }
@@ -502,7 +504,7 @@ static ShipSettingsAction map_input(ShipGame *game, ShipSettingsPage section, co
 {
     ShipPortSettings *page = &game->port_settings;
     const LinkInputMenu *menu = &page->input_menu;
-    const unsigned map = section - SHIP_SETTINGS_MAP_1, count = map_count(map, page->values.input_devices);
+    const unsigned map = section - SHIP_SETTINGS_MAP_1, count = map_count(map, page);
     const bool back = ship_menu_input(input, 4);
     const bool confirm = ship_menu_input(input, 5) || ship_menu_input(input, 6);
     const bool active = menu->status && menu->port == map && menu->kind == LINK_BIND_MAP;
@@ -617,7 +619,7 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
     const bool binding = section >= SHIP_SETTINGS_BIND_KEYS_1 && section <= SHIP_SETTINGS_BIND_AXIS_2;
     if (binding || section >= SHIP_SETTINGS_MAP_1) {
         const unsigned count = binding ? BIND_ROWS + binding_extra_rows(page, action_kind(section)) :
-            map_count(section - SHIP_SETTINGS_MAP_1, values->input_devices) + 2;
+            map_count(section - SHIP_SETTINGS_MAP_1, page) + 2;
         const int target = ship_menu_tapped_row(input->tap, view);
         if (!page->input_menu.status && (input->tap & ~255u) == (LINK_MENU_WHEEL | (view << 8))) {
             const unsigned visible = binding ? LEGACY_BIND_VISIBLE : MAP_VISIBLE;
@@ -961,7 +963,9 @@ ShipSettingsAction ship_port_settings_input(ShipGame *game, ShipSettingsPage sec
         }
         case SIM_RATE: {
             const unsigned steps = (values->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
-            const unsigned next = (steps + LINK_RACE_MAX_STEPS + 1 + direction) % (LINK_RACE_MAX_STEPS + 1);
+            /* 1 is reserved for old recordings, not a second live PAL mode. */
+            unsigned next = (steps + LINK_RACE_MAX_STEPS + 1 + direction) % (LINK_RACE_MAX_STEPS + 1);
+            if (next == 1) next = direction > 0 ? 2 : 0;
             values->flags = (values->flags & ~LINK_SETTINGS_SIM_MASK) | (next << LINK_SETTINGS_SIM_SHIFT);
             break;
         }
@@ -1168,8 +1172,7 @@ static const char *settings_value(const ShipGame *game, unsigned row, unsigned b
     case VSYNC: return ship_port_text(language, !R_VSYNC_REQUIRED && (v->flags & LINK_SETTINGS_R_VSYNC_OFF) ? PORT_OFF : PORT_ON);
     case SIM_RATE: {
         const unsigned steps = (v->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT;
-        if (!steps) return ship_port_text(language, PORT_STOCK_PAL);
-        if (steps == 1) return ship_port_text(language, PORT_DETACHED);
+        if (steps <= 1) return ship_port_text(language, PORT_STOCK_PAL);
         snprintf(number, 16, "PAL %uX", steps);
         return number;
     }
@@ -1361,7 +1364,7 @@ static void map_draw(const ShipGame *game, ShipSettingsPage section, ShipExtende
     const ShipPortSettings *page = &game->port_settings;
     const unsigned language = game->display_mode;
     const LinkInputMenu *menu = &page->input_menu;
-    const unsigned map = section - SHIP_SETTINGS_MAP_1, count = map_count(map, page->values.input_devices);
+    const unsigned map = section - SHIP_SETTINGS_MAP_1, count = map_count(map, page);
     const int x = pause ? pause->columns[0] : 40, shade = game->text_shade, color = pause ? 7 : 8;
     ShipTextRenderer *fit = pause ? pause->text : &text->base;
     if (menu->status && menu->port == map && menu->kind == LINK_BIND_MAP) {

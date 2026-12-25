@@ -71,7 +71,7 @@ static const Option options[] = {
 #if !defined(__EMSCRIPTEN__)
     OPT(GRAPHICS, VIDEO, "vsync", BOOL, "Synchronize with display refresh"),
 #endif
-    OPT(GRAPHICS, VIDEO, "sim-rate", "stock|1x..8x", "Stock PAL or detached updates per PAL tick"),
+    OPT(GRAPHICS, VIDEO, "sim-rate", "stock|2x..8x", "Stock PAL (1x) or physics steps per PAL update"),
     OPT(GRAPHICS, VIDEO, "input-lag", "original|reduced", "Live solo input timing"),
     SET(GRAPHICS, "gpu-adapter", "INDEX", "GPU index from --list-gpu-adapters"),
     OPT(GRAPHICS, ADAPTERS, "list-gpu-adapters", NULL, "List GPUs and exit"),
@@ -545,8 +545,8 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             }
             char steps[2] = {0};
             if (!strcmp(key, "sim-rate")) {
-                if (!strcmp(v, "stock")) steps[0] = '0';
-                else if (v[0] >= '1' && v[0] <= '8' && v[1] == 'x' && !v[2]) steps[0] = v[0];
+                if (!strcmp(v, "stock") || !strcmp(v, "1x")) steps[0] = '0';
+                else if (v[0] >= '2' && v[0] <= '8' && v[1] == 'x' && !v[2]) steps[0] = v[0];
                 else return invalid(a);
                 key = "sim-steps";
                 v = steps;

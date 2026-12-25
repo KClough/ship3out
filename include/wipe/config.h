@@ -131,7 +131,7 @@ bool view_from_text(const char *value, ViewList *out);
 
 typedef struct {
     RFpsMode fps;
-    unsigned steps; /* 0 stock PAL, otherwise detached PAL multiplier */
+    unsigned steps; /* 0 for Stock PAL, 2..8 for subdivided updates */
     ColourMode color;
     AspectMode aspect;
     bool vsync, input_lag_original;
@@ -202,6 +202,16 @@ static inline int config_update_page(const Config *cfg, int64_t now)
     if (cfg->startup_updates < 0) return UPDATE_CONSENT;
     if (!cfg->startup_updates) return 0;
     return now < cfg->last_update_check || now - cfg->last_update_check > 3 * 3600 ? UPDATE_DUE : 0;
+}
+
+/* The rewind modifier and paused steps can share driving and menu inputs.
+ * They still conflict with other hotkeys, including each other. */
+static inline bool config_map_same_domain(unsigned a, unsigned row_a, unsigned b, unsigned row_b)
+{
+    if (a == b) return true;
+    if (a != LINK_MAP_HOTKEYS && b != LINK_MAP_HOTKEYS) return a != LINK_MAP_MENU && b != LINK_MAP_MENU;
+    const unsigned hotkey = a == LINK_MAP_HOTKEYS ? row_a : row_b;
+    return hotkey != LINK_HOTKEY_REWIND_FAST && hotkey != LINK_HOTKEY_STEP_BACK && hotkey != LINK_HOTKEY_STEP_FORWARD;
 }
 
 void config_defaults(Config *cfg);

@@ -886,7 +886,7 @@ static void frontend_video_check(void)
     assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_VIDEO);
     assert(menu->targets[15].w && menu->targets[15].y + menu->targets[15].h < 213);
     split_menu_frame(0, LINK_MENU_CLICK | (tap + 12), 11);
-    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
     split_menu_frame(0, LINK_MENU_REVERSE | (tap + 12), 11);
     assert(!(s->values.flags & LINK_SETTINGS_SIM_MASK));
     split_menu_frame(0, tap + 1, 11);
@@ -904,13 +904,18 @@ static void frontend_video_check(void)
     s->values.draw_distance = SCENE_DRAW_ORIGINAL;
     s->values.r_box_limit = 0;
     split_menu_frame(PAD_RIGHT, 0, 11);
-    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
+    split_menu_frame(0, 0, 11);
+    split_menu_frame(PAD_LEFT, 0, 11);
+    assert(!(s->values.flags & LINK_SETTINGS_SIM_MASK));
+    split_menu_frame(0, 0, 11);
+    split_menu_frame(PAD_RIGHT, 0, 11);
     assert(!menu->targets[4].w && !menu->targets[5].w && menu->targets[8].w && menu->targets[11].w);
     split_menu_frame(0, tap + 9, 11);
     s->changed = false;
     split_menu_frame(PAD_RIGHT, 0, 11);
     assert(s->changed && s->values.draw_distance == SCENE_DRAW_ALL);
-    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
     /* Classic recordings from before the option keep their old navigation. */
     s->values.draw_distance = 0;
     split_menu_frame(0, tap + 12, 11);

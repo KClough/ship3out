@@ -110,7 +110,7 @@ typedef struct {
     const LinkRaceResume *resume;  /* a race demo's pause exit on this request */
 } DemoCursor;
 
-/* dev: a place in a recording (demo_record_mark). */
+/* A place in a recording, including any input not yet written. */
 typedef struct {
     long     offset;
     DemoPart part;
@@ -120,6 +120,7 @@ typedef struct {
     LinkSettings settings;
     LinkControllers controllers;
     LinkInputMenu input_menu;
+    LinkRaceResume resume;
 } DemoMark;
 
 Demo *demo_load(const char *path, char *err, size_t len);
@@ -198,8 +199,9 @@ void demo_record_begun(Demo *d);
 /* dev: harness bits (wipe/dev.h) for the input recorded after them, written
  * as a `dev` line when they change. */
 void demo_record_dev(Demo *d, uint32_t bits);
-/* dev: mark the recording's place, go back to a mark, or write the recording
- * so far to PATH as a demo of its own. */
+/* Mark the recording's place, go back to a mark, or write the recording so far to PATH.
+ * The fast mark leaves buffered writes pending until rewind or a normal flush. */
+bool demo_record_mark_fast(Demo *d, DemoMark *mark);
 bool demo_record_mark(Demo *d, DemoMark *mark);
 bool demo_record_rewind(Demo *d, const DemoMark *mark);
 bool demo_record_copy(Demo *d, const char *path);

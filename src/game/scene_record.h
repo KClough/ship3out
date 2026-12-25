@@ -63,6 +63,8 @@ typedef struct {
 void ship_scene_enable(uint32_t draw_distance);
 /* The window drops what it holds; every scene is new to it again. */
 void ship_scene_reset(void);
+bool ship_scene_memory(bool (*visit)(void *, void *, size_t), void *ctx);
+void ship_scene_rewind(void);
 /* Retire past scenes without publishing; return the recorder error, if any. */
 const char *ship_scene_defer(uint32_t shown);
 /* The classic draws of waiting scene `serial` were made after all. */

@@ -329,6 +329,7 @@ static bool pose_write(FILE *f, const ShipReplaySample *s, const ShipGameRace *r
 void ship_game_trial_save(ShipGame *game)
 {
 #ifndef SHIP_PSX
+    if (game->race_menu.practice || game->race_menu.watching) return;
     const char *directory = getenv("SHIP3OUT_TRIALS");
     if (!directory) return;
 #endif

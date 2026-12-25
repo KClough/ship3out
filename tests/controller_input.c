@@ -261,6 +261,21 @@ static void test_capture(void)
     assert(!row_has(&cfg, LINK_MAP_MENU, LINK_MENU_CONFIRM, (InputMapping){MAP_PAD_ANY, BUTTON_CODE(SOUTH)}));
     assert(row_has(&cfg, LINK_MAP_PLAYER_1, RACE_ACCELERATE, (InputMapping){MAP_PAD_1, BUTTON_CODE(SOUTH)}));
 
+    /* A step can use a D-pad button without stealing steering or menu navigation. */
+    const LinkInputCommand step = {LINK_BIND_BEGIN, LINK_MAP_HOTKEYS, LINK_BIND_MAP, LINK_HOTKEY_STEP_BACK};
+    host_capture_begin(&capture, &step, &in, 0);
+    SDL_Joystick *one = SDL_GetGamepadJoystick(pads[0].handle);
+    assert(SDL_SetJoystickVirtualButton(one, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true));
+    SDL_UpdateJoysticks();
+    assert(host_capture_pads(&capture, &cfg, &in) && !capture.target.op);
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    assert(host_menu_buttons(&in, false, true) == PAD_LEFT);
+    uint32_t axes;
+    uint16_t brakes;
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == PAD_LEFT);
+    assert(host_map_conflicts(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD,
+                              (InputMapping){MAP_PAD_ANY, BUTTON_CODE(DPAD_LEFT)}));
+
     /* Keys go to any keyboard while SDL cannot tell keyboards apart; stick rows take no keys. */
     HostKeyboards keyboards = {0};
     const HostInputs typing = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route, .keyboards = &keyboards};
@@ -362,6 +377,20 @@ static void test_keyboards(void)
     keys[SDL_SCANCODE_PAGEUP] = false;
     keys[SDL_SCANCODE_PAGEDOWN] = true;
     assert(host_menu_buttons(&in, true, false) == PAD_R1);
+
+    /* Reset in either order preserves the shared keys, including the airbrake. */
+    host_map_reset(&cfg, &in, LINK_MAP_HOTKEYS);
+    host_map_reset(&cfg, &in, LINK_MAP_MENU);
+    memset(keys, 0, sizeof keys);
+    keys[SDL_SCANCODE_LEFT] = keys[SDL_SCANCODE_LSHIFT] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND_FAST));
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_LEFT | PAD_L2));
+    assert(host_menu_buttons(&in, true, false) == PAD_LEFT);
+    keys[SDL_SCANCODE_R] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND));
+    in.text = true;
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND));
 }
 
 static void test_e_mode_chord(void)
@@ -580,6 +609,7 @@ static void test_gamepad_labels(void)
         assert(!strcmp(menu.map_labels[LINK_MAP_MENU][LINK_MENU_UP][2], "LS UP"));
         assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0], "F12"));
         assert(!menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][1][0]);
+        assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_STATE_RATE][0], "BACKSLASH"));
     }
     /* Without a connected pad, show conventional labels rather than SDL identifiers. */
     const HostRoute none = {0};
@@ -673,8 +703,6 @@ static void test_video_presets(void)
         assert(video_match(&p, renderer) == VIDEO_CUSTOM);
     }
     VideoProfile p = video_preset(VIDEO_REMASTERED);
-    p.steps = 0;
-    assert(video_match(&p, TIMING_R) == VIDEO_CUSTOM);
     p.draw_distance = video_preset(VIDEO_MODERN).draw_distance;
     assert(video_match(&p, TIMING_R) == VIDEO_MODERN);
     p = video_preset(VIDEO_RIDICULOUS);
@@ -739,6 +767,14 @@ static void test_config(const char *directory)
     assert(video_match(&cfg.video[TIMING_C], TIMING_C) == VIDEO_CLASSIC);
     assert(video_match(&cfg.video[TIMING_R], TIMING_R) == VIDEO_REMASTERED);
     FILE *profile = fopen(config_default_path(), "w");
+    assert(profile && fputs("port-1-key-fire = R\nhotkey-screenshot-1 = \"key F2\"\n", profile) >= 0);
+    assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
+    assert(row_has(&cfg, 0, RACE_FIRE, (InputMapping){MAP_KEYBOARD, SDL_SCANCODE_R}));
+    assert(!cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_REWIND][0].device);
+    assert(!cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_QUICK_SAVE][0].device);
+    assert(row_has(&cfg, LINK_MAP_HOTKEYS, LINK_HOTKEY_QUICK_LOAD, (InputMapping){MAP_KEYBOARD, SDL_SCANCODE_F3}));
+    config_defaults(&cfg);
+    profile = fopen(config_default_path(), "w");
     assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
@@ -813,6 +849,15 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "hotkey-pause-1", "key Pause"));
     assert(cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][0].code == SDL_SCANCODE_PAUSE &&
            cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1].device == MAP_PAD_ANY);
+    assert(config_set(&cfg, "hotkey-rewind-1", "pad rightx-"));
+    assert(config_set(&cfg, "hotkey-rewind-fast-1", "pad lefttrigger"));
+    assert(config_set(&cfg, "hotkey-step-back-1", "pad dpleft"));
+    assert(config_set(&cfg, "hotkey-step-forward-1", "pad dpright"));
+    assert(config_set(&cfg, "hotkey-quick-save-1", "none"));
+    assert(config_set(&cfg, "hotkey-quick-load-1", "key F2"));
+    assert(config_set(&cfg, "hotkey-state-slot-1", "pad rightstick"));
+    assert(config_set(&cfg, "hotkey-state-rate-1", "key \\"));
+    assert(config_set(&cfg, "hotkey-state-rate-2", "pad leftstick"));
     assert(config_set(&cfg, "menu-confirm-1", "none") && !cfg.map[LINK_MAP_MENU][LINK_MENU_CONFIRM][0].device);
     assert(config_set(&cfg, "port-1-map-analog-steer-1", "pad-1 leftx"));
     assert(!config_set(&cfg, "port-1-map-analog-steer-2", "pad-1 leftx-"));
@@ -1079,7 +1124,8 @@ static void test_replay(const char *directory)
         if (settings.input_devices & LINK_INPUT_MAPPINGS) {
             menu.kind = LINK_BIND_MAP;
             menu.port = LINK_MAP_HOTKEYS;
-            menu.action = LINK_HOTKEY_SCREENSHOT;
+            menu.action = LINK_HOTKEY_STATE_RATE;
+            strcpy(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_STATE_RATE][0], "BACKSLASH");
             strcpy(menu.map_labels[LINK_MAP_PLAYER_2][LINK_MAP_STEER][2], "RIGHT X");
         }
         if (!legacy) demo_record_input_menu(d, &menu);
@@ -1116,6 +1162,28 @@ static void test_replay(const char *directory)
         assert(link_settings_brakes(&cursor.settings, 1) == 5);
         demo_close(d);
     }
+    /* Old exact recordings used a shorter stride between all four mapping pages. */
+    FILE *old = fopen(path, "w");
+    assert(old && fprintf(old, "session 1 0 0 0 0 0 0 0 0 0 %u\ncontrols ",
+                          layouts[sizeof layouts / sizeof *layouts - 1]) > 0);
+    const unsigned char labels[LINK_MAP_PAGES][15][LINK_MAP_SLOTS][LINK_INPUT_LABEL] = {
+        [LINK_MAP_PLAYER_2][LINK_MAP_STEER][2] = "RIGHT X",
+        [LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0] = "F12",
+        [LINK_MAP_MENU][LINK_MENU_CONFIRM][1] = "CROSS",
+    };
+    for (size_t i = 0; i < offsetof(LinkInputMenu, map_labels); ++i) fputs("00", old);
+    for (size_t i = 0; i < sizeof labels; ++i) fprintf(old, "%02x", ((const unsigned char *)labels)[i]);
+    assert(fputs("\nhold 0 1\n", old) >= 0 && fclose(old) == 0);
+    Demo *previous = demo_load(path, error, sizeof error);
+    DemoCursor replay = {0};
+    assert(previous && demo_pad(previous, &replay, PHASE_ELSEWHERE, 0) == 0);
+    const LinkInputMenu *menu = replay.input_menu;
+    assert(menu && menu->legacy_hotkeys);
+    assert(!strcmp(menu->map_labels[LINK_MAP_PLAYER_2][LINK_MAP_STEER][2], "RIGHT X"));
+    assert(!strcmp(menu->map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0], "F12"));
+    assert(!strcmp(menu->map_labels[LINK_MAP_MENU][LINK_MENU_CONFIRM][1], "CROSS"));
+    demo_close(previous);
+
     const LinkInputMenu unsafe[] = {
         {.devices = {"\xc3\xa9"}},
         {.kind = LINK_BIND_MAP, .port = LINK_MAP_PAGES},

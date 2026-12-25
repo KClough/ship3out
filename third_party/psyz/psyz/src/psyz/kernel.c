@@ -6,6 +6,7 @@
 #include <libapi.h>
 #include <libetc.h>
 #include "pal.h"
+#include "psyz_memory.h"
 #include "tick_scale.h"
 #include "pad_native.h"
 #include "wipe/pal.h"
@@ -72,6 +73,14 @@ static struct {
     .irq = {[0] = DispatchVSync, [IRQ_DMA] = DispatchDMA},
     .auto_ack = {1, 1, 1, 1},
 };
+
+bool ship_psyz_kernel_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* IRQ registrations and pending callbacks belong to the emulated
+     * kernel. The host's field-boundary hook is not a kernel registration. */
+    return visit(ctx, &state, sizeof state) &&
+           visit(ctx, &gpu_finish_in_field, sizeof gpu_finish_in_field);
+}
 
 /* One SPU sample per 768 master ticks on I's rational PAL timeline
  * (hal.c): every boundary after the anchor adds exactly NUM/DEN ticks. The

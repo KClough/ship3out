@@ -88,6 +88,25 @@ These are defaults that can be remapped:
 - **F11**: fullscreen.
 - **F12**: save a screenshot to `screenshots/`.
 
+### Race practice
+
+- **F2** saves the current race. **F3** loads it here or from the front end.
+  **F10** cycles three slots. Saves in `states/` are playable native race
+  recordings. Outside recent history, loading replays the inputs from the grid
+  at full speed before handing control back.
+- **R** rewinds up to 30 seconds. Hold **Left Shift** with it to rewind faster.
+  Release to drive again. When paused with **P**, use **Left / Right** to step
+  back or advance one simulation sample.
+- **Backslash** cycles Stock PAL, 2×, 4× and 8× for this race.
+  The current PAL update finishes at its original rate.
+
+These controls apply to live, single-view native races, not comparison
+panes or verified playback. Rewinding discards the abandoned part of the
+recording. Practice runs cannot save progress or records to the memory card.
+During `--record` session capture, slots are temporary bookmarks within
+recent history. Set `SHIP3OUT_NO_REWIND=1` to disable the history buffer
+and practice controls without changing automatic recording preferences.
+
 ## Command line
 
 Run `ship3out --help` for common options, `ship3out --help graphics` for
@@ -135,13 +154,35 @@ Use `--language ru` to start in Russian or `--language ask` to choose again. In 
 
 ### Video
 
-In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps stock PAL simulation but smooths the picture and reduces input lag. **Modern** adds high-resolution widescreen graphics while keeping stock PAL simulation and the original draw distance. **Remastered** switches to detached 1× simulation and full draw distance. Both use reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.
+In **Video Options**, use **Preset** to change the picture and race timing together. **Classic** uses the original PAL timing and input lag. **Improved** keeps Stock PAL simulation but smooths the picture and reduces input lag. **Modern** adds high-resolution widescreen graphics while keeping the original draw distance. **Remastered** extends the draw distance to full. Both use Stock PAL and reduced input lag. **Ridiculous** requests maximum resolution, uncapped FPS and 8× simulation.
 
 In Classic, **Resolution** ranges from **1×** (native) to **16×** the game's original width and height. Higher settings sharpen edges but keep the original vertex jitter and texture warping. Classic renders on the CPU, so high multipliers can be slow.
 
-**Simulation Rate** changes how frequent the game world is simulated, not just how often frames are drawn. It's not required for unlocked fps.
-The currently recommended way to play is to keep it to Stock PAL and raise **FPS Limit**.
-Increased simulation rate is considered experimental. Please raise the [issue](https://codeberg.org/hueponik/ship3out/issues) if you notice something misbehaves at increased rate
+**Simulation Rate** controls how often the game updates the race, independently of how often it draws a frame. For smoother graphics with the original physics, we recommend keeping **Stock PAL** and raising **FPS Limit**.
+
+<details>
+<summary>Simulation rates explained: Stock PAL (1×) and 2×–8×</summary>
+
+The original PlayStation game updates the race every 40 ms. Higher rates divide that interval into smaller physics steps **without speeding up the game**.
+
+| Simulation rate | Physics updates per second | Time per step |
+|---|---:|---:|
+| Stock PAL (1×) | 25 | 40 ms |
+| 2× | 50 | 20 ms |
+| 4× | 100 | 10 ms |
+| 8× | 200 | 5 ms |
+
+**Stock PAL is the only 1× setting.** Older 1× settings now select Stock PAL. **Original** input lag keeps the original controller polling and stick filtering. **Reduced** uses the latest controller sample at each race update, so steering can respond sooner without changing the physics rate. Existing recordings retain their original input timing.
+
+**What changes at 2×–8×?** With Reduced input lag, the ship can respond to steering, throttle and airbrakes between PAL updates. The game also checks for wall and ship collisions more often, updates AI steering more frequently and measures lap crossings more precisely. At 8×, a steering correction can take effect just 5 ms after the previous physics step.
+
+**Does it still handle like the original?** Ship3out adjusts acceleration, drag, turning, airbrakes and hover forces to preserve the original handling over each 40 ms interval. Boost pads grant thrust according to time spent on the pad. Collision cooldowns prevent a single sustained impact from delivering a fresh hit every 5 ms.
+
+The aim is to preserve how the game responds to a hit, not to guarantee that the same hit happens. You may steer clear of a wall you would have clipped at PAL, or a missile may catch you between PAL updates. AI racers can take different lines, too. These differences can change the outcome of a race.
+
+Rates above 1× are experimental. If something feels wrong, please [report it](https://codeberg.org/hueponik/ship3out/issues) and include the simulation rate and input lag setting.
+
+</details>
 
 Each renderer remembers its own settings. Adjusting a preset switches the label to **Custom**; select Custom again to recall your last tweaks for that renderer. The display adapter, window mode, window scale and split-screen layout are shared and don't affect the preset.
 
@@ -156,7 +197,7 @@ Each renderer remembers its own settings. Adjusting a preset switches the label 
 
 - Config: Linux `$XDG_CONFIG_HOME/ship3out` or `~/.config/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%APPDATA%\ship3out`.
 - Data: Linux `$XDG_DATA_HOME/ship3out` or `~/.local/share/ship3out`; macOS `~/Library/Application Support/ship3out`; Windows `%LOCALAPPDATA%\ship3out`; Switch `sdmc:/switch/ship3out/`; Android app internal storage.
-- Under the data folder: `assets/`, `memcard/` (`card1.mcd`, `card2.mcd`), `timetrials/`, `screenshots/`, `recordings/`.
+- Under the data folder: `assets/`, `memcard/` (`card1.mcd`, `card2.mcd`), `timetrials/`, `screenshots/`, `recordings/`, `states/`.
 
 Memory cards use one raw 128 KiB Playstation image per slot. DuckStation `.mcd` and RetroArch Beetle PSX/Beetle PSX HW `.srm` (Libretro) and `.mcr` (Mednafen) use the same card data.
 Copy them to the corresponding `memcard/card1.mcd` or `memcard/card2.mcd` path on desktop with the game closed.

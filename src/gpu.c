@@ -2,6 +2,7 @@
  * affine texture mapping, as the hardware did.  See wipe/gpu.h. */
 
 #include "wipe/gpu.h"
+#include "psyz/psyz_memory.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1390,6 +1391,31 @@ void gpu_gp0(uint32_t word)
 }
 
 #ifndef SHIP_CLASSIC_RASTER
+/* Lists are synchronous. No row jobs or aside draws are active at the
+ * checkpoint. Keep the native pixels and true-colour shadow, not the
+ * resizable RGB scanout, host colour setting, hooks or batch scratch. */
+bool ship_gpu_memory(ShipPsyzVisit visit, void *ctx)
+{
+#define SAVE(v) do { if (!visit(ctx, &v, sizeof v)) return false; } while (0)
+    SAVE(vram); SAVE(vram_hi);
+    SAVE(area_x0); SAVE(area_y0); SAVE(area_x1); SAVE(area_y1);
+    SAVE(off_x); SAVE(off_y); SAVE(page); SAVE(tex_dither);
+    SAVE(tw_mask_u); SAVE(tw_mask_v); SAVE(tw_off_u); SAVE(tw_off_v);
+    SAVE(mask_set); SAVE(mask_check);
+    SAVE(env_texwindow); SAVE(env_area_tl); SAVE(env_area_br); SAVE(env_offset);
+    SAVE(disp_x); SAVE(disp_y); SAVE(disp_w); SAVE(disp_h); SAVE(disp_lines);
+    SAVE(hrange_x1); SAVE(hrange_x2); SAVE(dot_div); SAVE(hrange_set);
+    SAVE(vrange_start); SAVE(vrange_end); SAVE(disp_double); SAVE(disp_24bit);
+    SAVE(disp_pal); SAVE(disp_off); SAVE(dma_dir); SAVE(read_latch);
+    SAVE(fifo); SAVE(fifo_len); SAVE(fifo_want);
+    SAVE(xfer_x); SAVE(xfer_y); SAVE(xfer_w); SAVE(xfer_h);
+    SAVE(xfer_col); SAVE(xfer_row); SAVE(xfer_in); SAVE(xfer_out);
+    SAVE(poly_active); SAVE(poly_shaded); SAVE(poly_semi); SAVE(poly_want_colour);
+    SAVE(poly_x); SAVE(poly_y); SAVE(poly_c); SAVE(poly_pc);
+#undef SAVE
+    return true;
+}
+
 void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;

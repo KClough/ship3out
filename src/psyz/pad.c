@@ -1,5 +1,6 @@
 #include <libetc.h>
 #include "pad_native.h"
+#include "psyz_memory.h"
 #include <assert.h>
 #include <stddef.h>
 
@@ -15,6 +16,19 @@ static struct {
     } ports[2];
     bool running;
 } pads;
+
+bool ship_psyz_pad_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* The game owns both the input and actuator buffers. */
+    for (unsigned port = 0; port < 2; ++port) {
+#define PAD_FIELD(name) visit(ctx, &pads.ports[port].name, sizeof pads.ports[port].name)
+        if (!PAD_FIELD(actuator_count) || !PAD_FIELD(connection) || !PAD_FIELD(connected) ||
+            !PAD_FIELD(rumble) || !PAD_FIELD(aligned) || !PAD_FIELD(held) ||
+            !PAD_FIELD(airbrakes) || !PAD_FIELD(axes)) return false;
+#undef PAD_FIELD
+    }
+    return visit(ctx, &pads.running, sizeof pads.running);
+}
 
 void ship_psyz_pad_input(unsigned port, bool connected, uint16_t held, uint32_t axes, uint16_t airbrakes, bool rumble)
 {
