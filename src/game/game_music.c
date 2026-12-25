@@ -126,7 +126,88 @@ static unsigned shuffle_track(ShipGame *game, unsigned folder)
     return track;
 }
 
+#if defined(__3DS__) || defined(SHIP_MUSIC_PANEL)
+#include "sound_init.h"
+#include "wipe/gpu.h"
+#include "wipe/music_panel.h"
+
+ShipMusicPanel ship_music_panel;
+/* The panel's repeat: the playing track again when it ends, until the music next stops for a race or the menus.
+ * The game's own music setting is left as it is. */
+static bool panel_repeat;
+
+static void panel_fonts(const ShipExtendedTextRenderer *text, ShipMusicPanel *p)
+{
+    const QuadTextureResource *tex = text->base.textures[text->base.texture_base];
+    const unsigned page = getTPage(0, 0, tex->pixel_x, tex->pixel_y), clut = tex->header.component_2_or_clut;
+    for (unsigned i = 0; i < 64; ++i) {
+        const Glyph *g = &text->base.fonts[0][i];
+        if (g->width < 0 || g->width > 31) continue;
+        p->font[i].width = (uint8_t)(g->width + 1);
+        for (int y = 0; y < 18; ++y)
+            p->font[i].row[y] = gpu_glyph_row(page, clut, g->u, g->v + y, (unsigned)g->width + 1);
+    }
+    p->fonts = true;
+}
+
+static void panel_request(ShipGame *game)
+{
+    const int request = __atomic_exchange_n(&ship_music_panel.request, SHIP_PANEL_NONE, __ATOMIC_ACQ_REL);
+    const unsigned count = game->playlist.count;
+    if (!request || game->music_track < 2 || !count) return;
+    const unsigned selected = ship_game_music_selected(game);
+    const bool repeating = panel_repeat || selected >= 2;
+    ship_sound_effect_play(&game->sound, &game->spatial, request == SHIP_PANEL_MODE ? 7 : 22, 255, 15, 15, 256,
+                           (ShipSoundPhase){0, 0});
+    if (request == SHIP_PANEL_MODE) {
+        panel_repeat = !repeating;
+        /* (A single track picked in the options repeats too: random again, without stopping the track.) */
+        if (repeating && selected >= 2) ship_game_music_select(game, 1), game->music_mode = 1;
+        return;
+    }
+    unsigned track = game->music_track;
+    for (unsigned n = 0; n < count; ++n) {
+        track = request == SHIP_PANEL_NEXT ? (track > count ? 2 : track + 1) : track <= 2 ? count + 1 : track - 1;
+        if (cdda_play_track(&game->playlist, track)) {
+            game->music_track = track;
+            break;
+        }
+    }
+    panel_repeat = repeating;
+}
+
+static void panel_state(const ShipGame *game)
+{
+    ShipMusicPanel *p = &ship_music_panel;
+    const unsigned track = game->music_track >= 2 && cdda_playing() ? game->music_track - 1 : 0;
+    if (track && !p->fonts) {
+        panel_fonts(&game->fonts.renderer, p);
+    }
+    if (track && (track != p->track || p->count != game->playlist.count)) {
+        ship_game_music_label(game, track + 1, SHIP_MUSIC_TITLE, p->title, sizeof p->title);
+        ship_game_music_label(game, track + 1, SHIP_MUSIC_ARTIST, p->artist, sizeof p->artist);
+    }
+    __atomic_store_n(&p->track, track, __ATOMIC_RELEASE); /* (after the labels: the host reads them then) */
+    p->count = game->playlist.count;
+    p->seconds = cdda_seconds();
+    p->repeat = panel_repeat || ship_game_music_selected(game) >= 2;
+}
+
+static void music_update(ShipGame *game);
 void ship_game_music_update(ShipGame *game)
+{
+    panel_request(game);
+    if (game->frontend.presentation_mode == 2) panel_repeat = false; /* (picked in the options) */
+    const bool again = panel_repeat && !cdda_playing() && game->music_track >= 2 &&
+                       cdda_play_track(&game->playlist, game->music_track);
+    if (!again) music_update(game);
+    panel_state(game);
+}
+
+static void music_update(ShipGame *game)
+#else
+void ship_game_music_update(ShipGame *game)
+#endif
 {
     unsigned mode = ship_game_music_selected(game);
     const ShipMusicTrack *anchor = ship_music_track(&game->playlist, game->music_folder);
@@ -232,6 +313,9 @@ void ship_game_music_song(const ShipGame *game, unsigned track, char *text, size
 
 void ship_game_music_fade(ShipGame *game)
 {
+#if defined(__3DS__) || defined(SHIP_MUSIC_PANEL)
+    panel_repeat = false; /* (a pick lasts one race; a restart does not come here) */
+#endif
     for (unsigned i = 0; i < 4; ++i) {
         ship_sound_scale(&game->sound, (uint8_t)((3 - i) * 64));
         VSync(0);

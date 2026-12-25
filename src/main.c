@@ -22,6 +22,9 @@
 #include "wipe/dev.h"
 #include "wipe/link.h"
 #include "link_pipe.h"
+#ifdef SHIP_MUSIC_PANEL
+#include "rgds_panel.h"
+#endif
 #include "wipe/log.h"
 #include "wipe/machine_g.h"
 #include "wipe/pad.h"
@@ -3364,7 +3367,17 @@ int main(int argc, char **argv)
         bool escape_pressed = false;
         uint16_t watch_pressed = 0;
         SDL_Event ev;
+#ifdef SHIP_MUSIC_PANEL
+        static bool panel_tried;
+        if (!panel_tried && renderer) {
+            panel_tried = true;
+            rgds_panel_open(SDL_GetGPURendererDevice(renderer), window);
+        }
+#endif
         while (SDL_PollEvent(&ev)) {
+#ifdef SHIP_MUSIC_PANEL
+            if (rgds_panel_event(&ev)) continue;
+#endif
 #ifdef __ANDROID__
             if (ev.type == android_frame_event) {
                 android_frame_ns = ev.common.timestamp;
@@ -5318,6 +5331,9 @@ int main(int argc, char **argv)
 #endif
         const bool presented = SDL_RenderPresent(renderer);
         last_race_present = 0;
+#ifdef SHIP_MUSIC_PANEL
+        rgds_panel_frame(machines[REF].last.rgb24);
+#endif
 #ifdef __ANDROID__
         hint_wait += SDL_GetTicksNS() - present_start;
 #endif
@@ -5554,6 +5570,9 @@ int main(int argc, char **argv)
     r_trace_close(); /* dev: */
 #ifndef __EMSCRIPTEN__
     music_setup_close(&music_setup);
+#endif
+#ifdef SHIP_MUSIC_PANEL
+    rgds_panel_close();
 #endif
     SDL_DestroyRenderer(renderer);
     destroy_gpu_adapters(adapters, &adapter_count);

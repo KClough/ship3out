@@ -1,5 +1,6 @@
 #!/bin/sh
-# Ship3out (WipEout 3 SE reconstruction) for BananaOS on the RG DS Plus: top screen only
+# Ship3out (WipEout 3 SE reconstruction) for BananaOS on the RG DS Plus: the game on the top screen, the music on
+# the bottom one
 DIR="$(cd "$(dirname "$0")" && pwd)/ship3out"
 cd "$DIR" || exit 1
 # the menu's launch sound may still hold the speaker (no dmix): wait up to 3 s for it
@@ -19,10 +20,16 @@ if [ -f "$DIR/vulkan" ] && [ -f "$DIR/vk/libvulkan_panfrost.so" ]; then
   export VK_DRIVER_FILES="$DIR/vk/panfrost_icd.json" VK_ICD_FILENAMES="$DIR/vk/panfrost_icd.json"
   export SDL_VULKAN_LIBRARY="$DIR/vk/libvulkan.so.1" MESA_SHADER_CACHE_DIR="$DIR/cache"
 fi
-# the bottom screen stays dark while the game runs
+# the bottom screen shows the music (tap PREV / RANDOM-REPEAT / NEXT), unless a file "single-screen" is in the folder;
+# then it stays dark while the game runs
 BL=/sys/class/backlight/backlight0/bl_power
 OLD_BL=$(cat $BL 2>/dev/null)
-echo 4 > $BL 2>/dev/null
+if [ ! -f "$DIR/single-screen" ]; then
+  export SHIP3OUT_PANEL_DISPLAY=${SHIP3OUT_PANEL_DISPLAY:-DSI-1}
+  echo 0 > $BL 2>/dev/null
+else
+  echo 4 > $BL 2>/dev/null
+fi
 # vibration is off while the file no-rumble is here
 [ -f "$DIR/no-rumble" ] && export SHIP3OUT_RUMBLE=0
 ARGS="--renderer remastered --draw-distance original"

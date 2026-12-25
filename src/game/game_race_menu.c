@@ -52,8 +52,10 @@ void ship_game_race_pause(ShipGame *game)
     ShipGameRaceMenu *state = &race->results;
     race_menu_load(state, &game->executable);
     char song[sizeof(ShipMusicTags) + 4] = "";
+#ifndef SHIP_MUSIC_PANEL /* (the bottom screen shows the song) */
     if ((game->port_settings.values.flags & LINK_SETTINGS_ENABLED) && game->music_track >= 2)
         ship_game_music_song(game, game->music_track, song, sizeof song, true);
+#endif
     ShipTextRenderer text = game->fonts.renderer.base;
     text.next = (POLY_FT4 *)game->renderer.packets;
     text.head = game->renderer.ot;

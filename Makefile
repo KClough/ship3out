@@ -76,7 +76,7 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
-WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c
+WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c src/rgds_panel.c
 $(BUILD)/cli.o $(BUILD)/video-cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
@@ -923,7 +923,7 @@ all: $(E_MACHINE)
 machines: $(E_MACHINE) machine-g
 
 $(BUILD)/main.o $(BUILD)/config.o $(BUILD)/host_input.o $(BUILD)/link_pipe.o $(BUILD)/menu_ink.o $(BUILD)/osd.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: WARN += $(SDL_CFLAGS)
-$(BUILD)/touch_pad.o $(BUILD)/menu_touch.o: WARN += $(SDL_CFLAGS)
+$(BUILD)/touch_pad.o $(BUILD)/menu_touch.o $(BUILD)/rgds_panel.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/scene/scene.o: | $(BUILD)/scene
 $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: | $(BUILD)/r
 $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_gpu.o: CPPFLAGS += -I$(BUILD)/r

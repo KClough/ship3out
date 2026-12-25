@@ -34,8 +34,17 @@ Without the file `ship3out/vulkan` the game uses the Classic renderer.
 - **Classic with straighter, filtered textures** (`SHIP3OUT_CLASSIC_PLUS`): 1 corrects perspective, 2 filters, 3 does
   both. The file `original-plus` sets it.
 - **A rumble setting for each player**, which has since been merged into ship3out.
+- **The music on the bottom screen**, laid out like the 3DS version: track number, time, song and artist, and PREV /
+  RANDOM / NEXT buttons you tap. Tapping RANDOM switches it to REPEAT. A pick or REPEAT lasts one race (a restart keeps
+  it), and every race otherwise starts on a random song different from the last. The song pop-ups at the start of a race
+  and in the pause menu are gone, since the bottom screen shows the song. The page is drawn by the CPU and only sent to
+  the screen when it changes (`src/rgds_panel.c`, built with `-DSHIP_MUSIC_PANEL`). An empty file `single-screen` in
+  `ship3out/` turns the bottom screen off.
 
 ## Speed
 
-A demo lap held 30 frames a second on the handheld, except in the close-up trackside camera, which dropped to between 23
-and 28. Not every track, mode or championship has been tried.
+Measured with the game's frame log over full demo laps on the handheld: races average 27.5 frames a second against the
+30 limit. The typical picture takes just over two screen refreshes, and about one in four takes more than 40 ms; the
+close-up trackside camera is where it drops furthest (23 to 28). The music screen makes no measurable difference (the
+same numbers over two runs with it and two without). The GPU is the limit: the track, the 3D models and the
+see-through effects take most of each frame. Not every track, mode or championship has been tried.

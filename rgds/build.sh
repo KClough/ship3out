@@ -16,7 +16,7 @@ docker run --rm --platform linux/arm64 -v "$PWD/..:/src" -w /src ship3out-rgds-b
     -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=ON -DSDL_VULKAN=ON -DSDL_KMSDRM=ON \
     -DSDL_PIPEWIRE=OFF -DSDL_PULSEAUDIO=OFF -DSDL_JACK=OFF -DSDL_SNDIO=OFF -DSDL_ALSA=ON -DCMAKE_C_FLAGS=-mcpu=cortex-a55
   ninja -C $D/sdl
-  make -j"$(nproc)" BUILD=$D/obj CFLAGS="-O2 -mcpu=cortex-a55 -DNDEBUG" LDFLAGS=-s MUSIC_SNDFILE=0 \
+  make -j"$(nproc)" BUILD=$D/obj CFLAGS="-O2 -mcpu=cortex-a55 -DNDEBUG -DSHIP_MUSIC_PANEL" LDFLAGS=-s MUSIC_SNDFILE=0 \
     SDL_CFLAGS="-I$S/include" SDL_LIBS="$PWD/$D/sdl/libSDL3.a -ldl -lpthread" \
     FLAC_CFLAGS= FLAC_LIBS="-l:libFLAC.a -l:libogg.a" $D/obj/ship3out
   cp $D/obj/ship3out rgds/out/ports/ship3out/'
