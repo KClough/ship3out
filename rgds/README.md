@@ -3,7 +3,8 @@
 <p>
   <img src="https://img.shields.io/badge/tested%20on-RG%20DS%20Plus%20only-ffce5f?labelColor=1f3b47" alt="Tested only on the Anbernic RG DS Plus">
   <a href="https://github.com/Bananalinux/BananaLinux"><img src="https://img.shields.io/badge/BananaOS-tested%20on%200.8-ffce5f?labelColor=1f3b47" alt="Tested on BananaOS 0.8"></a>
-  <a href="#build-and-install"><img src="https://img.shields.io/badge/install-build%20from%20source-ffce5f?labelColor=1f3b47" alt="No download: build it from source"></a>
+  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0"><img src="https://img.shields.io/badge/download-rgds--v0.1.0-ffce5f?labelColor=1f3b47" alt="Download RG DS Plus v0.1.0"></a>
+  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0"><img src="https://img.shields.io/github/downloads/KClough/ship3out/rgds-v0.1.0/total?label=downloads&labelColor=1f3b47&color=ffce5f" alt="Downloads of the RG DS Plus release"></a>
   <img src="https://img.shields.io/badge/status-work%20in%20progress-ffce5f?labelColor=1f3b47" alt="Work in progress">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/license-ship3out-ffce5f?labelColor=1f3b47" alt="License: ship3out license"></a>
 </p>
@@ -14,6 +15,10 @@ is [hueponik's work](https://codeberg.org/hueponik/ship3out), and this branch is
 Other systems and handhelds are untested.
 
 **No game data is included.** You need your own European disc of WipEout 3: Special Edition.
+
+## Download
+
+Get `ship3out-rgds-v0.1.0.zip` from the [RG DS Plus release](https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0) and unzip it into the top folder of the SD card that holds BananaOS (the one with the `roms` folder in it). Then put your disc image in `roms/ports/ship3out/disc/`, and restart the handheld if the game is not in Ports. To build it yourself instead, see below.
 
 ## Build and install
 
