@@ -39,11 +39,17 @@ check-music: $(BUILD)/game/check-music
 	$<
 game-checks: check-music
 
-.PHONY: check-raster-worker
+.PHONY: check-raster-worker check-raster-worker-tsan
 $(BUILD)/game/check-raster-worker: tests/raster_worker.c src/game/raster_worker.c src/game/raster_worker.h src/gpu.c include/wipe/gpu.h
 	mkdir -p $(dir $@)
 	$(CC) $(WARN) $(CPPFLAGS) -Isrc/game $(CFLAGS) $(LDFLAGS) -pthread -o $@ tests/raster_worker.c src/game/raster_worker.c src/gpu.c
+$(BUILD)/game/check-raster-worker-tsan: tests/raster_worker.c src/game/raster_worker.c src/game/raster_worker.h src/gpu.c include/wipe/gpu.h
+	mkdir -p $(dir $@)
+	$(CC) $(WARN) $(CPPFLAGS) -Isrc/game -O1 -g -fsanitize=thread $(LDFLAGS) -pthread -o $@ tests/raster_worker.c src/game/raster_worker.c src/gpu.c
+check-raster-worker-tsan: $(BUILD)/game/check-raster-worker-tsan
+	SHIP3OUT_RASTER_THREADS=4 $< churn
 check-raster-worker: $(BUILD)/game/check-raster-worker
+	SHIP3OUT_RASTER_THREADS=4 $< churn
 	SHIP3OUT_RASTER_THREADS=1 $< 1
 	SHIP3OUT_RASTER_THREADS=2 $< 2
 	SHIP3OUT_RASTER_THREADS=4 $< 4

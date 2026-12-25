@@ -4,6 +4,7 @@
 #include "wipe/gpu.h"
 #include "psyz/psyz_memory.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,10 +22,15 @@ static struct {
 } scaled;
 static void (*const classic_texture_hook)(const uint16_t *, int, int, int, int) = NULL;
 #define gpu_texture_hook classic_texture_hook
+/* G's raster pool as it was when this Classic frame began. The pool can stop
+ * on G's thread while the window draws; a stopped pool still splits, serially. */
+static GpuSplit *parallel;
 #else
 static uint16_t vram[VRAM_W * VRAM_H];
-void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
+GpuSplit *_Atomic gpu_parallel_rows;
 void (*gpu_list_profile)(bool entering);
+/* G starts and stops the pool on the thread that draws. */
+#define parallel atomic_load_explicit(&gpu_parallel_rows, memory_order_relaxed)
 #endif
 
 /* COLOUR_TRUE shadow at 8 bits per channel, read only by the display; VRAM
@@ -758,7 +764,7 @@ static void flush_draws(void)
 {
     if (!draw_count) return;
     if (batch_pixels >= MIN_SPLIT_PIXELS && batch_end - batch_first >= 2)
-        gpu_parallel_rows(draw_band, NULL, batch_first, batch_end);
+        parallel(draw_band, NULL, batch_first, batch_end);
     else draw_band(NULL, batch_first, batch_end);
     draw_count = batch_pixels = 0;
 }
@@ -887,9 +893,9 @@ static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_
         tri.origin = tri.v[tl];
         tri.style = &d->style;
         d->poly.tri = tri;
-    } else if (gpu_parallel_rows && (right - minx) * (end - miny) >= MIN_SPLIT_PIXELS &&
+    } else if (parallel && (right - minx) * (end - miny) >= MIN_SPLIT_PIXELS &&
                independent(s, minx, right, miny, end))
-        gpu_parallel_rows(triangle_rows, &tri, miny, end);
+        parallel(triangle_rows, &tri, miny, end);
     else triangle_rows(&tri, miny, end);
 }
 
@@ -907,9 +913,9 @@ static void rectangle(int x, int y, int w, int h, Rgb c, const Style *s,
         d->polygon = false;
         rect.style = &d->style;
         d->rect = rect;
-    } else if (gpu_parallel_rows && (right - left) * (end - first) >= MIN_SPLIT_PIXELS &&
+    } else if (parallel && (right - left) * (end - first) >= MIN_SPLIT_PIXELS &&
                independent(s, left, right, first, end))
-        gpu_parallel_rows(rect_rows, &rect, first, end);
+        parallel(rect_rows, &rect, first, end);
     else rect_rows(&rect, first, end);
 }
 
@@ -1420,7 +1426,7 @@ void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;
     if (gpu_list_profile) gpu_list_profile(true);
-    batching = gpu_parallel_rows != NULL;
+    batching = parallel != NULL;
     for (int i = 0; i < count; ++i) gpu_gp0(words[i]);
     flush_draws();
     batching = false;
@@ -1702,8 +1708,8 @@ static void compose_rows(const void *data, int y, int end)
 static void compose_display(uint8_t *rgb, int stride, int x, int y)
 {
     DisplayRows rows = {rgb, stride, x, y};
-    if (gpu_parallel_rows && disp_h * disp_w >= MIN_SPLIT_PIXELS)
-        gpu_parallel_rows(compose_rows, &rows, 0, disp_h);
+    if (parallel && disp_h * disp_w >= MIN_SPLIT_PIXELS)
+        parallel(compose_rows, &rows, 0, disp_h);
     else compose_rows(&rows, 0, disp_h);
 }
 
@@ -1712,7 +1718,8 @@ void classic_raster_begin(uint16_t *pixels, ColourMode mode)
 {
     vram = pixels;
     colour_mode = mode;
-    batching = gpu_parallel_rows != NULL;
+    parallel = atomic_load_explicit(&gpu_parallel_rows, memory_order_acquire);
+    batching = parallel != NULL;
 }
 
 void classic_raster_scale(uint16_t *pixels, uint8_t *rgb, int x, int y, int width, int height, int scale)
@@ -1753,6 +1760,7 @@ void classic_raster_rgb(uint8_t *out, int pitch, int x, int y, int width, int he
         scaled.scale = 0;
     } else compose_display(out, pitch, x, y);
     vram = NULL;
+    parallel = NULL;
 }
 #else
 void gpu_discard_scanout(void) { scan_valid = false; }

@@ -542,10 +542,11 @@ static void retain_scenery(const SceneInstance *pose, size_t start)
     if (!w || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX) return;
     if (!w->offsets[index]) {
         const size_t bytes = open_scene.used - start;
-        w->offsets[index] = w->models.used + 1;
+        const uint32_t offset = (uint32_t)w->models.used + 1;
         void *dst = scene_append(&w->models, bytes);
         if (!dst) return;
         memcpy(dst, open_scene.bytes + start, bytes);
+        w->offsets[index] = offset;
     }
     open_scene.used = start;
     SceneHeader *ref = scene_append(&open_scene, sizeof *ref);

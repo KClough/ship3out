@@ -134,7 +134,14 @@ static void racer_head_capture(FILE *out,const Racer *r,size_t size,int fill)
 static void asset_bytes(u32 address,void *bytes,size_t count){u8 header[32];rewind(exe);assert(fread(header,32,1,exe)==1);
  u32 load=ship_asset_u32(header+0x18);assert(address>=load&&fseek(exe,0x800+address-load,SEEK_SET)==0&&fread(bytes,count,1,exe)==1);}
 static u32 asset_word(u32 address){u8 bytes[4];asset_bytes(address,bytes,4);return ship_asset_u32(bytes);}
+/* Exit through any return path without leaving the fixtures to LeakSanitizer. */
+static void release_fixtures(void){
+ for(unsigned i=0;i<2;++i){free(display.ot[i]);free(display.packets[i]);}
+ free(indices);free(texture_records);free(geometry);free(sections);free(views);free(cameras);
+ free(ships);free(racers);free(main_heap);free(temp);
+}
 static void initialize(void){
+ assert(atexit(release_fixtures)==0);
  temp=malloc(0x30000);main_heap=malloc(0x20000);racers=malloc(16*sizeof *racers);ships=malloc(15*sizeof *ships);
  cameras=malloc(15*sizeof *cameras);views=malloc(30*sizeof *views);sections=malloc(3*sizeof *sections);
  geometry=malloc(0x6000);assert(geometry);
