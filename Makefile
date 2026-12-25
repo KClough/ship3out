@@ -76,6 +76,10 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
 WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+HOST_SRCS := $(wildcard src/host/*.c)
+HOST_OBJS := $(HOST_SRCS:src/%.c=$(BUILD)/%.o)
+WINDOW_SRCS += $(HOST_SRCS)
+$(HOST_OBJS): | $(BUILD)/host
 ifeq ($(or $(findstring emcc,$(CC)),$(findstring aarch64-none-elf,$(CC))),)
 GL_SRCS := src/r/r_gl.c src/r/r_gl_shader.c src/r/r_gl_atlas.c
 WINDOW_SRCS += $(GL_SRCS)
@@ -106,8 +110,8 @@ ACTIVATION_HEADER := $(BUILD)/xdg-activation-client.h
 ACTIVATION_CODE := $(BUILD)/xdg-activation.c
 WINDOW_OBJS += $(BUILD)/xdg-activation.o
 ACTIVATION_LIBS := $(shell pkg-config --libs wayland-client)
-$(BUILD)/main.o: CPPFLAGS += -DSHIP_WAYLAND_ACTIVATION -I$(BUILD) $(shell pkg-config --cflags wayland-client)
-$(BUILD)/main.o: $(ACTIVATION_HEADER)
+$(BUILD)/host/activation.o: CPPFLAGS += -DSHIP_WAYLAND_ACTIVATION -I$(BUILD) $(shell pkg-config --cflags wayland-client)
+$(BUILD)/host/activation.o: $(ACTIVATION_HEADER)
 $(ACTIVATION_HEADER): $(ACTIVATION_XML) | $(BUILD)
 	wayland-scanner client-header $< $@
 $(ACTIVATION_CODE): $(ACTIVATION_XML) | $(BUILD)
@@ -794,7 +798,7 @@ include src/update/deps.mk
 UPDATE_OBJ := $(BUILD)/release-update.o $(BUILD)/release-http.o
 $(BUILD)/release-public.h: src/update/public.pem | $(BUILD)
 	xxd -i -n ship_public_key $< > $@.tmp && mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
+$(HOST_OBJS) $(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
 $(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/transport.h $(UPDATE_READY) $(BUILD)/release-public.h $(CHDR_SRC)/unity.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -c -o $@ $<
 $(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
@@ -814,7 +818,7 @@ endif
 .PHONY: force-update-build sign-release
 $(BUILD)/.update-release: force-update-build | $(BUILD)
 	@printf '%s\n' '$(AUTO_UPDATE):$(RELEASE)' > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
+$(HOST_OBJS) $(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
 UPDATE_SIGN_KEY ?= $(HOME)/.android/ship3out-update-slh-dsa-sha2-256s.pem
 sign-release:
 	@set -eu; test "$$(basename "$(MANIFEST)")" = SHA512SUMS; tmp=$$(mktemp "$(MANIFEST).sig.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -966,6 +970,7 @@ all: $(E_MACHINE)
 .PHONY: machines
 machines: $(E_MACHINE) machine-g
 
+$(HOST_OBJS): WARN += $(SDL_CFLAGS)
 $(BUILD)/main.o $(BUILD)/config.o $(BUILD)/host_input.o $(BUILD)/link_pipe.o $(BUILD)/menu_ink.o $(BUILD)/osd.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/touch_pad.o $(BUILD)/menu_touch.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/scene/scene.o: | $(BUILD)/scene
@@ -1003,8 +1008,8 @@ R_SHADER_TOOLS += $(if $(strip $(R_SHADER_CROSS)),$(SHADERCROSS))
 R_SHADER_DEFS := $(if $(filter msl,$(R_SHADER_CROSS)),-DR_SHADER_MSL) $(if $(filter dxil,$(R_SHADER_CROSS)),-DR_SHADER_DXIL)
 # The objects that select a format rebuild with the headers when the set changes.
 R_SHADER_STAMP := $(BUILD)/r/shader-formats
-$(BUILD)/main.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o: CPPFLAGS += $(R_SHADER_DEFS)
-$(BUILD)/main.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(R_SHADER_HEADERS): $(R_SHADER_STAMP)
+$(BUILD)/host/gpu.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o: CPPFLAGS += $(R_SHADER_DEFS)
+$(BUILD)/host/gpu.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(R_SHADER_HEADERS): $(R_SHADER_STAMP)
 .PHONY: r-shader-formats
 $(R_SHADER_STAMP): r-shader-formats | $(BUILD)/r
 	@printf '%s\n' '$(strip $(R_SHADER_CROSS))' | cmp -s - $@ || printf '%s\n' '$(strip $(R_SHADER_CROSS))' > $@
@@ -1075,7 +1080,7 @@ $(R_SHADER_HEADERS): $(R_SHADER_TOOLS) Makefile | $(BUILD)/r
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-$(BUILD) $(BUILD)/r $(BUILD)/scene $(BUILD)/classic $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
+$(BUILD) $(BUILD)/host $(BUILD)/r $(BUILD)/scene $(BUILD)/classic $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
 	mkdir -p $@
 
 # Explicit codec dependencies also cover one-shot sanitizer builds, which do
