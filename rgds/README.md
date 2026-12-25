@@ -1,5 +1,13 @@
 # Ship3out on the RG DS Plus
 
+<p>
+  <img src="https://img.shields.io/badge/tested%20on-RG%20DS%20Plus%20only-ffce5f?labelColor=1f3b47" alt="Tested only on the Anbernic RG DS Plus">
+  <a href="https://github.com/Bananalinux/BananaLinux"><img src="https://img.shields.io/badge/BananaOS-tested%20on%200.8-ffce5f?labelColor=1f3b47" alt="Tested on BananaOS 0.8"></a>
+  <a href="#build-and-install"><img src="https://img.shields.io/badge/install-build%20from%20source-ffce5f?labelColor=1f3b47" alt="No download: build it from source"></a>
+  <img src="https://img.shields.io/badge/status-work%20in%20progress-ffce5f?labelColor=1f3b47" alt="Work in progress">
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-ship3out-ffce5f?labelColor=1f3b47" alt="License: ship3out license"></a>
+</p>
+
 A build of ship3out for the Anbernic RG DS Plus running [BananaOS](https://github.com/Bananalinux/BananaLinux), as a
 Ports entry. It draws the Remastered renderer at the top screen's full 1024x768 and aims for 30 frames a second. Ship3out
 is [hueponik's work](https://codeberg.org/hueponik/ship3out), and this branch is under the same [license](../LICENSE).
