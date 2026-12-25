@@ -18,5 +18,5 @@ void ship_section_flatten(Circuit *circuit, Section *section)
         points[face[1].point[0]].vy = (int32_t)((uint32_t)points[face[1].point[0]].vy + 0xc8u);
         --section->wave_mark;
     } while (section->wave_mark > 0);
-    if (SHIP_SCENE_AVAILABLE) ship_scene_geometry_changed(face);
+    if (SHIP_TRACK_REVISIONS) ship_scene_geometry_changed(face);
 }

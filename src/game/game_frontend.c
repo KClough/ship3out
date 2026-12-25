@@ -16,6 +16,10 @@
 #include "card.h"
 #include "pad_native.h"
 #include "wipe/config.h"
+#ifdef SHIP_DS
+#include "ds_save.h"
+#include "settings_game.h"
+#endif
 #ifdef SHIP_PSX
 #include "psx.h"
 #include "frontend_psx.h"
@@ -53,7 +57,7 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
         ship_asset_put16(single->retained + 0xe0, SHIP_FRONTEND_SINGLE_MENU);
         ship_asset_put16(split->title + 0x42, SHIP_FRONTEND_SINGLE_ROW + 1);
     }
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU)
 #endif
     {
@@ -66,6 +70,14 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
     }
 #ifdef SHIP_PSX
     ship_game_frontend_setup_pages(game);
+#elif defined(SHIP_DS)
+    /* Keep the retail row numbers for navigation and translated labels. */
+    front->pages[11].items[1].enabled = 0; /* Controller setup */
+    front->pages[11].items[2].enabled = 0; /* Sound */
+    front->pages[11].items[3].enabled = 0; /* Video */
+    front->pages[11].items[5].enabled = 0; /* Serial link */
+    /* DS saves contain settings and records, not time trial recordings. */
+    front->pages[33].items[1].enabled = 0;
 #endif
     if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) {
         ShipFrontendMenuPage *main = &front->pages[3];
@@ -89,11 +101,20 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
 void ship_game_frontend_begin(ShipGame *game)
 {
     ShipFrontendRuntime *front = &game->host->frontend;
+#ifdef SHIP_DS
+    front->textures = game->host->race_visual.menu.textures;
+    front->lines = game->host->race_visual.menu.lines;
+#endif
     ship_trial_close(&game->session.trial);
     /* 801179b8's archive feeds MainFeLoop's textures, icons and text. A
      * level load starts a fresh temp heap. The NFE code entry is linked, so
      * it is skipped. */
+#ifdef SHIP_DS_MENU
+    extern uint8_t __ds_menu_end[];
+    ship_heap_reset(ship_temp_heap, __ds_menu_end);
+#else
     ship_heap_reset(ship_temp_heap, NULL);
+#endif
     ship_archive_open(&game->files, "\\WIPEOUT3\\NFE.PB;1");
     ship_archive_next();
     front->skip_present = 0;
@@ -211,7 +232,7 @@ void ship_game_frontend_assets(ShipGame *game)
     }
     ship_active_heap = ship_main_heap;
     texture_slot_count = (uint16_t)game->textures.count;
-    memcpy(front->textures, game->texture_table + game->race.base_textures, sizeof front->textures);
+    memcpy(front->textures, game->texture_table + game->race.base_textures, 218 * sizeof *front->textures);
     ship_frame_color(&game->host->frame, 107, 99, 90);
     front->replay_names[0][0] = front->replay_names[1][0] = 0;
     front->replay_state = 0;
@@ -270,7 +291,7 @@ void ship_game_frontend_assets(ShipGame *game)
     ship_active_heap = ship_main_heap;
     /* 800e0260: the lines point into the archive-owned text, which lives
      * until the race's archive replaces NFE.PB. */
-    front->line_count = ship_frontend_text_lines(front->lines, sizeof front->lines / sizeof *front->lines,
+    front->line_count = ship_frontend_text_lines(front->lines, 171,
                                                  ship_archive_entry(0), ship_archive_entry_size());
     ship_archive_next();
     front->input_active = 0;
@@ -316,6 +337,8 @@ void ship_game_frontend_finish(ShipGame *game)
         /* A saved language skips the page rebuild that normally selects
          * Wipeout 3. Only restore the previous league after a race. */
         classic = false;
+#elif defined(SHIP_DS)
+        ship_game_autoload(game);
 #else
         front->cards.flags[0] = 1;
         ship_frontend_card_poll(&front->cards, &game->host->frame, 0, front->card_flags);
@@ -412,7 +435,13 @@ void ship_game_frontend_poll(ShipGame *game)
     front->clock = ship_controller_clock(&game->poll, &game->host->frame);
     front->input_active = 0;
     for (unsigned i = 0; i < 512; ++i) front->packets[i].active = 0;
+#if defined(SHIP_DS3D) && !defined(DS_SCRIPTED_INPUT)
+    /* The DS driver publishes one captured transition per menu poll.
+     * Decode it now, not the previous PAL controller transfer. */
+    const bool fast = true;
+#else
     const bool fast = (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU) != 0;
+#endif
     race_primary_racer_index = race_link_mode == 2 || !race_link_enabled || race_link_mode == 0 ? 9 : 8;
     race_primary_racer = &race_racers[race_primary_racer_index];
     race_secondary_racer = &race_racers[10];
@@ -541,6 +570,7 @@ void ship_game_frontend_end(ShipGame *game)
     for (unsigned i = 0; i < 5; ++i) VSync(0);
 }
 
+#ifndef SHIP_DS
 /* Retail transfers a 0x100-byte header and 0x3000-byte payload in a two-block
  * card file. Even when overwriting a save, it never transfers the last 0xf00 bytes. */
 enum { SAVE_HEADER = 0x100, SAVE_TRANSFER_BYTES = SAVE_HEADER + 0x3000,
@@ -622,6 +652,7 @@ static void merge_profile(const uint8_t source[PROFILE_BYTES])
             }
         }
 }
+#endif
 
 void ship_game_frontend_apply_controls(ShipGame *game, const uint8_t *bindings)
 {
@@ -638,6 +669,105 @@ void ship_game_frontend_apply_controls(ShipGame *game, const uint8_t *bindings)
     memcpy(front->card + 0x34, front->controls, sizeof front->controls);
 }
 
+#ifdef SHIP_DS
+/* The DS owns both the original settings and progress. Keep the complete
+ * profile, including the class unlock flags the retail merge skips. */
+typedef struct {
+    LinkOriginal original;
+    uint8_t language, flip_unlocked, class_rewards[2];
+    uint8_t rumble[2], reserved[2];
+} DsSettings;
+
+typedef struct {
+    DsSettings settings;
+    PlayerProfile profile;
+} DsSave;
+
+_Static_assert(sizeof(DsSettings) == 84 && sizeof(PlayerProfile) == 0x2330, "DS save v1");
+
+bool ship_game_save_exists(void)
+{
+    return ds_save_exists();
+}
+
+/* Called on menu transitions and in races, when the menu overlay and icon
+ * no longer exist. Hash the live profile rather than keeping a second copy. */
+static bool ds_write_game(const ShipGame *game, bool manual)
+{
+    DsSettings settings = {
+        .language = ship_frontend_language_row(game->display_mode),
+        .flip_unlocked = race_cheat_flags.unlock_cheats[0],
+        .rumble = {game->entry.p1_rumble_enabled, game->entry.p2_rumble_enabled},
+    };
+    ship_settings_original_read(game, &settings.original);
+    memcpy(settings.class_rewards, ship_executable_at(&game->executable, 0x80175eec, 2), 2);
+    return ds_save_store(&settings, sizeof settings, &player_profile, sizeof player_profile, manual);
+}
+
+bool ship_game_autosave(const ShipGame *game)
+{
+    return ds_write_game(game, false);
+}
+
+ShipSaveStatus ship_game_save(ShipGame *game, bool write)
+{
+    if (write) return ds_write_game(game, true) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
+    DsSave save;
+    enum DsSaveLoad result = ds_save_load(&save, sizeof save);
+    if (result != DS_SAVE_LOADED) return result == DS_SAVE_EMPTY ? SHIP_SAVE_MISSING : SHIP_SAVE_ERROR;
+
+    ShipFrontendRuntime *front = &game->host->frontend;
+    const DsSettings *settings = &save.settings;
+    ship_settings_original_apply(game, &settings->original);
+    game->entry.p1_rumble_enabled = settings->rumble[0];
+    game->entry.p2_rumble_enabled = settings->rumble[1];
+    race_cheat_flags.unlock_cheats[0] = settings->flip_unlocked;
+    memcpy(ship_executable_at(&game->executable, 0x80175eec, 2), settings->class_rewards, 2);
+    player_profile = save.profile;
+    /* Keep language selection accessible at boot with the saved row selected. */
+    if (settings->language < SHIP_LANGUAGE_ROWS) {
+        int change = settings->language - ship_frontend_language_row(game->display_mode);
+        if (change) ship_game_step_language(game, change, false);
+        front->pages[1].selected = settings->language;
+    }
+    ship_frontend_controls_pack(front->card, &game->controls);
+    memcpy(front->controls, front->card + 0x34, sizeof front->controls);
+    game->sound_mode = game->entry.mono_audio ? 1 : 2;
+    ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
+    ship_sound_cd_volume(&game->sound, (uint8_t)(game->entry.music_volume * 255 / 100));
+    ship_sound_master_volume(&game->sound, game->entry.sfx_volume, game->entry.sfx_volume);
+    return SHIP_SAVE_LOADED;
+}
+
+void ship_game_autoload(ShipGame *game)
+{
+    ShipSaveStatus result = ship_game_save(game, false);
+    if (result == SHIP_SAVE_ERROR) fprintf(stderr, "[G] %s\n", ds_save_status());
+#ifdef DS_SAVE_PROBE
+    /* Two independent boots on the same test SD. The second must restore
+     * the newer autosave, not the older manually saved generation. */
+    RecordEntry *record = &player_profile.records[0][0][0][0];
+    const char *message = "failed";
+    if (result == SHIP_SAVE_MISSING) {
+        game->entry.sfx_volume = 40;
+        strcpy(game->entry.local_p1_name, "PROBE");
+        record->time = 1234;
+        player_profile.race_awards[0][0][0] = 1;
+        player_profile.unlocks.rows[3].modes[1] = 1;
+        if (ship_game_save(game, true) == SHIP_SAVE_WRITTEN) {
+            game->entry.sfx_volume = 60;
+            if (ship_game_autosave(game)) message = "written";
+        }
+    } else if (result == SHIP_SAVE_LOADED && !strcmp(game->entry.local_p1_name, "PROBE") &&
+               record->time == 1234 && player_profile.race_awards[0][0][0] == 1 &&
+               player_profile.unlocks.rows[3].modes[1] == 1) {
+        if (game->entry.sfx_volume == 60) message = "verified";
+        if (game->entry.sfx_volume == 40) message = "recovered";
+    }
+    fprintf(stderr, "DS_SAVE_PROBE %s\n", message);
+#endif
+}
+#else
 /* Shared progress; automatic saves keep the card's retail settings while
  * ship3out.cfg owns the PC and console settings. */
 static void save_progress(const ShipGame *game, uint8_t *data)
@@ -891,4 +1021,5 @@ bool ship_game_autosave(const ShipGame *game)
     memcpy(autosave.image, image, sizeof image);
     return ship_psyz_card_replace(game_save, autosave.image, sizeof autosave.image);
 }
+#endif
 #endif

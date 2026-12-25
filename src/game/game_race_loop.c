@@ -395,6 +395,9 @@ void ship_game_race_project_view(ShipGame *game, int32_t index)
  * or packet cursor is needed until the view consumes this plan. */
 void ship_game_race_update_hud(ShipGame *game, int32_t index, ShipHudVisit *hud)
 {
+#ifdef DS_NO_HUD
+    (void)game; (void)index; return;
+#endif
     ShipGameRace *race = &game->race;
     Racer *racer = &race_racers[index];
     if (race_countdown_state.exit_timer || !(race_ships[racer->ship_index].flags & 0x40) ||
@@ -834,6 +837,7 @@ void ship_game_race_draw_effects(ShipGame *game, const ShipEffectVisit *visit)
 #else
     const ShipPoolSample *sample = &visit->pool;
     const ShipPoolSample *full_sample = &visit->full;
+#if SHIP_SCENE_RECORDER
     if (stepped && ship_scene_on && race->visual->step_view_count < 2) {
         ShipRaceStepView *view = &race->visual->step_views[race->visual->step_view_count++];
         view->gte = *game->host->renderer.gte;
@@ -844,6 +848,7 @@ void ship_game_race_draw_effects(ShipGame *game, const ShipEffectVisit *visit)
         view->viewed = (unsigned)race_active_racer->ship_index;
         view->weather_offset = weather_offset;
     }
+#endif
 #endif
     SHIP_EMIT(game, "effects",
         const ShipSpawnView *projected = &visit->spawns;
@@ -868,7 +873,7 @@ void ship_game_race_draw_effects(ShipGame *game, const ShipEffectVisit *visit)
 }
 #endif
 
-#if !defined(SHIP_NO_DISPLAY) && !defined(SHIP_PSX)
+#if !defined(SHIP_NO_DISPLAY) && SHIP_SCENE_RECORDER
 void ship_game_race_step_effects(ShipGame *game, const SceneRaceMotion *motion)
 {
     ShipGameRace *race = &game->race;

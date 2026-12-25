@@ -103,14 +103,16 @@ static void prepare_track(const ShipCircuitResources *resources)
 #ifndef SHIP_PSX
         if (!strip && !inventory.revision) {
             const unsigned slot = binding->id - SCENE_MESH_BATCH;
-            const ShipRenderTriangle *t = &resources->batches[slot / 32].triangles[slot % 32].triangle;
+            ShipCircuitTriangle scratch;
+            const ShipRenderTriangle *t = &ship_circuit_triangle(&resources->batches[slot / 32],
+                                                                 slot % 32, &scratch)->triangle;
             SceneDraw *draw = &inventory.triangles[binding->triangle];
             *draw = ship_circuit_triangle_material(t);
             draw->batch_flags = t->flags;
         }
 #endif
         for (unsigned k = 0; k < (strip ? 4u : 3u); ++k) {
-            if (inventory.revision && ship_scene_point_revision[binding->point[k]] <= inventory.revision) continue;
+            if (inventory.revision && SHIP_SCENE_POINT_REVISION(binding->point[k]) <= inventory.revision) continue;
             binding->revision = revision;
             const TrackPoint *p = &resources->circuit.points[binding->point[k]];
             inventory.xyz[i][k][0] = p->vx;
@@ -133,6 +135,8 @@ static void prepare_objects(const void *context)
 
 void ship_game_world_load(const ShipCircuitResources *resources)
 {
+    /* The mesh inventory is only consumed by scene recording. */
+    if (!ship_game_world_storage.repeats) return;
     free(inventory.bindings);
     free(inventory.section_start);
     free(inventory.xyz);
@@ -162,12 +166,13 @@ void ship_game_world_load(const ShipCircuitResources *resources)
         if (!resources->batches) continue;
         const ShipCircuitBatch *batch = &resources->batches[j];
         for (unsigned i = 0; i < batch->count; ++i) {
-            const ShipRenderTriangle *t = &batch->triangles[i].triangle;
+            ShipCircuitTriangle scratch;
+            const ShipCircuitTriangle *entry = ship_circuit_triangle(batch, i, &scratch);
+            const ShipRenderTriangle *t = &entry->triangle;
             if (!t->visible) continue;
             WorldBinding *binding = &inventory.bindings[inventory.count++];
             binding->id = SCENE_MESH_BATCH + j * 32 + i;
             binding->triangle = inventory.triangle_count++;
-            const ShipCircuitTriangle *entry = &batch->triangles[i];
             if (entry->owner_frame) binding->owner = entry->owner_index + 1;
             for (unsigned k = 0; k < 3; ++k)
                 binding->point[k] = (const TrackPoint *)(const void *)t->point[k] - c->points;
@@ -479,11 +484,16 @@ void ship_game_draw_world(ShipGameRenderer *game, const ShipWorldView *world)
     if (ship_scene_classic) ship_scene_classic_mark(renderer->ot);
 }
 
-/* One synchronous renderer, not a per-camera stack allocation. The PSX
- * only submits fresh models; scene capture also needs repeated indices. */
-static ShipWorldObject selection[SHIP_SCENE_AVAILABLE ? INT16_MAX + 1 : 1024];
+/* The hardware renderers submit only fresh models. Only the scene recorder
+ * needs the much larger list containing repeated indices. */
+#if defined(SHIP_DS) && !defined(DRV_SCENE_RECORD)
+enum { KEEP_REPEATS = 0 };
+#else
+enum { KEEP_REPEATS = SHIP_SCENE_AVAILABLE };
+#endif
+static ShipWorldObject selection[KEEP_REPEATS ? INT16_MAX + 1 : 1024];
 const ShipWorldSink ship_game_world_storage = {
     .storage = selection,
     .capacity = sizeof selection / sizeof *selection,
-    .repeats = SHIP_SCENE_AVAILABLE,
+    .repeats = KEEP_REPEATS,
 };

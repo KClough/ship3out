@@ -1,4 +1,5 @@
 /* R's recorder; see scene_record.h. */
+#define SHIP_SCENE_IMPLEMENTATION
 #include "scene_record.h"
 #include "cpu_profile.h"
 #include "gte_native.h"
@@ -117,7 +118,12 @@ static unsigned classic_flares;
 static bool classic_live_view, classic_full_view; /* frame submission can follow the race draw */
 static bool check_projection;
 static Gte projection_gte;
+#ifdef SHIP_DS
+/* The DS never records scenes for a window: keep the capture state tiny. */
+static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[1];
+#else
 static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
+#endif
 static uint16_t track_pulses[SCENE_MESH_BATCH / 2];
 static bool sent_banks[SCENE_TRACK_BANKS];
 static SceneBuffer publication;
@@ -133,7 +139,11 @@ static int32_t trail_anchor[3];
 static int16_t trail_xyz[SCENE_MODEL_VERTICES][3];
 static uint32_t exhaust_face, exhaust_layer, trail_face;
 static const int32_t *exhaust_offset;
+#ifdef SHIP_DS
+static uint16_t mirror[1];
+#else
 static uint16_t mirror[SCENE_VRAM_W * SCENE_VRAM_H];
+#endif
 /* Gaps come from the mirror, not from pixels G drew there since. */
 static struct { uint16_t lo, hi; } dirty[SCENE_VRAM_H];
 static bool textures_dirty;
@@ -244,16 +254,28 @@ static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
     if (aligned != pixels) memset(out + pixels, 0, aligned - pixels);
 }
 
-uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+#ifndef SHIP_DS3D
+uint32_t ship_scene_point_revision[SHIP_SCENE_POINT_REVISIONS];
+#endif
 
 void ship_scene_circuit(void)
 {
     if (++generation == 0) abort();
     release_world(world);
     world = NULL;
+#ifdef SHIP_DS3D
+    /* DS bounds and display lists survive the race heap. Even unchanged
+     * points must get a newer revision when the heap addresses are reused. */
+    if (++geometry_revision == 0) abort();
+    for (unsigned i = 0; i < SHIP_SCENE_POINT_REVISIONS; ++i)
+        ship_scene_point_revision[i] = geometry_revision;
+#else
     geometry_revision = 1;
     memset(ship_scene_point_revision, 0, sizeof ship_scene_point_revision);
+#endif
+#if SHIP_SCENE_RECORDER
     memset(track_pulses, 0, sizeof track_pulses);
+#endif
 }
 
 void ship_scene_geometry_changed(const TrackFace *floor)
@@ -261,9 +283,9 @@ void ship_scene_geometry_changed(const TrackFace *floor)
     if (++geometry_revision == 0) abort();
     /* Also track edits while presentation is disabled: it can resume
      * after the wave has moved on or restored the original floor. */
-    ship_scene_point_revision[(uint16_t)floor->point[0]] = geometry_revision;
-    ship_scene_point_revision[(uint16_t)floor->point[3]] = geometry_revision;
-    ship_scene_point_revision[(uint16_t)floor[1].point[0]] = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor->point[0]) = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor->point[3]) = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor[1].point[0]) = geometry_revision;
 }
 
 void ship_scene_track_pulse(unsigned face, uint16_t pulse)

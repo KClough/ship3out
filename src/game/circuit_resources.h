@@ -17,9 +17,26 @@ typedef struct {
     u32 owner_offset; /* Original packed object identifier; never a host pointer. */
     u16 owner_index; /* Bound once after the object table exists. */
 } ShipCircuitTriangle;
-typedef struct { ShipCircuitTriangle *triangles; u16 count; } ShipCircuitBatch;
-#endif
+#ifdef SHIP_DS_PACKED
 typedef struct {
+    const u16 *triangles;
+    const struct ShipCircuitResources *resources;
+    u16 count;
+    bool has_owners;
+} ShipCircuitBatch;
+const ShipCircuitTriangle *ship_circuit_triangle(const ShipCircuitBatch *batch, unsigned index,
+                                                ShipCircuitTriangle *scratch);
+#else
+typedef struct { ShipCircuitTriangle *triangles; u16 count; } ShipCircuitBatch;
+static inline const ShipCircuitTriangle *ship_circuit_triangle(const ShipCircuitBatch *batch,
+                                                               unsigned index, ShipCircuitTriangle *scratch)
+{
+    (void)scratch;
+    return &batch->triangles[index];
+}
+#endif
+#endif
+typedef struct ShipCircuitResources {
     Circuit circuit;
     u16 *visibility; size_t visibility_count;
     u8 *triangle_source; u32 triangle_bytes;
@@ -75,7 +92,7 @@ enum {
     SHIP_CIRCUIT_ENTRIES_BYTES = CIRCUIT_ENTRY_COUNT * sizeof(CircuitEntry)
 };
 /* 800f4838: load/unwind one resource; mirror is read after unwind. Entries
- * are little-endian bytes at the resident stride (compact only on PSX). */
+ * are little-endian bytes at the resident stride (compact on PSX and DS). */
 void ship_circuit_config_load(u8 config[SHIP_CIRCUIT_CONFIG_BYTES],
                               u8 entries[SHIP_CIRCUIT_ENTRIES_BYTES], const u8 *mirror);
 

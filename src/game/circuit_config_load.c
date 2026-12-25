@@ -18,7 +18,7 @@ void ship_circuit_config_load(u8 config[SHIP_CIRCUIT_CONFIG_BYTES],
     const u8 *source = ship_archive_entry(0);
     memcpy(config, source, SHIP_CIRCUIT_CONFIG_BYTES);
     source += SHIP_CIRCUIT_CONFIG_BYTES;
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
     /* Skip unused fields while the archive is live; never stage the full table. */
     for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i, source += CIRCUIT_ENTRY_WIRE_BYTES) {
         u8 *entry = entries + i * sizeof(CircuitEntry);

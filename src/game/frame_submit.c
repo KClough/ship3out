@@ -13,6 +13,12 @@ void ship_frame_submit(ShipFrame *frame,DRAWENV *environment)
     packet->code[6]=(packet->code[6]&0xff000000u)|frame->color[0]|
         ((uint32_t)frame->color[1]<<8)|((uint32_t)frame->color[2]<<16);
     ShipOrderingTag *head=&frame->buffers[frame->index].ot[1073];
+#ifdef SHIP_DS3D
+    {
+        extern void ship_gpu_ot_range(const void *base, int count);
+        ship_gpu_ot_range(frame->buffers[frame->index].ot, 1074);
+    }
+#endif
     ship_renderer_link(head,&frame->masks[frame->index]);
     ship_renderer_link(head,packet);
     ship_frame_enter(frame);

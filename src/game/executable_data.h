@@ -20,4 +20,9 @@ uint32_t ship_executable_word(const ShipExecutableData *data, uint32_t address);
 /* The NUL-terminated string at `address`; aborts unless it ends in the image. */
 char *ship_executable_string(const ShipExecutableData *data, uint32_t address);
 void ship_executable_free(ShipExecutableData *data);
+#ifdef SHIP_DS
+/* Retire the logo and source samples once the sound driver owns them. */
+void ship_executable_release_boot(void);
+void ship_executable_release_banks(void);
+#endif
 #endif

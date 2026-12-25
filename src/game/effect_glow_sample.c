@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
+#ifndef SHIP_DS3D
 /* Count only complete pixel pairs, even for an odd-sized box. */
 static int32_t glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t total, uint32_t mask)
 {
@@ -16,6 +17,7 @@ static int32_t glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t 
     value = (int32_t)((uint32_t)*brightness << 3);
     return value < 0 ? 0 : value > 255 ? 255 : value;
 }
+#endif
 
 int32_t ship_effect_glow_sample(RacerTrailState *state, uint16_t mask, int32_t clock,
                                 uint32_t pixels[SHIP_GLOW_WORDS], RECT *read)
@@ -28,6 +30,12 @@ int32_t ship_effect_glow_sample(RacerTrailState *state, uint16_t mask, int32_t c
     const int32_t total = state->glow_box_width * state->glow_box_height;
     if (total > SHIP_GLOW_MAX_PIXELS || total == 0 || !mask)
         return 0;
+#ifdef SHIP_DS3D
+    /* DS draws to its display engine, not the StoreImage texture backing.
+     * Use the last projected nozzle's visibility instead. */
+    (void)pixels;
+    return state->glow_brightness;
+#else
     const int32_t volume = glow_volume(&state->glow_brightness, pixels, total, mask);
     /* Publish the request before StoreImage can clamp the caller's RECT.
      * A queued transfer instead clamps its private copy. */
@@ -37,4 +45,5 @@ int32_t ship_effect_glow_sample(RacerTrailState *state, uint16_t mask, int32_t c
     state->glow_box_width = rect.w;
     state->glow_box_height = rect.h;
     return volume;
+#endif
 }

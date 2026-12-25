@@ -2,6 +2,7 @@
 #include "asset.h"
 
 #include <string.h>
+#include <stdio.h>
 
 /* Fixed-width geometry stays separate from native packet/asset pointers.
  * Arithmetic right shifts deliberately retain the original floor rounding. */
@@ -222,6 +223,230 @@ static __attribute__((noinline)) void emit_quadrants(
     }
 }
 
+#ifdef SHIP_DS3D
+/* DS perspective correction lets a single quad cover the full road tile. */
+#include "../ds3d.h"
+#include "hw_cull.h"
+#include "scene_record.h"
+
+static bool same_view(const TrackView *view, const ShipRenderer *ctx)
+{
+    const Gte *g = ctx->gte;
+    if (!view || view->h != g->h || view->ofx != g->ofx ||
+        view->ofy != g->ofy || view->zsf4 != g->zsf4) return false;
+    for (unsigned r = 0; r < 3; ++r) {
+        if (view->translation[r] != ctx->translation[r] || view->t[r] != g->tr[r] * 2) return false;
+        for (unsigned c = 0; c < 3; ++c)
+            if (view->rt[r][c] != (int16_t)(g->rt[r][c] * 2)) return false;
+    }
+    return true;
+}
+
+/* Immutable page-local snapshot shared by strips and circuit triangles. */
+const TrackView *ship_renderer_track_view(ShipRenderer *ctx)
+{
+    const Gte *g = ctx->gte;
+    if (!same_view(ctx->track_view, ctx)) {
+        TrackView *view = (TrackView *)(void *)ctx->packets;
+        ctx->packets += sizeof *view;
+        memcpy(view->translation, ctx->translation, sizeof view->translation);
+        /* Half-size points: view space doubled to full units. */
+        for (unsigned r = 0; r < 3; ++r) {
+            for (unsigned c = 0; c < 3; ++c) view->rt[r][c] = (int16_t)(g->rt[r][c] * 2);
+            view->t[r] = g->tr[r] * 2;
+        }
+        view->h = g->h; view->ofx = g->ofx; view->ofy = g->ofy; view->zsf4 = g->zsf4;
+        ctx->track_view = view;
+    }
+    return ctx->track_view;
+}
+
+typedef struct {
+    Ds3dJob job;
+    const ShipTrackPoint *points;
+    const ShipTrackFace *strip;
+    const uint8_t *texture_table;
+    const TrackView *view;
+    uint32_t point_revision;
+    uint16_t face_count;
+    uint8_t local;
+} TrackJob;
+
+typedef struct { OT_TYPE head; uint32_t words[2]; TrackJob job; } TrackPacket;
+
+typedef struct { int16_t x, y, z; } TrackPoint16;
+
+SHIP_HOT static void hw_track_draw(const Ds3dJob *base)
+{
+    const TrackJob *job = (const TrackJob *)base;
+    const TrackView *view = job->view;
+    TrackPoint16 work[2 + 2 * 64];
+    const unsigned count = job->face_count;
+    /* The strip's points relative to its first, halved: they do not move
+     * with the camera, so only the matrix changes on a display list hit.
+     * Long strips use camera-relative coordinates instead. */
+    const ShipTrackPoint *o = &job->points[job->strip[0].point[3]];
+    const int32_t org[3] = {ds3d_world_origin(o->x), ds3d_world_origin(o->y), ds3d_world_origin(o->z)};
+    const bool local = job->local;
+    uint32_t key = 0;
+    /* Textures and flags can change independently of the point revision.
+     * Face colours are patched separately. */
+    for (unsigned face = 0; face < count; ++face) {
+        uint32_t w[4];
+        memcpy(w, &job->strip[face], sizeof w);
+        key = (key ^ w[0]) * 16777619u + (w[1] ^ w[2] * 31u) + w[3] * 7u;
+    }
+    key ^= job->point_revision;
+    const uint32_t variant = count << 8;
+    if (local) {
+        ds3d_world_begin(view, org);
+        ds3d_list_colours(job->strip[0].color, sizeof *job->strip, count);
+        if (ds3d_list_call(job->strip, job->texture_table, 0, key, variant)) return;
+        ds3d_list_record();
+    } else {
+        ds3d_hw_begin(view->rt, view->t, view->h, view->ofx, view->ofy, view->zsf4);
+    }
+    /* A list hit needs only the transform and colours, not the points. */
+    uint32_t offset[3];
+    for (unsigned a = 0; a < 3; ++a)
+        offset[a] = local ? -(uint32_t)org[a] : (uint32_t)view->translation[a];
+    for (unsigned i = 0; i < 2 + count * 2; ++i) {
+        const unsigned index = i < 2 ? (unsigned)job->strip[0].point[3 - i]
+                                     : (unsigned)job->strip[(i - 2) / 2].point[(i - 2) & 1];
+        const ShipTrackPoint *p = &job->points[index];
+        work[i].x = (int16_t)((int32_t)(p->x + offset[0]) >> 1);
+        work[i].y = (int16_t)((int32_t)(p->y + offset[1]) >> 1);
+        work[i].z = (int16_t)((int32_t)(p->z + offset[2]) >> 1);
+    }
+    for (unsigned face = 0; face < count; ++face) {
+        const ShipTrackFace *f = &job->strip[face];
+        const TrackPoint16 *corner[4] = {&work[face * 2], &work[face * 2 + 2], &work[face * 2 + 1], &work[face * 2 + 3]};
+        Ds3dHwVertex v[4];
+        for (unsigned i = 0; i < 4; ++i) {
+            const TrackPoint16 *p = corner[i];
+            v[i] = (Ds3dHwVertex){p->x, p->y, p->z, f->color[0], f->color[1], f->color[2],
+                                 ((i & 1) ^ !!(f->flags & 4)) * 127, (i >> 1) * 127, 0};
+        }
+        /* The mirrored bank reverses both the tiles and their UVs. Mirror
+         * the assembled image instead so both orientations share VRAM. */
+        ds3d_track_face(v, job->texture_table + f->texture * 504);
+    }
+    if (local) ds3d_list_finish(job->strip, job->strip, job->texture_table, 0, key, variant);
+}
+
+static void track_bounds_scan(const ShipRenderer *ctx, const ShipTrackPoint *points, const ShipTrackFace *strip,
+                              unsigned face_count, int32_t lo[3], int32_t hi[3])
+{
+    for (unsigned a = 0; a < 3; ++a) { lo[a] = INT32_MAX; hi[a] = INT32_MIN; }
+    for (unsigned i = 0; i < 2 + face_count * 2; ++i) {
+        const unsigned index = i < 2 ? (unsigned)strip[0].point[3 - i] : (unsigned)strip[(i - 2) / 2].point[(i - 2) & 1];
+        const ShipTrackPoint *p = &points[index];
+        const int32_t w[3] = {(int16_t)((int32_t)((uint32_t)p->x + (uint32_t)ctx->translation[0]) >> 1),
+                              (int16_t)((int32_t)((uint32_t)p->y + (uint32_t)ctx->translation[1]) >> 1),
+                              (int16_t)((int32_t)((uint32_t)p->z + (uint32_t)ctx->translation[2]) >> 1)};
+        for (unsigned a = 0; a < 3; ++a) {
+            if (w[a] < lo[a]) lo[a] = w[a];
+            if (w[a] > hi[a]) hi[a] = w[a];
+        }
+    }
+}
+
+/* A strip's world box lasts until a track edit or circuit reload. The
+ * camera offset and halving are applied to the box, which matches the
+ * per-point bounds wherever no halved coordinate wraps, and the slow path
+ * runs wherever one could. */
+typedef struct {
+    const void *strip, *points;
+    uint32_t count, revision, point_revision;
+    int32_t lo[3], hi[3];
+    bool local;
+} TrackBox;
+#ifdef DS3D_TIMING
+unsigned ship_tbox_hits, ship_tbox_misses, ship_tbox_wrong;
+#endif
+SHIP_HOT static const TrackBox *track_bounds(const ShipRenderer *ctx, const ShipTrackPoint *points,
+                                            const ShipTrackFace *strip, unsigned face_count,
+                                            int32_t lo[3], int32_t hi[3])
+{
+    static TrackBox boxes[128];
+    static HwBoundsIndex bounds_index;
+    TrackBox *b = &boxes[hw_bounds_slot(&bounds_index, strip)];
+    const uint32_t revision = ship_scene_geometry_revision();
+    if (b->strip != strip || b->points != points || b->count != face_count || b->revision != revision) {
+#ifdef DS3D_TIMING
+        ++ship_tbox_misses;
+#endif
+        for (unsigned a = 0; a < 3; ++a) { b->lo[a] = INT32_MAX; b->hi[a] = INT32_MIN; }
+        b->point_revision = 0;
+        for (unsigned i = 0; i < 2 + face_count * 2; ++i) {
+            const unsigned index = i < 2 ? (unsigned)strip[0].point[3 - i] : (unsigned)strip[(i - 2) / 2].point[(i - 2) & 1];
+            const uint32_t changed = SHIP_SCENE_POINT_REVISION(index);
+            if (changed > b->point_revision) b->point_revision = changed;
+            const int32_t v[3] = {points[index].x, points[index].y, points[index].z};
+            for (unsigned a = 0; a < 3; ++a) {
+                if (v[a] < b->lo[a]) b->lo[a] = v[a];
+                if (v[a] > b->hi[a]) b->hi[a] = v[a];
+            }
+        }
+        /* Vertex offsets are halved before conversion to signed 16 bits. */
+        const ShipTrackPoint *p = &points[strip[0].point[3]];
+        const int32_t org[3] = {ds3d_world_origin(p->x), ds3d_world_origin(p->y), ds3d_world_origin(p->z)};
+        b->local = true;
+        for (unsigned a = 0; a < 3; ++a)
+            if (((b->lo[a] - org[a]) >> 1) < INT16_MIN || ((b->hi[a] - org[a]) >> 1) > INT16_MAX) b->local = false;
+        b->strip = strip; b->points = points; b->count = face_count; b->revision = revision;
+    }
+#ifdef DS3D_TIMING
+    else ++ship_tbox_hits;
+#endif
+    for (unsigned a = 0; a < 3; ++a) {
+        const int64_t l = ((int64_t)b->lo[a] + ctx->translation[a]) >> 1, h = ((int64_t)b->hi[a] + ctx->translation[a]) >> 1;
+        if (l < INT16_MIN || h > INT16_MAX) { track_bounds_scan(ctx, points, strip, face_count, lo, hi); return b; }
+        lo[a] = (int32_t)l; hi[a] = (int32_t)h;
+    }
+#ifdef DS3D_TIMING
+    int32_t l2[3], h2[3];
+    track_bounds_scan(ctx, points, strip, face_count, l2, h2);
+    if (memcmp(l2, lo, 12) || memcmp(h2, hi, 12)) ++ship_tbox_wrong;
+#endif
+    return b;
+}
+
+SHIP_HOT static __attribute__((noinline)) bool hw_track(ShipRenderer *ctx, const ShipTrackPoint *points,
+                     const ShipTrackFace *faces, unsigned first, unsigned face_count,
+                     const uint8_t *texture_table)
+{
+    const ShipTrackFace *strip = &faces[first];
+    if (!face_count || face_count > 64) return false;
+    Gte *g = ctx->gte;
+    /* Bounds of the halved points the GTE path projects, in view space. */
+    int32_t lo[3], hi[3];
+    const TrackBox *box = track_bounds(ctx, points, strip, face_count, lo, hi);
+    const int64_t t[3] = {g->tr[0], g->tr[1], g->tr[2]};
+    HwCullDepth d;
+    if (hw_cull_box(g, t, lo, hi, 64, ctx->width, ctx->height, &d)) return false;
+    const int32_t zsum = (int32_t)d.zsum;
+    TrackPacket *packet = (TrackPacket *)(void *)ctx->packets;
+    ctx->packets += sizeof *packet;
+    packet->head.len = 2;
+    packet->words[0] = 0xEF000000u;
+    packet->words[1] = (uint32_t)(uintptr_t)&packet->job;
+    TrackJob *job = &packet->job;
+    job->job.draw = hw_track_draw;
+    job->points = points;
+    job->strip = strip;
+    job->texture_table = texture_table;
+    job->face_count = (uint16_t)face_count;
+    job->point_revision = box->point_revision;
+    job->local = box->local;
+    job->view = ship_renderer_track_view(ctx);
+    int32_t index = 15 + (((zsum >> 3) > 0 ? (zsum >> 3) : 0) * 4 >> 7);
+    if (index > 1073) index = 1073;
+    ship_renderer_link(&ctx->ot[index], packet);
+    return true;
+}
+#endif
+
 #ifdef SHIP_PSX
 /* A strip appends its subdivision vertices after the base pairs. Until
  * the next strip in this view, each left vertex is still available for
@@ -250,6 +475,9 @@ bool ship_renderer_track(ShipRenderer *ctx, const ShipTrackPoint *points,
 #endif
                          const uint8_t *texture_table)
 {
+#ifdef SHIP_DS3D
+    return hw_track(ctx, points, faces, first, face_count, texture_table);
+#endif
     ShipTrackVertex *work = ctx->track_workspace;
     const ShipTrackFace *strip = &faces[first];
     unsigned common = 15;

@@ -12,7 +12,11 @@
 
 #define SPU_VOICES    24
 #define ALL_VOICES    ((1u << SPU_VOICES) - 1u)
+#ifdef SHIP_DS
+#define SPU_RAM_SIZE  (16u * 1024u) /* the DS port has no PS1 sound mixing yet */
+#else
 #define SPU_RAM_SIZE  (512u * 1024u)
+#endif
 #define SPU_BASE   0x1F801C00u
 #define SPU_END    0x1F801E00u
 #define RAM_MASK   (SPU_RAM_SIZE - 1u)
@@ -122,7 +126,11 @@ static uint32_t transfer_addr;       /* byte address in sound RAM */
 
 /* ---- the mixed output --------------------------------------------------- */
 
+#ifdef SHIP_DS
+#define RING_FRAMES 16u /* the DS's own sound channels play the voices */
+#else
 #define RING_FRAMES 16384u
+#endif
 static int16_t  ring[RING_FRAMES * 2];
 static size_t   ring_head, ring_tail;
 static bool     cd_muted; /* Host playback policy, outside serialized device state. */
@@ -331,8 +339,14 @@ static void voice_tick_adsr(Voice *v)
 
 /* The decoder primes its four-sample interpolation window: the voice is silent
  * for four samples, then starts at sample index 3. */
+#ifdef SHIP_DS
+static uint32_t ds_keyed; /* voices keyed on since the DS channels were last synced */
+#endif
 static void voice_key_on(Voice *v)
 {
+#ifdef SHIP_DS
+    ds_keyed |= 1u << (v - voice);
+#endif
     v->current_address = v->regs[VR_ADDR] & ~1u;
     v->counter = 3u << 12;
     v->regs[VR_ENVX] = 0;
@@ -766,8 +780,17 @@ size_t spu_queued(void)
 
 /* ---- sound RAM ---------------------------------------------------------- */
 
+#ifdef SHIP_DS
+uint32_t spu_ds_upload_end, spu_ds_upload_bytes;
+static void ds_transcode(uint32_t addr, const uint8_t *data, uint32_t size);
+#endif
 void spu_write_ram(uint32_t addr, const uint8_t *data, uint32_t size)
 {
+#ifdef SHIP_DS
+    if (addr + size > spu_ds_upload_end) spu_ds_upload_end = addr + size;
+    spu_ds_upload_bytes += size;
+    ds_transcode(addr, data, size);
+#endif
     if (spu_write_ram_hook) spu_write_ram_hook(addr, data, size);
     if (addr >= SPU_RAM_SIZE) return;
     if (size > SPU_RAM_SIZE - addr) size = SPU_RAM_SIZE - addr;
@@ -949,3 +972,498 @@ void spu_write_reg(uint32_t phys, uint16_t value)
         return;
     }
 }
+
+/* ---- the DS's own sound channels ----------------------------------------- */
+
+#ifdef SHIP_DS
+/* The DS has no PS1 sound chip, but it has 16 hardware channels that play
+ * IMA-ADPCM straight from main RAM.  Each sample the game uploads is decoded
+ * from PS1 ADPCM and re-encoded as IMA-ADPCM once; the voices then run as
+ * bookkeeping only (envelope, play position, ENDX, ENVX, which the game polls),
+ * a field at a time, and each keyed voice drives one DS channel.  Nothing is
+ * mixed by the CPU.  Reverb, pitch modulation and noise voices are not
+ * played. */
+
+#include <stdlib.h>
+/* The per-field bookkeeping runs from the ARM9's tightly coupled memory. */
+#define DS_FAST __attribute__((section(".itcm.text.spu"), noinline))
+#ifdef SPU_DS_DEBUG
+#include <stdio.h>
+#endif
+
+int  ds_snd_play(int ch, const void *data, uint32_t bytes, int loop, uint32_t loop_words,
+                 uint32_t hz, unsigned vol, unsigned pan);
+void ds_snd_set(int ch, uint32_t hz, unsigned vol, unsigned pan, unsigned what);
+void ds_snd_stop(int ch);
+void ds_snd_sync(void);
+void ds_snd_flush(const void *data, uint32_t bytes);
+
+#define DS_UNITS    (512u * 1024u / 8u)   /* blocks start on any 8 bytes */
+#define DS_CHANNELS 16
+#define DS_SAMPLES  320
+
+typedef struct {
+    uint32_t start, end;      /* byte addresses in PS1 sound RAM, end exclusive */
+    uint32_t *ima;            /* header word, then 8 samples a word */
+    uint32_t words;           /* header included */
+    uint32_t loop_word;       /* 0: one-shot */
+    uint8_t  half;            /* stored at half the rate: played at half the frequency */
+    uint8_t  loop_flag;       /* the loop block carries the loop-start flag */
+    uint16_t blocks, loop_block;
+} DsSample;
+
+/* Advance known samples arithmetically. Retain the keyed sample even when a
+ * custom repeat requires walking flags (block == UINT16_MAX): VR_ADDR may
+ * already describe the next key-on when the sample is reclaimed. */
+typedef struct { int16_t sample; uint16_t block; } DsVoice;
+static DsVoice ds_v[SPU_VOICES];
+
+/* Two end/repeat bits per 8-byte address fill LCDC bank I exactly.
+ * Keep the loop-start bit separately; VRAM accepts word but not byte writes. */
+#ifdef SHIP_DS3D
+extern uint32_t *const ds_end_flags;
+#else
+static uint32_t ds_end_flags[DS_UNITS / 16];
+#endif
+static uint32_t ds_loop_flags[DS_UNITS / 32];
+
+DS_FAST static unsigned ds_flags_at(uint32_t unit)
+{
+    unit &= DS_UNITS - 1;
+    unsigned end = ds_end_flags[unit >> 4] >> ((unit & 15) * 2);
+    unsigned loop = ds_loop_flags[unit >> 5] >> (unit & 31);
+    return (end & 3) | ((loop & 1) << 2);
+}
+static DsSample ds_sample[DS_SAMPLES];
+static unsigned ds_nsamples;
+static int8_t   ds_channel_of[SPU_VOICES];
+static int8_t   ds_voice_of[DS_CHANNELS];
+static uint16_t ds_sent_hz[DS_CHANNELS];
+static uint8_t  ds_sent_vol[DS_CHANNELS], ds_sent_pan[DS_CHANNELS];
+static bool     ds_ready;
+uint32_t spu_ds_ima_bytes, spu_ds_keyons, spu_ds_misses, spu_ds_steals, spu_ds_msgs,
+         spu_ds_noise, spu_ds_pmon, spu_ds_capped, spu_ds_env_steps, spu_ds_short;
+
+static const uint16_t IMA_STEP[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+    12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+static const int8_t IMA_INDEX[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+
+typedef struct { int32_t pcm; int32_t index; uint32_t word; unsigned nib; uint32_t *out; } Ima;
+
+/* One sample, mirroring the DS decoder exactly so the two never drift. */
+static void ima_put(Ima *e, int32_t sample)
+{
+    int32_t s = IMA_STEP[e->index], diff = sample - e->pcm, d = s >> 3;
+    unsigned nib = 0;
+    if (diff < 0) { nib = 8; diff = -diff; }
+    if (diff >= s) { nib |= 4; diff -= s; d += s; }
+    if (diff >= (s >> 1)) { nib |= 2; diff -= s >> 1; d += s >> 1; }
+    if (diff >= (s >> 2)) { nib |= 1; d += s >> 2; }
+    if (nib & 8) { e->pcm -= d; if (e->pcm < -0x7FFF) e->pcm = -0x7FFF; }
+    else         { e->pcm += d; if (e->pcm >  0x7FFF) e->pcm =  0x7FFF; }
+    e->index += IMA_INDEX[nib & 7];
+    e->index = e->index < 0 ? 0 : e->index > 88 ? 88 : e->index;
+    e->word |= (uint32_t)nib << (e->nib * 4);
+    if (++e->nib == 8) { *e->out++ = e->word; e->word = 0; e->nib = 0; }
+}
+
+static void ds_release(unsigned n)
+{
+    int c = ds_channel_of[n];
+    if (c < 0) return;
+    ds_snd_stop(c);
+    spu_ds_msgs++;
+    ds_voice_of[c] = -1;
+    ds_channel_of[n] = -1;
+}
+
+static void ds_drop_samples(uint32_t lo, uint32_t hi)
+{
+    /* Stop every reader before reclaiming anything. Include stops queued by
+     * earlier fields, whose channels no longer have a software owner. */
+    for (unsigned n = 0; n < SPU_VOICES; n++) {
+        if (ds_v[n].sample < 0) continue;
+        const DsSample *s = &ds_sample[ds_v[n].sample];
+        if (s->start < hi && s->end > lo) {
+            ds_release(n);
+            ds_v[n].sample = -1;
+        }
+    }
+    for (unsigned i = ds_nsamples; i-- > 0;) {
+        DsSample *s = &ds_sample[i];
+        if (s->start >= hi || s->end <= lo) continue;
+        ds_snd_sync();
+        spu_ds_ima_bytes -= s->words * 4;
+        free(s->ima);
+        if (i == --ds_nsamples) continue;
+        *s = ds_sample[ds_nsamples];
+        for (unsigned n = 0; n < SPU_VOICES; n++)
+            if (ds_v[n].sample == (int)ds_nsamples) ds_v[n].sample = (int16_t)i;
+    }
+}
+
+/* An upload is one sample, from its first block to the first end flag; the
+ * rounding the transfer adds past that is not a sample. */
+static void ds_transcode(uint32_t addr, const uint8_t *data, uint32_t size)
+{
+    if (!ds_ready) {
+        for (int i = 0; i < SPU_VOICES; i++) ds_channel_of[i] = -1, ds_v[i].sample = -1;
+        for (int i = 0; i < DS_CHANNELS; i++) ds_voice_of[i] = -1;
+        ds_ready = true;
+    }
+    if ((addr & 7) || addr > 512u * 1024u - 16 || size < 16) return;
+    if (size > 512u * 1024u - addr) size = 512u * 1024u - addr;
+    uint32_t nblocks = size / 16;
+    uint32_t n = 0, loop = 0;
+    bool has_loop = false;
+    while (n < nblocks) {
+        uint8_t f = data[n * 16 + 1];
+        if ((f & 4) && !has_loop) { has_loop = true; loop = n; }
+        n++;
+        if (f & 1) {
+            if (!(f & 2)) has_loop = false;
+            else if (!has_loop) has_loop = true, loop = 0; /* repeats from the start */
+            break;
+        }
+    }
+    /* Only the sample itself: the transfer rounds its length up past the end,
+     * and that tail may already belong to the next sample. */
+    for (uint32_t off = 0; off < n * 16; off += 8) {
+        uint32_t unit = (addr + off) / 8;
+        uint32_t flags = off + 16 <= size ? data[off + 1] : 0;
+        unsigned shift = (unit & 15) * 2;
+        uint32_t *end = &ds_end_flags[unit >> 4];
+        *end = (*end & ~(3u << shift)) | ((flags & 3u) << shift);
+        uint32_t *loop_start = &ds_loop_flags[unit >> 5];
+        uint32_t mask = 1u << (unit & 31);
+        *loop_start = (*loop_start & ~mask) | ((flags & 4) ? mask : 0);
+    }
+    ds_drop_samples(addr, addr + n * 16);
+    /* Reverb work area clears overwrite old samples but are not themselves
+     * ADPCM. Only scan unterminated transfers for an all-zero payload. */
+    if (!(data[(n - 1) * 16 + 1] & 1)) {
+        uint32_t i = 0;
+        while (i < n * 16 && !data[i]) i++;
+        if (i == n * 16) return;
+    }
+
+    /* Long samples are kept at half the rate (each pair averaged), which
+     * halves their memory; the DS mixes at about 32 kHz anyway. */
+    const uint32_t half = n > 256;
+    const uint32_t per_block = half ? 14u : 28u;
+    /* The loop start has to land on a word, eight samples: pad the front. */
+    uint32_t pad = has_loop ? (8u - (per_block * loop) % 8u) % 8u : 0;
+    uint32_t total = pad + per_block * n;
+    uint32_t words = 1 + (total + 7) / 8;
+    if (ds_nsamples == DS_SAMPLES) return;
+    uint32_t *ima = malloc(words * 4);
+    if (!ima) return;
+
+    Ima e = { 0, 0, 0, 0, ima + 1 };
+    ima[0] = 0;
+    for (uint32_t i = 0; i < pad; i++) ima_put(&e, 0);
+    int32_t s0 = 0, s1 = 0;
+    for (uint32_t b = 0; b < n; b++) {
+        const uint8_t *block = data + b * 16;
+        uint8_t shift = block[0] & 0x0F;
+        if (shift > 12) shift = 9;
+        uint8_t filter = block[0] >> 4;
+        if (filter > 4) filter = 0;
+        for (int i = 0; i < 28; i++) {
+            int32_t sample = (int32_t)(int16_t)(uint16_t)
+                (((i & 1) ? (block[2 + (i >> 1)] >> 4) : (block[2 + (i >> 1)] & 0x0F)) << 12) >> shift;
+            sample += (s0 * FILTER_POS[filter]) >> 6;
+            sample += (s1 * FILTER_NEG[filter]) >> 6;
+            s1 = s0;
+            s0 = clamp16(sample);
+            if (!half) ima_put(&e, s0);
+            else if (i & 1) ima_put(&e, (s0 + s1) >> 1);
+        }
+    }
+    while (e.nib) ima_put(&e, e.pcm);
+    ds_snd_flush(ima, words * 4);
+
+    DsSample *s = &ds_sample[ds_nsamples++];
+    s->start = addr;
+    s->end = addr + n * 16;
+    s->ima = ima;
+    s->words = words;
+    s->loop_word = has_loop ? 1 + (pad + per_block * loop) / 8 : 0;
+    s->half = (uint8_t)half;
+    s->blocks = (uint16_t)n;
+    s->loop_block = (uint16_t)loop;
+    s->loop_flag = has_loop && (data[loop * 16 + 1] & 4);
+    spu_ds_ima_bytes += words * 4;
+#ifdef SPU_DS_DEBUG
+    { fprintf(stderr, "spu sample %05x %u blocks loop %d at %u (upload %u)\n", (unsigned)addr, (unsigned)n, has_loop, (unsigned)loop, (unsigned)size); }
+#endif
+}
+
+/* The envelope over `samples` samples.  Between ticks only the counter
+ * moves; runs of ticks that change the level by the same amount are taken at
+ * once, and exponential decay is taken in runs short enough (an eighth of
+ * the level) that treating each run as linear stays within a few percent. */
+DS_FAST static void ds_adsr_advance(Voice *v, uint32_t samples)
+{
+    while (samples && v->phase != PH_OFF) {
+        Env *e = &v->adsr;
+        int32_t level = (int16_t)v->regs[VR_ENVX];
+        if (v->phase != PH_SUSTAIN) {
+            bool reached = v->phase == PH_DECAY ? level < v->adsr_target
+                         : e->decreasing ? level <= v->adsr_target
+                                         : level >= v->adsr_target;
+            if (reached) {
+                v->phase = (uint8_t)next_phase((Phase)v->phase);
+                voice_update_adsr(v);
+                continue;
+            }
+        }
+        uint32_t inc = e->counter_increment;
+        int32_t step = e->step;
+        const bool exp_down = e->exponential && e->decreasing;
+        if (e->exponential) {
+            if (e->decreasing) {
+                step = (step * level) >> 15;
+            } else if (level >= 0x6000) {
+                if (e->rate < 40) step >>= 2;
+                else if (e->rate >= 44) inc >>= 2;
+                else { step >>= 1; inc >>= 1; }
+            }
+        }
+        if (!inc || !step) return;
+        /* At the bound already: nothing more changes. */
+        const int32_t lo = !e->decreasing ? -0x8000 : e->phase_invert ? -0x8000 : 0;
+        const int32_t hi = !e->decreasing ? 0x7FFF : e->phase_invert ? 0 : 0x7FFF;
+        if ((step > 0 && level >= hi) || (step < 0 && level <= lo)) return;
+
+        uint32_t need = (0x8000u - e->counter + inc - 1) / inc;
+        if (need > samples) { e->counter += inc * samples; return; }
+        samples -= need;
+        e->counter = 0;
+        spu_ds_env_steps++;
+
+        const int32_t mag = step > 0 ? step : -step;
+        int32_t room = step > 0 ? hi - level : level - lo;
+        if (e->exponential && !e->decreasing && level < 0x6000)
+            room = 0x6000 - level;            /* the rate changes there */
+        uint32_t limit = (uint32_t)((room + mag - 1) / mag);
+        if (exp_down) {
+            uint32_t run = (uint32_t)(level / (8 * mag));
+            if (run < limit) limit = run;
+        }
+        if (v->phase != PH_SUSTAIN) {
+            int32_t gap = step > 0 ? v->adsr_target - level : level - v->adsr_target;
+            uint32_t to_target = gap <= 0 ? 1 : (uint32_t)((gap + mag - 1) / mag);
+            if (v->phase == PH_DECAY) to_target++;
+            if (to_target < limit) limit = to_target;
+        }
+        if (limit < 1) limit = 1;
+        const uint32_t period = (0x8000u + inc - 1) / inc;
+        const uint32_t avail = 1 + samples / period;
+        const uint32_t ticks = avail < limit ? avail : limit;
+        if (ticks > 1) {
+            samples -= (ticks - 1) * period;
+            if (ticks == avail) { e->counter = inc * samples; samples = 0; }
+        }
+        int32_t nl = level + step * (int32_t)ticks;
+        nl = nl < lo ? lo : nl > hi ? hi : nl;
+        v->regs[VR_ENVX] = (uint16_t)(int16_t)nl;
+    }
+}
+
+/* Play position over `samples` samples, for ENDX, the repeat address and
+ * one-shot voices that end. */
+DS_FAST static void ds_position_advance(unsigned n, Voice *v, uint32_t samples)
+{
+    if (!samples || v->phase == PH_OFF) return;
+    DsVoice *d = &ds_v[n];
+    if (!v->has_samples) {
+        v->block_flags = (uint8_t)ds_flags_at(v->current_address);
+        v->has_samples = true;
+        if ((v->block_flags & 0x04) && !v->ignore_loop_address)
+            v->regs[VR_REPEAT] = v->current_address;
+    }
+    uint32_t step = v->regs[VR_PITCH];
+    if (step > 0x3FFF) step = 0x3FFF;
+    v->counter += step * samples;
+    uint32_t k = (v->counter >> 12) / 28;
+    if (!k) return;
+    v->counter -= k * (28u << 12);
+
+    const uint32_t bit = 1u << n;
+    if (d->sample >= 0 && d->block != UINT16_MAX && !(non & bit)) {
+        const DsSample *s = &ds_sample[d->sample];
+        const uint32_t first = s->start / 8;
+        uint32_t at = d->block + k;
+        if (s->loop_flag && d->block < s->loop_block && at >= s->loop_block && !v->ignore_loop_address)
+            v->regs[VR_REPEAT] = (uint16_t)(first + s->loop_block * 2u);
+        if (at >= s->blocks) {
+            endx |= bit;
+            if (!s->loop_word) {
+                v->current_address = v->regs[VR_REPEAT] & ~1u;
+                voice_force_off(v);
+                return;
+            }
+            const uint32_t loop_at = first + s->loop_block * 2u;
+            if ((v->regs[VR_REPEAT] & ~1u) != (loop_at & 0xFFFFu)) {
+                /* The game moved the repeat address: walk the flags from there. */
+                d->block = UINT16_MAX;
+                v->current_address = v->regs[VR_REPEAT] & ~1u;
+                v->block_flags = (uint8_t)ds_flags_at(v->current_address);
+                return;
+            }
+            at = s->loop_block + (at - s->blocks) % (s->blocks - s->loop_block);
+        }
+        d->block = (uint16_t)at;
+        v->current_address = (uint16_t)(first + at * 2u);
+        v->block_flags = (uint8_t)ds_flags_at(v->current_address);
+        return;
+    }
+
+    while (k--) {
+        v->current_address += 2;
+        if (v->block_flags & 0x01) {
+            endx |= bit;
+            v->current_address = v->regs[VR_REPEAT] & ~1u;
+            if (!(v->block_flags & 0x02) && !(non & bit)) {
+                voice_force_off(v);
+                return;
+            }
+        }
+        v->block_flags = (uint8_t)ds_flags_at(v->current_address);
+        if ((v->block_flags & 0x04) && !v->ignore_loop_address)
+            v->regs[VR_REPEAT] = v->current_address;
+    }
+}
+
+static const DsSample *ds_find(uint32_t start)
+{
+    for (unsigned i = 0; i < ds_nsamples; i++)
+        if (ds_sample[i].start == start) return &ds_sample[i];
+    return NULL;
+}
+
+typedef struct { uint16_t hz; uint8_t vol, pan; } DsMix;
+
+DS_FAST static DsMix ds_mix_of(unsigned n, unsigned half)
+{
+    const Voice *v = &voice[n];
+    int32_t env = (int16_t)v->regs[VR_ENVX];
+    if (env < 0) env = -env;
+    int32_t l = v->left.current_level, r = v->right.current_level;
+    int32_t ml = main_vol[0].current_level, mr = main_vol[1].current_level;
+    l = l < 0 ? -l : l; r = r < 0 ? -r : r;
+    ml = ml < 0 ? -ml : ml; mr = mr < 0 ? -mr : mr;
+    l = (((l * env) >> 15) * ml) >> 15;
+    r = (((r * env) >> 15) * mr) >> 15;
+    if (!(spucnt & 0x4000)) l = r = 0;
+    int32_t sum = l + r;
+    unsigned vol = (unsigned)(sum >> 8);
+    if (vol > 127) vol = 127;
+    unsigned pan = sum ? (unsigned)(r * 127 / sum) : 64;
+    uint32_t pitch = v->regs[VR_PITCH];
+    if (pitch > 0x3FFF) pitch = 0x3FFF;
+    uint32_t f = (pitch * 44100u) >> (12 + half);
+    if (f > 0xFFFF) { f = 0xFFFF; spu_ds_capped++; }
+    if (f < 1) f = 1;
+    return (DsMix){ (uint16_t)f, (uint8_t)vol, (uint8_t)pan };
+}
+
+DS_FAST void spu_ds_run(unsigned frames)
+{
+    if (!ds_ready) return;
+    if (kon || koff) apply_keys();
+    const uint32_t keyed = ds_keyed;
+    ds_keyed = 0;
+    DsMix mix[SPU_VOICES];
+    uint32_t wanted = 0;
+    unsigned count = 0;
+    for (unsigned n = 0; n < SPU_VOICES; n++) {
+        Voice *v = &voice[n];
+        const uint32_t bit = 1u << n;
+        DsVoice *d = &ds_v[n];
+        if (keyed & bit) {
+            ds_release(n);
+            spu_ds_keyons++;
+            const DsSample *s = ds_find((uint32_t)v->regs[VR_ADDR] * 8);
+            d->sample = s ? (int16_t)(s - ds_sample) : -1;
+            d->block = 0;
+            if (non & bit) spu_ds_noise++;
+            else {
+                if (pmon & bit) spu_ds_pmon++;
+                if (!s) spu_ds_misses++;
+            }
+        }
+        if (v->phase == PH_OFF) continue;
+        uint32_t f = frames;
+        if (v->key_on_delay) {
+            if (v->key_on_delay == 4) endx &= ~(1u << n);
+            uint32_t d = v->key_on_delay < f ? v->key_on_delay : f;
+            v->key_on_delay = (uint8_t)(v->key_on_delay - d);
+            f -= d;
+        }
+        ds_adsr_advance(v, f);
+        /* Latch this field's gain before reaching ENDX clears ENVX. The DS
+         * plays the final partial field itself, even for a single block. */
+        if (v->phase != PH_OFF && d->sample >= 0 && !(non & bit)) {
+            const DsSample *s = &ds_sample[d->sample];
+            /* A displaced loop can restart; don't replay a missed attack. */
+            if ((keyed & bit) || ds_channel_of[n] >= 0 || s->loop_word) {
+                mix[n] = ds_mix_of(n, s->half);
+                wanted |= bit;
+                count++;
+            }
+        }
+        ds_position_advance(n, v, f);
+        if ((keyed & bit) && v->phase == PH_OFF) spu_ds_short++;
+    }
+
+    /* Compare all voices at this field's effective hardware volume, keeping
+     * incumbents on ties. Decide before sending any starts to the ARM7. */
+    while (count > DS_CHANNELS) {
+        unsigned victim = 0, lowest = 256;
+        for (unsigned n = 0; n < SPU_VOICES; n++) {
+            if (!(wanted & (1u << n))) continue;
+            unsigned priority = mix[n].vol * 2u + (ds_channel_of[n] >= 0);
+            if (priority < lowest) { lowest = priority; victim = n; }
+        }
+        if (ds_channel_of[victim] >= 0) spu_ds_steals++;
+        wanted &= ~(1u << victim);
+        count--;
+    }
+    for (unsigned n = 0; n < SPU_VOICES; n++)
+        if (!(wanted & (1u << n))) ds_release(n);
+
+    int next = 0;
+    for (unsigned n = 0; n < SPU_VOICES; n++) {
+        if (!(wanted & (1u << n))) continue;
+        int c = ds_channel_of[n];
+        DsMix m = mix[n];
+        if (c < 0) {
+            while (ds_voice_of[next] >= 0) next++;
+            c = next++;
+            const DsSample *s = &ds_sample[ds_v[n].sample];
+            uint32_t bytes = (s->words - s->loop_word) * 4;
+            spu_ds_msgs++;
+            if (ds_snd_play(c, s->ima, bytes, s->loop_word != 0, s->loop_word,
+                            m.hz, m.vol, m.pan) < 0) continue;
+            ds_channel_of[n] = (int8_t)c;
+            ds_voice_of[c] = (int8_t)n;
+        } else {
+            unsigned what = (m.hz != ds_sent_hz[c]) | (m.vol != ds_sent_vol[c]) << 1 |
+                            (m.pan != ds_sent_pan[c]) << 2;
+            if (!what) continue;
+            ds_snd_set(c, m.hz, m.vol, m.pan, what);
+            spu_ds_msgs += (what & 1) + ((what >> 1) & 1) + ((what >> 2) & 1);
+        }
+        ds_sent_hz[c] = m.hz;
+        ds_sent_vol[c] = m.vol;
+        ds_sent_pan[c] = m.pan;
+    }
+}
+#endif

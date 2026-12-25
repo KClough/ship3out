@@ -2,7 +2,14 @@
  * affine texture mapping, as the hardware did.  See wipe/gpu.h. */
 
 #include "wipe/gpu.h"
+#ifdef SHIP_DS3D
+#include "ds3d.h"
+#else
 #include "psyz/psyz_memory.h"
+#endif
+#ifndef SHIP_HOT
+#define SHIP_HOT
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -26,7 +33,155 @@ static void (*const classic_texture_hook)(const uint16_t *, int, int, int, int) 
  * on G's thread while the window draws; a stopped pool still splits, serially. */
 static GpuSplit *parallel;
 #else
+#ifdef SHIP_DS3D
+/* DS draws go directly to hardware. Keep lossless backing for PS1 uploads,
+ * not a framebuffer. A tile is one texture-page strip, 16 rows tall. */
+enum { TILE_W = 64, TILE_H = 16, TILE_WORDS = TILE_W * TILE_H };
+/* pitch == 0: blank or heap. Otherwise pixels points into LCDC VRAM,
+ * with 8-bit pages interleaving two strips. Never write through it: even
+ * invalidated pages may still be referenced by the geometry engine. */
+typedef struct { uint16_t *pixels; uint16_t nonzero, pitch; } VramTile;
+static VramTile tiles[VRAM_H / TILE_H][VRAM_W / TILE_W];
+
+const uint16_t *gpu_ds_mapped_row(unsigned x, unsigned y)
+{
+    static _Alignas(4) const uint16_t blank[TILE_W];
+    const VramTile *tile = &tiles[(y % VRAM_H) / TILE_H][(x % VRAM_W) / TILE_W];
+    if (!tile->pixels) return blank;
+    return tile->pixels + (y % TILE_H) * (tile->pitch ? tile->pitch : TILE_W);
+}
+
+/* Readback often visits a strip one pixel at a time. A cached strip only
+ * remains valid while its owner stays in immutable texture memory. */
+/* Glyph reads alternate between atlas and CLUT. */
+static const uint16_t *cached_strip[2];
+
+const uint16_t *gpu_ds_vram_row(unsigned x, unsigned y)
+{
+    static _Alignas(4) uint16_t strip[2][TILE_W];
+    static unsigned next;
+    const uint16_t *src = gpu_ds_mapped_row(x, y);
+    if (!tiles[(y % VRAM_H) / TILE_H][(x % VRAM_W) / TILE_W].pitch) return src;
+    if (cached_strip[0] == src) return strip[0];
+    if (cached_strip[1] == src) return strip[1];
+    next ^= 1;
+    ds3d_read_rows(strip[next], src, TILE_W, 1);
+    cached_strip[next] = src;
+    return strip[next];
+}
+
+static void restore_tile(VramTile *tile)
+{
+    uint16_t *pixels = malloc(TILE_WORDS * sizeof *pixels);
+    if (!pixels) {
+        fprintf(stderr, "DS VRAM spill allocation failed\n");
+        abort();
+    }
+    ds3d_read_rows(pixels, tile->pixels, tile->pitch, TILE_H);
+    cached_strip[0] = cached_strip[1] = NULL;
+    tile->pixels = pixels;
+    tile->pitch = 0;
+}
+
+/* Both 64- and 128-wide tiles lie entirely within one 32 KiB slot.
+ * Ownership follows physical storage, independent of cache invalidation. */
+void gpu_ds_evict(uint16_t *dst, unsigned words)
+{
+    for (unsigned y = 0; y < VRAM_H / TILE_H; ++y)
+        for (unsigned x = 0; x < VRAM_W / TILE_W; ++x) {
+            VramTile *tile = &tiles[y][x];
+            if (tile->pitch && (uintptr_t)tile->pixels - (uintptr_t)dst < words * sizeof *dst)
+                restore_tile(tile);
+        }
+}
+
+void gpu_ds_adopt(uint16_t *dst, unsigned x, unsigned y, unsigned strips)
+{
+    const unsigned pitch = strips * TILE_W;
+    for (unsigned r = 0; r < 256; r += TILE_H)
+        for (unsigned s = 0; s < strips; ++s) {
+            VramTile *tile = &tiles[(y + r) / TILE_H][(x / TILE_W + s) % (VRAM_W / TILE_W)];
+            if (!tile->pixels) continue;
+            if (!tile->pitch) free(tile->pixels);
+            tile->pixels = dst + r * pitch + s * TILE_W;
+            tile->pitch = pitch;
+        }
+    cached_strip[0] = cached_strip[1] = NULL;
+}
+
+/* Use otherwise idle slots during loading, before the first draw. A
+ * surviving half of an interleaved pair reserves both physical blocks. */
+void gpu_ds_pack(uint16_t *base, unsigned free_slots)
+{
+    enum { PER_SLOT = 256 / TILE_H };
+    uint16_t used[16] = {0};
+    for (unsigned y = 0; y < VRAM_H / TILE_H; ++y)
+        for (unsigned x = 0; x < VRAM_W / TILE_W; ++x) {
+            const VramTile *tile = &tiles[y][x];
+            if (!tile->pitch) continue;
+            unsigned block = (tile->pixels - base) / TILE_WORDS;
+            used[block / PER_SLOT] |= (tile->pitch == TILE_W ? 1u : 3u) << (block % PER_SLOT);
+        }
+    unsigned block = 0;
+    for (unsigned y = 0; y < VRAM_H / TILE_H; ++y)
+        for (unsigned x = 0; x < VRAM_W / TILE_W; ++x) {
+            VramTile *tile = &tiles[y][x];
+            if (!tile->pixels || tile->pitch) continue;
+            while (block < 16 * PER_SLOT &&
+                   (!(free_slots & (1u << (block / PER_SLOT))) ||
+                    (used[block / PER_SLOT] & (1u << (block % PER_SLOT))))) ++block;
+            if (block == 16 * PER_SLOT) return;
+            ds3d_texture_lcd(1);
+            uint16_t *dst = base + block++ * TILE_WORDS;
+            for (unsigned i = 0; i < TILE_WORDS; ++i) dst[i] = tile->pixels[i];
+            ds3d_texture_lcd(0);
+            free(tile->pixels);
+            tile->pixels = dst;
+            tile->pitch = TILE_W;
+        }
+}
+
+static void vram_put(unsigned x, unsigned y, uint16_t value)
+{
+    VramTile *tile = &tiles[(y % VRAM_H) / TILE_H][(x % VRAM_W) / TILE_W];
+    if (tile->pitch) restore_tile(tile);
+    if (!tile->pixels) {
+        if (!value) return;
+        tile->pixels = calloc(TILE_WORDS, sizeof(uint16_t));
+        if (!tile->pixels) {
+            fprintf(stderr, "DS VRAM allocation failed at %u,%u\n", x, y);
+            abort();
+        }
+    }
+    uint16_t *p = tile->pixels + (y % TILE_H) * TILE_W + x % TILE_W;
+    const uint16_t old = *p;
+    *p = value;
+    if (!old && value) ++tile->nonzero;
+    else if (old && !value && !--tile->nonzero) {
+        free(tile->pixels);
+        tile->pixels = NULL;
+    }
+}
+
+static void vram_copy_row(uint16_t *out, unsigned y)
+{
+    for (unsigned x = 0; x < VRAM_W; x += TILE_W)
+        memcpy(out + x, gpu_ds_vram_row(x, y), TILE_W * sizeof(uint16_t));
+}
+
+#ifdef DS_MEMORY_STATS
+unsigned gpu_ds_vram_bytes(void)
+{
+    unsigned bytes = sizeof tiles;
+    for (unsigned y = 0; y < VRAM_H / TILE_H; ++y)
+        for (unsigned x = 0; x < VRAM_W / TILE_W; ++x)
+            if (tiles[y][x].pixels && !tiles[y][x].pitch) bytes += TILE_WORDS * sizeof(uint16_t);
+    return bytes;
+}
+#endif
+#else
 static uint16_t vram[VRAM_W * VRAM_H];
+#endif
 GpuSplit *_Atomic gpu_parallel_rows;
 void (*gpu_list_profile)(bool entering);
 /* G starts and stops the pool on the thread that draws. */
@@ -35,19 +190,54 @@ void (*gpu_list_profile)(bool entering);
 
 /* COLOUR_TRUE shadow at 8 bits per channel, read only by the display; VRAM
  * stays authoritative for textures, copies and read-back. */
+#ifdef SHIP_DS
+static uint8_t    vram_hi[3]; /* COLOUR_TRUE is off on the DS */
+#else
 static uint8_t    vram_hi[VRAM_W * VRAM_H * 3];
+#endif
 static ColourMode colour_mode = COLOUR_TRUNCATE;
 
 #ifndef SHIP_CLASSIC_RASTER
-void gpu_set_colour(ColourMode mode) { colour_mode = mode; }
+void gpu_set_colour(ColourMode mode)
+{
+#ifdef SHIP_DS
+    if (mode == COLOUR_TRUE) mode = COLOUR_TRUNCATE;
+#endif
+    colour_mode = mode;
+}
 
-void gpu_copy_vram(uint16_t *out) { memcpy(out, vram, sizeof vram); }
+void gpu_copy_vram(uint16_t *out)
+{
+#ifdef SHIP_DS3D
+    for (unsigned y = 0; y < VRAM_H; ++y) vram_copy_row(out + y * VRAM_W, y);
+#else
+    memcpy(out, vram, sizeof vram);
+#endif
+}
 
 void (*gpu_texture_hook)(const uint16_t *, int, int, int, int);
 
+#endif
+
+static void observe_texture(int x, int y, int w, int h)
+{
+    if (!gpu_texture_hook) return;
+#ifdef SHIP_DS3D
+    /* Only a full-image observer needs contiguous storage. */
+    uint16_t *snapshot = malloc(VRAM_W * VRAM_H * sizeof(uint16_t));
+    if (!snapshot) abort();
+    gpu_copy_vram(snapshot);
+    gpu_texture_hook(snapshot, x, y, w, h);
+    free(snapshot);
+#else
+    gpu_texture_hook(vram, x, y, w, h);
+#endif
+}
+
+#ifndef SHIP_CLASSIC_RASTER
 void gpu_observe_vram(void)
 {
-    if (gpu_texture_hook) gpu_texture_hook(vram, 0, 0, VRAM_W, VRAM_H);
+    observe_texture(0, 0, VRAM_W, VRAM_H);
 }
 #endif
 
@@ -98,7 +288,11 @@ enum { disp_24bit = false };
 
 static inline uint16_t vram_get(int x, int y)
 {
+#ifdef SHIP_DS3D
+    return gpu_ds_vram_row(x, y)[x & (TILE_W - 1)];
+#else
     return vram[(y & (VRAM_H - 1)) * VRAM_W + (x & (VRAM_W - 1))];
+#endif
 }
 
 static inline int vram_at(int x, int y)
@@ -115,7 +309,9 @@ static inline int vram_at(int x, int y)
  * includes the VRAM pointer itself where it is one. */
 typedef struct { uint16_t *px; ColourMode mode; bool set, check; uint8_t *rgb; } Store;
 
+#ifndef SHIP_DS3D
 static inline Store store_now(void) { return (Store){ vram, colour_mode, mask_set, mask_check, vram_hi }; }
+#endif
 
 /* One pixel to both buffers under one mask test.  `r`,`g`,`b` are the
  * untruncated colour, used only in COLOUR_TRUE. */
@@ -241,6 +437,9 @@ static void style_state(Style *s)
     s->mask_check = mask_check;
 }
 
+enum { MIN_SPLIT_PIXELS = 32768 };
+
+#ifndef SHIP_DS3D
 /* A draw's state for its pixel loop, read into registers once. */
 typedef struct {
     Style s;
@@ -467,8 +666,6 @@ static bool overlaps_x(int lo, int hi, int start, int width)
 {
     return (hi >= start && lo < start + width) || lo < start + width - VRAM_W;
 }
-
-enum { MIN_SPLIT_PIXELS = 32768 };
 
 static bool independent(const Style *s, int x, int right, int y, int end)
 {
@@ -737,7 +934,10 @@ typedef struct {
 } Draw;
 /* Larger Classic batches spread the cost of waking the raster workers.
  * Every band scans the batch: keep rejection independent of triangle data. */
-#ifdef SHIP_CLASSIC_RASTER
+#if defined(SHIP_DS)
+/* No row splitting on the DS (gpu_parallel_rows stays NULL), so no batches. */
+enum { DRAW_CAPACITY = 1 };
+#elif defined(SHIP_CLASSIC_RASTER)
 enum { DRAW_CAPACITY = 1024 };
 #else
 enum { DRAW_CAPACITY = 256 };
@@ -790,6 +990,11 @@ static Draw *queue_draw(const Style *s, int y, int end, int width)
 static void triangle(const Vertex *v0_in, const Vertex *v1_in, const Vertex *v2_in,
                      const Style *s)
 {
+#ifdef DS_NULL_RASTER
+    /* Measurement build: what is left if the DS 3D hardware drew every triangle. */
+    (void)v0_in; (void)v1_in; (void)v2_in; (void)s;
+    return;
+#endif
     /* Sort by y, tracking which vertex is top-left, for attribute stepping */
     const Vertex *v0 = v0_in, *v1 = v1_in, *v2 = v2_in;
     unsigned tl = 0;
@@ -918,6 +1123,7 @@ static void rectangle(int x, int y, int w, int h, Rgb c, const Style *s,
         parallel(rect_rows, &rect, first, end);
     else rect_rows(&rect, first, end);
 }
+#endif
 
 /* ---- the command stream ------------------------------------------------ */
 
@@ -941,12 +1147,14 @@ static inline int16_t coord(uint32_t word)
     return (int16_t)(v & 0x400 ? v - 0x800 : v);
 }
 
+#ifndef SHIP_DS3D
 static Vertex vertex(uint32_t xy, uint32_t uv, Rgb c, bool textured)
 {
     Vertex v = { coord(xy) + off_x, coord(xy >> 16) + off_y, 0, 0, c };
     if (textured) { v.u = (int)(uv & 0xFF); v.v = (int)((uv >> 8) & 0xFF); }
     return v;
 }
+#endif
 
 static Rgb colour_of(uint32_t word)
 {
@@ -963,8 +1171,21 @@ static void set_tex_page(uint32_t word)
     page.depth = (int)((word >> 7) & 3);
 }
 
-static void draw_polygon(void)
+#ifdef SHIP_DS3D
+/* The DS reads the command words itself; only the page it names stays here,
+ * as the PS1 keeps it for later commands. */
+static inline void ds_polygon(const uint32_t *w)
 {
+    const uint32_t cmd = w[0] >> 24;
+    if (cmd & 4) set_tex_page(w[(cmd & 0x10) ? 5 : 4] >> 16);
+    ds3d_gp0_poly(w, off_x, off_y, (unsigned)(page.x / 64) | (unsigned)(page.y / 256) << 4 |
+                  (cmd == DS3D_ADD_G4 || cmd == DS3D_ADD_F4 ? 1u : (unsigned)page.blend) << 5 |
+                  (unsigned)page.depth << 7);
+}
+#endif
+SHIP_HOT static void draw_polygon(void)
+{
+#ifndef SHIP_DS3D
     uint32_t cmd = fifo[0] >> 24;
     Style s = {.textured = cmd & 4, .gouraud = cmd & 0x10, .semi = cmd & 2, .raw = cmd & 1};
     /* Only interpolated or modulated polygons are dithered. */
@@ -992,6 +1213,9 @@ static void draw_polygon(void)
     style_state(&s);
     triangle(&v[0], &v[1], &v[2], &s);
     if (verts == 4) triangle(&v[1], &v[3], &v[2], &s);
+#else
+    ds_polygon(fifo);
+#endif
 }
 
 static void draw_rect(void)
@@ -1019,7 +1243,19 @@ static void draw_rect(void)
     else if (size == 2) { rw = rh = 8; }
     else { rw = rh = 16; }
 
+#ifdef SHIP_DS3D
+    {
+        const int x = coord(xy) + off_x, y = coord(xy >> 16) + off_y;
+        Ds3dVertex d[4] = {{x, y, u, v, c.r, c.g, c.b}, {x + rw, y, u + rw, v, c.r, c.g, c.b},
+                           {x, y + rh, u, v + rh, c.r, c.g, c.b}, {x + rw, y + rh, u + rw, v + rh, c.r, c.g, c.b}};
+        unsigned page_word = (unsigned)(page.x / 64) | (unsigned)(page.y / 256) << 4 |
+                             (cmd == DS3D_ADD_TILE ? 1u : (unsigned)page.blend) << 5 | (unsigned)page.depth << 7;
+        ds3d_poly(d, 4, (s.textured ? DS3D_TEXTURED : 0) | (s.semi ? DS3D_SEMI : 0) | (s.raw ? DS3D_RAW : 0),
+                  page_word, (unsigned)(s.clut_x / 16) | (unsigned)s.clut_y << 6);
+    }
+#else
     rectangle(coord(xy) + off_x, coord(xy >> 16) + off_y, rw, rh, c, &s, u, v);
+#endif
 }
 
 /* Lines walk the dominant axis in fixed point: 32 fractional bits for
@@ -1050,6 +1286,9 @@ static inline int sext11(int v)
 static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
                          bool semi)
 {
+#ifdef SHIP_DS3D
+    ds3d_line(x0, y0, x1, y1, c0.r, c0.g, c0.b, c1.r, c1.g, c1.b, semi ? 1 | (page.blend << 1) : 0);
+#else
     /* Same 1023x511 span limit as polygons, between the endpoints as sent. */
     if ((x1 > x0 ? x1 - x0 : x0 - x1) > 1023 ||
         (y1 > y0 ? y1 - y0 : y0 - y1) > 511) return;
@@ -1101,6 +1340,7 @@ static void line_segment(int x0, int y0, int x1, int y1, Rgb c0, Rgb c1,
         curx += dxdk; cury += dydk;
         curr += drdk; curg += dgdk; curb += dbdk;
     }
+#endif
 }
 
 /* A polyline keeps taking vertices (each preceded by a colour when shaded)
@@ -1128,6 +1368,23 @@ static void draw_line(void)
 
     int x0 = coord(xy0) + off_x, y0 = coord(xy0 >> 16) + off_y;
     int x1 = coord(xy1) + off_x, y1 = coord(xy1 >> 16) + off_y;
+#ifdef SHIP_DS3D
+    if (cmd == 0x52) {
+        /* The debris bank emits additive Gouraud segments. Hardware model
+         * lists bypass GP0, so the last sprite's page is not their ABR.
+         * Give the DS a real strip for interpolating the alpha ramp: the
+         * degenerate line primitive can lose the bright end entirely. */
+        const int dx = abs(x1 - x0), dy = abs(y1 - y0);
+        const int w = dy > dx ? 2 : 0, h = dy > dx ? 0 : 2;
+        if (!dx && !dy) x1 += 2;
+        const Ds3dVertex strip[4] = {
+            {x0, y0, 0, 0, c0.r, c0.g, c0.b}, {x1, y1, 0, 0, c1.r, c1.g, c1.b},
+            {x0 + w, y0 + h, 0, 0, c0.r, c0.g, c0.b}, {x1 + w, y1 + h, 0, 0, c1.r, c1.g, c1.b},
+        };
+        ds3d_poly(strip, 4, DS3D_GOURAUD | DS3D_SEMI, 1u << 5, 0);
+        return;
+    }
+#endif
     line_segment(x0, y0, x1, y1, c0, c1, (cmd & 2) != 0);
 
     if (cmd & 8) {
@@ -1190,6 +1447,11 @@ static void scaled_run(int x, int y, int count)
 /* `n` pixels from VRAM index `i` in one colour, sixteen at a time. */
 static void fill_run(int i, int n, uint16_t colour, const uint8_t *hi16)
 {
+#ifdef SHIP_DS3D
+    (void)hi16;
+    const int x = i % VRAM_W, y = i / VRAM_W;
+    for (int k = 0; k < n; ++k) vram_put(x + k, y, colour);
+#else
     const uint64_t four = colour * UINT64_C(0x0001000100010001);
     uint16_t *px = &vram[i];
     for (int k = 0; k < n; k += 4) memcpy(px + k, &four, sizeof four);
@@ -1197,6 +1459,7 @@ static void fill_run(int i, int n, uint16_t colour, const uint8_t *hi16)
         for (int k = 0; k < n; k += 16) memcpy(&vram_hi[(size_t)(i + k) * 3], hi16, 48);
 #ifdef SHIP_CLASSIC_RASTER
     if (scaled.scale) scaled_run(i % VRAM_W, i / VRAM_W, n);
+#endif
 #endif
 }
 
@@ -1217,12 +1480,22 @@ static void fill_rect(void)
         hi16[k * 3 + 2] = (uint8_t)hi.b;
     }
     const uint8_t *shadow = colour_mode == COLOUR_TRUE ? hi16 : NULL;
+#ifdef SHIP_DS3D
+    /* Fills on the drawing buffer become DS clears or quads; others are VRAM. */
+    if (x < area_x1 + 1 && x + w > area_x0 && y < area_y1 + 1 && y + h > area_y0) {
+        ds3d_fill(x, y, w, h, c.r, c.g, c.b);
+        return;
+    }
+#endif
     const int run = VRAM_W - x < w ? VRAM_W - x : w;
     for (int row = 0; row < h; row++) {
         const int line = vram_at(0, y + row);
         fill_run(line + x, run, colour, shadow);
         fill_run(line, w - run, colour, shadow);
     }
+#ifdef SHIP_DS3D
+    ds3d_vram_written(x, y, w, h);
+#endif
 }
 
 static void copy_vram(void)
@@ -1230,9 +1503,22 @@ static void copy_vram(void)
     int sx = (int)(fifo[1] & 0x3FF), sy = (int)((fifo[1] >> 16) & 0x1FF);
     int dx = (int)(fifo[2] & 0x3FF), dy = (int)((fifo[2] >> 16) & 0x1FF);
     int w = (int)(((fifo[3] - 1) & 0x3FF) + 1), h = (int)((((fifo[3] >> 16) - 1) & 0x1FF) + 1);
+#if defined(DS_MEMORY_STATS) && defined(SHIP_DS3D)
+    fprintf(stderr, "VRAM copy %d,%d -> %d,%d %dx%d\n", sx, sy, dx, dy, w, h);
+#endif
+#ifndef SHIP_DS3D
     const Store st = store_now();
+#endif
+#ifdef GP0_HIST
+    { static int n; if (n++ % 200 == 0) fprintf(stderr, "copy_vram %d,%d -> %d,%d size %dx%d\n", sx, sy, dx, dy, w, h); }
+#endif
     for (int row = 0; row < h; row++)
         for (int col = 0; col < w; col++) {
+#ifdef SHIP_DS3D
+            uint16_t v = vram_get(sx + col, sy + row);
+            if (mask_check && (vram_get(dx + col, dy + row) & 0x8000)) continue;
+            vram_put(dx + col, dy + row, mask_set ? v | 0x8000 : v);
+#else
             int      si = vram_at(sx + col, sy + row);
             int      di = vram_at(dx + col, dy + row);
             uint16_t v  = vram[si];
@@ -1243,8 +1529,12 @@ static void copy_vram(void)
 #ifdef SHIP_CLASSIC_RASTER
             if (scaled.scale) scaled_run(di % VRAM_W, di / VRAM_W, 1);
 #endif
+#endif
         }
-    if (gpu_texture_hook) gpu_texture_hook(vram, dx, dy, w, h);
+    observe_texture(dx, dy, w, h);
+#ifdef SHIP_DS3D
+    ds3d_vram_written(dx, dy, w, h);
+#endif
 }
 
 /* How many words a command needs before it can run. */
@@ -1267,6 +1557,9 @@ static unsigned command_length(uint32_t word)
         return n;
     }
     switch (cmd) {
+#ifdef SHIP_DS3D
+    case 0xEF: return 2;
+#endif
     case 0x02: return 3;
     case 0x80: return 4;
     case 0xA0: case 0xC0: return 3;
@@ -1277,11 +1570,40 @@ static unsigned command_length(uint32_t word)
     return 1;
 }
 
+#ifdef GP0_HIST
+unsigned gp0_hist[256];
+#endif
+#ifdef GP0_SRC
+#include <stdio.h>
+static struct { const void *pc; unsigned cmd, n; } gp0_src[96];
+void gp0_src_note(unsigned cmd, const void *pc)
+{
+    for (unsigned k = 0; k < 96; ++k) {
+        if (gp0_src[k].pc == pc && gp0_src[k].cmd == cmd) { ++gp0_src[k].n; return; }
+        if (!gp0_src[k].pc) { gp0_src[k].pc = pc; gp0_src[k].cmd = cmd; gp0_src[k].n = 1; return; }
+    }
+}
+void gp0_src_dump(void)
+{
+    fprintf(stderr, "GP0 sources:");
+    for (unsigned k = 0; k < 96 && gp0_src[k].pc; ++k)
+        if (gp0_src[k].n >= 25) fprintf(stderr, " %02X@%08x:%u", gp0_src[k].cmd, (unsigned)(uintptr_t)gp0_src[k].pc, gp0_src[k].n / 25);
+    fprintf(stderr, "\n");
+    for (unsigned k = 0; k < 96; ++k) gp0_src[k].pc = 0;
+}
+#endif
 static void run_command(void)
 {
     unsigned cmd = fifo[0] >> 24;
+#ifdef GP0_HIST
+    ++gp0_hist[cmd];
+#endif
 
     if (cmd >= 0x20 && cmd < 0x40) { draw_polygon(); return; }
+#ifdef SHIP_DS3D
+    if (cmd == 0xEF) { ds3d_job((const Ds3dJob *)(uintptr_t)fifo[1]); return; }
+    if (cmd == 0xEE) { ds3d_slot(fifo[0] & 0xFFFF); return; }
+#endif
     if (cmd == 0xE1) {
         set_tex_page(fifo[0]);
         tex_dither = (fifo[0] >> 9) & 1;
@@ -1306,6 +1628,9 @@ static void run_command(void)
         env_offset = fifo[0] & 0x3FFFFFu;
         if (off_x & 0x400) off_x -= 0x800;
         if (off_y & 0x400) off_y -= 0x800;
+#ifdef SHIP_DS3D
+        ds3d_offset(off_x, off_y);
+#endif
         return;
     case 0xE6:
         mask_set   = (fifo[0] & 1) != 0;
@@ -1314,7 +1639,9 @@ static void run_command(void)
     default:
         break;
     }
+#ifndef SHIP_DS3D
     flush_draws();
+#endif
     if (cmd >= 0x40 && cmd < 0x60) { draw_line(); return; }
     if (cmd >= 0x80 && cmd < 0xA0) { copy_vram(); return; }
 
@@ -1334,6 +1661,9 @@ static void run_command(void)
         xfer_h = (int)((((fifo[2] >> 16) - 1) & 0x1FF) + 1);
         xfer_col = xfer_row = 0;
         xfer_out = true;
+#if defined(DS_MEMORY_STATS) && defined(SHIP_DS3D)
+        fprintf(stderr, "VRAM read %d,%d %dx%d\n", xfer_x, xfer_y, xfer_w, xfer_h);
+#endif
         return;
     }
 
@@ -1349,6 +1679,9 @@ static void run_command(void)
         area_x1 = (int)(fifo[0] & 0x3FF);
         area_y1 = (int)((fifo[0] >> 10) & 0x1FF);
         env_area_br = fifo[0] & 0xFFFFFFu;
+#ifdef SHIP_DS3D
+        ds3d_area(area_x0, area_y0, area_x1, area_y1);
+#endif
         break;
     default:
         break;
@@ -1358,13 +1691,16 @@ static void run_command(void)
 #ifdef SHIP_CLASSIC_RASTER
 static inline void classic_word(uint32_t word)
 #else
-void gpu_gp0(uint32_t word)
+SHIP_HOT void gpu_gp0(uint32_t word)
 #endif
 {
     if (xfer_in) {
         /* Two texels per word, left to right, wrapping at the rectangle. */
         for (int half = 0; half < 2 && xfer_row < xfer_h; half++) {
             uint16_t v = (uint16_t)(word >> (16 * half));
+#ifdef SHIP_DS3D
+            vram_put(xfer_x + xfer_col, xfer_y + xfer_row, v);
+#else
             int      i = vram_at(xfer_x + xfer_col, xfer_y + xfer_row);
             vram[i] = v;
             if (colour_mode == COLOUR_TRUE) {
@@ -1372,6 +1708,7 @@ void gpu_gp0(uint32_t word)
                 vram_hi[i * 3 + 1] = (uint8_t)expand5((v >> 5) & 31);
                 vram_hi[i * 3 + 2] = (uint8_t)expand5((v >> 10) & 31);
             }
+#endif
             if (++xfer_col == xfer_w) { xfer_col = 0; xfer_row++; }
 #ifdef SHIP_CLASSIC_RASTER
             if (scaled.scale) scaled_run(i % VRAM_W, i / VRAM_W, 1);
@@ -1379,7 +1716,10 @@ void gpu_gp0(uint32_t word)
         }
         if (xfer_row >= xfer_h) {
             xfer_in = false;
-            if (gpu_texture_hook) gpu_texture_hook(vram, xfer_x, xfer_y, xfer_w, xfer_h);
+            observe_texture(xfer_x, xfer_y, xfer_w, xfer_h);
+#ifdef SHIP_DS3D
+            ds3d_vram_written(xfer_x, xfer_y, xfer_w, xfer_h);
+#endif
         }
         return;
     }
@@ -1397,6 +1737,7 @@ void gpu_gp0(uint32_t word)
 }
 
 #ifndef SHIP_CLASSIC_RASTER
+#ifndef SHIP_DS3D
 /* Lists are synchronous. No row jobs or aside draws are active at the
  * checkpoint. Keep the native pixels and true-colour shadow, not the
  * resizable RGB scanout, host colour setting, hooks or batch scratch. */
@@ -1421,17 +1762,94 @@ bool ship_gpu_memory(ShipPsyzVisit visit, void *ctx)
 #undef SAVE
     return true;
 }
+#endif
 
-void gpu_gp0_list(const uint32_t *words, int count)
+SHIP_HOT void gpu_gp0_list(const uint32_t *words, int count)
 {
     if (!count) return;
     if (gpu_list_profile) gpu_list_profile(true);
+#ifndef SHIP_DS3D
+    /* Hardware polygons and rectangles never enter the CPU row batch. */
     batching = parallel != NULL;
+#endif
     for (int i = 0; i < count; ++i) gpu_gp0(words[i]);
+#ifndef SHIP_DS3D
     flush_draws();
     batching = false;
+#endif
     if (gpu_list_profile) gpu_list_profile(false);
 }
+
+#ifdef SHIP_DS3D
+/* Nintendo DS: whole commands straight from an ordering-table packet,
+ * without the word-at-a-time path; anything partial, streamed or a transfer
+ * falls back to it. */
+SHIP_HOT void gpu_gp0_packet(const uint32_t *words, int count)
+{
+    while (count > 0) {
+        if (!xfer_in && !poly_active && !fifo_len) {
+#ifndef DS3D_TIMING
+            /* The commands that come most, run from the packet itself: the
+             * same work as run_command() does for them, without the copy. */
+            const uint32_t w0 = words[0], cmd = w0 >> 24;
+            if (cmd >= 0x20 && cmd < 0x40) {
+                const unsigned verts = (cmd & 8) ? 4 : 3;
+                const unsigned want = 1 + verts * (1 + ((cmd >> 2) & 1)) + ((cmd & 0x10) ? verts - 1 : 0);
+                if (want <= (unsigned)count) {
+#ifdef GP0_HIST
+                    ++gp0_hist[cmd];
+#endif
+                    ds_polygon(words);
+                    words += want;
+                    count -= (int)want;
+                    continue;
+                }
+            } else if (cmd == 0xEF && count >= 2) {
+                /* A DS job (model, track, sky): run it from the packet. */
+#ifdef GP0_HIST
+                ++gp0_hist[cmd];
+#endif
+                ds3d_job((const Ds3dJob *)(uintptr_t)words[1]);
+                words += 2;
+                count -= 2;
+                continue;
+            } else if (cmd == 0xEE) {
+#ifdef GP0_HIST
+                ++gp0_hist[cmd];
+#endif
+                ds3d_slot(w0 & 0xFFFF);
+                ++words;
+                --count;
+                continue;
+            }
+#endif
+            const unsigned want = command_length(words[0]);
+            if (want <= (unsigned)count && want <= FIFO_MAX) {
+                for (unsigned k = 0; k < want; ++k) fifo[k] = words[k];
+                fifo_want = want;
+#ifdef DS3D_TIMING
+                {
+                    extern uint32_t ds3d_now(void);
+                    extern uint32_t ds3d_t_class[4], ds3d_n_class[4];
+                    const unsigned c = words[0] >> 24, k = c == 0xEF ? 0 : c >= 0x20 && c < 0x40 ? 1 : c >= 0x60 && c < 0x80 ? 2 : 3;
+                    const uint32_t t = ds3d_now();
+                    run_command();
+                    ds3d_t_class[k] += ds3d_now() - t;
+                    ++ds3d_n_class[k];
+                }
+#else
+                run_command();
+#endif
+                words += want;
+                count -= (int)want;
+                continue;
+            }
+        }
+        gpu_gp0(*words++);
+        --count;
+    }
+}
+#endif
 
 /* The drawing state a list sent between the game's own may change. */
 static struct {
@@ -1509,6 +1927,9 @@ void gpu_gp1(uint32_t word)
     case 0x05:
         disp_x = (int)(word & 0x3FF);
         disp_y = (int)((word >> 10) & 0x1FF);
+#ifdef SHIP_DS3D
+        ds3d_display(disp_x, disp_y);
+#endif
         break;
     case 0x06:
         hrange_x1 = (int)(word & 0xFFF);
@@ -1627,6 +2048,11 @@ static void gpu_reset(void)
     mask_set = mask_check = false;
 }
 
+#if defined(SHIP_DS) && !defined(SHIP_DS3D)
+/* The DS samples VRAM straight into its own frame buffer: no scanout copy. */
+const uint16_t *gpu_vram_ds(void) { return vram; }
+#endif
+
 void gpu_display_rect(int *x, int *y, int *w, int *h)
 {
     *x = disp_x; *y = disp_y;
@@ -1691,15 +2117,21 @@ static void compose_rows(const void *data, int y, int end)
     for (; y < end; y++) {
         const int line = ((top + y) & (VRAM_H - 1)) * VRAM_W;
         uint8_t *out = display->rgb + (size_t)y * display->stride;
+#ifdef SHIP_DS3D
+        uint16_t row[VRAM_W];
+        vram_copy_row(row, line / VRAM_W);
+#else
+        const uint16_t *row = vram + line;
+#endif
         if (rgb24) {
             /* Packed triples, wrapping at the end of the VRAM row. */
-            copy_ring(out, (const uint8_t *)&vram[line], VRAM_W * 2, (size_t)left * 2, (size_t)vram_w * 3);
+            copy_ring(out, (const uint8_t *)row, VRAM_W * 2, (size_t)left * 2, (size_t)vram_w * 3);
         } else if (true_colour) {
             copy_ring(out, &vram_hi[(size_t)line * 3], VRAM_W * 3, (size_t)left * 3, (size_t)vram_w * 3);
         } else {
             const int run = VRAM_W - left < vram_w ? VRAM_W - left : vram_w;
-            expand_run(out, &vram[line + left], run, wide);
-            expand_run(out + run * 3, &vram[line], vram_w - run, wide);
+            expand_run(out, row + left, run, wide);
+            expand_run(out + run * 3, row, vram_w - run, wide);
         }
         if (width > vram_w) memset(out + vram_w * 3, 0, (size_t)(width - vram_w) * 3);
     }

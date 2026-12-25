@@ -1,8 +1,19 @@
 /* The GTE (COP2).  Relies on arithmetic right shift of negatives (asserted
  * below); MAC1..3 accumulate across 44 bits, so accumulation is int64_t. */
 
+#define WIPE_GTE_IMPL
 #include "wipe/gte.h"
+#if defined(SHIP_DS3D) && !defined(SHIP_HOT)
+/* Nintendo DS: the per-face paths run from ITCM, the ARM9's zero-wait code
+ * memory; from main RAM their instruction-cache misses dominated. */
+#define SHIP_HOT_STR2(x) #x
+#define SHIP_HOT_STR(x) SHIP_HOT_STR2(x)
+#define SHIP_HOT __attribute__((section(".itcm.text." SHIP_HOT_STR(__LINE__) "." SHIP_HOT_STR(__COUNTER__))))
+#elif !defined(SHIP_HOT)
+#define SHIP_HOT
+#endif
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -110,8 +121,14 @@ static void undefined_code_read(unsigned i, uint32_t origin, void *caller)
     abort();
 }
 
-uint32_t gte_read_data(const Gte *g, unsigned index)
+#ifdef GTE_HIST
+extern unsigned gte_n_read, gte_n_write;
+#endif
+SHIP_HOT uint32_t gte_read_data(const Gte *g, unsigned index)
 {
+#ifdef GTE_HIST
+    ++gte_n_read;
+#endif
     unsigned i = index & 31;
     uint32_t origin = i == 6 ? g->code_origin[0] :
         i >= 20 && i <= 22 ? g->code_origin[i - 19] : 0;
@@ -134,8 +151,11 @@ void gte_write_rgbc_undefined(Gte *g, uint32_t rgb, uint32_t origin)
     g->code_origin[0] = origin;
 }
 
-void gte_write_data(Gte *g, unsigned index, uint32_t value)
+SHIP_HOT void gte_write_data(Gte *g, unsigned index, uint32_t value)
 {
+#ifdef GTE_HIST
+    ++gte_n_write;
+#endif
     unsigned i = index & 0x1F;
     switch (i) {
     case 0: case 2: case 4:
@@ -360,7 +380,7 @@ static void push_colour(Gte *g)
     uint8_t r = saturate_colour(g, (int32_t)sar(g->mac[1], 4), 21);
     uint8_t gg = saturate_colour(g, (int32_t)sar(g->mac[2], 4), 20);
     uint8_t b = saturate_colour(g, (int32_t)sar(g->mac[3], 4), 19);
-    memmove(g->rgb[0], g->rgb[1], 2 * sizeof(g->rgb[0]));
+    for (int k = 0; k < 4; ++k) { g->rgb[0][k] = g->rgb[1][k]; g->rgb[1][k] = g->rgb[2][k]; }
     g->rgb[2][0] = r; g->rgb[2][1] = gg; g->rgb[2][2] = b;
     g->rgb[2][3] = g->rgbc[3];
     g->code_origin[1] = g->code_origin[2];
@@ -376,7 +396,8 @@ static void push_sz(Gte *g, uint16_t value)
 
 static void push_sxy(Gte *g, int16_t x, int16_t y)
 {
-    memmove(g->sxy[0], g->sxy[1], 2 * sizeof(g->sxy[0]));
+    g->sxy[0][0] = g->sxy[1][0]; g->sxy[0][1] = g->sxy[1][1];
+    g->sxy[1][0] = g->sxy[2][0]; g->sxy[1][1] = g->sxy[2][1];
     g->sxy[2][0] = x; g->sxy[2][1] = y;
 }
 
@@ -449,14 +470,25 @@ static int64_t divide(Gte *g)
 
 /* ---- operations -------------------------------------------------------- */
 
-static void op_rtps(Gte *g, int index, int sf, int lm, int depth)
+SHIP_HOT static void op_rtps(Gte *g, int index, int sf, int lm, int depth)
 {
     const int16_t *vec = g->v[index];
     int64_t full = 0;
+    /* With |TR| below 2^30 no partial sum can leave the 44-bit range, so the
+     * per-step overflow checks would never fire and are skipped. */
+    const bool small = ((uint32_t)g->tr[0] + 0x40000000u) < 0x80000000u &&
+                       ((uint32_t)g->tr[1] + 0x40000000u) < 0x80000000u &&
+                       ((uint32_t)g->tr[2] + 0x40000000u) < 0x80000000u;
     for (int row = 0; row < 3; row++) {
-        int64_t acc = check_mac(g, row + 1, (int64_t)g->tr[row] * 4096);
-        for (int col = 0; col < 3; col++)
-            acc = check_mac(g, row + 1, acc + (int64_t)g->rt[row][col] * vec[col]);
+        int64_t acc;
+        if (small)
+            acc = (int64_t)g->tr[row] * 4096 + (int32_t)(g->rt[row][0] * vec[0]) +
+                  (int32_t)(g->rt[row][1] * vec[1]) + (int32_t)(g->rt[row][2] * vec[2]);
+        else {
+            acc = check_mac(g, row + 1, (int64_t)g->tr[row] * 4096);
+            for (int col = 0; col < 3; col++)
+                acc = check_mac(g, row + 1, acc + (int64_t)g->rt[row][col] * vec[col]);
+        }
         store_mac(g, row + 1, sar(acc, sf));
         if (row == 2) full = acc;
     }
@@ -490,6 +522,99 @@ static void op_rtps(Gte *g, int index, int sf, int lm, int depth)
         g->mac[0] = (int32_t)value;
         g->ir[0] = saturate_ir0(g, sar(value, 12));
     }
+}
+
+/* RTPS without the flag bookkeeping, for the common case where no step
+ * saturates or overflows: then every flag is clear and the registers match
+ * op_rtps exactly. Returns false, having changed nothing, otherwise. */
+SHIP_HOT static bool rtps_fast(Gte *g, int index, int sf, int lm, int depth)
+{
+    const int16_t *vec = g->v[index];
+    const int32_t t0 = g->tr[0], t1 = g->tr[1], t2 = g->tr[2];
+    /* |TR| < 2^30 keeps every partial sum inside the 44-bit accumulator. */
+    if (((uint32_t)t0 + 0x40000000u) >= 0x80000000u || ((uint32_t)t1 + 0x40000000u) >= 0x80000000u ||
+        ((uint32_t)t2 + 0x40000000u) >= 0x80000000u) return false;
+    const int32_t v0 = vec[0], v1 = vec[1], v2 = vec[2];
+    const int64_t a1 = (int64_t)t0 * 4096 + (int64_t)(g->rt[0][0] * v0) + (int64_t)(g->rt[0][1] * v1) + (int64_t)(g->rt[0][2] * v2);
+    const int64_t a2 = (int64_t)t1 * 4096 + (int64_t)(g->rt[1][0] * v0) + (int64_t)(g->rt[1][1] * v1) + (int64_t)(g->rt[1][2] * v2);
+    const int64_t a3 = (int64_t)t2 * 4096 + (int64_t)(g->rt[2][0] * v0) + (int64_t)(g->rt[2][1] * v1) + (int64_t)(g->rt[2][2] * v2);
+    const int32_t m1 = (int32_t)sar(a1, sf), m2 = (int32_t)sar(a2, sf), m3 = (int32_t)sar(a3, sf);
+    const int32_t low = lm ? 0 : -0x8000;
+    if (m1 > 0x7FFF || m1 < low || m2 > 0x7FFF || m2 < low) return false;
+    const int64_t z = sar(a3, 12);
+    if (z < 0 || z > 0x7FFF) return false;          /* flags 22 and 18 */
+    const uint32_t sz = (uint32_t)z;
+    if (g->h >= sz * 2) return false;               /* flag 17 */
+    const int shift = __builtin_clz(sz) - 16;
+    const uint32_t divisor = sz << shift;
+    const uint64_t numerator = (uint64_t)g->h << shift;
+    const uint32_t u = unr_table[(divisor - 0x7FC0) >> 7] + 0x101;
+    uint32_t step = (0x2000080u - divisor * u) >> 8;
+    step = (0x0000080u + step * u) >> 8;
+    uint64_t q = ((numerator * step) + 0x8000) >> 16;
+    if (q > 0x1FFFF) q = 0x1FFFF;
+    const int64_t quotient = (int64_t)q;
+    const int64_t x = quotient * m1 + g->ofx, y = quotient * m2 + g->ofy;
+    if (x > MAC0_MAX || x < MAC0_MIN || y > MAC0_MAX || y < MAC0_MIN) return false;
+    const int32_t sx = (int32_t)sar(x, 16), sy = (int32_t)sar(y, 16);
+    if (sx > 0x3FF || sx < -0x400 || sy > 0x3FF || sy < -0x400) return false;
+    int64_t dq = 0;
+    if (depth) {
+        dq = quotient * g->dqa + g->dqb;
+        if (dq > MAC0_MAX || dq < MAC0_MIN) return false;
+        const int32_t ir0 = (int32_t)sar(dq, 12);
+        if (ir0 > 0x1000 || ir0 < 0) return false;
+        g->ir[0] = (int16_t)ir0;
+    }
+    g->mac[1] = m1; g->mac[2] = m2; g->mac[3] = m3;
+    g->ir[1] = (int16_t)m1; g->ir[2] = (int16_t)m2;
+    g->ir[3] = (int16_t)(m3 < low ? low : m3 > 0x7FFF ? 0x7FFF : m3);
+    push_sz(g, (uint16_t)sz);
+    push_sxy(g, (int16_t)sx, (int16_t)sy);
+    g->mac[0] = (int32_t)(depth ? dq : y);
+    return true;
+}
+
+/* SXY2 as RTPS with sf=1 and lm=0 would leave it for this vertex, without
+ * changing the GTE: the same arithmetic as op_rtps, saturations included,
+ * for code that wants only the screen position of many vertices. */
+SHIP_HOT uint32_t gte_rtps_sxy(const Gte *g, const int16_t vec[3])
+{
+    const bool small = ((uint32_t)g->tr[0] + 0x40000000u) < 0x80000000u &&
+                       ((uint32_t)g->tr[1] + 0x40000000u) < 0x80000000u &&
+                       ((uint32_t)g->tr[2] + 0x40000000u) < 0x80000000u;
+    int64_t acc[3];
+    for (int row = 0; row < 3; row++) {
+        if (small)
+            acc[row] = (int64_t)g->tr[row] * 4096 + (int32_t)(g->rt[row][0] * vec[0]) +
+                       (int32_t)(g->rt[row][1] * vec[1]) + (int32_t)(g->rt[row][2] * vec[2]);
+        else {
+            int64_t a = (int64_t)g->tr[row] * 4096;
+            for (int col = 0; col < 3; col++) a += (int64_t)g->rt[row][col] * vec[col];
+            acc[row] = a;
+        }
+    }
+    int32_t ir1 = (int32_t)sar(acc[0], 12), ir2 = (int32_t)sar(acc[1], 12);
+    if (ir1 > 0x7FFF) ir1 = 0x7FFF; else if (ir1 < -0x8000) ir1 = -0x8000;
+    if (ir2 > 0x7FFF) ir2 = 0x7FFF; else if (ir2 < -0x8000) ir2 = -0x8000;
+    int32_t z = (int32_t)sar(acc[2], 12);
+    if (z > 0xFFFF) z = 0xFFFF; else if (z < 0) z = 0;
+    int64_t quotient;
+    if (g->h >= (uint32_t)z * 2) quotient = 0x1FFFF;
+    else {
+        const int shift = __builtin_clz((uint32_t)z) - 16;
+        const uint32_t divisor = (uint32_t)z << shift;
+        const uint64_t numerator = (uint64_t)g->h << shift;
+        const uint32_t u = unr_table[(divisor - 0x7FC0) >> 7] + 0x101;
+        uint32_t step = (0x2000080u - divisor * u) >> 8;
+        step = (0x0000080u + step * u) >> 8;
+        const uint64_t q = ((numerator * step) + 0x8000) >> 16;
+        quotient = q > 0x1FFFF ? 0x1FFFF : (int64_t)q;
+    }
+    int32_t sx = (int32_t)sar(quotient * ir1 + g->ofx, 16), sy = (int32_t)sar(quotient * ir2 + g->ofy, 16);
+    if (sx > 0x3FF) sx = 0x3FF; else if (sx < -0x400) sx = -0x400;
+    if (sy > 0x3FF) sy = 0x3FF; else if (sy < -0x400) sy = -0x400;
+    return (uint32_t)(uint16_t)sx | (uint32_t)(uint16_t)sy << 16;
 }
 
 static void op_nclip(Gte *g)
@@ -702,14 +827,17 @@ static void op_gpl(Gte *g, int sf, int lm)
     push_colour(g);
 }
 
-void gte_execute(Gte *g, uint32_t word)
+__attribute__((noinline)) static void gte_execute_cold(Gte *g, uint32_t word)
 {
-    g->flag = 0;
     int sf = ((word >> 19) & 1) ? 12 : 0;
     int lm = (word >> 10) & 1;
 
     switch (word & 0x3F) {
+#ifndef GTE_NO_FAST
+    case 0x01: if (!rtps_fast(g, 0, sf, lm, 1)) op_rtps(g, 0, sf, lm, 1); break;
+#else
     case 0x01: op_rtps(g, 0, sf, lm, 1); break;
+#endif
     case 0x06: op_nclip(g); break;
     case 0x0C: op_op(g, sf, lm); break;
     case 0x10: op_dpcs(g, sf, lm, 0); break;
@@ -727,11 +855,75 @@ void gte_execute(Gte *g, uint32_t word)
     case 0x2A: for (int i = 0; i < 3; i++) op_dpcs(g, sf, lm, 1); break;
     case 0x2D: op_avsz(g, 3); break;
     case 0x2E: op_avsz(g, 4); break;
-    case 0x30: for (int i = 0; i < 3; i++) op_rtps(g, i, sf, lm, i == 2); break;
+    case 0x30:
+        for (int i = 0; i < 3; i++)
+#ifndef GTE_NO_FAST
+            if (!rtps_fast(g, i, sf, lm, i == 2))
+#endif
+                op_rtps(g, i, sf, lm, i == 2);
+        break;
     case 0x3D: op_gpf(g, sf, lm); break;
     case 0x3E: op_gpl(g, sf, lm); break;
     case 0x3F: op_nccs(g, 0, sf, lm, 3); break;
     default: break;             /* undefined commands still clear FLAG */
+    }
+}
+
+/* The commands the race issues every frame stay in fast memory; the rest
+ * are dispatched from main RAM, which keeps the hot paths of the renderer in
+ * ITCM as well. */
+#ifdef GTE_HIST
+unsigned gte_hist[64], gte_mvmva_hist[256], gte_hist_t[64], gte_n_read, gte_n_write;
+extern uint32_t ds3d_now(void);
+static void gte_execute_inner(Gte *g, uint32_t word);
+SHIP_HOT void gte_execute(Gte *g, uint32_t word)
+{
+    uint32_t t0 = ds3d_now();
+    gte_execute_inner(g, word);
+    gte_hist_t[word & 0x3F] += ds3d_now() - t0;
+}
+#define gte_execute gte_execute_inner
+static
+#endif
+SHIP_HOT void gte_execute(Gte *g, uint32_t word)
+{
+    g->flag = 0;
+#ifdef GTE_HIST
+    ++gte_hist[word & 0x3F];
+    if ((word & 0x3F) == 0x12) ++gte_mvmva_hist[((word >> 13) & 0x3F) | ((word >> 19) & 1) << 6 | ((word >> 10) & 1) << 7];
+#endif
+    int sf = ((word >> 19) & 1) ? 12 : 0;
+    int lm = (word >> 10) & 1;
+
+    switch (word & 0x3F) {
+#ifndef GTE_NO_FAST
+    case 0x01: if (!rtps_fast(g, 0, sf, lm, 1)) op_rtps(g, 0, sf, lm, 1); break;
+#else
+    case 0x01: op_rtps(g, 0, sf, lm, 1); break;
+#endif
+    case 0x06: op_nclip(g); break;
+    case 0x28: {
+        /* SQR, the race logic's most frequent command (about 100 a frame).
+         * IR squared is at most 2^30, so MAC1..3 cannot overflow and the
+         * result is never negative: only the IR upper bound can flag. */
+        for (int n = 1; n <= 3; n++) {
+            const int32_t mac = (int32_t)g->ir[n] * g->ir[n] >> sf;
+            g->mac[n] = mac;
+            if (mac > 0x7FFF) { g->flag |= 1u << (25 - n); g->ir[n] = 0x7FFF; }
+            else g->ir[n] = (int16_t)mac;
+        }
+        break;
+    }
+    case 0x2D: op_avsz(g, 3); break;
+    case 0x2E: op_avsz(g, 4); break;
+    case 0x30:
+        for (int i = 0; i < 3; i++)
+#ifndef GTE_NO_FAST
+            if (!rtps_fast(g, i, sf, lm, i == 2))
+#endif
+                op_rtps(g, i, sf, lm, i == 2);
+        break;
+    default: gte_execute_cold(g, word); break;
     }
     refresh_error_bit(g);
 }

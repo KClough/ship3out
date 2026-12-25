@@ -276,16 +276,21 @@ static void frontend_class_awards(ShipGame *game, ShipFrontendDraw *draw)
     }
 }
 
+/* NFE 800e070c and 800e0734, also used on the DS lower screen. */
+const uint8_t ship_track_lengths[2][8][2] = {
+    {{3, 20}, {5, 50}, {4, 30}, {3, 80}, {4, 10}, {3, 50}, {4, 40}, {6, 4}},
+    {{3, 39}, {4, 68}, {4, 32}, {4, 88}, {3, 48}, {2, 20}, {3, 30}, {3, 69}},
+};
+const uint8_t ship_team_ratings[9][4] = {
+    {1, 4, 4, 5}, {4, 3, 2, 4}, {4, 2, 3, 3}, {3, 3, 3, 3}, {3, 2, 4, 2},
+    {3, 2, 5, 3}, {2, 4, 3, 3}, {5, 2, 3, 1}, {10, 3, 3, 3},
+};
+
 /* 800c339c: the selected track's lap count, length and two record times. */
 static void frontend_track_records(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
     ShipFrontendRuntime *front = &game->host->frontend;
     const ShipFrontendMenuPage *pages = front->pages;
-    /* NFE 800e070c. */
-    static const uint8_t defaults[2][8][2] = {
-        {{3, 20}, {5, 50}, {4, 30}, {3, 80}, {4, 10}, {3, 50}, {4, 40}, {6, 4}},
-        {{3, 39}, {4, 68}, {4, 32}, {4, 88}, {3, 48}, {2, 20}, {3, 30}, {3, 69}},
-    };
     const ShipFrontendSelection selection = ship_game_frontend_selection(pages);
     const int32_t mode = ship_frontend_mode(&selection);
     const int16_t selected = pages[front->screen].selected;
@@ -298,7 +303,7 @@ static void frontend_track_records(ShipGame *game, ShipFrontendDraw *draw, ShipE
         ship_text_extended_string(text, frontend_message(game, 300 + i), 0x111, 0x5d + i * 0x14, 9, 8, game->text_shade);
         ship_frontend_texture(draw, front->textures[187], 0x115, 0x60 + i * 0x14, 0, 10);
     }
-    snprintf(line, sizeof line, "%d.%02d", defaults[mode][track][0], defaults[mode][track][1]);
+    snprintf(line, sizeof line, "%d.%02d", ship_track_lengths[mode][track][0], ship_track_lengths[mode][track][1]);
     ship_text_extended_string(text, (const uint8_t *)line, 0x111, 0x69, 9, 8, game->text_shade);
     const uint8_t best = (uint8_t)ship_challenge_track(selected, mode);
     assert(best < 22);
@@ -341,11 +346,6 @@ static void frontend_track_page(ShipGame *game, ShipFrontendDraw *draw, ShipExte
 static void frontend_team_ratings(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text, int32_t row)
 {
     ShipFrontendRuntime *front = &game->host->frontend;
-    /* NFE 800e0734: per team, the ratings shown after headings 304, 305, 306, then 303. */
-    static const uint8_t ratings[9][4] = {
-        {1, 4, 4, 5}, {4, 3, 2, 4}, {4, 2, 3, 3}, {3, 3, 3, 3}, {3, 2, 4, 2},
-        {3, 2, 5, 3}, {2, 4, 3, 3}, {5, 2, 3, 1}, {10, 3, 3, 3},
-    };
     assert(row >= 0 && row < 9);
     ship_frontend_texture(draw, front->textures[49], 0x115, 0xbc, 0, 2);
     ship_frontend_texture(draw, front->textures[48], 0x10c, 0xca, 0, 2);
@@ -354,7 +354,7 @@ static void frontend_team_ratings(ShipGame *game, ShipFrontendDraw *draw, ShipEx
     for (int i = 0; i < 4; ++i) {
         ship_text_extended_string(text, frontend_message(game, 303 + i), 0x111, 0x5d + i * 0x14, 9, 8, game->text_shade);
         ship_frontend_texture(draw, front->textures[187], 0x115, 0x60 + i * 0x14, 0, 10);
-        snprintf(label, sizeof label, "[%02d]", ratings[row][column[i]]);
+        snprintf(label, sizeof label, "[%02d]", ship_team_ratings[row][column[i]]);
         ship_text_extended_string(text, (const uint8_t *)label, 0x111, 0x68 + i * 0x14, 9, 8, game->text_shade);
     }
 }
@@ -1023,7 +1023,7 @@ void ship_game_frontend_draw(ShipGame *game)
 #ifdef SHIP_PSX
     if (psx_expanded_ram)
         ship_text_extended_string(text, (const uint8_t *)"8", 484, 18, 8, 8, game->text_shade);
-#else
+#elif !defined(SHIP_DS)
     game->host->frame.menu_pending.menu.view = 0;
 #endif
     const int update = game->port_settings.update;

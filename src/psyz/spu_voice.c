@@ -78,11 +78,30 @@ unsigned _spu_FsetRXXa(unsigned offset, unsigned bytes)
 /* SCES_028.45 80166870, 80165fa0 and 80165560. Advance at actual bus
  * operations, not after a completed SDK call. These are logical instruction ticks;
  * the platform services intervening sample, field and interrupt deadlines. */
+#ifdef SHIP_DS
+/* The DS gathers a call's ticks and advances the clock once at its end (and
+ * before any atomic step): each advance costs real time there, and the
+ * voices only move at field boundaries anyway.  The total is unchanged. */
+static uint32_t voice_deferred;
+static void voice_time(uint32_t *paid, uint32_t elapsed)
+{
+    voice_deferred += elapsed - *paid;
+    *paid = elapsed;
+}
+static void voice_flush(void)
+{
+    const uint32_t ticks = voice_deferred;
+    voice_deferred = 0;
+    if (ticks) ship_psyz_advance_by(ticks);
+}
+#else
 static void voice_time(uint32_t *paid, uint32_t elapsed)
 {
     ship_psyz_advance_by(elapsed - *paid);
     *paid = elapsed;
 }
+static void voice_flush(void) {}
+#endif
 
 static uint16_t voice_volume(bool all, bool use_mode, int16_t mode,
                              int16_t volume, uint32_t *work)
@@ -225,6 +244,7 @@ void SpuSetVoiceAttr(SpuVoiceAttr *attr)
         work += 4;
     }
     voice_time(&paid, work + 50u); /* settle loop and return */
+    voice_flush();
 #undef VOICE_STORE
 #undef VOICE_GUARD
 }
@@ -236,6 +256,7 @@ void SpuSetKey(long on_off, u_long voice_bit)
     uint32_t paid = 0;
     if (on_off != 0 && on_off != 1) {
         voice_time(&paid, 10);
+        voice_flush();
         return;
     }
     if (_spu_env & 1) {
@@ -253,15 +274,18 @@ void SpuSetKey(long on_off, u_long voice_bit)
         }
         _spu_RQmask |= 1;
         voice_time(&paid, work);
+        voice_flush();
         return;
     }
     if (on_off == 0) {
         /* Taken key-off/env branches and the return each retire with their
          * delay slot before an interrupt may observe the resumed caller. */
         voice_time(&paid, 3);
+        voice_flush();
         ship_psyz_advance_atomic(2);
         paid = 5;
         voice_time(&paid, 9);
+        voice_flush();
         ship_psyz_advance_atomic(2);
         paid = 11;
         voice_time(&paid, 14);
@@ -273,6 +297,7 @@ void SpuSetKey(long on_off, u_long voice_bit)
         voice_time(&paid, 21);
         _spu_keystat = (int32_t)keys;
         voice_time(&paid, 22);
+        voice_flush();
         ship_psyz_advance_atomic(2);
         return;
     }
@@ -282,6 +307,7 @@ void SpuSetKey(long on_off, u_long voice_bit)
     voice_write(0x18a, hi);
     _spu_keystat |= bits;
     voice_time(&paid, 26);
+    voice_flush();
 }
 
 long SpuGetKeyStatus(u_long voice_bit)
@@ -295,8 +321,10 @@ long SpuGetKeyStatus(u_long voice_bit)
         const uint16_t env = voice_read(v * 16 + 12);
         const long result = keyed ? (env ? 1 : 3) : (env ? 2 : 0);
         voice_time(&paid, 27u + 7u * v + (result == 3));
+        voice_flush();
         return result;
     }
     voice_time(&paid, 179);
+    voice_flush();
     return -1;
 }

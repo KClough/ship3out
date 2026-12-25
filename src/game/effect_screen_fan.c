@@ -28,6 +28,7 @@ void ship_effect_screen_fan(ShipEffects *ctx, const VECTOR *pos, int32_t size, i
     }
     int16_t base[3];
     uint32_t saved[3], center_xy = 0, previous = 0;
+    unsigned bucket = 5;
     if (classic) {
         gte_write_data(g, 9, (int16_t)((uint32_t)pos->vx + (uint32_t)camera->x));
         gte_write_data(g, 10, (int16_t)((uint32_t)pos->vy + (uint32_t)camera->y));
@@ -41,6 +42,15 @@ void ship_effect_screen_fan(ShipEffects *ctx, const VECTOR *pos, int32_t size, i
         ship_gte_vector(g, 0, 0, 0, 0);
         gte_execute(g, 0x4a180001);
         center_xy = gte_read_data(g, 14);
+#ifdef SHIP_DS3D
+        /* Unlike the sampled PS1 halo, the DS halo is depth tested. */
+        const unsigned z = gte_read_data(g, 19);
+        if (gte_read_ctrl(g, 31) & 0x80460000u) {
+            for (unsigned a = 0; a < 3; ++a) gte_write_ctrl(g, 5 + a, saved[a]);
+            return;
+        }
+        if (z > 64) bucket += (z - 64) >> 6;
+#endif
     }
     int32_t angle = 0;
     /* Even a negative count projects the first rim vertex in Classic. */
@@ -72,11 +82,14 @@ void ship_effect_screen_fan(ShipEffects *ctx, const VECTOR *pos, int32_t size, i
             p->r1 = p->r2 = (edge.r * alpha) >> 8;
             p->g1 = p->g2 = (edge.g * alpha) >> 8;
             p->b1 = p->b2 = (edge.b * alpha) >> 8;
-            ship_renderer_link(renderer->ot + 5, p);
+            ship_renderer_link(renderer->ot + bucket, p);
         }
         previous = next;
         angle = (uint32_t)angle + (uint32_t)step;
     }
+#ifdef SHIP_DS3D
+    if (classic && count > 0) ship_effect_drawmode(renderer, ctx->dither, 1, bucket << 6);
+#endif
     if (classic)
         for (unsigned a = 0; a < 3; ++a) gte_write_ctrl(g, 5 + a, saved[a]);
 }

@@ -5,6 +5,10 @@
 #include "ship_abort.h"
 #include <stdlib.h>
 #include <string.h>
+#if defined(SHIP_DS_PACKED) && defined(DRV_SCENE_RECORD)
+#include "asset.h"
+#include "../psx/include/scenery.h"
+#endif
 
 /* Model parents include the live camera. Resolve a dirty chain in output
  * storage; neither its matrices nor its dirty flags belong to the queue. */
@@ -107,12 +111,56 @@ void ship_model_queue_later(ShipModelQueue *queue, const ShipModelLater *later)
     if (queue->count > 0) queue->scene_later[queue->count - 1] = *later;
 }
 
+#if defined(SHIP_DS_PACKED) && defined(DRV_SCENE_RECORD)
+/* The measurement uses expanded faces. Classic would need retail records,
+ * which the packed course bank does not contain. */
+_Static_assert(DRV_SCENE_RECORD <= SCENE_DRAW_ORIGINAL, "packed DS scenery requires expanded scene recording");
+
+static void record_packed_scenery(const VariableRecordList *list)
+{
+    const uint8_t *record = (const uint8_t *)list->records;
+    /* Optional colour IDs follow the XYZ pairs, including the padding vertex. */
+    const uint8_t *vertex_colors = (const uint8_t *)list->table + ((list->vertex_count + 2u) & ~1u) * 6;
+    for (int n = 0; n < list->count; ++n) {
+        const unsigned kind = record[0], flags = record[1];
+        SceneModelFace face = { .corners = (kind - 1) & 2 ? 4 : 3,
+            .flags = (flags & 1 ? SCENE_DRAW_CULL : 0) | (flags & 4 ? SCENE_DRAW_SEMI : 0) };
+        if (!(kind & 1)) {
+            const PsxMaterial *material = &psx_materials[ship_asset_u16(record + 2)];
+            face.flags |= SCENE_DRAW_TEXTURED;
+            face.clut = material->clut;
+            face.tpage = material->page;
+            memcpy(face.uv, material->uv, face.corners * sizeof *face.uv);
+        }
+        for (unsigned i = 0; i < face.corners; ++i) {
+            face.indices[i] = record[4 + i];
+            if (kind < 5) {
+                memcpy(face.color[i], record + 8, 3);
+            } else {
+                const uint8_t *id = flags & PSX_VERTEX_COLORS
+                    ? vertex_colors + 2 * face.indices[i] : record + 8 + 2 * i;
+                memcpy(face.color[i], &psx_colors[ship_asset_u16(id)], 3);
+            }
+        }
+        ship_scene_model_face(&face, NULL);
+        record += psx_face_bytes(kind, flags);
+    }
+}
+#endif
+
 void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
                             const ShipModelLater *later)
 {
     /* Classic needs the native packed records, not expanded scene faces. */
     if (!ship_scene_on || ship_scene_classic) return;
     if (!ship_scene_model_begin(instance, (const int16_t *)list->table, (unsigned)list->vertex_count + 1)) return;
+#if defined(SHIP_DS_PACKED) && defined(DRV_SCENE_RECORD)
+    if (instance->mode == SCENE_MODEL_WORLD) {
+        record_packed_scenery(list);
+        ship_scene_model_end();
+        return;
+    }
+#endif
     const ShipModelSettings settings = { .override_color = tint != NULL, .color = tint ? *tint : 0,
                                         .later = later, .observe = ship_scene_model_face };
     ship_renderer_model_faces((const uint8_t *)list->records, (uint16_t)list->count, &settings);

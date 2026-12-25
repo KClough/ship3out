@@ -88,8 +88,14 @@ static void game_heaps(ShipGame *game)
     /* The boot overlay reserves its first word range for the heap header. */
     ship_heap_reset(ship_temp_heap, game->heaps->temp_heap + PSX_BOOT_CODE + PSX_BOOT_BANKS);
 #else
+#ifdef SHIP_DS_MENU
+    static ShipGameHeaps heaps __attribute__((section(".noinit.ds_heaps"), aligned(32)));
+    game->heaps = &heaps;
+    memset(&heaps, 0, sizeof heaps);
+#else
     game->heaps = calloc(1, sizeof *game->heaps);
     if (!game->heaps) abort();
+#endif
     ship_heap_init(game->heaps->temp_heap, (u32)heap_bytes(sizeof game->heaps->temp_heap),
                    game->heaps->main_heap, (u32)heap_bytes(sizeof game->heaps->main_heap));
 #endif
@@ -134,6 +140,10 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
             return false;
         }
     }
+#ifdef SHIP_DS
+    /* The logo and sample source bank borrow the course arena until upload. */
+    game_heaps(game);
+#endif
     if (!ship_executable_load(&game->executable, &game->files, "\\SCES_028.45;1")) {
         if (image) {
             fprintf(stderr, "[G] missing or invalid game executable on disc: 'SCES_028.45'\n");
@@ -141,6 +151,12 @@ static bool game_data_open(ShipGame *game, const char *assets, ShipDisc *image)
             fprintf(stderr, "[G] missing or invalid game executable: '%s/SCES_028.45'\n"
                     "[G] Extract your game disc with: ship3out <assets-dir> --import <disc.cue|disc.chd>\n", game->root);
         }
+#ifdef SHIP_DS
+#ifndef SHIP_DS_MENU
+        free(game->heaps);
+#endif
+        game->heaps = NULL;
+#endif
         ship_disc_close(&game->disc);
         return false;
     }
@@ -307,6 +323,11 @@ bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *asset
         game->host->fonts.layouts.widths[i] = ship_executable_at(exe, glyph_widths[i], 200);
 #ifdef SHIP_PSX
     ShipBootPages *pages = &main_storage.pages;
+#elif defined(SHIP_DS)
+    /* Boot pages expire at the first frame resize. Borrow the otherwise
+     * idle game heap instead of permanently reserving them in the host. */
+    ShipBootPages *pages = ship_heap_alloc_front(ship_active_heap, sizeof *pages);
+    if (!pages) abort();
 #else
     ShipBootPages *pages = &host->boot;
 #endif
@@ -346,9 +367,11 @@ void ship_sim_close(ShipGame *game)
     free(game->race.animations.copies);
     ship_archive_close();
 #ifndef SHIP_PSX
-    free(game->heaps);
-    game->heaps = NULL;
     ship_executable_free(&game->executable);
+#ifndef SHIP_DS_MENU
+    free(game->heaps);
+#endif
+    game->heaps = NULL;
 #endif
     if (ship_psyz_gte_bind(game->previous_gte) != &game->gte) abort();
     for (unsigned i = 0; i < SHIP_FILE_HANDLES; i++)
@@ -370,6 +393,16 @@ void ship_game_close(ShipGame *game)
 #ifndef SHIP_PSX
 static void audio_run(unsigned frames)
 {
+#ifdef DS_NULL_AUDIO
+    (void)frames;
+    return; /* measurement build: no SPU mixing */
+#elif defined(SHIP_DS)
+    /* The DS plays the voices on its own sound channels; no mixing here, and
+     * no CD audio. */
+    extern void spu_ds_run(unsigned frames);
+    spu_ds_run(frames);
+    return;
+#endif
     const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_AUDIO);
     int16_t pcm[256 * 2];
     while (frames) {
@@ -444,7 +477,9 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
 #else
     for (unsigned i = 0; i < sizeof ship_movie_names / sizeof *ship_movie_names; ++i)
         ship_movie_sectors(&game->disc, ship_movie_names[i], &game->movie_start[i], &game->movie_end[i]);
+#ifndef SHIP_DS
     game_heaps(game);
+#endif
 #endif
     if (!skip_presents)
         for (; logo_fields < 120; ++logo_fields) VSync(0);
@@ -467,9 +502,13 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
         .allocation_records = game->host->spu_records, .samples = game->samples,
     };
     ship_sound_startup(&startup);
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
     /* No sample pointers may survive reuse of the upload area. */
     memset(game->samples, 0, sizeof game->samples);
+#endif
+#ifdef SHIP_DS
+    ship_executable_release_boot();
+#elif defined(SHIP_PSX)
     psx_load_startup(game, PSX_BANKS);
 #endif
     /* Retail's playlist has its own root-counter seed, separate from BIOS rand. */
@@ -477,14 +516,16 @@ void ship_game_boot(ShipGame *game, uint32_t music_seed)
     ship_controller_install(&game->host->controller, (game->port_settings.values.flags & LINK_SETTINGS_ENABLED) != 0);
     ship_controller_delay(&game->poll, &game->host->frame, 0);
     ship_sound_output_mode(&game->sound, 2, (ShipSoundExternal){0});
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     ship_heap_reset(ship_active_heap, NULL);
 #endif
     /* The small embedded pools serve boot's display/controller setup only.
      * Runtime buffers need native-width packets/polygons and heap ownership
      * compatible with ship_frame_resize. Main's reset above precedes them. */
     ship_frame_enter(&game->host->frame);
-#ifdef SHIP_PSX
+#ifdef SHIP_DS
+    ship_heap_reset(ship_active_heap, NULL);
+#elif defined(SHIP_PSX)
     /* Retire the boot pages and install their replacements atomically. */
     game_heaps(game);
 #endif
@@ -710,7 +751,10 @@ void ship_game_startup(ShipGame *game)
     startup_racers(game);
     ShipStartupFonts fonts = startup_fonts(game);
     fonts.fonts = &game->host->fonts;
-#ifndef SHIP_PSX
+#ifdef SHIP_DS
+    /* The DS has its own frontend, but offers the same sixth language. */
+    fonts.fonts->cyrillic = true;
+#elif !defined(SHIP_PSX)
     fonts.fonts->cyrillic = (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) ||
         game->display_mode == SHIP_LANGUAGE_RUSSIAN;
 #endif
@@ -730,7 +774,7 @@ void ship_game_startup(ShipGame *game)
     /* BIOS srand: the seed is root counter 1 (horizontal blanks). */
     game->bios_random.state = (uint32_t)(uint16_t)GetRCnt(RCntCNT1);
     startup_roster(game);
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     ship_game_card_defaults(game);
 #endif
     ship_settings_original_apply(game, &game->port_settings.original);
@@ -741,11 +785,13 @@ void ship_game_startup(ShipGame *game)
     startup_publish(game);
     DrawSync(0);
 #ifdef SHIP_PSX
-    /* Models were decoded into the main heap, including the droid's own
-     * copy backing its animation streams. The last shadow upload has
-     * retired; drop the input views before the menu resets the temp heap.
-     * SDK and game data at fixed addresses bypass the CD image. */
+    /* SDK and game data at fixed addresses bypass the CD image. */
     game->executable = (ShipExecutableData){0};
+#elif defined(SHIP_DS)
+    ship_executable_release_banks();
+#endif
+#if defined(SHIP_PSX) || defined(SHIP_DS)
+    /* Only the decoded models and droid animation copy survive startup. */
     memset(game->models.banks, 0, sizeof game->models.banks);
     memset(game->models.images, 0, sizeof game->models.images);
     memset(game->models.models, 0, sizeof game->models.models);
@@ -793,9 +839,15 @@ void ship_game_frontend_open(ShipGame *game)
 bool ship_sim_open(ShipGame *game, const char *assets, ShipDisc *image)
 {
     if (!game_data_open(game, assets, image)) return false;
+#ifndef SHIP_DS
     game_heaps(game);
+#endif
     ship_geometry_init();
     ship_sim_resident_samples(&game->sound, game->spatial.samples, game->samples);
+#ifdef SHIP_DS
+    memset(game->samples, 0, sizeof game->samples);
+    ship_executable_release_boot();
+#endif
     ship_language_select(&game->language, (u32)game->display_mode);
     startup_racers(game);
 
@@ -813,6 +865,9 @@ bool ship_sim_open(ShipGame *game, const char *assets, ShipDisc *image)
     ship_startup_assets_decode(&game->assets);
     game->assets.shadow = ship_shadow_descriptor(ship_active_heap, 1);
     startup_publish(game);
+#ifdef SHIP_DS
+    ship_executable_release_banks();
+#endif
 
     ship_frontend_state_reset(&player_profile, &frontend_code_state, (uint8_t *)&race_cheat_flags);
     startup_records(game);

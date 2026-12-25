@@ -60,6 +60,8 @@ int32_t gte_square_sum(Gte *, int16_t x, int16_t y, int16_t z, unsigned shift);
 
 /* Full-word game reads abort if CODE has no native source. */
 uint32_t gte_read_data(const Gte *g, unsigned index);
+/* SXY2 that RTPS (sf=1, lm=0) would give for vec, without changing the GTE. */
+uint32_t gte_rtps_sxy(const Gte *g, const int16_t vec[3]);
 /* Inspection only: does not consume CODE or waive the game-read guard. */
 uint32_t gte_peek_data(const Gte *g, unsigned index);
 /* Only RGBC/RGB0..2, explicitly excluding the CODE byte. */
@@ -71,6 +73,58 @@ void     gte_write_ctrl(Gte *g, unsigned index, uint32_t value);
 
 /* Run one COP2 command word (the full instruction, including the opcode). */
 void     gte_execute(Gte *g, uint32_t word);
+
+/* Inline register access.  The race logic moves about 870 data registers a
+ * frame through these; most are plain fields, so they are stored or loaded in
+ * place, exactly as the out-of-line functions would.  RGBC/RGB0..2 (the
+ * undefined-CODE guard), the SXY FIFO push, IRGB and ORGB stay out of line. */
+#if !defined(WIPE_GTE_IMPL) && !defined(GTE_NO_INLINE_REGS)
+static inline __attribute__((always_inline))
+void gte_write_data_inline(Gte *g, unsigned index, uint32_t value)
+{
+    unsigned i = index & 0x1F;
+    if (i - 8u < 4u)       { g->ir[i - 8] = (int16_t)value; return; }
+    if (i - 24u < 4u)      { g->mac[i - 24] = (int32_t)value; return; }
+    if (__builtin_constant_p(i)) {
+        if (i <= 5 && !(i & 1)) { g->v[i / 2][0] = (int16_t)value; g->v[i / 2][1] = (int16_t)(value >> 16); return; }
+        if (i <= 5)              { g->v[i / 2][2] = (int16_t)value; return; }
+        if (i == 7)              { g->otz = (uint16_t)value; return; }
+        if (i - 16u < 4u)        { g->sz[i - 16] = (uint16_t)value; return; }
+        if (i == 30) {
+            uint32_t other = value >> 31 ? ~value : value;
+            g->lzcs = (int32_t)value;
+            g->lzcr = other ? __builtin_clz(other) : 32;
+            return;
+        }
+    }
+    gte_write_data(g, index, value);
+}
+
+static inline __attribute__((always_inline))
+uint32_t gte_read_data_inline(const Gte *g, unsigned index)
+{
+    unsigned i = index & 0x1F;
+    if (i - 8u < 4u)       return (uint32_t)(int32_t)g->ir[i - 8];
+    if (i - 24u < 4u)      return (uint32_t)g->mac[i - 24];
+    if (__builtin_constant_p(i)) {
+        if (i <= 5 && !(i & 1)) return ((uint32_t)g->v[i / 2][0] & 0xFFFFu) | ((uint32_t)(uint16_t)g->v[i / 2][1] << 16);
+        if (i <= 5)              return (uint32_t)(int32_t)g->v[i / 2][2];
+        if (i == 7)              return g->otz;
+        if (i - 12u < 4u) {
+            unsigned k = i == 15 ? 2 : i - 12;   /* SXYP mirrors SXY2 */
+            return ((uint32_t)g->sxy[k][0] & 0xFFFFu) | ((uint32_t)(uint16_t)g->sxy[k][1] << 16);
+        }
+        if (i - 16u < 4u)        return g->sz[i - 16];
+        if (i == 23)             return g->res1;
+        if (i == 30)             return (uint32_t)g->lzcs;
+        if (i == 31)             return (uint32_t)g->lzcr;
+    }
+    return gte_read_data(g, index);
+}
+#define gte_write_data(g, i, v) gte_write_data_inline((g), (i), (v))
+#define gte_read_data(g, i) gte_read_data_inline((g), (i))
 #endif
+
+#endif /* SHIP_PSX */
 
 #endif /* WIPE_GTE_H */

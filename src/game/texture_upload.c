@@ -6,6 +6,38 @@
 #include "asset.h"
 #include <assert.h>
 
+#ifdef SHIP_DS3D
+/* The DS can discard only index zero. World TIMs own both their palette and
+ * their pixels, so move the cutout there once, before uploading either.
+ * UI atlases instead share texels across incompatible masks (see ds3d.c). */
+void ship_texture_ds_cutout(u8 *image, bool magenta)
+{
+    const unsigned type = ship_asset_u32(image + 4) & 7;
+    if (type > 1) return;
+    const unsigned colors = type ? 256 : 16;
+    u8 *palette = image + 20, *rect = palette + colors * 2 + 4;
+    unsigned clear = colors;
+    u8 map[256];
+    for (unsigned i = 0; i < colors; ++i) {
+        const u16 c = ship_asset_u16(palette + 2 * i);
+        if (!c || (magenta && !type && (c & 0x7fff) == 0x7c1f)) {
+            if (clear == colors) clear = i;
+            map[i] = 0;
+        } else map[i] = i;
+    }
+    if (clear == colors) return;
+    map[0] = clear;
+    ship_asset_put16(palette + clear * 2, ship_asset_u16(palette));
+    ship_asset_put16(palette, 0);
+    if (!type)
+        for (int i = 255; i >= 0; --i)
+            map[i] = map[i & 15] | (map[i >> 4] << 4);
+    const unsigned bytes = 2u * ship_asset_u16(rect + 4) * ship_asset_u16(rect + 6);
+    u8 *pixels = rect + 8;
+    for (unsigned i = 0; i < bytes; ++i) pixels[i] = map[pixels[i]];
+}
+#endif
+
 void ship_texture_geometry(QuadTextureResource *texture, const u16 palette[4],
                            const u16 pixels[4], s32 scale)
 {

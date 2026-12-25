@@ -3,8 +3,8 @@
 #include "billboard_shape.h"
 #include "wipe/scene.h"
 #include "wipe/model_record.h"
-#ifdef SHIP_PSX
-#include "scenery.h"
+#if defined(SHIP_PSX) || defined(SHIP_DS_PACKED)
+#include "../psx/include/scenery.h"
 #endif
 
 #include <string.h>
@@ -102,6 +102,239 @@ void ship_renderer_model_faces(const uint8_t *record, unsigned count, const Ship
         if (fade) fade += ship_model_stride[kind];
     }
 }
+
+#ifdef SHIP_DS3D
+/* Nintendo DS: the model goes to the DS geometry engine whole. The faces are
+ * read and sent when the ordering table is drawn, so the job keeps what the
+ * GTE held now; vertices and records are resident assets. */
+#include "../ds3d.h"
+#include "hw_cull.h"
+
+uint32_t ds3d_scenery_revision;
+
+typedef struct {
+    Ds3dJob job;
+    const int16_t (*vertices)[6];
+    const uint8_t *records;
+    int32_t count;
+    uint32_t vertex_bytes, vertex_sum;
+    uint32_t color;
+    int16_t rt[3][3], zsf4;
+    int32_t t[3], ofx, ofy;
+    uint16_t h;
+    bool override_color;
+#ifdef SHIP_DS_PACKED
+    bool scenery;
+#endif
+} ModelJob;
+
+typedef struct { OT_TYPE head; uint32_t words[2]; ModelJob job; } ModelPacket;
+
+#ifdef DS3D_TIMING
+uint32_t ship_t_mbegin, ship_t_mcall;
+#endif
+SHIP_HOT static void model_job_draw(const Ds3dJob *base)
+{
+    const ModelJob *job = (const ModelJob *)base;
+#ifdef DS3D_TIMING
+    extern uint32_t ds3d_now(void), ship_t_mbegin, ship_t_mcall;
+    const uint32_t t0 = ds3d_now();
+#endif
+    ds3d_hw_begin(job->rt, job->t, job->h, job->ofx, job->ofy, job->zsf4);
+#ifdef DS3D_TIMING
+    const uint32_t t1 = ds3d_now();
+    ship_t_mbegin += t1 - t0;
+#endif
+    uint32_t variant = job->override_color ? (job->color & 0xFFFFFFu) | 0x80000000u : 0;
+#ifdef SHIP_DS_PACKED
+    if (job->scenery) variant |= 0x40000000u;
+#endif
+    const bool hit = ds3d_list_call(job->records, job->vertices, job->vertex_bytes, job->vertex_sum, variant);
+#ifdef DS3D_TIMING
+    ship_t_mcall += ds3d_now() - t1;
+#endif
+    if (hit) return;
+    ds3d_list_record();
+    const uint8_t *record = job->records;
+    for (int32_t remaining = job->count; remaining > 0; --remaining) {
+        const unsigned kind = record[0], flags = record[1];
+        if (!kind || kind > 8) break;
+        const bool textured = !(kind & 1), gouraud = kind >= 5;
+        const unsigned corners = kind == 3 || kind == 4 || kind >= 7 ? 4 : 3;
+        const uint8_t *indices = record + ship_model_indices[kind];
+#ifdef SHIP_DS_PACKED
+        const PsxMaterial *material = NULL;
+        const uint16_t *colors = NULL;
+        if (job->scenery) {
+            indices = record + 4;
+            if (textured) material = &psx_materials[ship_asset_u16(record + 2)];
+            if (gouraud) {
+                /* Shared colour IDs follow the paired vertex table and
+                 * precede the first face; other faces carry inline IDs. */
+                colors = flags & PSX_VERTEX_COLORS
+                    ? (const uint16_t *)job->records - job->vertex_bytes / 6
+                    : (const uint16_t *)(record + 8);
+            }
+        }
+#endif
+        Ds3dHwVertex v[4];
+        for (unsigned i = 0; i < corners; ++i) {
+            const unsigned at = indices[i];
+            const int16_t *pair = job->vertices[at / 2];
+            if (at & 1) { v[i].x = pair[4]; v[i].y = pair[5]; v[i].z = pair[3]; }
+            else { v[i].x = pair[0]; v[i].y = pair[1]; v[i].z = pair[2]; }
+            if (!i || gouraud) {
+                const uint32_t rgb = job->override_color && !gouraud ? job->color
+#ifdef SHIP_DS_PACKED
+                    : colors ? psx_colors[colors[flags & PSX_VERTEX_COLORS ? at : i]]
+                    : job->scenery ? ship_asset_u32(record + 8)
+#endif
+                    : ship_asset_u32(record + color_offsets[kind] + 4 * i);
+                v[i].r = (uint8_t)rgb; v[i].g = (uint8_t)(rgb >> 8); v[i].b = (uint8_t)(rgb >> 16);
+            }
+            if (textured) {
+                const uint16_t uv =
+#ifdef SHIP_DS_PACKED
+                    material ? material->uv[i] :
+#endif
+                    ship_asset_u16(record + (kind == 6 ? 4 : 8) + 2 * i);
+                v[i].u = (uint8_t)uv; v[i].v = (uint8_t)(uv >> 8);
+            }
+        }
+        unsigned page = 0, clut = 0;
+#ifdef SHIP_DS_PACKED
+        if (material) {
+            clut = material->clut;
+            page = material->page;
+        } else
+#endif
+        if (textured) {
+            clut = ship_asset_u16(record + (kind == 6 ? 10 : 4));
+            page = ship_asset_u16(record + (kind == 6 ? 2 : 6));
+        }
+        ds3d_hw_face(v, (int)corners, (textured ? DS3D_TEXTURED : 0) | (gouraud ? DS3D_GOURAUD : 0) |
+                     (flags & 4 ? DS3D_SEMI : 0) | (flags & 1 ? DS3D_CULL : 0), page, clut);
+#ifdef SHIP_DS_PACKED
+        if (job->scenery) record += psx_face_bytes(kind, flags);
+        else
+#endif
+            record += ship_model_stride[kind];
+    }
+#ifdef SHIP_DS_PACKED
+    /* The course revision covers the packed faces as well as their vertices. */
+    if (job->scenery) record = job->records;
+#endif
+    ds3d_list_finish(job->records, record, job->vertices, job->vertex_bytes, job->vertex_sum, variant);
+}
+
+/* A model's bounds, kept by its vertex array. */
+static void model_bounds_scan(const ShipModel *model, int16_t lo[3], int16_t hi[3])
+{
+    lo[0] = lo[1] = lo[2] = INT16_MAX;
+    hi[0] = hi[1] = hi[2] = INT16_MIN;
+    for (unsigned i = 0; i < model->vertex_count; ++i) {
+        const int16_t *pair = model->vertices[i / 2];
+        const int16_t x = (i & 1) ? pair[4] : pair[0], y = (i & 1) ? pair[5] : pair[1], z = (i & 1) ? pair[3] : pair[2];
+        if (x < lo[0]) lo[0] = x;
+        if (x > hi[0]) hi[0] = x;
+        if (y < lo[1]) lo[1] = y;
+        if (y > hi[1]) hi[1] = y;
+        if (z < lo[2]) lo[2] = z;
+        if (z > hi[2]) hi[2] = z;
+    }
+}
+
+typedef struct { const void *vertices; uint32_t count, sum; int16_t lo[3], hi[3]; } ModelBox;
+#ifdef DS3D_TIMING
+unsigned ship_box_hits, ship_box_misses, ship_box_wrong;
+#endif
+/* Some models move their vertices, so an entry is checked by a checksum of
+ * the vertex array, which is far cheaper than finding the bounds again; the
+ * checksum also serves the display list. */
+SHIP_HOT static uint32_t model_bounds(const ShipModel *model, int16_t lo[3], int16_t hi[3], bool scenery)
+{
+    static ModelBox boxes[128];
+    const unsigned n = model->vertex_count;
+    const uint32_t sum = scenery ? ds3d_scenery_revision : ds3d_sum(model->vertices, (n + 1) / 2 * 12);
+    const uint32_t key = scenery ? n | 0x80000000u : n;
+    static HwBoundsIndex index;
+    ModelBox *b = &boxes[hw_bounds_slot(&index, model->vertices)];
+    if (b->vertices == model->vertices && b->count == key && b->sum == sum) {
+        memcpy(lo, b->lo, 6); memcpy(hi, b->hi, 6);
+#ifdef DS3D_TIMING
+        ++ship_box_hits;
+        int16_t l2[3], h2[3];
+        model_bounds_scan(model, l2, h2);
+        if (memcmp(l2, lo, 6) || memcmp(h2, hi, 6)) ++ship_box_wrong;
+#endif
+        return sum;
+    }
+#ifdef DS3D_TIMING
+    ++ship_box_misses;
+#endif
+    model_bounds_scan(model, lo, hi);
+    b->vertices = model->vertices; b->count = key; b->sum = sum;
+    memcpy(b->lo, lo, 6); memcpy(b->hi, hi, 6);
+    return sum;
+}
+
+SHIP_HOT static int32_t model_hw(ShipRenderer *ctx, const ShipModel *model, const ShipModelSettings *settings)
+{
+    Gte *g = ctx->gte;
+    if (model->matrix) {
+        for (unsigned i = 0; i < 3; ++i) gte_write_ctrl(g, 5 + i, model->matrix->translation[i]);
+        for (unsigned i = 0; i < 5; ++i) gte_write_ctrl(g, i, model->matrix->rotation[i]);
+    }
+    if (!model->vertex_count || !model->primitive_count) return 0;
+    /* View space in full units: a track model's vertices are offset and
+     * halved before the GTE sees them, so its view is doubled back here,
+     * with the offset folded into the translation. */
+    int64_t t[3];
+    for (unsigned r = 0; r < 3; ++r) {
+        t[r] = g->tr[r];
+        if (settings->track_space) {
+            int64_t m = 0;
+            for (unsigned c = 0; c < 3; ++c) m += (int64_t)g->rt[r][c] * settings->translation[c];
+            t[r] = 2 * t[r] + (m >> 12);
+        }
+    }
+    /* Bounds, for the whole-model rejection the per-vertex test did. */
+    int16_t lo[3], hi[3];
+    const uint32_t vertex_sum = model_bounds(model, lo, hi, settings->track_space);
+    const int32_t box_lo[3] = {lo[0], lo[1], lo[2]}, box_hi[3] = {hi[0], hi[1], hi[2]};
+    HwCullDepth d;
+    if (hw_cull_box(g, t, box_lo, box_hi, 128, ctx->width, ctx->height, &d)) return model->primitives[0];
+    const int64_t zsum = d.zsum, zmax = d.zmax;
+    if (settings->reject_depth_wrap && zmax > UINT16_MAX) return model->primitives[0];
+    ModelPacket *packet = (ModelPacket *)(void *)ctx->packets;
+    ctx->packets += sizeof *packet;
+    packet->head.len = 2;
+    packet->words[0] = 0xEF000000u;
+    packet->words[1] = (uint32_t)(uintptr_t)&packet->job;
+    ModelJob *job = &packet->job;
+    job->job.draw = model_job_draw;
+    job->vertices = (const int16_t (*)[6])model->vertices;
+    job->records = model->primitives;
+    job->count = model->primitive_count;
+    job->vertex_bytes = (model->vertex_count + 1) / 2 * 12;
+    job->vertex_sum = vertex_sum;
+    memcpy(job->rt, g->rt, sizeof job->rt);
+    for (unsigned r = 0; r < 3; ++r) job->t[r] = (int32_t)t[r];
+    job->h = g->h; job->ofx = g->ofx; job->ofy = g->ofy; job->zsf4 = g->zsf4;
+    job->color = settings->color;
+    job->override_color = settings->override_color;
+#ifdef SHIP_DS_PACKED
+    job->scenery = settings->track_space;
+#endif
+    /* Placed in the table by its middle, as a face would be by its own. */
+    const int64_t mid = (zsum >> 3) < 0 ? 0 : (zsum >> 3);
+    int64_t slot = settings->depth_bias + (((int64_t)g->zsf4 * 4 * mid) >> 12 >> 6);
+    if (slot > 1073) slot = 1073;
+    if (slot < 0) slot = 0;
+    ship_renderer_link(&ctx->ot[slot], packet);
+    return 0;
+}
+#endif
 
 typedef struct SceneryTables SceneryTables;
 #ifdef SHIP_PSX
@@ -460,6 +693,15 @@ __attribute__((noinline)) void psx_render_scenery(ShipRenderer *ctx, const ShipM
 int32_t ship_renderer_model(ShipRenderer *ctx, const ShipModel *model,
                             ShipModelVertex *workspace, const ShipModelSettings *settings)
 {
+#ifdef SHIP_DS3D
+#ifdef SHIP_DS_PACKED
+    /* Packed scenery has no retail primitive list for the software path. */
+    if (settings->track_space) return model_hw(ctx, model, settings);
+#endif
+#ifndef DS3D_NO_HW_MODELS
+    if (!settings->verify_projection && !settings->observe) return model_hw(ctx, model, settings);
+#endif
+#endif
     Gte *g = ctx->gte;
     ShipClipInput *clip = ctx->clip;
     if (model->matrix) {

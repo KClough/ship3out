@@ -71,8 +71,10 @@ static inline int32_t ship_text_code(uint8_t c, int32_t previous, int hash_caret
  * override selects modes 14..19 for modes below 6. */
 int32_t ship_text_string(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, int32_t mode,
                          int32_t link_mode, int32_t font_override);
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
 /* Cache the A-Z outlines for window labels, even before the first menu opens. */
 void ship_text_menu_alphabet(const ShipTextRenderer *);
+#endif
 /* The stock 16-pixel pause font, resampled to ten pixels for dense settings. */
 typedef enum { SHIP_PAUSE_TEXT_NORMAL, SHIP_PAUSE_TEXT_SELECTED, SHIP_PAUSE_TEXT_DISABLED } ShipPauseTextStyle;
 void ship_text_pause_small(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, ShipPauseTextStyle style);

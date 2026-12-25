@@ -24,6 +24,9 @@
 #include "sound_game.h"
 #include "hud_packets.h"
 #include "scene_record.h"
+#ifdef SHIP_DS
+#include "quad_texture.h"
+#endif
 #include "camera_update.h"
 #include "gate_hazard.h"
 #include "race_rules.h"
@@ -144,16 +147,30 @@ typedef struct {
 
 /* Retained by the renderer, never allocated by a detached race. */
 typedef struct {
+#ifdef SHIP_DS
+    /* The menu rebuilds both lookup tables on entry. publish_trails writes
+     * the next view's transient sample before use; glow history stays live. */
+    union {
+        ShipTrailFrame trails;
+        struct {
+            QuadTextureResource *textures[218];
+            uint8_t *lines[171];
+        } menu;
+    };
+#else
     ShipTrailFrame trails;
+#endif
     ShipGlowFeedback glow;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
     ShipTrailHistory scene_trail_samples[15];
 #endif
     ObjectHeader *trail_models;
+#if SHIP_SCENE_RECORDER
     uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
+#endif
     ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     ShipRaceStepView step_views[2];
     uint8_t step_view_count;
 #endif
@@ -280,7 +297,7 @@ typedef struct {
     int16_t route_levels[7];
     uint8_t route_palette[7][4];
     uint8_t config[SHIP_CIRCUIT_CONFIG_BYTES];
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
     /* The loader packs the little-endian camera fields directly into this array. */
     union {
         uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
@@ -363,7 +380,7 @@ typedef struct {
     uint16_t pause_fields; /* pause updates, scrolling its playing track */
     ShipGameRaceMenu results;
     uint16_t event_page; /* alternating script bank, seeded on entry */
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     CircuitEntry camera_entries[CIRCUIT_ENTRY_COUNT];
 #endif
     CircuitView camera_views[CIRCUIT_VIEW_COUNT];

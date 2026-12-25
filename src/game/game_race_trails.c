@@ -170,7 +170,7 @@ static bool race_trail_oriented(const ShipGameRace *race, const Racer *racer)
            race->camera_blend.blend_flag;
 }
 
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
 static uint32_t scene_trail_mix(uint32_t from, uint32_t to, unsigned part, unsigned whole)
 {
     uint32_t rgb = 0;
@@ -207,7 +207,9 @@ static uint32_t scene_trail_color(unsigned cls)
 {
     return ship_class_red[cls] | (uint32_t)ship_class_green[cls] << 8 | (uint32_t)ship_class_blue[cls] << 16;
 }
+#endif
 
+#ifndef SHIP_PSX
 static void race_trails_publish(const ShipGame *game, unsigned view, bool first, const ShipTrailVisit *visit)
 {
     /* Insertion writes far colour even without a visible ship. Only DPCS
@@ -231,6 +233,7 @@ static void race_trails_publish(const ShipGame *game, unsigned view, bool first,
             out->code_origin[i + 1] = source->code_origin[slot + 1];
         }
     }
+#if SHIP_SCENE_RECORDER
     if (!first || !ship_scene_on) return;
     const ShipGameRace *race = &game->race;
     ++race->visual->scene_trail_clock;
@@ -254,8 +257,14 @@ static void race_trails_publish(const ShipGame *game, unsigned view, bool first,
         for (unsigned a = 0; a < 3; ++a) entry->color[a] = rgb >> (8 * a);
         scene_trail_sample(race, index, ship, &pos, 0);
     }
+#else
+    (void)view;
+    (void)first;
+#endif
 }
+#endif
 
+#if SHIP_SCENE_RECORDER
 void ship_game_race_step_trails(const ShipGame *game, unsigned phase)
 {
     const ShipGameRace *race = &game->race;
@@ -645,7 +654,7 @@ static void race_track_glow(const ShipGame *game, ShipEffects *effects, unsigned
                         .starting = frame->starting, .countdown_camera = frame->countdown_camera};
     in.scene_ship = ship_scene_classic_live ? index + 1 : 0;
     const uint8_t *first = effects->renderer->packets;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     if (ship_scene_classic_live) {
         ShipRaceStepView *view = &race->visual->step_views[race->visual->step_view_count - 1];
         view->road[view->road_count++] = (ShipRoadSample){
@@ -792,7 +801,7 @@ static void race_trail_glow(const ShipGame *game, const RacerResetBlock *block,
     race_track_glow(game, &race->visual->effects, index, &pos, color, road_seed);
 }
 
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
 static void scene_reflections(const ShipGame *game, const ShipEffects *effects, unsigned viewed,
                               const int32_t eye[3], const Section *eye_section, unsigned phase)
 {
@@ -896,7 +905,7 @@ static int32_t race_trail_fade(ShipGame *game)
     return (int32_t)((uint32_t)(255 - race_trail_volume(game, i, &cosmetic_random)) << 4);
 }
 
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
 static void scene_trail_fade(const ShipGameRace *race, int32_t fade)
 {
     const unsigned i = race_active_racer->ship_index;
@@ -991,7 +1000,7 @@ void ship_game_race_draw_trails(ShipGame *game, const ShipTrailVisit *visit)
     ShipRaceVisual *visual = game->race.visual;
     ShipTrailFrame *frame = &visual->trails;
     publish_trails(game, frame, visit->fade, visit->seed);
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     if (ship_scene_on && visit->fade >= 0) scene_trail_fade(&game->race, visit->fade);
 #endif
     /* Native history advances once per published view, not on repeated
@@ -1010,7 +1019,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
 #endif
     race->visual->gouraud_quad_bytes = 0;
     race->visual->trail_quads = 0;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     if (ship_scene_classic_live) race->visual->step_views[race->visual->step_view_count - 1].road_count = 0;
 #endif
     if (!frame->active) return;
@@ -1018,7 +1027,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
     uint32_t road_seed = frame->seed;
     for (unsigned i = 21; i < 24; ++i) gte_write_ctrl(game->host->renderer.gte, i, 0);
     const unsigned player = frame->player;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     if (ship_scene_on) {
         scene_ship_exhaust(game, player, road_seed);
         if (!ship_scene_classic_live) {
@@ -1037,7 +1046,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
         if (!emitter->eligible) continue;
         if (i != player) {
             if (emitter->mesh && race_trail_mesh(game, i, &blocks[i], false, 0, false)) continue;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
             if (ship_scene_classic_full && scene_trail_visible(race, i, player)) {
                 const RacerResetBlock *history = &race->visual->scene_trails[i];
                 if (history->entries[history->value].flag)
@@ -1046,7 +1055,7 @@ void ship_game_race_view_trails_draw(const ShipGame *game, const ShipTrailFrame 
 #endif
         } else if (fade >= 0) {
             const bool oriented = frame->oriented;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
             const Ship *ship = &race_ships[i];
             if (ship_scene_on && scene_trail_active(race, i, ship)) {
                 if (oriented ? race->effects_update.step.count > 1 :

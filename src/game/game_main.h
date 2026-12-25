@@ -37,6 +37,7 @@
  * records and packets are wider (a race's FT4 pools alone outgrow the retail
  * span) and native has no 2 MB map, so both are sized generously. The temp
  * heap's extra 128 KiB holds PAL 2X-8X's wider event ring (effects.h). */
+#ifndef SHIP_HEAP_TEMP_OVERRIDE
 enum {
 #ifdef SHIP_PSX
     /* The CD window grows from the front, opposite resident course data.
@@ -48,6 +49,13 @@ enum {
     SHIP_GAME_MAIN_BYTES = 0x400000,
 #endif
 };
+#else
+/* A small target (the DS) sizes both heaps from its measured peaks. */
+enum {
+    SHIP_GAME_TEMP_BYTES = SHIP_HEAP_TEMP_OVERRIDE,
+    SHIP_GAME_MAIN_BYTES = SHIP_HEAP_MAIN_OVERRIDE,
+};
+#endif
 
 typedef struct {
     ShipOrderingTag ot[2][1074];
@@ -71,7 +79,7 @@ typedef void (*ShipDrawAudit)(const struct ShipGame *, const char *stage, bool e
 /* Supplied by the interactive application. The simulator has no host. */
 typedef struct {
     ShipDisplay display;
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     ShipBootPages boot;
 #endif
     ShipFrame frame;
@@ -91,7 +99,7 @@ typedef struct {
     ShipHudQuads hud_quads;
     ShipRaceVisual race_visual;
     ShipRaceSignals signals;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     ShipSceneSignals scene_signals;
     ShipFullEffects full_storage;
 #endif
@@ -253,6 +261,7 @@ bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
 bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
 #else
 struct ShipRaceOutput;
+ShipRaceCommit ship_game_race_plan(const ShipGame *, unsigned update, unsigned early, ShipRaceBoundary);
 bool ship_game_race_complete(ShipGame *, const struct ShipRaceOutput *, ShipRaceCommit);
 bool ship_game_race_present(ShipGame *, bool skip_scene, ShipRaceCommit);
 #endif
@@ -274,12 +283,14 @@ bool ship_game_save_exists(void);
 ShipSaveStatus ship_game_save(ShipGame *game, bool write);
 void ship_game_autoload(ShipGame *game);
 #ifndef SHIP_PSX
+#ifndef SHIP_DS
 /* With frontend.card_auto: the card save carries only the player names and
  * progress; its settings stay as they were, or as retail defaults in a new
  * save. ship_game_card_defaults takes those defaults before ship3out.cfg's
  * options apply; the first front end loads the save; ship_game_autosave
  * writes it whenever names or progress change. False when a write failed. */
 void ship_game_card_defaults(const ShipGame *game);
+#endif
 bool ship_game_autosave(const ShipGame *game);
 #endif
 

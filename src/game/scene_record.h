@@ -20,9 +20,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef SHIP_PSX
-/* The GPU consumes the Legacy list directly. There is no host recorder
- * to attach mid-race, so its mesh inventory and edit log are absent too. */
+/* The console GPUs consume the ordering table directly. Only the explicit
+ * DS recorder benchmark needs the desktop scene publication path. */
+#if defined(SHIP_PSX) || (defined(SHIP_DS) && !defined(DRV_SCENE_RECORD))
+#define SHIP_SCENE_RECORDER 0
+#else
+#define SHIP_SCENE_RECORDER 1
+#endif
+
+#if !SHIP_SCENE_RECORDER && !defined(SHIP_SCENE_IMPLEMENTATION)
 enum { SHIP_SCENE_AVAILABLE = 0, ship_scene_on = 0, ship_scene_classic = 0,
        ship_scene_classic_full = 0, ship_scene_classic_live = 0 };
 #else
@@ -85,8 +91,27 @@ bool ship_scene_eager_world(void);
 uint32_t ship_scene_geometry_revision(void);
 void ship_scene_prepare_scenery(void (*record)(const void *), const void *context);
 SceneEffect *ship_scene_billboard_cache(size_t count, bool *initialize);
+/* Cached DS geometry still needs invalidation with no scene consumer. */
+#ifdef SHIP_DS3D
+enum { SHIP_TRACK_REVISIONS = 1 };
+#else
+enum { SHIP_TRACK_REVISIONS = SHIP_SCENE_AVAILABLE };
+#endif
 void ship_scene_geometry_changed(const TrackFace *floor);
-extern uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+#ifdef SHIP_DS3D
+/* F and G form a contiguous 32 KiB LCDC window. Sharing a revision
+ * between points can force an extra rebuild, never hide a newer edit. */
+#define SHIP_SCENE_POINT_REVISIONS 8192u
+extern uint32_t *const ship_scene_point_revision;
+#else
+#ifdef SHIP_DS
+#define SHIP_SCENE_POINT_REVISIONS 16384u
+#else
+#define SHIP_SCENE_POINT_REVISIONS (UINT16_MAX + 1u)
+#endif
+extern uint32_t ship_scene_point_revision[SHIP_SCENE_POINT_REVISIONS];
+#endif
+#define SHIP_SCENE_POINT_REVISION(i) ship_scene_point_revision[(uint16_t)(i) % SHIP_SCENE_POINT_REVISIONS]
 /* The slot is stable within one circuit. Only strips have a live face;
  * triangles supply a fixed material including native subdivision flags. */
 void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,

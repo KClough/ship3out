@@ -35,7 +35,7 @@ void ship_texture_publish_bank(ShipTextureStore *store, ShipTextureBatch *batch,
     ship_lzss_finish(&stream);
     batch->bank = NULL;
 #else
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
     ship_heap_free(ship_temp_heap, (uintptr_t)batch->storage);
 #else
     free(batch->storage);

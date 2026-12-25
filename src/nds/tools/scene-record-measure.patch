@@ -1,0 +1,211 @@
+diff --git a/src/game/scene_record.c b/src/game/scene_record.c
+--- a/src/game/scene_record.c
++++ b/src/game/scene_record.c
+@@ -44,10 +44,22 @@ typedef struct {
+ enum { SCENE_WAITING = 8 };
+ 
+ static SceneBuffer open_scene, waiting[SCENE_WAITING];
++#ifdef SCENE_MEM_LOG
++static size_t track_count, billboard_count;
++#endif
+ 
+ /* Recorder-private. The template never changes after first use: an older
+  * queued view may still need it on reset. A wave carries its own vertices. */
+ enum { TRACK_USE = UINT16_MAX };
++/* Scenery snapshot index. The DS measurement build keeps a small one: the
++ * full index alone is 128 KiB. Objects past it are recorded inline. */
++#ifdef SCENE_MEM_LOG
++enum { SCENERY_INDEX = 2048 };
++static unsigned scenery_max, scenery_faces, peak_waiting, scene_count;
++static size_t peak_scene, scene_bytes_total;
++#else
++enum { SCENERY_INDEX = INT16_MAX };
++#endif
+ typedef struct {
+     SceneMesh mesh;
+     SceneDraw draw;
+@@ -70,7 +82,7 @@ typedef struct StaticWorld {
+     TrackTemplate *track;
+     SceneEffect *billboards;
+     SceneBuffer models;
+-    uint32_t offsets[INT16_MAX];
++    uint32_t offsets[SCENERY_INDEX];
+ } StaticWorld;
+ static StaticWorld *world;
+ static bool sent_objects[INT16_MAX];
+@@ -166,6 +178,7 @@ void ship_scene_timed(uint64_t start)
+ 
+ /* A scene larger than the link carries stops the machine at the next
+  * field; the records written so far stay as they are. */
++void ship_scene_mem_report(void);
+ static void *scene_append(SceneBuffer *scene, size_t bytes)
+ {
+     if (failed) return NULL;
+@@ -175,11 +188,30 @@ static void *scene_append(SceneBuffer *scene, size_t bytes)
+         return NULL;
+     }
+     if (scene->used + bytes > scene->cap) {
++#ifdef SCENE_MEM_LOG
++        size_t cap = scene->used + bytes + 16384; /* measurement build: grow in small steps */
++#else
+         size_t cap = scene->cap ? scene->cap * 2 : 4096;
+         while (cap < scene->used + bytes) cap *= 2;
++#endif
+         uint8_t *grown = realloc(scene->bytes, cap);
+         if (!grown) {
+             fprintf(stderr, "[G] out of memory recording a scene\n");
++#ifdef SCENE_MEM_LOG
++            fprintf(stderr, "scene: wanted %u bytes (%s)\n", (unsigned)cap, scene == &open_scene ? "open scene" : "other");
++            {
++                unsigned n[70] = {0}, b[70] = {0};
++                for (size_t at = 0; at + sizeof(SceneHeader) <= scene->used;) {
++                    const SceneHeader *h = (const void *)(scene->bytes + at);
++                    unsigned t = h->type == TRACK_USE ? 69 : h->type < 69 ? h->type : 68;
++                    n[t]++; b[t] += h->bytes;
++                    if (h->bytes < sizeof *h) break;
++                    at += h->bytes;
++                }
++                for (int t = 0; t < 70; t++) if (n[t]) fprintf(stderr, "  type %d: %u records, %u bytes\n", t, n[t], b[t]);
++            }
++            ship_scene_mem_report();
++#endif
+             abort();
+         }
+         scene->bytes = grown;
+@@ -364,6 +396,15 @@ void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
+     StaticWorld *w = open_scene.resident;
+     if (w && !w->track) {
+         w->track = calloc(count, sizeof *w->track);
++#ifdef SCENE_MEM_LOG
++        track_count = count;
++        fprintf(stderr, "scene: %u track templates of %u bytes = %u KiB%s\n", (unsigned)count,
++                (unsigned)sizeof *w->track, (unsigned)(count * sizeof *w->track / 1024), w->track ? "" : " (failed)");
++#ifdef SHIP_DS
++        { extern void ds_heap_report(const char *); ds_heap_report("track templates"); }
++        { extern void *fake_heap_end; extern void *sbrk(int); fprintf(stderr, "never taken %d KiB\n", (int)((char *)fake_heap_end - (char *)sbrk(0)) / 1024); }
++#endif
++#endif
+         if (!w->track) abort();
+     }
+     TrackTemplate local;
+@@ -550,7 +591,10 @@ void ship_scene_effect(const SceneEffectCamera *view, const SceneEffect *effect,
+ static bool reuse_scenery(const SceneInstance *pose)
+ {
+     const unsigned index = pose->owner - SCENE_OWNER_TRACK;
+-    if (!open_scene.resident || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX ||
++#ifdef SCENE_MEM_LOG
++    if (pose->mode == SCENE_MODEL_WORLD && index < INT16_MAX && index > scenery_max) scenery_max = index;
++#endif
++    if (!open_scene.resident || pose->mode != SCENE_MODEL_WORLD || index >= SCENERY_INDEX ||
+         !open_scene.resident->offsets[index]) return false;
+     SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
+     if (ref) *ref = (SceneHeader){SCENE_SCENERY_REF, index, sizeof *ref};
+@@ -561,7 +605,7 @@ static void retain_scenery(const SceneInstance *pose, size_t start)
+ {
+     StaticWorld *w = open_scene.resident;
+     const unsigned index = pose->owner - SCENE_OWNER_TRACK;
+-    if (!w || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX) return;
++    if (!w || pose->mode != SCENE_MODEL_WORLD || index >= SCENERY_INDEX) return;
+     if (!w->offsets[index]) {
+         const size_t bytes = open_scene.used - start;
+         const uint32_t offset = (uint32_t)w->models.used + 1;
+@@ -752,5 +796,9 @@ void ship_scene_model_end(void)
+     }
+     SceneInstance *instance = (void *)(open_scene.bytes + instance_at);
+     instance->head = (SceneHeader){ SCENE_INSTANCE, 0, open_scene.used - instance_at };
++#ifdef SCENE_MEM_LOG
++    if (instance->mode == SCENE_MODEL_WORLD)
++        scenery_faces += (instance->head.bytes - sizeof *instance) / sizeof(SceneModelFace);
++#endif
+     retain_scenery(instance, model_start);
+ }
+@@ -1269,8 +1317,14 @@ const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], boo
+     return NULL;
+ }
+ 
++#ifdef SCENE_MEM_LOG
++static unsigned close_calls, discard_calls;
++#endif
+ uint32_t ship_scene_close(const DISPENV *display)
+ {
++#ifdef SCENE_MEM_LOG
++    ++close_calls;
++#endif
+     camera_set = false;
+     ui_set = false;
+     step_block.used = 0;
+@@ -1289,6 +1343,16 @@ uint32_t ship_scene_close(const DISPENV *display)
+         dropped++;
+     }
+     SceneBuffer *slot = &waiting[(waiting_first + waiting_count++) % SCENE_WAITING];
++#ifdef SCENE_MEM_LOG
++    if (open_scene.used > peak_scene) peak_scene = open_scene.used;
++    if (waiting_count > peak_waiting) peak_waiting = waiting_count;
++    scene_bytes_total += open_scene.used; scene_count++;
++    /* Measurement build: nothing reads the scene on the DS, so the one
++     * buffer is reused (time measured, memory reported, nothing kept). */
++    waiting_count--;
++    scene_clear(&open_scene);
++    return next_serial++;
++#endif
+     const SceneBuffer spare = *slot;
+     *slot = open_scene;
+     slot->serial = next_serial++;
+@@ -1304,6 +1368,9 @@ uint32_t ship_scene_close(const DISPENV *display)
+ 
+ void ship_scene_discard(void)
+ {
++#ifdef SCENE_MEM_LOG
++    ++discard_calls;
++#endif
+     camera_set = false;
+     ui_set = false;
+     open_partial = false;
+@@ -1401,10 +1468,37 @@ uint32_t ship_scene_geometry_revision(void)
+     return geometry_revision;
+ }
+ 
++#ifdef SCENE_MEM_LOG
++/* Measurement only: bytes the recorder holds now. */
++void ship_scene_mem_report(void)
++{
++    size_t buffers = open_scene.cap + publication.cap, most = open_scene.used;
++    for (unsigned i = 0; i < SCENE_WAITING; i++) {
++        buffers += waiting[i].cap;
++        if (waiting[i].used > most) most = waiting[i].used;
++    }
++    size_t resident = 0;
++    if (world) resident = sizeof *world + track_count * sizeof(TrackTemplate) + billboard_count * sizeof(SceneEffect) +
++                          world->models.cap;
++    fprintf(stderr, "scene memory: scenery faces %u; scenes so far: %u, buffers %u KiB (largest scene %u KiB, %u waiting), resident world %u KiB "
++            "(index %u KiB, track %u KiB, models %u KiB), statics %u KiB, highest scenery index %u; "
++            "average %u bytes, largest %u bytes, most waiting %u; closes %u, discards %u\n",
++            scenery_faces, scene_count, (unsigned)(buffers / 1024), (unsigned)(most / 1024), waiting_count, (unsigned)(resident / 1024),
++            (unsigned)(sizeof world->offsets / 1024), (unsigned)(track_count * sizeof(TrackTemplate) / 1024),
++            world ? (unsigned)(world->models.cap / 1024) : 0u,
++            (unsigned)((sizeof waiting + sizeof open_scene + sizeof publication + sizeof dirty + sizeof trail_xyz) / 1024),
++            scenery_max, scene_count ? (unsigned)(scene_bytes_total / scene_count) : 0u,
++            (unsigned)peak_scene, peak_waiting, close_calls, discard_calls);
++}
++#endif
++
+ static StaticWorld *current_world(void)
+ {
+     if (!world) {
+         world = calloc(1, sizeof *world);
++#ifdef SCENE_MEM_LOG
++        fprintf(stderr, "scene: resident world %u KiB%s\n", (unsigned)(sizeof *world / 1024), world ? "" : " (failed)");
++#endif
+         if (!world) abort();
+         world->refs = 1;
+     }
+@@ -1417,6 +1511,9 @@ SceneEffect *ship_scene_billboard_cache(size_t count, bool *initialize)
+     *initialize = !w->billboards;
+     if (*initialize) {
+         w->billboards = calloc(count, sizeof *w->billboards);
++#ifdef SCENE_MEM_LOG
++        billboard_count = count;
++#endif
+         if (!w->billboards) abort();
+     }
+     return w->billboards;

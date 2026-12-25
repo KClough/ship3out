@@ -134,13 +134,18 @@ bool ship_game_race_frame_input(ShipGame *game)
             input.brakes[port] = game->poll.current_airbrakes[port];
         }
     }
+#ifdef DRV_RECORD_RACE
+    /* DS measurement: the renderer-free replay feeds these back. */
+    extern void drv_record_controls(const ShipRaceInput *input);
+    drv_record_controls(&input);
+#endif
     if (!ship_game_race_controls(game, &input)) {
         race->fade_step = -16;
         ship_game_race_exit(game, true);
         ship_sound_effect_play(&game->sound, &game->spatial, 7, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
         return false;
     }
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     ShipRaceSignals *signals = race->signals;
     signals->scene = ship_scene_on ? &game->host->scene_signals : NULL;
     if (ship_scene_classic_full || (SHIP_SCENE_AVAILABLE && ship_scene_full_world())) {
@@ -184,7 +189,7 @@ static void sample_pads(ShipGame *game, ShipRaceInput *input, uint8_t samples[2]
 
 void ship_game_race_publish_world(ShipGame *game)
 {
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     game->race.visual->step_view_count = 0;
 #endif
     ShipGameRace *race = &game->race;
@@ -362,7 +367,15 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
             }
     }
     ship_game_race_project_view(game, i);
-#ifdef SHIP_PSX
+#ifdef DRV_NO_DRAW
+    /* DS profiling: keep the HUD and normal frame submission, but measure
+     * the race without constructing any of the 3D draw calls. */
+    (void)skip_scene;
+    ship_game_race_draw_hud(game, i, &snapshot->hud);
+    ship_game_race_draw_controller(game, i, snapshot->controller);
+    return;
+#endif
+#if !SHIP_SCENE_RECORDER
     (void)skip_scene;
 #else
     ShipFrame *frame = &game->host->frame;
@@ -424,13 +437,29 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
     ship_game_race_draw_trails(game, &snapshot->trails);
     ship_game_race_draw_tail(game, i, &snapshot->effects);
     ship_game_race_draw_flush(game, &snapshot->effects);
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     ship_scene_classic_live = false;
 #endif
 }
 #endif
 
 #if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
+ShipRaceCommit ship_game_race_plan(const ShipGame *game, unsigned update, unsigned early, ShipRaceBoundary boundary)
+{
+    const ShipRaceClock *clock = &game->race_clock;
+    ShipRaceCommit timing = ship_race_plan(clock, update, game->fixed_race, early, boundary);
+    /* Latch the pause transition before menu input can clear it.
+     * The fast frontend owns its field, not the pending audio event. */
+    timing.pause_menu = race_countdown_state.halt == 1 && !race_countdown_state.run_on &&
+                        !race_countdown_state.countdown_phase;
+    timing.fast_menu = timing.pause_menu && (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
+    if (timing.fast_menu) {
+        timing.boundary = NULL;
+        timing.audio_at = clock->now;
+    }
+    return timing;
+}
+
 static void begin_view(ShipGame *game)
 {
     SHIP_EMIT(game, "begin view", ship_game_race_view_begin(game));

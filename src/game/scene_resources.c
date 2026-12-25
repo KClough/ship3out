@@ -21,6 +21,9 @@ void ship_scene_load_resources(u8 track_id)
     if (red >= 9U) scene_clear_red = red + 4;
     if (green >= 9U) scene_clear_green = green + 4;
     if (blue >= 9U) scene_clear_blue = blue + 4;
+#ifdef SHIP_DS3D
+    ship_texture_ds_cutout(data, false);
+#endif
     texture = ship_texture_upload_indexed(data, 0);
     ship_archive_next();
     ship_backdrop_setup(ship_archive_entry(0), track_id);

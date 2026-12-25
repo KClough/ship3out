@@ -70,6 +70,12 @@ static void video_write(unsigned page, int x, int y, int row_bytes, int rows, co
 
 void ship_video_logo(const RECT *rectangle, const uint8_t *pixels)
 {
+#ifdef SHIP_DS
+    /* No window picture on the DS: the logo still goes through PS1 VRAM. */
+    (void)rectangle;
+    (void)pixels;
+    return;
+#endif
     video_begin(640, 480, 1);
     video_write(0, rectangle->x * 2, rectangle->y, rectangle->w * 2, rectangle->h, pixels);
     video.page = 0;
@@ -268,6 +274,11 @@ static void movie_picture(MoviePlayback *play)
 
 static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_adjust, bool honor_skip)
 {
+#ifdef SHIP_DS
+    /* NitroFS omits all STR files, including rewards and the cheat clips
+     * that deliberately ignore the player's skip setting. */
+    return 1;
+#endif
     static const int32_t fade_frames[5] = {0, 5, 0, 5, 5};
     static const int32_t heights[5] = {192, 155, 192, 155, 155};
     static const uint8_t volumes[5] = {0, 127, 127, 127, 127};
@@ -376,8 +387,10 @@ void ship_game_movie_cheat(ShipGame *game)
 int32_t ship_game_reward_movie(ShipGame *game, unsigned index)
 {
     int32_t result = game_movie_play(game, index, 0, false);
+#ifndef SHIP_DS3D
     for (unsigned i = 0; i < 2; ++i)
         for (unsigned j = 0; j < 750; ++j)
             SetPolyFT4(&game->host->frame.buffers[i].quads[j]);
+#endif
     return result;
 }

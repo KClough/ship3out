@@ -12,7 +12,7 @@ PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zer
     -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
 PSX_HOST := sim_main sim_input machine_main machine_process game_stack semantic_native raster_worker disc file_backend \
     music_playlist music_decode music_source cdda recording_browser game_movie mdec str frame_redraw scene_record gpu_footer_data
-PSX_HOST += archive_open language_select font_layout circuit_points circuit_triangles port_settings port_text
+PSX_HOST += archive_open language_select font_layout circuit_triangles port_settings port_text
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
@@ -76,8 +76,15 @@ $(PSX_IMAGE).loader: $(PSX_IMAGE).elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .loader $< $@
 $(PSX_IMAGE).menu: $(PSX_IMAGE).elf
 	$(PSX_GCC)/mipsel-none-elf-objcopy -O binary -j .frontend $< $@
-PSX_TRACKS := $(wildcard $(PSX_ASSETS)/files/WIPEOUT*/TRACK*.PBP)
-$(PSX)/tracks.stamp: src/psx/pack.py $(PSX_TRACKS)
+# Import switches can replace the entire set with older files. Compare both
+# names and contents, leaving the timestamp alone for an unchanged import.
+PSX_TRACKS := "$(PSX_ASSETS)/files"/WIPEOUT*/TRACK*.PBP
+.PHONY: psx-tracks-force
+$(PSX)/tracks.inputs: psx-tracks-force
+	@mkdir -p $(@D)
+	@cksum $(PSX_TRACKS) > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; fi
+$(PSX)/tracks.stamp: src/psx/pack.py $(PSX)/tracks.inputs
 	python3 $< $(PSX)/tracks $(PSX_TRACKS)
 	@touch $@
 $(PSX)/font-tool: tools/psx_fonts.c src/game/cyrillic.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \

@@ -114,6 +114,9 @@ static void surface_glow(ShipEffects *ctx, const Circuit *circuit, const TrackFa
             ship_scene_effect_gte(g, &draw, (const uint32_t[]){screen[0], screen[i + 1], screen[next]}, "surface glow");
         }
     }
+#ifdef SHIP_DS3D
+    ship_effect_drawmode(ctx->renderer, ctx->dither, 1, depth);
+#endif
 }
 
 void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, const TrackFace *face,

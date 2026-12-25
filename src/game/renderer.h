@@ -24,8 +24,8 @@ enum { SHIP_TEXT_PACKETS = SHIP_FRAME_PAGES * 300 };
 typedef OT_TYPE ShipOrderingTag;
 #endif
 
-#ifdef SHIP_PSX
-#include "psx_track_point.h"
+#if defined(SHIP_PSX) || defined(SHIP_DS_PACKED)
+#include "../psx/include/psx_track_point.h"
 typedef PsxTrackPoint ShipTrackPoint;
 #else
 typedef struct { int32_t x, y, z; } ShipTrackPoint;
@@ -109,7 +109,13 @@ typedef struct {
     /* Original models and circuit geometry feed particle scratch only.
      * Classic replay and all packet consumers leave this false. */
     bool scratch_only;
+#ifdef SHIP_DS3D
+    const struct TrackView *track_view;
+#endif
 } ShipRenderer;
+#ifdef SHIP_DS3D
+const struct TrackView *ship_renderer_track_view(ShipRenderer *ctx);
+#endif
 
 typedef struct {
     const ShipTrackPoint *point[3];
@@ -127,6 +133,14 @@ _Static_assert(sizeof(ShipTriangleWorkspace) == 188, "triangle lookup layout");
 
 static inline void ship_renderer_link(ShipOrderingTag *bucket, void *packet)
 {
+#ifdef GP0_SRC
+    {
+        extern void gp0_src_note(unsigned cmd, const void *pc);
+        const void *pc;
+        __asm__ volatile("mov %0, pc" : "=r"(pc));
+        gp0_src_note(((const uint8_t *)packet)[7], pc);
+    }
+#endif
     addPrim(bucket, packet);
 }
 

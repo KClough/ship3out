@@ -1,0 +1,57 @@
+diff --git a/src/FreeBIOS.h b/src/FreeBIOS.h
+--- a/src/FreeBIOS.h
++++ b/src/FreeBIOS.h
+@@ -34,6 +34,7 @@
+ namespace melonDS
+ {
++bool NtrDebugRAMEnabled();
+ std::array<u8, ARM9BIOSSize> FreeBIOSGetNtrArm9(void);
+ std::array<u8, ARM7BIOSSize> FreeBIOSGetNtrArm7(void);
+ std::array<u8, DSiBIOSSize> FreeBIOSGetTwlArm9(void);
+ std::array<u8, DSiBIOSSize> FreeBIOSGetTwlArm7(void);
+diff --git a/src/FreeBIOS.cpp b/src/FreeBIOS.cpp
+--- a/src/FreeBIOS.cpp
++++ b/src/FreeBIOS.cpp
+@@ -27,18 +27,30 @@
+ #include "FreeBIOS.h"
++#include <cstdlib>
++#include <cstring>
+ 
+ namespace melonDS
+ {
+ #include "FreeBIOS_Data.h"
+ 
++bool NtrDebugRAMEnabled() {
++  const char* value = std::getenv("MELONDS_DEBUG_RAM");
++  return value && std::strcmp(value, "1") == 0;
++}
++
++// In this revision the NTR SWI 0x0F table entries point to 0xFFFF0450
++// and 0x000013EC. Change only the immediate of swi_is_debugger's
++// `mov r0, #0`, preserving the normal SWI path and exception timing.
+ std::array<u8, ARM9BIOSSize> FreeBIOSGetNtrArm9(void) {
+   std::array<u8, ARM9BIOSSize> result({0});
+   std::copy(std::begin(bios_ntr_arm9), std::end(bios_ntr_arm9), std::begin(result));
++  if (NtrDebugRAMEnabled()) result[0x450] = 1;
+   return result;
+ }
+ 
+ std::array<u8, ARM7BIOSSize> FreeBIOSGetNtrArm7(void) {
+   std::array<u8, ARM7BIOSSize> result({0});
+   std::copy(std::begin(bios_ntr_arm7), std::end(bios_ntr_arm7), std::begin(result));
++  if (NtrDebugRAMEnabled()) result[0x13EC] = 1;
+   return result;
+ }
+ 
+diff --git a/src/NDS.cpp b/src/NDS.cpp
+--- a/src/NDS.cpp
++++ b/src/NDS.cpp
+@@ -457,7 +457,7 @@ void NDS::Reset()
+     else
+     {
+         ARM9ClockShift = 1;
+-        MainRAMMask = 0x3FFFFF;
++        MainRAMMask = NtrDebugRAMEnabled() ? 0x7FFFFF : 0x3FFFFF;
+     }
+     // has to be called before InitTimings
+     // otherwise some PU settings are completely

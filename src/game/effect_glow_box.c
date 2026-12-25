@@ -42,6 +42,19 @@ void ship_effect_glow_box(Gte *gte, const ViewCamera *camera, const RacerResetEn
     state->glow_box_width = (s16)width;
     state->glow_box_height = (s16)height;
     if (left > 0 && left < 511 - width && top > 0 && top < 255 - height && width * height != 0) {
+#ifdef SHIP_DS3D
+        /* No framebuffer readback. Estimate the visible disc from the
+         * angle between the nozzle normal and the eye, then let the DS
+         * depth test occlude the projected halo against actual geometry. */
+        const int32_t x = (int16_t)((uint32_t)entry->center.vx + camera->object->x);
+        const int32_t y = (int16_t)((uint32_t)entry->center.vy + camera->object->y);
+        const int32_t z = (int16_t)((uint32_t)entry->center.vz + camera->object->z);
+        const int32_t facing = x * ship->dir[0] + y * ship->dir[1] + z * ship->dir[2];
+        const int32_t distance = abs(x) + abs(y) + abs(z);
+        int32_t light = facing > 0 ? (facing >> 3) / distance : 0;
+        if (light > 255) light = 255;
+        state->glow_brightness = (light + state->glow_brightness) >> 1;
+#endif
         state->glow_box_clock = clock;
         return;
     }

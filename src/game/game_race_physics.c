@@ -71,6 +71,8 @@ void ship_game_race_simulation_init(ShipGame *game)
         memset(race->visual->watch, 0, sizeof race->visual->watch);
         race->visual->director = false;
     }
+#endif
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     /* Entry records contain no pointers; decode the fields consumed by the
      * camera rather than installing serialized PSX addresses in native views. */
     for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i) {

@@ -1,6 +1,9 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effect_scene_sprite.h"
 #include "effect_simulation.h"
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+#endif
 
 static void scene_event(const ShipEffects *ctx, unsigned i, unsigned id, uint16_t lifetime, const int32_t anchor[3],
                         const POLY_FT4 *texture, uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
@@ -161,7 +164,12 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     } else {
                         POLY_F4 *p = packet;
                         setlen(p, 5);
+#ifdef SHIP_DS3D
+                        /* Only id 1 carries explicit subtractive draw-mode packets. */
+                        setcode(p, id == 1 ? 0x2a : DS3D_ADD_F4);
+#else
                         setcode(p, 0x2a);
+#endif
                         setRGB0(p, color, color >> 8, color >> 16);
                         setXY4(p, sx - half, sy - half, sx - half + size, sy - half, sx - half,
                                sy - half + size, sx - half + size, sy - half + size);

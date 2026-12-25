@@ -834,17 +834,7 @@ static bool race_main(bool park, bool late)
         }
         ship_cpu_enter(before_physics);
         ShipRaceClock *clock = &game.race_clock;
-        ShipRaceCommit timing = ship_race_plan(clock, update, game.fixed_race, race_early,
-                                               ship_race_compat_commit);
-        /* Latch the pause transition before menu input can clear it.
-         * The fast frontend owns its field, not the pending audio event. */
-        timing.pause_menu = race_countdown_state.halt == 1 && !race_countdown_state.run_on &&
-                            !race_countdown_state.countdown_phase;
-        timing.fast_menu = timing.pause_menu && (game.port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
-        if (timing.fast_menu) {
-            timing.boundary = NULL;
-            timing.audio_at = clock->now;
-        }
+        const ShipRaceCommit timing = ship_game_race_plan(&game, update, race_early, ship_race_compat_commit);
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
         const bool restart = ship_game_race_present(&game, skip_scene_draw, timing);
         if (timing.pal_end && !restart && ship_game_race_can_step(&game)) {

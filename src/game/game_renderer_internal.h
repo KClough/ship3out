@@ -7,6 +7,8 @@
 /* Run the native queue entry but omit its presentation copy. Owner zero
  * cannot express this: Classic also records anonymous transient models. */
 #define SHIP_MODEL_QUEUE_ONLY UINT32_MAX
+void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
+                            const ShipModelLater *later);
 /* Both object families begin with the loader's native VariableRecordList.
  * Model matrices are unpacked native scalars, never little-endian wire words. */
 static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordList *list,
@@ -30,6 +32,13 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
         } else {
             for (unsigned i = 0; i < 3; i++) instance.translation[i] = origin[i];
         }
+#if defined(SHIP_DS_PACKED) && defined(DRV_SCENE_RECORD)
+        /* The DS geometry engine never visits retail faces, even when
+         * projection diagnostics request capture during live submission. */
+        if (settings->track_space)
+            ship_game_model_detail(list, &instance, NULL, NULL);
+        else
+#endif
         if (ship_scene_classic)
             ship_scene_classic_model(&instance, &model, settings, world);
         else if (ship_scene_model_begin(&instance, (const int16_t *)list->table, model.vertex_count)) {
@@ -50,8 +59,6 @@ static inline void ship_game_model(ShipGameRenderer *game, const VariableRecordL
     if (ship_scene_on && settings->observe) ship_scene_model_end();
 }
 
-void ship_game_model_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
-                            const ShipModelLater *later);
 void ship_game_classic_detail(const VariableRecordList *list, const SceneInstance *instance, const uint32_t *tint,
                               unsigned bias);
 /* A copy of `list` with private records, for an in-place colour writer to

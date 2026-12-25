@@ -59,7 +59,7 @@ typedef struct {
     uint8_t queued_loading[8],shown_loading;
     bool queued_pause[8], shown_pause;
     uint32_t queued_scene[8],shown_scene,shown_puts;
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     struct { unsigned count; LinkMenu menu; } menu_pending, menu_queue[8], menu_shown;
 #endif
 #ifdef SHIP_PSX

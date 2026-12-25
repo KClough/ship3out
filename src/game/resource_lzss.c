@@ -10,7 +10,18 @@ static u32 bits(ShipLzss *in, u32 count)
 {
     u32 value = 0;
     while (count--) {
-        if (in->mask == 0x80) in->byte = *in->src++;
+        if (in->mask == 0x80) {
+#ifdef SHIP_DS
+            if (in->src == in->end) {
+                const u32 n = in->unread < SHIP_ARCHIVE_CHUNK ? in->unread : SHIP_ARCHIVE_CHUNK;
+                if (!n || fread(in->input, 1, n, in->file) != n) abort();
+                in->unread -= n;
+                in->src = in->input;
+                in->end = in->input + n;
+            }
+#endif
+            in->byte = *in->src++;
+        }
         value = value << 1 | ((in->byte & in->mask) != 0);
         in->mask = in->mask == 1 ? 0x80 : in->mask >> 1;
     }

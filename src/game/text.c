@@ -31,7 +31,7 @@ static void glyph_material(const ShipTextRenderer *ctx, int32_t mode, POLY_FT4 *
     poly->clut = getClut(tex->palette_x, tex->palette_y);
 }
 
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
 static void menu_shape(const ShipTextRenderer *ctx, LinkMenuShape *shape, const Glyph *g)
 {
     if (!shape->width) {
@@ -80,7 +80,7 @@ static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int hei
     return poly;
 }
 
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
 /* There is no host compositor. Scale the atlas quad in the ordering table. */
 static void menu_glyph(ShipTextRenderer *ctx, unsigned code, const Glyph *g,
                        int x, int y, int width, int height, unsigned style)
@@ -269,7 +269,7 @@ static int mark_width(int height)
 
 static void scroll_mark(ShipTextRenderer *ctx, int x, int y, int height, bool down, unsigned style)
 {
-#ifdef SHIP_PSX
+#if defined(SHIP_PSX) || defined(SHIP_DS)
     POLY_F3 *p = (POLY_F3 *)ctx->next++;
     const int top = y + height * MARK_TOP / LINK_MENU_ROWS;
     const int bottom = y + height * (MARK_TOP + MARK_ROWS) / LINK_MENU_ROWS;

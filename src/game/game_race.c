@@ -372,7 +372,7 @@ void ship_game_race_trails(ShipGame *game)
     _Static_assert(sizeof(TrailQuad) == sizeof(VariableRecord), "trail primitive storage");
     race_trail_rings(game);
     ShipGameRace *race = &game->race;
-#ifndef SHIP_PSX
+#if SHIP_SCENE_RECORDER
     memset(race->visual->scene_trails, 0, sizeof race->visual->scene_trails);
     memset(race->visual->scene_trail_samples, 0, sizeof race->visual->scene_trail_samples);
 #endif
@@ -616,8 +616,8 @@ void ship_game_race_setup(ShipGame *game)
         .banks = race->visual->banks, .bank_capacity = sizeof race->visual->banks / sizeof *race->visual->banks};
     ship_texture_banks(&race->visual->render, &game->textures, (const int16_t (*)[21])race->chunk_indices,
                        (int16_t)race->chunk_count, (int16_t)frame->index);
+    if (SHIP_TRACK_REVISIONS) ship_scene_circuit();
     if (SHIP_SCENE_AVAILABLE) {
-        ship_scene_circuit(); /* G can enable scene publication after the circuit loads. */
         ship_game_world_load(&race->circuit);
         ship_billboards_prepare(&race->billboards);
     }

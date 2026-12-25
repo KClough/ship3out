@@ -66,4 +66,10 @@ void ship_effect_flare(ShipEffects *ctx, const VECTOR *pos, int32_t size, CVECTO
             ship_scene_effect_gte(g, &draw, visible ? (const uint32_t[]){xy[a], xy[b], xy[c]} : NULL, "flare");
         }
     }
+#ifdef SHIP_DS3D
+    /* All four triangles share Z. The hardware model jobs bypass GP0,
+     * so the page inherited here need not carry the nozzle's additive ABR. */
+    if (visible)
+        ship_effect_drawmode(renderer, ctx->dither, 1, (depth[0] > 64 ? depth[0] - 64 : 0) + 5 * 64);
+#endif
 }

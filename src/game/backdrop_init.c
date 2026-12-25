@@ -4,6 +4,9 @@
 #include "event_scene.h"
 #include "effects.h"
 #include "heap.h"
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+#endif
 void ship_backdrop_init(ShipBackdropStorage *storage, heap_blk *heap, uint32_t *random_state,
                         ObjectHeader *head, const EventScript *scripts, int16_t count, Gte *gte)
 {
@@ -35,6 +38,9 @@ void ship_backdrop_init(ShipBackdropStorage *storage, heap_blk *heap, uint32_t *
         tile->w = width;
         tile->h = height;
         setTile(tile); setSemiTrans(tile, 1);
+#ifdef SHIP_DS3D
+        setcode(tile, DS3D_ADD_TILE);
+#endif
 #endif
     }
 #ifndef SHIP_NO_DISPLAY

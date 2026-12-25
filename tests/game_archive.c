@@ -69,17 +69,28 @@ int main(int argc, char **argv)
                 assert(memcmp(saved, payload, length) == 0);
                 assert((uintptr_t)payload % _Alignof(heap_blk) == 0);
                 ship_heap_free(temp, (uintptr_t)payload);
+            } else if (!n) {
+                /* Menu lines still reference the last entry after advance,
+                 * including while the loading arena is repurposed. */
+                arenas();
+                assert(memcmp(saved, payload, length) == 0);
             }
             free(saved); ++cases;
         }
         assert(entry_size() == 0 && fetch(0) == NULL);
         assert(!temp->flag && !temp->next && temp->used == TEMP_BYTES - sizeof *temp);
     }
+    /* Replacing a partially read archive must release its current loan. */
+    open_archive("c:\\wipeout3\\nfe.pb");
+    assert(fetch(0));
+    open_archive("c:\\wipeout3\\nfe.pb");
+    assert(!temp->flag && !temp->next && temp->used == TEMP_BYTES - sizeof *temp);
     /* Non-fetching consumption also sees NFE's genuine four-byte-only offset
      * 2492. A wider native header must never be constructed at that address. */
     arenas(); open_archive("c:\\wipeout3\\nfe.pb");
     while (cursor() != UINT32_MAX) { unwind(1); ++cases; }
     assert(!temp->flag && !temp->next && temp->used == TEMP_BYTES - sizeof *temp);
+    ship_archive_close();
     assert(fclose(capture) == 0);
     free(temp); free(main_heap);
     printf("archive: %u real NFE load/reverse/unwind cases passed, pointer=%zu\n", cases, sizeof(void *));

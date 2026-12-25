@@ -8,6 +8,9 @@
 #include "nfe_draw.h"
 #include "recording_browser.h"
 
+extern const uint8_t ship_track_lengths[2][8][2];
+extern const uint8_t ship_team_ratings[9][4];
+
 typedef struct {
     ShipFrontendMenuPage *pages; /* 801d1bd4, 44 pages */
     ShipFrontendTextureSlot *packets; /* 801d2820, 512 native texture slots */
@@ -21,8 +24,13 @@ typedef struct {
     uint8_t skip_present;
     bool name_flash; /* flash once on the next menu draw */
     uint8_t card[0x118], controls[108]; /* MainFeLoop local; 801d286c */
+#ifdef SHIP_DS
+    QuadTextureResource **textures, *icon;
+    uint8_t **lines;
+#else
     QuadTextureResource *textures[218], *icon; /* 801d3544; 801d1bd0 */
     uint8_t *lines[171];         /* 8017ed88..8017f034 */
+#endif
     size_t line_count;
     char replay_names[2][64];    /* 801d2798/801d27d8 */
     uint16_t replay_state;       /* 801d281a */

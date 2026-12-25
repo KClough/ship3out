@@ -76,6 +76,10 @@ void ship_effect_ship_trail(ShipEffects *ctx, const Ship *ship, const RacerReset
                                       flag & 0x80460000u ? NULL : classic, "wing trail");
             }
         }
+#ifdef SHIP_DS3D
+        /* Hardware model jobs don't leave an additive GP0 page behind. */
+        ship_effect_drawmode(ctx->renderer, ctx->dither, 1, (int32_t)(bucket - ctx->renderer->ot) << 6);
+#endif
         memcpy(screen[0], screen[1], sizeof screen[0]);
         memcpy(points[0], points[1], sizeof points[0]);
     }

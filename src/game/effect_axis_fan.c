@@ -32,6 +32,9 @@ void ship_effect_axis_fan(ShipEffects *ctx, const VECTOR *pos, const VECTOR *a, 
                         (uint32_t)pos->vz + (uint32_t)camera->z};
     axis_point(a, b, radius, 0, previous);
     uint32_t first_xy = 0;
+#ifdef SHIP_DS3D
+    int32_t last_bucket = -1;
+#endif
     for (int32_t i = 0; i < count; ++i) {
         angle = (uint32_t)angle + (uint32_t)step;
         axis_point(a, b, radius, angle, next);
@@ -59,6 +62,12 @@ void ship_effect_axis_fan(ShipEffects *ctx, const VECTOR *pos, const VECTOR *a, 
             p->g1 = p->g2 = (edge.g * alpha) >> 8;
             p->b1 = p->b2 = (edge.b * alpha) >> 8;
             ship_renderer_link(renderer->ot + (depth >> 6) + 5, p);
+#ifdef SHIP_DS3D
+            /* Link the mode last in each run: the OT draws it first. */
+            if (last_bucket != -1 && last_bucket != (depth >> 6))
+                ship_effect_drawmode(renderer, ctx->dither, 1, (last_bucket + 5) << 6);
+            last_bucket = depth >> 6;
+#endif
         }
         if (ship_scene_on) {
             if (!i) first_xy = gte_read_data(g, 13);
@@ -83,4 +92,7 @@ void ship_effect_axis_fan(ShipEffects *ctx, const VECTOR *pos, const VECTOR *a, 
         }
         memcpy(previous, next, sizeof previous);
     }
+#ifdef SHIP_DS3D
+    if (last_bucket != -1) ship_effect_drawmode(renderer, ctx->dither, 1, (last_bucket + 5) << 6);
+#endif
 }

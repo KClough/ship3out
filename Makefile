@@ -710,9 +710,16 @@ $(BUILD)/game/check-archive: tests/game_archive.c src/game/file_io.h src/game/fi
 $(BUILD)/game/check-archive-sanitize: tests/game_archive.c src/game/file_io.h src/game/files.h $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
 
-check-game-archive: $(BUILD)/game/check-archive-sanitize $(BUILD)/game/check-archive
+# Exercise the NitroFS reader on the same extracted files and byte capture.
+$(BUILD)/game/check-archive-ds: tests/game_archive.c tests/test_assets.h src/game/resources.h src/game/files.h \
+    src/game/archive.c src/game/archive_open.c src/game/resource_lzss.c src/game/file_backend.c $(BUILD)/game/heap.a $(BUILD)/config.o Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -DSHIP_DS -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -fno-omit-frame-pointer -o $@ $(filter %.c %.a,$^) $(TEST_ASSETS_LINK)
+
+check-game-archive: $(BUILD)/game/check-archive-sanitize $(BUILD)/game/check-archive $(BUILD)/game/check-archive-ds
 	$(call RUN_CAPTURE,$(BUILD)/game/check-archive,$(BUILD)/game/archive-native.bin,archive.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-archive-sanitize,$(BUILD)/game/archive-sanitize.bin,archive.bin)
+	$(call RUN_CAPTURE,$(BUILD)/game/check-archive-ds,$(BUILD)/game/archive-ds.bin,archive.bin)
 
 
 $(BUILD)/game/check-models: tests/game_models.c src/game/file_io.h src/game/files.h $(MODEL_INSTANCE_HEADERS) $(GAME_LOADER_SRCS) $(MODEL_INSTANCE_LIBS) $(BUILD)/game/resources.a $(BUILD)/game/heap.a $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a Makefile
@@ -1148,3 +1155,12 @@ game-checks: check-game-resident
 .PHONY: check-game-resident
 
 include src/psx/build.mk
+
+# Reuse the game archive rules with a separate ARM9 toolchain.
+.PHONY: nds nds-host nds-clean nds-dump nds-sdimage nds-dldipatch
+nds:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds ds-rom
+nds-host:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds DS_HOST=1 ds-host
+nds-clean nds-dump nds-sdimage nds-dldipatch:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds $(@:nds-%=ds-%)

@@ -102,6 +102,125 @@ void ship_scene_record_sky(const GridPrimitiveSet *rec, const SceneSky *snapshot
     }
 }
 
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+/* Nintendo DS, direct drawing: the sky goes to the DS geometry engine as its
+ * 175 world-space quads with the camera's turn, instead of 260 vertices put
+ * through the GTE and walked as PS1 packets. It is linked where the grid was
+ * and drawn behind everything, as the ordering table had it. The GTE still
+ * projects the last four vertices, which is all the game can observe. */
+typedef struct {
+    Ds3dJob job;
+    const GridPrimitiveSet *rec;
+    int16_t rt[3][3];
+    int32_t t[3], h, ofx, ofy, cell;
+} SkyJob;
+typedef struct { OT_TYPE head; uint32_t words[2]; SkyJob job; } SkyPacket;
+
+static inline void sky_vertex(Ds3dHwVertex *v, const SVECTOR *p)
+{
+    v->x = p->vx; v->y = p->vy; v->z = p->vz;
+}
+
+static void sky_draw(const Ds3dJob *base)
+{
+    const SkyJob *job = (const SkyJob *)base;
+    ds3d_sky_begin(job->rt, job->t, job->h, job->ofx, job->ofy, 0);
+    Ds3dHwVertex v[4];
+    /* The grid first, then the skyline strip over it, as the PS1 drew them. */
+    bool opaque = true;
+    for (int k = 0; k < 64 && opaque; ++k)
+        for (int col = 0; col < 8; ++col) if ((scene_sky_colors[k][col] >> 24) & 2) opaque = false;
+    if (opaque) ds3d_sky_grid(&scene_sky_vertices[0][0].vx, &scene_sky_colors[0][0], job->cell);
+    else for (int row = 0; row < 25; ++row) {
+        const int k = (row + job->cell) & 0x3f;
+        const uint8_t *c0 = (const uint8_t *)scene_sky_colors[k], *c1 = (const uint8_t *)scene_sky_colors[(k + 1) & 0x3f];
+        const SVECTOR *r0 = scene_sky_vertices[row], *r1 = scene_sky_vertices[row + 1];
+        for (int col = 0; col < 7; ++col) {
+            const uint8_t *c[4] = { c0 + col * 4, c0 + col * 4 + 4, c1 + col * 4, c1 + col * 4 + 4 };
+            sky_vertex(&v[0], &r0[col]); sky_vertex(&v[1], &r0[col + 1]);
+            sky_vertex(&v[2], &r1[col]); sky_vertex(&v[3], &r1[col + 1]);
+            for (int i = 0; i < 4; ++i) { v[i].r = c[i][0]; v[i].g = c[i][1]; v[i].b = c[i][2]; }
+            ds3d_hw_face(v, 4, DS3D_GOURAUD | ((c[0][3] & 2) ? DS3D_SEMI : 0), 0, 0);
+        }
+    }
+    ds3d_sky_begin(job->rt, job->t, job->h, job->ofx, job->ofy, 1);
+    for (int row = 0; row < 25; ++row) {
+        const SVECTOR *r0 = scene_sky_vertices[row], *r1 = scene_sky_vertices[row + 1];
+        const POLY_FT4 *node = &job->rec->strip[(job->cell + row) & 63];
+        sky_vertex(&v[0], &r0[8]); sky_vertex(&v[1], &r0[9]);
+        sky_vertex(&v[2], &r1[8]); sky_vertex(&v[3], &r1[9]);
+        const uint8_t *uv[4] = { &node->u0, &node->u1, &node->u2, &node->u3 };
+        for (int i = 0; i < 4; ++i) {
+            v[i].r = node->r0; v[i].g = node->g0; v[i].b = node->b0;
+            v[i].u = uv[i][0]; v[i].v = uv[i][1];
+        }
+        ds3d_hw_face(v, 4, DS3D_TEXTURED | ((node->code & 2) ? DS3D_SEMI : 0) | ((node->code & 1) ? DS3D_RAW : 0),
+                     node->tpage, node->clut);
+    }
+}
+
+static void sky_link(ShipRenderer *renderer, const GridPrimitiveSet *rec, s32 cell)
+{
+    const Gte *g = renderer->gte;
+    SkyPacket *packet = (SkyPacket *)(void *)renderer->packets;
+    renderer->packets += sizeof *packet;
+    packet->head.len = 2;
+    packet->words[0] = 0xEF000000u;
+    packet->words[1] = (uint32_t)(uintptr_t)&packet->job;
+    SkyJob *job = &packet->job;
+    job->job.draw = sky_draw;
+    job->rec = rec;
+    for (unsigned r = 0; r < 3; ++r) {
+        for (unsigned c = 0; c < 3; ++c) job->rt[r][c] = (int16_t)g->rt[r][c];
+        job->t[r] = g->tr[r];
+    }
+    job->h = g->h; job->ofx = g->ofx; job->ofy = g->ofy;
+    job->cell = cell;
+    ship_renderer_link(renderer->ot, packet);
+}
+#endif
+
+#if defined(SHIP_DS3D) && defined(DS_PACKET_SKY)
+/* Nintendo DS: the same projection with each of the 260 sky vertices put
+ * through the GTE once instead of about three times. The last four are then
+ * projected again in the original order, so the GTE ends exactly as the
+ * original sequence leaves it. */
+/* Halfword stores: the packets' XY words are only 2-byte aligned. */
+#define SET_XY(x, y, w) ((x) = (int16_t)(w), (y) = (int16_t)((w) >> 16))
+static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
+{
+    static u32 sxy[26][10];
+    for (int r = 0; r < 26; ++r)
+        for (int c = 0; c < 10; ++c) {
+            sxy[r][c] = gte_rtps_sxy(gte, &scene_sky_vertices[r][c].vx);
+        }
+    for (int i = 0; i < 4; ++i) {
+        scene_vertex(gte, &scene_sky_vertices[24 + i / 2][8 + i % 2]);
+        gte_execute(gte, 0x4a180001);
+    }
+    for (int row = 0; row < 25; ++row) {
+        POLY_FT4 *node = &rec->strip[(cell + row) & 63];
+        POLY_G4 *g4 = &rec->grid[row][0];
+        const int k = (row + cell) & 0x3f;
+        const u32 *colour0 = scene_sky_colors[k], *colour1 = scene_sky_colors[(k + 1) & 0x3f];
+        for (int col = 0; col < 7; ++col, ++g4) {
+            *(u32 *)&g4->r0 = colour0[col];
+            *(u32 *)&g4->r2 = colour1[col];
+            *(u32 *)&g4->r1 = colour0[col + 1];
+            *(u32 *)&g4->r3 = colour1[col + 1];
+            SET_XY(g4->x0, g4->y0, sxy[row][col]);
+            SET_XY(g4->x2, g4->y2, sxy[row + 1][col]);
+            SET_XY(g4->x1, g4->y1, sxy[row][col + 1]);
+            SET_XY(g4->x3, g4->y3, sxy[row + 1][col + 1]);
+        }
+        SET_XY(node->x0, node->y0, sxy[row][8]);
+        SET_XY(node->x1, node->y1, sxy[row][9]);
+        SET_XY(node->x2, node->y2, sxy[row + 1][8]);
+        SET_XY(node->x3, node->y3, sxy[row + 1][9]);
+    }
+}
+#else
 static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
 {
     /* The seven coloured quads share eight vertices across each row. Keep
@@ -200,6 +319,8 @@ static void project_sky(Gte *gte, GridPrimitiveSet *rec, int cell)
     }
 }
 
+#endif
+
 void ship_sky_materialize(ShipSkyProjection *sky, GridPrimitiveSet *rec)
 {
     project_sky(&sky->gte, rec, sky->cell);
@@ -261,7 +382,23 @@ void ship_scene_submit(ShipRenderer *renderer, GridPrimitiveSet *rec,
             scene_vertex(gte, &scene_sky_vertices[24 + i / 2][8 + i % 2]);
             gte_execute(gte, 0x4a180001);
         }
-    } else project_sky(gte, rec, cell);
+    } else {
+#if defined(SHIP_DS3D) && !defined(DS_PACKET_SKY)
+        /* The grid is drawn by the DS geometry engine. Leave the GTE as the
+         * original projection's last four vertices do. */
+        for (unsigned i = 0; i < 4; i++) {
+            scene_vertex(gte, &scene_sky_vertices[24 + i / 2][8 + i % 2]);
+            gte_execute(gte, 0x4a180001);
+        }
+#else
+        project_sky(gte, rec, cell);
+#endif
+    }
+#if defined(SHIP_DS3D) && !defined(DS_PACKET_SKY)
+    (void)entry;
+    sky_link(renderer, rec, cell);
+#else
     addPrims(entry, &rec->grid[0][0], rec->strip_last);
+#endif
     if (observe) record_sky(renderer, rec, view, cell);
 }

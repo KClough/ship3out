@@ -16,6 +16,7 @@ void ship_texture_banks(ShipRenderResources *resources, const ShipTextureStore *
             ship_texture_bank_tiles(bank, textures, indices[i], mirror);
         }
     }
+#ifndef SHIP_DS3D
     for (unsigned buffer = 0; buffer < 2; ++buffer) {
 #ifdef SHIP_PSX
         /* The two persistent frame pages already own full-sized pools.
@@ -32,4 +33,5 @@ void ship_texture_banks(ShipRenderResources *resources, const ShipTextureStore *
     }
     resources->quads = resources->quad_buffers[display_buffer];
     resources->split = resources->split_buffers[display_buffer];
+#endif
 }

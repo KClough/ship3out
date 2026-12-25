@@ -18,9 +18,9 @@ void ship_texture_unpack(ShipTextureBatch *batch, const void *data)
 #ifdef SHIP_NO_DISPLAY
     batch->bank = bytes;
 #else
-#ifdef SHIP_PSX
-    /* Upload scratch shares the front of the loading arena with the CD
-     * window. Permanent texture descriptors grow from the other end. */
+#if defined(SHIP_PSX) || defined(SHIP_DS)
+    /* Upload scratch grows from the front until publication. Resident
+     * texture descriptors and course data grow from the other end. */
     batch->storage = ship_heap_alloc_front(ship_temp_heap, total ? total : 1);
 #else
     batch->storage = malloc(total ? total : 1);

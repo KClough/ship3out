@@ -1,4 +1,4 @@
-#include "scenery.h"
+#include "include/scenery.h"
 #include <libgpu.h>
 #include "model_winding.h"
 #include "ship_abort.h"
@@ -7,6 +7,7 @@
 const PsxMaterial *psx_materials;
 const u32 *psx_colors;
 
+#ifdef SHIP_PSX
 PsxSceneryView psx_scenery_view(const ShipRenderer *renderer, const MATRIX *rotation)
 {
     /* The unscaled X and Z rows must each stretch a sphere by at most
@@ -50,6 +51,7 @@ bool psx_scenery_outside(Gte *gte, const PsxSceneryView *view, ShipModelSettings
     const int depth = far < 0 ? 0 : far > 65535 ? 65535 : far;
     return side > view->limit && side * view->screen > depth * view->limit;
 }
+#endif
 
 ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
 {
@@ -84,10 +86,12 @@ ObjectHeader *psx_load_scenery(ShipSceneModels *scene)
                 }
             }
         }
+#ifdef SHIP_PSX
         const u32 first = m->uv[0] | ((u32)m->clut << 16);
         const u32 second = m->uv[1] | ((u32)m->page << 16);
         m->packet[0] = first;
         m->packet[1] = second;
+#endif
     }
     ObjectHeader *head = (ObjectHeader *)p;
     for (unsigned i = 0; i < scene->owner_count; ++i) {

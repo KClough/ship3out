@@ -81,9 +81,16 @@ void ship_game_step_language(ShipGame *game, int direction, bool paused)
     ShipFrontendMenuPage *pages = game->host->frontend.pages;
     const int16_t parent = ship_asset_u16(pages[11].title + 0x44);
     const int16_t selected = pages[parent].selected;
+    const int16_t option = pages[11].selected;
     ship_game_frontend_pages_refresh(game);
     frontend_settings_from(&pages[11], parent);
     pages[parent].selected = selected;
+    if (game->host->frontend.screen == 20) {
+        /* A manual DS load can change the language. The page rebuild
+         * keeps Load/Save's parent but resets its Exit destination. */
+        pages[11].selected = option;
+        frontend_settings_from(&pages[20], ship_asset_u16(pages[20].title + 0x44));
+    }
 }
 #endif
 
@@ -126,7 +133,7 @@ static void frontend_destinations(ShipGame *game)
         ship_asset_put16(pages[3].items[0].retained + 0xe0, 43);
         pages[3].items[4].enabled = 0;
         pages[3].items[0].enabled = 1;
-#ifndef SHIP_PSX
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
         strcpy((char *)pages[11].items[5].retained, (const char *)game->language.strings[121]);
         pages[11].items[5].enabled = 1;
 #endif
