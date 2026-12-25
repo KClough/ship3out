@@ -1,3 +1,28 @@
+# Apple's make predates grouped targets. Dispatch before parsing the native
+# rules, and keep the pinned x86-64 Linux cross compiler on both Mac CPUs.
+PSX_GOALS := $(filter psx psx-chd,$(MAKECMDGOALS))
+ifneq ($(PSX_GOALS),)
+ifeq ($(shell uname -s),Darwin)
+ifeq ($(PSX_GCC),)
+PSX_CONTAINER := 1
+endif
+endif
+endif
+
+ifeq ($(PSX_CONTAINER),1)
+BUILD ?= build
+PSX_ASSETS ?= $(HOME)/Library/Application Support/ship3out/assets
+.PHONY: psx psx-chd psx-container
+psx psx-chd: psx-container
+psx-container:
+	@test -f "$(PSX_ASSETS)/manifest.txt" || { echo "Missing disc import: $(PSX_ASSETS)/manifest.txt" >&2; exit 1; }
+	mkdir -p "$(BUILD)"
+	docker build --platform linux/amd64 -t ship3out-psx - < src/psx/Dockerfile
+	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" \
+	    -v "$(CURDIR):/work:ro" -v "$$(cd "$(BUILD)" && pwd):/work/build" \
+	    -v "$$(cd "$(PSX_ASSETS)" && pwd):/assets:ro" \
+	    ship3out-psx make PSX_ASSETS=/assets SDL_CFLAGS= SDL_LIBS= MUSIC_CODECS=0 $(PSX_GOALS)
+else
 .DEFAULT_GOAL := all
 
 # Only the top-level make chooses a default. Recursive builds share its
@@ -1200,3 +1225,4 @@ nds-host:
 	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds DS_HOST=1 ds-host
 nds-clean nds-dump nds-sdimage nds-dldipatch:
 	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds $(@:nds-%=ds-%)
+endif
