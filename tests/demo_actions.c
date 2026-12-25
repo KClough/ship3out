@@ -53,7 +53,7 @@ int main(void)
 
     d = demo_load(path, error, sizeof error);
     if (!d) fprintf(stderr, "%s\n", error);
-    assert(d && demo_music_seed(d) == 0);
+    assert(d && demo_indexed(d) && demo_music_seed(d) == 0);
     DemoCursor cursor = {0};
     /* An exact session keeps its boot and menu actions, but its recorded
      * race pause is never a wait for the viewer, even on the last menu flip. */
@@ -211,6 +211,14 @@ int main(void)
     demo_record_field(d, 0, neutral, 0, &initial, NULL);
     demo_record_field(d, 0, neutral, 0, &initial, NULL);
     demo_record_race_field(d, PAD_TRIANGLE, neutral, 0, &initial, NULL);
+    /* Playback from the open stream must include the pending hold and leave
+     * the same race available for later publication. */
+    Demo *preview = demo_play_copy(d, error, sizeof error);
+    assert(preview && demo_words(preview) == 4 && !demo_indexed(preview));
+    cursor = (DemoCursor){0};
+    for (unsigned i = 0; i < 3; ++i) assert(demo_pad(preview, &cursor, PHASE_RACE, 0) == 0);
+    assert(demo_pad(preview, &cursor, PHASE_RACE, 0) == PAD_TRIANGLE);
+    demo_close(preview);
     demo_close(d);
 
     d = demo_load(path, error, sizeof error);
@@ -227,6 +235,7 @@ int main(void)
     demo_close(d);
     d = demo_load(path, error, sizeof error);
     assert(d && demo_race_setup(d) && demo_race_setup(d)->track == race.track);
+    assert(demo_words(d) == 4);
     assert(demo_frame_hidden(d, false, &frame) && !demo_frame_hidden(d, true, &frame));
     frame.loading = 1;
     assert(demo_frame_hidden(d, true, &frame));
@@ -236,6 +245,78 @@ int main(void)
     assert(cursor.resume->held == PAD_TRIANGLE && cursor.resume->dim_step == -8);
     assert(demo_pad(d, &cursor, PHASE_RACE, 0) == 0 && !cursor.resume);
     assert(demo_pad(d, &cursor, PHASE_RACE, 0) == PAD_TRIANGLE && !cursor.resume && demo_over(d, &cursor));
+    demo_close(d);
+
+    /* The full session keeps its own words and checks. Rewinding past a
+     * finish removes just that race; the replacement takes its number. */
+    d = demo_create(path);
+    assert(d && demo_record_session(d, &initial, &(LinkOriginal){0}, NULL, music_seed));
+    demo_record_field(d, PAD_DOWN, neutral, 0, &initial, NULL);
+    Demo *first = demo_create(NULL);
+    assert(first && demo_record_race(first, &changed, &race, NULL));
+    demo_record_race_field(first, PAD_L2, neutral, 0, &changed, NULL);
+    assert(demo_index_race(d, first) && demo_record_mark_fast(d, &mark));
+    demo_record_field(d, PAD_UP, neutral, 0, &initial, NULL);
+    assert(demo_index_race(d, first));
+    demo_close(first);
+    assert(demo_record_rewind(d, &mark));
+    demo_record_field(d, PAD_DOWN, neutral, 0, &initial, NULL);
+    Demo *second = demo_create(NULL);
+    LinkRaceSetup other = race;
+    other.track = 2;
+    assert(second && demo_record_race(second, &initial, &other, NULL));
+    demo_record_resume(second, &resume);
+    demo_record_field(second, 0, neutral, 0, &initial, NULL);
+    demo_record_race_field(second, PAD_CROSS, neutral, 0, &changed, NULL);
+    assert(demo_index_race(d, second));
+    demo_close(second);
+    demo_record_check(d, 2, 0x1234);
+    demo_close(d);
+    file = tmpfile();
+    assert(file && demo_list_races(path, file, error, sizeof error));
+    rewind(file);
+    assert(fgets(line, sizeof line, file) && !strncmp(line, "1:", 2) && strstr(line, "porto-kora"));
+    assert(fgets(line, sizeof line, file) && !strncmp(line, "2:", 2) && strstr(line, "sampa-run"));
+    assert(!fgets(line, sizeof line, file) && !fclose(file));
+    assert(!demo_load_race(path, 0, error, sizeof error));
+    assert(!demo_load_race(path, 3, error, sizeof error));
+    d = demo_load(path, error, sizeof error);
+    assert(d && demo_indexed(d) && !demo_race_setup(d) && demo_words(d) == 2 && demo_check_count(d) == 1);
+    copy = demo_rerecord(d);
+    assert(copy);
+    cursor = (DemoCursor){0};
+    while (!demo_over(d, &cursor)) {
+        assert(demo_pad(d, &cursor, PHASE_MENU, 0) == PAD_DOWN);
+        assert(demo_rerecord_field(copy, &cursor) == cursor.words);
+    }
+    demo_close(d);
+    assert(demo_record_copy(copy, path));
+    demo_close(copy);
+    d = demo_load_race(path, 1, error, sizeof error);
+    assert(d && !demo_indexed(d) && demo_settings(d).flags == changed.flags);
+    cursor = (DemoCursor){0};
+    assert(demo_pad(d, &cursor, PHASE_RACE, 0) == PAD_L2 && demo_over(d, &cursor));
+    demo_close(d);
+    d = demo_load_race(path, 2, error, sizeof error);
+    assert(d && demo_race_setup(d)->track == other.track && demo_check_count(d) == 0);
+    cursor = (DemoCursor){0};
+    assert(demo_pad(d, &cursor, PHASE_RACE, 0) == 0 && cursor.resume && cursor.resume->held == PAD_TRIANGLE);
+    assert(demo_pad(d, &cursor, PHASE_RACE, 0) == PAD_CROSS && cursor.settings.flags == changed.flags);
+    demo_close(d);
+
+    /* Refreshing pre-index sessions must not opt them into capture timing. */
+    file = fopen(path, "w");
+    assert(file && fprintf(file, "session %u 0 0 0 0 0 0 4\nhold 0 1\n", initial.flags) > 0 && !fclose(file));
+    d = demo_load(path, error, sizeof error);
+    assert(d && !demo_indexed(d));
+    copy = demo_rerecord(d);
+    cursor = (DemoCursor){0};
+    assert(copy && demo_pad(d, &cursor, PHASE_MENU, 0) == 0 && demo_rerecord_field(copy, &cursor) == 1);
+    assert(demo_record_copy(copy, path));
+    demo_close(copy);
+    demo_close(d);
+    d = demo_load(path, error, sizeof error);
+    assert(d && !demo_indexed(d));
     demo_close(d);
 
     file = fopen(path, "w");

@@ -527,31 +527,34 @@ unsigned ship_game_race_replay_steps(const ShipGame *game)
     return clock > last->clock ? last->steps : 0;
 }
 
-static ShipReplaySample race_replay_sample(const Ship *ship, double pitch_fraction)
+static ShipReplaySample race_replay_sample(const ShipGameRace *race, unsigned index, unsigned phase)
 {
+    const Ship *ship = &race_ships[index];
     return (ShipReplaySample){
-        .position = {ship->pos.vx, ship->pos.vy, ship->pos.vz}, .section = ship->section,
+        .pose = {
+            .clock = race->frame_clock, .phase = phase,
+            .position = {ship->pos.vx, ship->pos.vy, ship->pos.vz},
+            .section = ship->section ? (int32_t)(ship->section - race->circuit.circuit.sections) : -1,
+            .angle = {ship->angle[0], ship->angle[1], ship->angle[2]},
+        },
         .velocity = ship->vel, .thrust = ship->thrust_scalar, .speed = ship->speed,
         .left_airbrake = ship->left_airbrake, .right_airbrake = ship->right_airbrake,
-        .angle = {ship->angle[0], ship->angle[1], ship->angle[2]}, .pitch_fraction = (float)pitch_fraction,
+        .pitch_fraction = race->precise_pitch_players & (1u << index) ? (float)race->pitch_fractions[index] : 0,
         .forward = {ship->dir[0], ship->dir[1], ship->dir[2]},
         .side = {ship->lateral_x, ship->lateral_y, ship->lateral_z},
         .up = {ship->up_axis[0], ship->up_axis[1], ship->up_axis[2]},
     };
 }
 
-static void race_replay_restore(Ship *ship, const ShipReplaySample *sample, double *pitch_fraction)
+static void race_replay_restore(ShipGameRace *race, unsigned index, const ShipReplaySample *sample)
 {
-    ship->pos.vx = sample->position[0];
-    ship->pos.vy = sample->position[1];
-    ship->pos.vz = sample->position[2];
-    ship->section = sample->section;
+    Ship *ship = &race_ships[index];
+    ship_motion_pose_restore(ship, &sample->pose, race->circuit.circuit.sections);
     ship->vel = sample->velocity;
     ship->thrust_scalar = sample->thrust;
     ship->speed = sample->speed;
     ship->left_airbrake = sample->left_airbrake;
     ship->right_airbrake = sample->right_airbrake;
-    memcpy(ship->angle, sample->angle, sizeof sample->angle);
     ship->lateral_x = sample->side[0];
     ship->lateral_y = sample->side[1];
     ship->lateral_z = sample->side[2];
@@ -559,12 +562,13 @@ static void race_replay_restore(Ship *ship, const ShipReplaySample *sample, doub
         ship->dir[a] = sample->forward[a];
         ship->up_axis[a] = sample->up[a];
     }
-    *pitch_fraction = sample->pitch_fraction;
+    race->pitch_fractions[index] = sample->pitch_fraction;
 }
 
 static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
-                                const ShipReplayFrame *replayed, unsigned phase)
+                                const ShipReplayFrame *replayed, ShipMotionStep step)
 {
+    const unsigned phase = step.phase;
     ShipRaceReplay *replay = &race->replay;
     if (taken) {
         if ((unsigned)taken->phases + 1 != phase) return;
@@ -576,17 +580,17 @@ static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
             replay->sample_capacity = capacity;
         }
         ShipReplaySample *sample = replay->samples[replay->sample_count++];
+        const unsigned fraction = ship_motion_phase(step);
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i)
-            sample[i] = race_replay_sample(&race_ships[i],
-                race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0);
+            sample[i] = race_replay_sample(race, i, fraction);
         taken->phases = phase;
     } else if (replayed) {
         const ShipReplaySample *sample = replay->samples[replayed->substep + phase - 1];
         const ShipReplaySample *previous = phase > 1 ? replay->samples[replayed->substep + phase - 2] : NULL;
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i) {
-            Ship *ship = &race_ships[i];
-            ship->last_section = previous ? previous[i].section : replayed->ship[i].sample.section;
-            race_replay_restore(ship, &sample[i], &race->pitch_fractions[i]);
+            const int32_t section = (previous ? &previous[i] : &replayed->ship[i].sample)->pose.section;
+            race_ships[i].last_section = section < 0 ? NULL : &race->circuit.circuit.sections[section];
+            race_replay_restore(race, i, &sample[i]);
         }
     }
 }
@@ -616,8 +620,7 @@ static void race_replay_motion(ShipGame *game)
         for (unsigned i = 0; i < 15; ++i) {
             const Ship *ship = &race_ships[i];
             frame->ship[i] = (ShipReplayPose){
-                .sample = race_replay_sample(ship,
-                    race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0),
+                .sample = race_replay_sample(race, i, 0),
                 .last_section = ship->last_section, .wall = race->wall_impacts[i],
                 .track = race->track_motion[i],
             };
@@ -628,7 +631,7 @@ static void race_replay_motion(ShipGame *game)
         for (unsigned i = 0; i < 15; ++i) {
             Ship *ship = &race_ships[i];
             const ShipReplayPose *pose = &frame->ship[i];
-            race_replay_restore(ship, &pose->sample, &race->pitch_fractions[i]);
+            race_replay_restore(race, i, &pose->sample);
             ship->last_section = pose->last_section;
             race->wall_impacts[i] = pose->wall;
             race->track_motion[i] = pose->track;
@@ -655,7 +658,8 @@ static void race_replay_controls(ShipGame *game)
     const int32_t players[] = {race_primary_racer_index, race_secondary_racer_index};
     const unsigned ports = race_split_screen ? 2u : 1u;
     /* A legacy boot recording can hand over live fixed-rate input after grid setup. */
-    if (race->playback_mode == 1 && game->fixed_race)
+    if (race->playback_mode == 1 && game->fixed_race && !game->race_menu.watching &&
+        (!game->race_menu.native_replay || race_phase == 1))
         replay->capture = true;
     if (race->playback_mode == 1 && replay->capture) {
         memset(replay->pending, 0, sizeof replay->pending);
@@ -1093,7 +1097,7 @@ static bool race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *
                     race_substep_camera(game, &race_racers[index], ai.ai.step);
             }
     }
-    race_replay_substep(race, taken, replayed, phase);
+    race_replay_substep(race, taken, replayed, ai.gear.physics.surface.step);
     ship_game_trial_pose(game, phase);
     /* Route cameras read the final pose, but the timed flyby doesn't
      * depend on the ship moving or its controller advancing. */

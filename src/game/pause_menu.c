@@ -209,7 +209,7 @@ adjust:
     else if ((uint32_t)(*r->phase - 7) >= 2) { labels[1][4] = 281; --counts[1]; }
     if (*s->initial && enabled) { *s->initial = 0; *r->page = menu == 0 ? 3 : 0; }
     if (*r->phase == 7) labels[1][4] = 217;
-    if (menu == 0 && (s->link_status != 2 || r->racers[r->primary].recording.stopped ||
+    if (menu == 0 && !s->native_replay && (s->link_status != 2 || r->racers[r->primary].recording.stopped ||
         (s->secondary != -1 && r->racers[s->secondary].recording.stopped))) {
         labels[0][2] = 281;
         if (*r->page == counts[0] - 1) *r->page = counts[0] - 2;

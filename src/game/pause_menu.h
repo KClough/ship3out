@@ -15,6 +15,7 @@ typedef struct {
     uint16_t speed;
     int32_t split, secondary, remote_primary;
     uint8_t link_status;
+    bool native_replay;
     const uint8_t *help, *cursor;
     int32_t clock, shade;
     const int32_t (*labels)[6];

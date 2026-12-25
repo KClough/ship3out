@@ -19,7 +19,7 @@ typedef enum {
     SETTING, VIDEO, REMASTERED, BINDING, HELP, ALL, VERSION, CONFIG, NO_CONFIG, NO_SAVE,
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
     RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
-    REPLAY, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
+    REPLAY, REPLAY_RACE, LIST_RACES, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
     SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, DEV, VIDEO_SIZE
 } Kind;
 
@@ -109,6 +109,8 @@ static const Option options[] = {
     {RECORDING, RECORD, "record", "FILE", "Record a solo session or refresh a native replay's pictures", 0, true},
     OPT(RECORDING, LEGACY, "record-legacy", "FILE", "Record Stock PAL inputs for any view"),
     {RECORDING, REPLAY, "replay", "FILE", "Play recorded input, verify pictures and exit", 0, true},
+    OPT(RECORDING, LIST_RACES, "list-races", NULL, "List completed races in --replay FILE and exit"),
+    OPT(RECORDING, REPLAY_RACE, "replay-race", "N", "Play only race N from --replay FILE (starting at 1)"),
 #ifdef SHIP_VIDEO
     {RECORDING, VIDEO_SIZE, "video-resolution", "WIDTHxHEIGHT", "Render and record at an even size from 256x144 to 3840x2160", 0, true},
 #endif
@@ -339,7 +341,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     bool positional = false, no_config = false, have_assets = false, launch = false;
     bool video_driver = false;
     const char *renderer = NULL;
-    bool replay_settings = false;
+    bool replay_settings = false, list_races = false;
     VideoPreset preset = 0;
     ViewList view = {0};
     size_t count = 0;
@@ -427,6 +429,13 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             cli->legacy = o->kind == LEGACY;
             break;
         case REPLAY: cli->replay = v; break;
+        case LIST_RACES: list_races = true; break;
+        case REPLAY_RACE: {
+            unsigned long number;
+            if (!decimal(&v, &number) || *v || !number || number > UINT32_MAX) return invalid(a);
+            cli->replay_race = (uint32_t)number;
+            break;
+        }
 #ifdef SHIP_VIDEO
         case VIDEO_SIZE: {
             unsigned long w, h;
@@ -465,6 +474,10 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         default: count++; break;
         }
     }
+    if (cli->replay_race && !cli->replay) return error("--replay-race requires --replay");
+    if (cli->replay_race && cli->record && !strcmp(cli->record, cli->replay))
+        return error("--replay-race requires a different --record file to preserve the session");
+    if (list_races && !cli->replay) return error("--list-races requires --replay");
     if (replay_settings && !cli->replay) return error("--replay-settings requires --replay");
     if (cli->no_verify && !cli->replay) return error("--no-verify requires --replay");
     if (cli->config && (no_config || cli->isolated)) return error("--config conflicts with --no-config or --isolated");
@@ -472,6 +485,14 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     if ((cli->import_image && (launch || video_driver || cli->list_adapters || cli->print_config)) ||
         (cli->list_adapters && (launch || have_assets || cli->print_config)))
         return error("--import and --list-gpu-adapters are separate actions; do not combine with game launch or --print-config");
+    if (list_races) {
+        if (cli->replay_race || cli->record || cli->print_config)
+            return error("--list-races conflicts with --replay-race, --record and --print-config");
+        char message[256];
+        if (demo_list_races(cli->replay, stdout, message, sizeof message)) return 0;
+        fprintf(stderr, "%s\n", message);
+        return 1;
+    }
     if (cli->recordings_dir && strlen(cli->recordings_dir) >= 1024) return error("--recordings-dir path too long");
     const bool temporary = cli->isolated && !cli->data_dir;
     no_config |= cli->isolated;
@@ -492,7 +513,8 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     const Config saved = *cfg;
     if (replay_settings) {
         char message[256];
-        cli->recorded = demo_load(cli->replay, message, sizeof message);
+        cli->recorded = cli->replay_race ? demo_load_race(cli->replay, cli->replay_race, message, sizeof message)
+                                         : demo_load(cli->replay, message, sizeof message);
         if (!cli->recorded) {
             fprintf(stderr, "%s\n", message);
             return 1;

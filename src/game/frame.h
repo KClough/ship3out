@@ -46,6 +46,7 @@ typedef struct {
     ShipRenderer *renderer;
     int32_t primitive_count,primitive_base;
     bool skip_scene_draw, skip_scene_ui, legacy_checkpoints;
+    bool seek_only; /* Empty DMA submission; preserve flip and input timing. */
     bool retain_feedback;
     bool classic_pal; /* Keep the original draw packets even with detached physics. */
     bool fast_menu, menu_flipped, pause_menu;

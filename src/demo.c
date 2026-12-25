@@ -25,6 +25,10 @@
 
 #define NO_SCREEN 0xFFFFFFFFu
 #define WORDS_MAX (50u * 60 * 60 * 24)
+#define INDEX_HEADER "# indexed-session 1\n"
+#define INDEX_BEGIN "# begin-race\n"
+#define INDEX_END "# end-race\n"
+#define TAPE_LINE (2 * sizeof(LinkInputMenu) + 16)
 
 typedef struct {
     uint32_t screen;           /* NO_SCREEN outside a menu */
@@ -51,6 +55,8 @@ typedef struct { size_t part; uint32_t k; uint64_t hash; } Check;
 
 struct Demo {
     FILE    *out;
+    bool indexed;
+    FILE *index;              /* Loaded session's opaque race blocks, for rerecording only. */
     LinkSettings session;
     LinkOriginal original;
     uint32_t music_seed;
@@ -152,6 +158,7 @@ static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *or
 {
     d->session = *s;
     d->music_seed = music_seed;
+    if (d->indexed) fputs(INDEX_HEADER, d->out);
     fputs("session ", d->out);
     print_settings(d->out, s);
     fprintf(d->out, " %u", state);
@@ -216,6 +223,7 @@ bool demo_record_session(Demo *d, const LinkSettings *s, const LinkOriginal *ori
             }
         }
     }
+    d->indexed = true;
     return write_session(d, s, original, state, card, bytes, music_seed);
 }
 
@@ -283,6 +291,8 @@ bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, co
     return demo_race_valid(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
 }
 
+static bool copy_stream(FILE *in, FILE *out);
+
 Demo *demo_rerecord(const Demo *source)
 {
     if (demo_session(source) < 0) return NULL;
@@ -290,9 +300,11 @@ Demo *demo_rerecord(const Demo *source)
     if (!d) return NULL;
     /* Use the original boot state, not the replay's writable card or the
      * viewer's current settings. A race starts at the line, not at boot. */
+    d->indexed = source->indexed;
     if (!write_session(d, &source->session, &source->original, source->card_state,
                        source->card, source->card_bytes, source->music_seed) ||
-        (source->race.mode && !write_race(d, &source->race, source->ghost))) {
+        (source->race.mode && !write_race(d, &source->race, source->ghost)) ||
+        (source->index && !copy_stream(source->index, d->out))) {
         demo_close(d);
         return NULL;
     }
@@ -348,6 +360,11 @@ void demo_apply_profile(Demo *d, const LinkSettings *profile)
         s->r_box_limit = profile->r_box_limit;
         if (s->video_preset) s->video_preset = profile->video_preset;
     }
+}
+
+bool demo_indexed(const Demo *d)
+{
+    return d && d->indexed;
 }
 
 int demo_session(const Demo *d)
@@ -667,22 +684,46 @@ bool demo_record_rewind(Demo *d, const DemoMark *mark)
     return true;
 }
 
-/* Copy the anonymous or explicit recording, including its pending hold. */
-static bool copy_recording(Demo *d, FILE *out)
+static bool copy_stream(FILE *in, FILE *out)
 {
-    if (ferror(d->out) || fflush(d->out)) return false;
-    const off_t end = ftello(d->out);
-    if (end < 0 || fseeko(d->out, 0, SEEK_SET)) return false;
+    if (ferror(in) || fflush(in)) return false;
+    const off_t end = ftello(in);
+    if (end < 0 || fseeko(in, 0, SEEK_SET)) return false;
     char buf[65536];
     bool ok = true;
     for (off_t off = 0; ok && off < end;) {
         size_t want = end - off < (off_t)sizeof buf ? (size_t)(end - off) : sizeof buf;
-        ok = fread(buf, 1, want, d->out) == want && fwrite(buf, 1, want, out) == want;
+        ok = fread(buf, 1, want, in) == want && fwrite(buf, 1, want, out) == want;
         off += (off_t)want;
     }
     /* The recording carries on from where it was. */
-    if (fseeko(d->out, end, SEEK_SET)) ok = false;
-    return ok && (!d->count || write_hold(out, d));
+    return !fseeko(in, end, SEEK_SET) && ok;
+}
+
+/* Copy the anonymous or explicit recording, including its pending hold. */
+static bool copy_recording(Demo *d, FILE *out)
+{
+    return copy_stream(d->out, out) && (!d->count || write_hold(out, d));
+}
+
+/* Inline blocks make the ordinary byte-offset rewind mark sufficient:
+ * rewinding across a finish truncates the block and its ordinal together. */
+bool demo_index_race(Demo *session, Demo *race)
+{
+    if (!demo_indexed(session) || !session->out || !demo_race_setup(race) || !race->out || !race->words)
+        return false;
+    flush_hold(race);
+    if (ferror(race->out) || fseeko(race->out, 0, SEEK_SET)) return false;
+    FILE *out = session->out;
+    fputs(INDEX_BEGIN, out);
+    char line[TAPE_LINE];
+    while (fgets(line, sizeof line, race->out)) {
+        if (line[0] == '#') continue;
+        fputs("#|", out);
+        fputs(line, out);
+    }
+    if (ferror(race->out) || fseeko(race->out, 0, SEEK_END)) return false;
+    return fputs(INDEX_END, out) >= 0 && !ferror(out);
 }
 
 static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
@@ -739,6 +780,7 @@ void demo_close(Demo *d)
         flush_hold(d);
         fclose(d->out);
     }
+    if (d->index) fclose(d->index);
     free(d->card);
     free(d->ghost);
     free(d->runs);
@@ -977,13 +1019,23 @@ static bool valid_settings(const LinkSettings *s)
            valid_inputs && ((s->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT) <= LINK_RACE_MAX_STEPS;
 }
 
-Demo *demo_load(const char *path, char *err, size_t len)
+/* Keep only the header for listing, or stream the block verbatim into a
+ * scratch file for full-session rerecord. Never decode unselected inputs. */
+static bool skip_race(FILE *f, FILE *index, LinkRaceSetup *setup)
 {
-    FILE *f = fopen(path, "r");
-    if (!f) {
-        snprintf(err, len, "cannot read %s", path);
-        return NULL;
+    char line[TAPE_LINE + 2];
+    if (index && fputs(INDEX_BEGIN, index) < 0) return false;
+    while (fgets(line, sizeof line, f)) {
+        if (index && fputs(line, index) < 0) return false;
+        if (!strcmp(line, INDEX_END)) return !setup || valid_race_selection(setup);
+        if (strncmp(line, "#|", 2)) return false;
+        if (setup && !strncmp(line + 2, "race ", 5) && !read_race_line(setup, line + 7)) return false;
     }
+    return false;
+}
+
+static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size_t len)
+{
     Demo *d = calloc(1, sizeof *d);
     bool ok = d && add_part(d, DEMO_BOOT);
     uint32_t screen = NO_SCREEN, line = 0, words = 0;
@@ -997,15 +1049,37 @@ Demo *demo_load(const char *path, char *err, size_t len)
     bool seeded = false;
     LinkSettings current = {0};
     uint32_t input_menu = 0;
-    char text[2 * sizeof(LinkInputMenu) + 16];
+    char buffer[TAPE_LINE + 2];
+    bool ended = false;
     unsigned n = 0;
-    while (ok && fgets(text, sizeof text, f)) {
+    while (ok && fgets(buffer, sizeof buffer, f)) {
+        const char *text = buffer;
+        if (embedded) {
+            if (!strcmp(text, INDEX_END)) {
+                ended = true;
+                break;
+            }
+            if (strncmp(text, "#|", 2)) {
+                ok = false;
+                break;
+            }
+            text += 2;
+        }
         n++;
         unsigned a, b;
         LinkControllers controllers = {0};
         unsigned long long h;
         int fields;
         Part *part = &d->parts[d->part_n - 1];
+        if (!strcmp(text, INDEX_HEADER)) {
+            ok = !embedded && !d->indexed && !d->session.flags && !words;
+            d->indexed = true;
+        } else if (!strcmp(text, INDEX_BEGIN)) {
+            if (d->indexed && !d->index) d->index = ship_tmpfile();
+            ok = d->index && skip_race(f, d->index, NULL);
+        } else if (!strcmp(text, INDEX_END) || !strncmp(text, "#|", 2)) {
+            ok = false;
+        }
         if (text[0] == '#') continue;
         const bool actions = !strncmp(text, "actions ", 8);
         if (!strncmp(text, "session ", 8)) {
@@ -1207,13 +1281,13 @@ Demo *demo_load(const char *path, char *err, size_t len)
         }
     }
     /* Never treat a short read as a complete tape for in-place rerecording. */
-    const bool read_error = ferror(f);
-    if (fclose(f) != 0 || read_error) {
+    if (ferror(f) || (d && d->index && fflush(d->index))) {
         snprintf(err, len, "cannot read %s", path);
         demo_close(d);
         return NULL;
     }
-    if (!ok || tap) {
+    if (!ok || tap || (embedded && (!ended || !d->race.mode)) ||
+        (d->indexed && (!d->session.flags || d->race.mode))) {
         snprintf(err, len, "%s:%u: invalid or oversized demo", path, n);
         demo_close(d);
         return NULL;
@@ -1237,7 +1311,114 @@ Demo *demo_load(const char *path, char *err, size_t len)
         demo_close(d);
         return NULL;
     }
+    d->words = words;
     return d;
+}
+
+Demo *demo_play_copy(Demo *race, char *err, size_t len)
+{
+    if (!demo_race_setup(race) || !race->out) {
+        snprintf(err, len, "not a recorded race");
+        return NULL;
+    }
+    flush_hold(race);
+    FILE *f = race->out;
+    if (ferror(f) || fseeko(f, 0, SEEK_SET)) {
+        snprintf(err, len, "cannot rewind recorded race");
+        return NULL;
+    }
+    Demo *d = load_tape(f, "recorded race", false, err, len);
+    if (fseeko(f, 0, SEEK_END)) {
+        snprintf(err, len, "cannot restore recorded race");
+        demo_close(d);
+        return NULL;
+    }
+    return d;
+}
+
+/* Stop at the selected block, or list all complete blocks. */
+static bool scan_index(FILE *f, const char *path, uint32_t number, FILE *out, char *err, size_t len)
+{
+    char line[TAPE_LINE + 2];
+    bool indexed = false;
+    uint32_t count = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strcmp(line, INDEX_HEADER)) {
+            if (indexed) goto invalid;
+            indexed = true;
+        } else if (!strcmp(line, INDEX_BEGIN)) {
+            if (!indexed || count == UINT32_MAX) goto invalid;
+            if (++count == number) return true;
+            LinkRaceSetup r = {0};
+            if (!skip_race(f, NULL, out ? &r : NULL)) goto invalid;
+            if (out && fprintf(out, "%u: %s %s %s %s %s %s round %u\n", count,
+                               race_modes[r.mode], race_leagues[r.league], race_speeds[r.speed],
+                               race_tracks[r.track], race_teams[r.team[0]], race_teams[r.team[1]], r.round + 1) < 0)
+                goto invalid;
+        } else if (!strcmp(line, INDEX_END) || !strncmp(line, "#|", 2)) {
+            goto invalid;
+        }
+    }
+    if (ferror(f)) goto invalid;
+    if (!indexed) snprintf(err, len, "%s: not an indexed session", path);
+    else if (!out) snprintf(err, len, "%s: race %u not found (%u completed)", path, number, count);
+    else {
+        if (!count && fputs("No completed races.\n", out) < 0) goto invalid;
+        return true;
+    }
+    return false;
+invalid:
+    snprintf(err, len, "%s: cannot read race index", path);
+    return false;
+}
+
+bool demo_list_races(const char *path, FILE *out, char *err, size_t len)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        snprintf(err, len, "cannot read %s", path);
+        return false;
+    }
+    bool ok = scan_index(f, path, 0, out, err, len);
+    fclose(f);
+    return ok;
+}
+
+static Demo *load_file(const char *path, uint32_t number, char *err, size_t len)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        snprintf(err, len, "cannot read %s", path);
+        return NULL;
+    }
+    Demo *d = NULL;
+    if (!number || scan_index(f, path, number, NULL, err, len))
+        d = load_tape(f, path, number != 0, err, len);
+    if (fclose(f)) {
+        snprintf(err, len, "cannot read %s", path);
+        demo_close(d);
+        return NULL;
+    }
+    return d;
+}
+
+Demo *demo_load(const char *path, char *err, size_t len)
+{
+    return load_file(path, 0, err, len);
+}
+
+Demo *demo_load_race(const char *path, uint32_t number, char *err, size_t len)
+{
+    if (!number) {
+        snprintf(err, len, "race numbers start at 1");
+        return NULL;
+    }
+    return load_file(path, number, err, len);
+}
+
+uint32_t demo_words(const Demo *d)
+{
+    return d->words;
 }
 
 unsigned demo_pads(const Demo *d)

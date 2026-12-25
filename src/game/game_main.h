@@ -195,6 +195,7 @@ typedef struct ShipGame {
     struct {
         bool blind, watching, director, hide_hud, hide_music_title, practice;
         bool save_requested, save_offered;
+        bool native_replay, replay_requested;
         uint32_t save_status;
         uint32_t updates;
         LinkRaceResume resume, resumed;

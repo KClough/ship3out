@@ -70,6 +70,59 @@ class RaceRewind(unittest.TestCase):
                 self.assertNotEqual(before[3], branch[3], output)
                 self.assertEqual(output.count('rewound to'), 3, output)
 
+    def test_director_seek(self):
+        # Revisit the middle of a run, cross its boundary, then return from
+        # before the first usable checkpoint. The tape must remain read-only.
+        for rate in (0, 8):
+            with self.subTest(rate=rate):
+                self.drive(rate)
+                with self.demo.open('a') as f:
+                    f.write('actions 0024 50\nactions 0028 130\n')
+                original = self.demo.read_bytes()
+                middle = 420 + 210 * rate - 20
+                script = self.root / 'commands'
+                script.write_text(
+                    f'until phase 2\nseek {middle}\ntimeline\nstep 40\ntimeline\n'
+                    f'seek {middle - 200}\nstep 200\ntimeline\nstep 40\ntimeline\nback 1\ntimeline\n'
+                    f'seek {middle - 150}\nseek {middle}\ntimeline\n'
+                    f'seek 1\nseek {middle}\ntimeline\nstep 40\ntimeline\nstep 160\nquit\n')
+                result = subprocess.run([GAME, '--isolated', '--headless', '--turbo', '--view', 'c',
+                                         '--replay', self.demo, '--replay-settings', '--dev', script],
+                                        text=True, capture_output=True, timeout=12)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                points = re.findall(r'timeline \d+\.\.(\d+) clock (\d+) phase (\d+) state (\w+)', output)
+                self.assertEqual(len(points), 8, output)
+                self.assertEqual(points[0:2], points[2:4], output)
+                self.assertEqual(points[0], points[5], output)
+                self.assertEqual(points[0:2], points[6:8], output)
+                self.assertLess(int(points[4][0]), int(points[3][0]), output)
+                self.assertEqual(self.demo.read_bytes(), original)
+
+    def test_results_replay(self):
+        # With saves off, replay the live inputs and return without the
+        # previous confirm or Start press immediately reopening the player.
+        cross = 'pad 4000 4\nstep 24\n'
+        script = self.root / 'commands'
+        script.write_text('until phase 1\nstep 24\n' + cross * 6 +
+                          'until phase 2 200\nstep 100\ntimeline\nautopilot on\nwarp 12\n'
+                          'pad 4000 2000\nuntil finish 1600\nautopilot off\npad 0 1\nstep 120\n' +
+                          cross * 3 + 'pad 10 4\nstep 24\n' + cross +
+                          'seek 101\ntimeline\nseek 300\nseek 1\nseek 101\ntimeline\n'
+                          'pad 8 1\nstep 40\nstatus\nquit\n')
+        result = subprocess.run([GAME, '--isolated', '--headless', '--turbo', '--view', 'c',
+                                 '--preset', 'classic', '--language', 'en', '--recording', 'off',
+                                 '--skip-movies', 'on', '--dev', script],
+                                text=True, capture_output=True, timeout=20)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        points = re.findall(r'timeline \d+\.\.(\d+) clock (\d+) phase (\d+) state (\w+)', output)
+        self.assertEqual(len(points), 3, output)
+        self.assertEqual(points, [points[0]] * 3, output)
+        finish = re.search(r'finish 1600: met at frame (\d+)', output)
+        self.assertIsNotNone(finish, output)
+        self.assertGreater(int(re.findall(r'\[G\] frame (\d+) phase 2', output)[-1]), int(finish[1]), output)
+
     def test_restart_and_rate_change(self):
         self.drive(8, timing=2)
         points, output = self.run_game(f'practice {self.demo}\nquick-save\ntimeline\nstate-rate\nstep 40\n'

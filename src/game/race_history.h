@@ -91,7 +91,7 @@ typedef struct {
 static struct {
     RaceImage images[HISTORY_COUNT];
     unsigned first, count;
-    uint32_t word, target, update;
+    uint32_t word, latest, target, update;
     bool entering, disabled;
     RaceWord *words;
 } history;
@@ -134,9 +134,30 @@ static bool history_visit(ImageVisit *v)
            image_visit(v, &race_tick_busy, sizeof race_tick_busy) && ship_scene_memory(image_visit, v);
 }
 
+/* These two continuations outlive the rolling window but not the course.
+ * A spectator can return to results even after seeking back to the grid. */
+static RaceImage grid_image, results_image;
+
+static void results_clear(void)
+{
+    image_release(&grid_image);
+    free(grid_image.pages);
+    grid_image = (RaceImage){0};
+    image_release(&results_image);
+    free(results_image.pages);
+    results_image = (RaceImage){0};
+}
+
+static bool image_restore(RaceImage *image)
+{
+    ImageVisit visit = {.image = image, .loading = true};
+    return image->count && history_visit(&visit) && visit.page == image->count;
+}
+
 static void history_checkpoint(uint32_t update)
 {
     if (!history.word || history.target || update % HISTORY_PERIOD || race_countdown_state.halt) return;
+    if (history.count && history.word <= history_at(history.count - 1)->word) return;
     const uint64_t start = ship_cpu_now();
     if (history.count == HISTORY_COUNT) {
         image_release(history_at(0));
@@ -167,14 +188,18 @@ static uint32_t history_first(void)
     return history.count > 1 ? history_at(1)->word : 0;
 }
 
-static bool history_seek(uint32_t word)
+static bool history_seek(uint32_t word, bool watching)
 {
-    if (!history_first() || word < history_first() || word > history.word) return false;
-    while (history.count && history_at(history.count - 1)->word > word)
-        image_release(history_at(--history.count));
-    RaceImage *image = history_at(history.count - 2);
-    ImageVisit visit = {.image = image, .loading = true};
-    if (!history_visit(&visit) || visit.page != image->count) return false;
+    if (!history_first() || word < history_first() || word > history.latest) return false;
+    unsigned end = history.count;
+    while (history_at(end - 1)->word > word) --end;
+    if (!watching) {
+        /* Only a driver can replace the future with different inputs. */
+        while (history.count > end) image_release(history_at(--history.count));
+        history.latest = word;
+    }
+    RaceImage *image = history_at(end - 2);
+    if (!image_restore(image)) return false;
     history.word = image->word;
     history.update = image->update;
     history.entering = true;
@@ -193,9 +218,11 @@ static void history_input(LinkAsk *ask)
         ask->controllers = word->controllers;
         ask->pad = word->pad;
         ask->dev = word->dev;
-        ask->race_demo = word->view;
+        /* Camera and HUD belong to the viewer, not the recorded inputs. */
+        const unsigned view = LINK_RACE_DIRECTOR | LINK_RACE_HIDE_HUD | LINK_RACE_DIRECTOR_CLEARANCE;
+        ask->race_demo = (word->view & ~view) | (ask->race_demo & view);
         ask->race_steps = word->steps;
-        ask->scene_flags = word->flags & ~LINK_SCENE_DEFER;
+        ask->scene_flags = word->flags & ~(LINK_SCENE_DEFER | LINK_SCENE_SEEK);
         if (history.word != history.target) ask->scene_flags |= LINK_SCENE_DEFER;
         ask->resume = word->resume;
     }

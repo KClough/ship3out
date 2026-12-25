@@ -311,6 +311,7 @@ void ship_game_race_results(ShipGame *game)
     const char (*tracks)[8][64] = state->tracks;
     const uint8_t *cursor = state->cursor;
     ShipPauseMenu choices = {
+        .native_replay = game->race_menu.native_replay,
         .race = &session, .extended = extended, .ships = race_ships,
         .wrecks = race->wrecks, .speed = race->speed_scale,
         .split = race_split_screen, .secondary = race_secondary_racer_index, .remote_primary = race_remote_primary_index,
@@ -455,6 +456,11 @@ void ship_game_race_results(ShipGame *game)
                 if (!state->course) state->action = ship_menu_choices(&choices, 0);
                 else ship_menu_course_confirm(&choices);
             } else ship_menu_restart_confirm(&session, race->timing.clock, cursor);
+        }
+        if (state->action == 4 && game->race_menu.native_replay && !state->confirmation &&
+            race->fade_value == -1 && (ship_menu_input(&input, 5) || ship_menu_input(&input, 6))) {
+            game->race_menu.replay_requested = true;
+            break;
         }
         ship_menu_action(&session, state->action);
         if (state->confirmation == 1) {

@@ -425,6 +425,9 @@ static int mapping_level(const HostInputs *in, InputMapping m, unsigned sources)
     if (in->watching_recording &&
         (m.code == SDL_GAMEPAD_BUTTON_NORTH + 1 || m.code == SDL_GAMEPAD_BUTTON_WEST + 1))
         return 0;
+    if (in->director && (m.code == SDL_GAMEPAD_BUTTON_SOUTH + 1 ||
+        (m.code >= SDL_GAMEPAD_BUTTON_DPAD_UP + 1 && m.code <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1)))
+        return 0;
     int level = 0;
     for (size_t i = 0; (sources & FROM_PADS) && i < in->count; i++)
         if (!in->pads[i].e_chord && route_pad(in->cfg, in->route, &in->pads[i], m.device))

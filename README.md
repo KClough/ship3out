@@ -92,11 +92,12 @@ These are defaults that can be remapped:
 
 - **F2** saves the current race. **F3** loads it here or from the front end.
   **F10** cycles three slots. Saves in `states/` are playable native race
-  recordings. Outside recent history, loading replays the inputs from the grid
-  at full speed before handing control back.
+  recordings. Loading uses a recent checkpoint when possible. Otherwise
+  it replays inputs from the grid without displaying intermediate frames.
 - **R** rewinds up to 30 seconds. Hold **Left Shift** with it to rewind faster.
-  Release to drive again. When paused with **P**, use **Left / Right** to step
-  back or advance one simulation sample.
+  Release to drive again. When paused with **P**, use `[` / `]` to step
+  back or advance one simulation sample. Hold either to repeat. The arrow
+  keys still steer. Saved custom bindings take precedence over defaults.
 - **Backslash** cycles Stock PAL, 2×, 4× and 8× for this race.
   The current PAL update finishes at its original rate.
 
@@ -106,6 +107,28 @@ recording. Practice runs cannot save progress or records to the memory card.
 During `--record` session capture, slots are temporary bookmarks within
 recent history. Set `SHIP3OUT_NO_REWIND=1` to disable the history buffer
 and practice controls without changing automatic recording preferences.
+
+### Watching a race recording
+
+Choose **Replay** in the race results or open a race in **Play Recording**.
+Move the mouse to show the player. **Esc** or **Start** returns to the
+results or recording list. Replay works even with recording saves off.
+Click play/pause, step either way, or hold rewind or fast-forward. Drag
+the progress bar and release to seek. The counter shows recorded inputs,
+not video frames. A jump outside recent history runs the missing inputs
+without presenting intermediate frames. Seeking never edits the recording.
+
+On a gamepad, use **D-pad Left/Right** to select a control and **Cross/A**
+to activate it. Hold for rewind, fast-forward or repeated steps. **Up**
+previews the timeline: move left or right, then press **Cross/A** to seek
+or **Down** to cancel. **Cross/A** starts on play/pause.
+The keyboard uses your menu bindings: **arrow keys** navigate, **Z** or
+**Enter** confirms, **S** switches camera and **A** or **Delete** toggles the HUD.
+
+The camera and HUD buttons also work with **F8** and **F9**. **P**, `[` / `]`,
+**R** and **Tab** work during playback. The player is also available for
+single-view `--replay` of a race file without picture checks (use `--no-verify`
+for checked files), not session or legacy tapes.
 
 ## Command line
 
@@ -117,14 +140,19 @@ ship3out --disc-image game.chd --preset improved -f
 ship3out --renderer classic --c-resolution 4x --draw-distance full
 ship3out --renderer remastered --resolution 4x --downsample 2x --draw-distance full
 ship3out --preset classic --fps 120 --sim-rate stock -w --window-scale 2
-ship3out --sim-rate 4x --record race.dmo
-ship3out --replay race.dmo --director-camera on --hud off --no-verify
+ship3out --sim-rate 4x --record session.dmo
+ship3out --replay session.dmo --list-races
+ship3out --replay session.dmo --replay-race 1 --replay-settings --director-camera on --hud off
 ```
 
 Launch options are temporary. In-game edits are saved, including every setting in a preset you select from Video Options.
 
-`--record FILE` saves a native solo session on normal exit. Choose the
-simulation rate before recording: the rate and preset lock during recording,
+`--record FILE` saves a native solo session on normal exit. Each completed
+race is also indexed inside the file, starting at 1. Use `--replay-race N`
+to open it directly with the player, skipping menus and earlier races.
+Older sessions without an index still play from the beginning. Full-session
+capture keeps the original in-game replay controls for exact playback.
+Choose the simulation rate before recording: the rate and preset lock during recording,
 and playback uses the recorded simulation rate. With `--view c --fps pal`,
 Classic shows the original PAL pictures even for an 8× recording. For Stock PAL input that works in any
 view, use `--record-legacy FILE`. For individual races, `--recording ask|auto|off`

@@ -160,8 +160,11 @@ static void test_gamepads(void)
     HostInputs watching = in;
     watching.watching_recording = true;
     assert(host_map_held(&watching, LINK_MAP_HOTKEYS, LINK_HOTKEY_SCREENSHOT));
-    const SDL_GamepadButton reserved[] = {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
-    for (unsigned i = 0; i < 2; ++i) {
+    watching.director = true;
+    const SDL_GamepadButton reserved[] = {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST,
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+        SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
+    for (unsigned i = 0; i < SDL_arraysize(reserved); ++i) {
         InputMapping *slot = &cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1];
         *slot = (InputMapping){MAP_PAD_ANY, reserved[i] + 1};
         assert(SDL_SetJoystickVirtualButton(two, reserved[i], true));
@@ -384,9 +387,17 @@ static void test_keyboards(void)
     memset(keys, 0, sizeof keys);
     keys[SDL_SCANCODE_LEFT] = keys[SDL_SCANCODE_LSHIFT] = true;
     assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND_FAST));
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    keys[SDL_SCANCODE_LEFTBRACKET] = true;
     assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
     assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_LEFT | PAD_L2));
     assert(host_menu_buttons(&in, true, false) == PAD_LEFT);
+    keys[SDL_SCANCODE_LEFT] = keys[SDL_SCANCODE_LEFTBRACKET] = false;
+    keys[SDL_SCANCODE_RIGHT] = true;
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD));
+    keys[SDL_SCANCODE_RIGHTBRACKET] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD));
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_RIGHT | PAD_L2));
     keys[SDL_SCANCODE_R] = true;
     assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND));
     in.text = true;

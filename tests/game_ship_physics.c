@@ -560,10 +560,27 @@ static void airbrake_substep_cases(void)
     }
 }
 
+static void independent_pose_cases(void)
+{
+    const ShipMotionPose poses[] = {
+        {.clock = 4, .phase = SHIP_MOTION_UNITS / 4},
+        {.clock = 4, .phase = SHIP_MOTION_UNITS / 2},
+        {.clock = 5},
+    };
+    size_t cursor = 0;
+    assert(!ship_motion_pose_at(poses, 3, &cursor, 4, (ShipMotionStep){0}));
+    assert(ship_motion_pose_at(poses, 3, &cursor, 4, (ShipMotionStep){3, 1}) == &poses[0]);
+    assert(ship_motion_pose_at(poses, 3, &cursor, 4, (ShipMotionStep){8, 4}) == &poses[1]);
+    assert(ship_motion_pose_at(poses, 3, &cursor, 4, (ShipMotionStep){8, 3}) == &poses[0]);
+    assert(ship_motion_pose_at(poses, 3, &cursor, 20, (ShipMotionStep){0}) == &poses[2]);
+    assert(!ship_motion_pose_at(poses, 3, &cursor, 3, (ShipMotionStep){0}));
+}
+
 int main(void)
 {
     Gte gte = {0};
     Gte *previous = ship_psyz_gte_bind(&gte);
+    independent_pose_cases();
     pair_substep_cases();
     wall_substep_cases(&gte);
     track_substep_cases(&gte);

@@ -63,6 +63,9 @@
  * half. Menus and old recordings use `hold` with pad bits instead. Either run
  * can append both ports' packed stick samples, rumble capability mask and
  * proportional airbrakes.
+ * `# indexed-session 1` enables the race capture clock even if no race
+ * finishes. Each `# begin-race` … `# end-race` block contains a complete
+ * independent native race tape with each line prefixed by `#|`.
  *
  * Native auto-recordings carry one race. `race` names the mode, league,
  * class, track and teams; `seeds` preserves the grid/start RNGs and page.
@@ -79,6 +82,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Legacy checks are scheduled by machine field, labelled by race frame. */
 #define DEMO_CHECK_EVERY 97
@@ -124,6 +128,16 @@ typedef struct {
 } DemoMark;
 
 Demo *demo_load(const char *path, char *err, size_t len);
+bool demo_indexed(const Demo *d);
+/* Embedded races are numbered from 1, in finish order. Neither operation
+ * loads the session's controls, card or checks. */
+Demo *demo_load_race(const char *path, uint32_t number, char *err, size_t len);
+bool demo_list_races(const char *path, FILE *out, char *err, size_t len);
+/* Both leave the completed recording available for publication. */
+bool demo_index_race(Demo *session, Demo *race);
+Demo *demo_play_copy(Demo *race, char *err, size_t len);
+/* Number of input requests in a loaded native tape, including repeated holds. */
+uint32_t demo_words(const Demo *d);
 /* Apply the viewer's profile without changing recorded controls or boot state. */
 void demo_apply_profile(Demo *d, const LinkSettings *profile);
 /* The browser reads only the header for listing, and loads the full tape on play. */

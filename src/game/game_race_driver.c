@@ -528,8 +528,10 @@ bool ship_game_race_present(ShipGame *game, bool skip_scene, ShipRaceCommit timi
     const bool restart = ship_game_race_frame_end(game);
 #else
     const ShipRaceOutput output = {
-        .selection = capture && !ship_race_watch(race->visual) ? &ship_game_world_storage : NULL,
-        .begin = begin_view, .consume = consume_view, .submit = submit_view, .flip = flip_picture,
+        .selection = capture && !game->host->frame.seek_only && !ship_race_watch(race->visual)
+            ? &ship_game_world_storage : NULL,
+        .begin = begin_view, .consume = game->host->frame.seek_only ? NULL : consume_view,
+        .submit = submit_view, .flip = flip_picture,
         .skip_scene = skip_scene,
     };
     const bool restart = ship_game_race_complete(game, capture ? &output : NULL, timing);
@@ -554,7 +556,7 @@ bool ship_game_race_complete(ShipGame *game, const ShipRaceOutput *output, ShipR
         ship_game_race_view_menu(game);
         ShipRaceSnapshot snapshot;
         const ShipWorldSink *storage = output ? output->selection : NULL;
-        const bool capture = output != NULL;
+        const bool capture = output && output->consume;
 #ifndef SHIP_NO_DISPLAY
         const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_VISIT);
 #endif
@@ -563,7 +565,7 @@ bool ship_game_race_complete(ShipGame *game, const ShipRaceOutput *output, ShipR
 #ifndef SHIP_NO_DISPLAY
         ship_cpu_enter(previous);
 #endif
-        if (output) output->consume(game, &snapshot, first, output);
+        if (capture) output->consume(game, &snapshot, first, output);
         /* The first field can fall between the two authored visits,
          * even without a display. Both listeners contribute to one mix. */
         if (first) {

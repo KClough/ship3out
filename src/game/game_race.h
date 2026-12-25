@@ -49,15 +49,23 @@ typedef struct {
 } ShipWatchCamera;
 
 typedef struct {
-    int32_t position[3];
+    ShipMotionPose pose;
     int16_t left_airbrake, right_airbrake;
-    Section *section;
     VECTOR velocity;
     float pitch_fraction;
-    int16_t angle[3], forward[3], side[3], up[3];
+    int16_t forward[3], side[3], up[3];
     int16_t thrust;
     uint16_t speed;
 } ShipReplaySample;
+
+static inline void ship_motion_pose_restore(Ship *ship, const ShipMotionPose *pose, Section *sections)
+{
+    ship->pos.vx = pose->position[0];
+    ship->pos.vy = pose->position[1];
+    ship->pos.vz = pose->position[2];
+    ship->section = pose->section < 0 ? NULL : &sections[pose->section];
+    for (unsigned a = 0; a < 3; ++a) ship->angle[a] = pose->angle[a];
+}
 
 typedef struct {
     ShipReplaySample sample;

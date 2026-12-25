@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct { unsigned count, phase; } ShipMotionStep;
@@ -10,6 +11,14 @@ typedef struct { int16_t left, right; } ShipBrakePressure;
 
 /* One PAL update, divisible by every supported step count (1..8). */
 enum { SHIP_MOTION_UNITS = 840 };
+
+/* The portable part of a replay sample is also the native ghost wire format.
+ * Section is a circuit index, phase is in motion units (not a step number). */
+typedef struct {
+    int32_t clock, position[3], section;
+    int16_t angle[3];
+    uint16_t phase;
+} ShipMotionPose;
 
 /* The stock console schedules whole PAL updates only. Keep the integer
  * solver, without linking the fractional solver through runtime inputs. */
@@ -23,10 +32,31 @@ static inline bool ship_motion_split(ShipMotionStep step)
 #endif
 }
 
+static inline unsigned ship_motion_phase(ShipMotionStep step)
+{
+    return step.phase ? step.phase * (SHIP_MOTION_UNITS / step.count) : 0;
+}
+
 static inline int64_t ship_motion_time(int32_t frame, ShipMotionStep step)
 {
-    const unsigned fraction = step.phase ? step.phase * (SHIP_MOTION_UNITS / step.count) : 0;
-    return (int64_t)frame * SHIP_MOTION_UNITS + fraction;
+    return (int64_t)frame * SHIP_MOTION_UNITS + ship_motion_phase(step);
+}
+
+static inline bool ship_motion_pose_after(const ShipMotionPose *pose, int32_t clock, unsigned phase)
+{
+    return pose->clock > clock || (pose->clock == clock && pose->phase > phase);
+}
+
+/* An independent track can run at a different rate. Hold the latest pose
+ * through gaps and past the finish; never show a future substep on rewind. */
+static inline const ShipMotionPose *ship_motion_pose_at(const ShipMotionPose *poses, size_t count,
+                                                       size_t *cursor, int32_t clock, ShipMotionStep step)
+{
+    if (!count) return NULL;
+    const unsigned phase = ship_motion_phase(step);
+    while (*cursor && ship_motion_pose_after(&poses[*cursor], clock, phase)) --*cursor;
+    while (*cursor + 1 < count && !ship_motion_pose_after(&poses[*cursor + 1], clock, phase)) ++*cursor;
+    return ship_motion_pose_after(&poses[*cursor], clock, phase) ? NULL : &poses[*cursor];
 }
 
 /* Split a PAL delta, distributing integer remainders across its phases.

@@ -27,7 +27,7 @@
 enum { CARD_HEADER = 0x100, RECORD_HEADER = 0xe8, CONTROL_OFFSET = 0x1ec,
        CONTROL_BYTES = 0x3000, MAGIC_OFFSET = 0x31ec, INPUT_MAGIC_OFFSET = 0x31f0 };
 
-_Static_assert(offsetof(Recording, bits) == 0xe8 && sizeof(ShipTrialPose) == LINK_TRIAL_POSE_BYTES &&
+_Static_assert(offsetof(Recording, bits) == 0xe8 && sizeof(ShipMotionPose) == LINK_TRIAL_POSE_BYTES &&
                LINK_TRIAL_IMAGE_BYTES == 16384, "trial disk layout");
 #ifndef SHIP_PSX
 _Static_assert(sizeof ((ShipTrial *)0)->image == LINK_TRIAL_IMAGE_BYTES, "trial image storage");
@@ -221,11 +221,11 @@ void ship_trial_delete(ShipTrial *t)
     t->notice = ok ? FRONTEND_NOTICE(FE_TRIAL_DELETED) : FRONTEND_NOTICE(FE_TRIAL_DELETE_ERROR);
 }
 
-static bool valid_poses(const ShipTrialPose *poses, size_t count)
+static bool valid_poses(const ShipMotionPose *poses, size_t count)
 {
     for (size_t i = 0; i < count; ++i)
-        if (poses[i].phase >= SHIP_TRAIL_UNITS || (i && (poses[i].clock < poses[i - 1].clock ||
-            (poses[i].clock == poses[i - 1].clock && poses[i].phase <= poses[i - 1].phase))))
+        if (poses[i].phase >= SHIP_MOTION_UNITS ||
+            (i && !ship_motion_pose_after(&poses[i], poses[i - 1].clock, poses[i - 1].phase)))
             return false;
     return true;
 }
@@ -316,16 +316,6 @@ void ship_trial_restore(const ShipTrial *t, Recording *remote)
     memcpy(remote->bits, t->image + CONTROL_OFFSET, CONTROL_BYTES);
 }
 
-#ifndef SHIP_PSX
-static bool pose_write(FILE *f, const ShipReplaySample *s, const ShipGameRace *race, int32_t clock, unsigned phase)
-{
-    ShipTrialPose p = {.clock = clock, .phase = phase, .section = s->section ? (int32_t)(s->section - race->circuit.circuit.sections) : -1};
-    memcpy(p.position, s->position, sizeof p.position);
-    memcpy(p.angle, s->angle, sizeof p.angle);
-    return fwrite(&p, sizeof p, 1, f) == 1;
-}
-#endif
-
 void ship_game_trial_save(ShipGame *game)
 {
 #ifndef SHIP_PSX
@@ -388,10 +378,11 @@ void ship_game_trial_save(ShipGame *game)
         ok = count <= LINK_TRIAL_MAX_POSES && n && fwrite(&n, sizeof n, 1, f) == 1;
         for (size_t i = 0; ok && i < replay->count; i++) {
             const ShipReplayFrame *frame = &replay->frames[i];
-            ok = pose_write(f, &frame->ship[player].sample, &game->race, frame->clock, 0);
-            for (unsigned j = 0; ok && j < frame->phases; ++j)
-                ok = pose_write(f, &replay->samples[frame->substep + j][player], &game->race, frame->clock,
-                                (j + 1) * SHIP_TRAIL_UNITS / frame->steps);
+            for (unsigned phase = 0; ok && phase <= frame->phases; ++phase) {
+                const ShipReplaySample *sample = phase ? &replay->samples[frame->substep + phase - 1][player]
+                                                       : &frame->ship[player].sample;
+                ok = fwrite(&sample->pose, sizeof sample->pose, 1, f) == 1;
+            }
         }
     }
     if (f) { if (fclose(f)) ok = false; } else if (fd >= 0) close(fd);
@@ -406,20 +397,10 @@ void ship_game_trial_pose(ShipGame *game, unsigned phase)
 {
     ShipTrial *t = &game->session.trial;
     if (!t->pose_count || race_phase != 1) return;
-    int32_t clock = game->race.frame_clock;
-    unsigned fraction = phase ? phase * SHIP_TRAIL_UNITS / game->motion_step.count : 0;
-    if (clock < t->poses[t->cursor].clock) t->cursor = 0;
-    /* Keep the recorded finish pose instead of reverting to AI at end of tape. */
-    while (t->cursor + 1 < t->pose_count) {
-        ShipTrialPose *next = &t->poses[t->cursor + 1];
-        if (next->clock > clock || (next->clock == clock && next->phase > fraction)) break;
-        t->cursor++;
-    }
-    ShipTrialPose *p = &t->poses[t->cursor];
-    if (p->clock > clock || (unsigned)p->section >= (unsigned)game->race.circuit.circuit.section_count) return;
+    const ShipMotionPose *p = ship_motion_pose_at(t->poses, t->pose_count, &t->cursor,
+        game->race.frame_clock, (ShipMotionStep){game->motion_step.count, phase});
+    if (!p || (unsigned)p->section >= (unsigned)game->race.circuit.circuit.section_count) return;
     Ship *ship = &race_ships[race_replay_target_index];
-    ship->pos.vx = p->position[0]; ship->pos.vy = p->position[1]; ship->pos.vz = p->position[2];
     ship->last_section = ship->section;
-    ship->section = &game->race.circuit.circuit.sections[p->section];
-    memcpy(ship->angle, p->angle, sizeof p->angle);
+    ship_motion_pose_restore(ship, p, game->race.circuit.circuit.sections);
 }

@@ -18,6 +18,7 @@ typedef struct {
     size_t range_count;
     unsigned long frames;
     unsigned race_view;
+    uint32_t replay_race;
     bool no_save, isolated, headless, print_config, list_adapters;
     bool verbose, g_process, os_file_picker, legacy, no_verify, decoupled;
     Demo *recorded; /* --replay-settings: loaded before video overrides */

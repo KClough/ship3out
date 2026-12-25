@@ -263,10 +263,13 @@ void main() {
     }
     if (flare.w > 0.0 && pass.blend != 0u) {
         if (texcoord.y > 0.5) visible *= flare_visible();
-        // Scenery affects the source, not individual rays. Only a hull
-        // keeps the ordinary depth comparison against the star.
+        // Scenery occludes the source, not its rays. Against hulls the
+        // star gets the same 64 GTE units as its source (Classic's Z-64
+        // slot), so the nozzle face doesn't cut out the bright centre.
         if (texcoord.x < 0.5 || (floatBitsToUint(texelFetch(tile_depth, ivec2(gl_FragCoord.xy), 0).r) & 1u) == 0u)
             gl_FragDepth = 1.0;
+        else
+            gl_FragDepth = max(gl_FragDepth, min(flare.z, 1.0));
     }
     if (pass.blend == 0u)
         gl_FragDepth = uintBitsToFloat((floatBitsToUint(gl_FragDepth) + 1u) & ~1u);

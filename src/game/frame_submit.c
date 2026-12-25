@@ -25,13 +25,14 @@ void ship_frame_submit(ShipFrame *frame,DRAWENV *environment)
     int32_t tail=frame->head;
     if(tail!=frame->tail){
         ShipFrameCommand *command=&frame->commands[tail];
-        if (ship_scene_classic) ship_scene_classic_runs(frame->buffers[frame->index].ot,SCENE_CLASSIC_FINAL);
-        const bool skip=ship_scene_on && ship_scene_view(environment,frame->color,
-            frame->skip_scene_draw,frame->skip_scene_ui);
+        if (ship_scene_classic && !frame->seek_only)
+            ship_scene_classic_runs(frame->buffers[frame->index].ot,SCENE_CLASSIC_FINAL);
+        const bool skip=SHIP_SCENE_AVAILABLE && (frame->seek_only || (ship_scene_on &&
+            ship_scene_view(environment,frame->color,frame->skip_scene_draw,frame->skip_scene_ui)));
         ShipSkyProjection *sky = &frame->buffers[frame->index].sky;
         if (!skip && sky->pending)
             ship_sky_materialize(sky, &scene_grid_primitives[frame->index]);
-        if (skip && (frame->legacy_checkpoints || frame->retain_feedback)) {
+        if (skip && !frame->seek_only && (frame->legacy_checkpoints || frame->retain_feedback)) {
             const uint32_t source = ship_scene_retain_view(head, sky, &scene_grid_primitives[frame->index]);
             int origin[2];
             if (source && frame->legacy_checkpoints && !ship_frame_redraw(source, origin)) abort();

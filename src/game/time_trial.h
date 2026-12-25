@@ -5,8 +5,8 @@
 #include <stddef.h>
 #include "recording.h"
 #include "frontend_language.h"
+#include "motion_step.h"
 
-typedef struct { int32_t clock, position[3], section; int16_t angle[3]; uint16_t phase; } ShipTrialPose;
 typedef struct ShipTrialCopy {
     struct ShipTrialCopy *next;
     bool poses, card;
@@ -32,7 +32,7 @@ typedef struct {
     size_t count, selected, focus;
     unsigned delete_choice;
     uint8_t track, speed, ship;
-    ShipTrialPose *poses;
+    ShipMotionPose *poses;
     size_t pose_count, cursor;
     bool loaded, detached, retail_controls;
     ShipFrontendNotice notice;

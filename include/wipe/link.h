@@ -413,6 +413,7 @@ enum {
     LINK_GAME_WATCHING_RECORDING = 1u << 9,
     LINK_GAME_SAVE_RECORDING = 1u << 10,
     LINK_GAME_MENU_FONT = 1u << 11, /* one A-Z shape table follows the menu at startup */
+    LINK_GAME_REPLAY_RESULT = 1u << 12, /* results parked; play the just-finished tape */
 };
 enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
 
@@ -431,6 +432,7 @@ enum {
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
     LINK_SCENE_CHECKPOINTS = 1u << 5, /* Preserve exact Legacy framebuffer history. */
+    LINK_SCENE_SEEK = 1u << 6, /* Advance race and display timing without building a view. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 
@@ -701,6 +703,7 @@ enum {
     LINK_RACE_DIRECTOR_CLEARANCE = 4096, /* Only the Remastered pane can move off the authored path. */
     LINK_RACE_HISTORY = 8192, LINK_RACE_PRACTICE = 16384,
     LINK_RACE_HIDE_MUSIC_TITLE = 32768,
+    LINK_RACE_KEEP_GRID = 65536, LINK_RACE_FROM_GRID = 131072,
 };
 /* Includes VBlank requests between detached physics steps. */
 enum { LINK_HISTORY_WORDS = 10000 };

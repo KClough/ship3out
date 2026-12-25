@@ -52,6 +52,7 @@ typedef struct {
     SDL_Scancode blocked;       /* held since a capture or a menu took it */
     bool text;                  /* a text field has the typing keys */
     bool watching_recording;    /* North and West belong to the spectator controls */
+    bool director;              /* D-pad and South navigate the recording player */
 } HostInputs;
 
 typedef struct {

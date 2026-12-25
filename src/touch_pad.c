@@ -1,4 +1,5 @@
 #include "touch_pad.h"
+#include "transport.h"
 #include "wipe/pad.h"
 #include <float.h>
 
@@ -38,16 +39,16 @@ enum { DIRECTIONS = PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT };
 /* Positions in a 540-unit landscape height, inset from the safe edges. */
 enum { STEER, CONFIRM, BACK, PLAY, START, BRAKE_L, BRAKE_R, BOOST, FIRE, THROTTLE, VIEW, REAR, DROP, DELETE, CLOCK };
 
-static const struct { const char *label; uint32_t keys; } time_keys[TOUCH_TIME_KEYS] = {
-    {"SAVE", 1u << LINK_HOTKEY_QUICK_SAVE},
-    {"SLOT", 1u << LINK_HOTKEY_STATE_SLOT},
-    {"LOAD", 1u << LINK_HOTKEY_QUICK_LOAD},
-    {"RATE", 1u << LINK_HOTKEY_STATE_RATE},
-    {"<<<", (1u << LINK_HOTKEY_REWIND) | (1u << LINK_HOTKEY_REWIND_FAST)},
-    {"<<", 1u << LINK_HOTKEY_REWIND},
-    {"|<", 1u << LINK_HOTKEY_STEP_BACK},
-    {"II", 1u << LINK_HOTKEY_PAUSE},
-    {">|", 1u << LINK_HOTKEY_STEP_FORWARD},
+static const struct { const char *label; uint32_t keys; enum TransportAction icon; } time_keys[TOUCH_TIME_KEYS] = {
+    {"SAVE", 1u << LINK_HOTKEY_QUICK_SAVE, TR_NONE},
+    {"SLOT", 1u << LINK_HOTKEY_STATE_SLOT, TR_NONE},
+    {"LOAD", 1u << LINK_HOTKEY_QUICK_LOAD, TR_NONE},
+    {"RATE", 1u << LINK_HOTKEY_STATE_RATE, TR_NONE},
+    {NULL, (1u << LINK_HOTKEY_REWIND) | (1u << LINK_HOTKEY_REWIND_FAST), TR_FAST},
+    {NULL, 1u << LINK_HOTKEY_REWIND, TR_REWIND},
+    {NULL, 1u << LINK_HOTKEY_STEP_BACK, TR_BACK},
+    {NULL, 1u << LINK_HOTKEY_PAUSE, TR_PLAY},
+    {NULL, 1u << LINK_HOTKEY_STEP_FORWARD, TR_NEXT},
 };
 
 enum { RACE_DRIVE = 6, RACE_TOP = 4 };
@@ -449,9 +450,7 @@ static void draw_time_keys(const TouchPad *pad, SDL_Renderer *renderer)
 {
     const uint32_t held = touch_pad_time(pad);
     SDL_FColor prior;
-    float sx, sy;
     SDL_GetRenderDrawColorFloat(renderer, &prior.r, &prior.g, &prior.b, &prior.a);
-    SDL_GetRenderScale(renderer, &sx, &sy);
     for (unsigned i = 0; i < TOUCH_TIME_KEYS; ++i) {
         SDL_FRect r = pad->time_keys[i];
         const bool down = (held & time_keys[i].keys) == time_keys[i].keys;
@@ -465,14 +464,7 @@ static void draw_time_keys(const TouchPad *pad, SDL_Renderer *renderer)
         SDL_RenderFillRect(renderer, &r);
         SDL_SetRenderDrawColor(renderer, 163, 226, 255, 185);
         SDL_RenderRect(renderer, &r);
-        const char *label = time_keys[i].label;
-        const float glyph = SDL_min(r.w / (i < RACE_TOP ? 4.6f : 3.6f), r.h / 3);
-        const float zoom = glyph / SDL_DEBUG_TEXT_FONT_CHARACTER_SIZE;
-        SDL_SetRenderDrawColor(renderer, 255, 255, 255, 240);
-        SDL_SetRenderScale(renderer, sx * zoom, sy * zoom);
-        SDL_RenderDebugText(renderer, (r.x + (r.w - SDL_strlen(label)*glyph)/2) / zoom,
-                            (r.y + (r.h - glyph)/2) / zoom, label);
-        SDL_SetRenderScale(renderer, sx, sy);
+        transport_key(renderer, r, time_keys[i].label, time_keys[i].icon);
     }
     SDL_SetRenderDrawColorFloat(renderer, prior.r, prior.g, prior.b, prior.a);
 }
