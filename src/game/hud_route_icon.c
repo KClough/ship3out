@@ -1,29 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
-#include "hud_corners.h"
-#include "scene_overlay.h"
 #include "ship_abort.h"
-static void draw_icon(ShipHudWidgets *ctx, POLY_FT4 *quad, const QuadTextureResource *texture,
-                      ShipHudCorners uv)
-{
-    const ShipHudLayout *layout = ctx->layout;
-    int16_t x = (int16_t)layout->route_icon_x[ctx->mode], y = (int16_t)layout->route_icon_y[ctx->mode];
-    quad->u0 = (uint8_t)uv[0][0];
-    quad->v0 = (uint8_t)uv[0][1];
-    quad->u1 = (uint8_t)uv[1][0];
-    quad->v1 = (uint8_t)uv[1][1];
-    quad->u2 = (uint8_t)uv[2][0];
-    quad->v2 = (uint8_t)uv[2][1];
-    quad->u3 = (uint8_t)uv[3][0];
-    quad->v3 = (uint8_t)uv[3][1];
-    quad->x0 = quad->x2 = x;
-    quad->x1 = quad->x3 = (int16_t)(x + 32);
-    quad->y0 = quad->y1 = y;
-    quad->y2 = quad->y3 = (int16_t)(y + 15);
-    quad->tpage = getTPage(0, 0, texture->pixel_x, texture->pixel_y);
-    quad->clut = texture->header.component_2_or_clut;
-    ship_overlay_link_ft4(ctx->renderer->ot, quad);
-}
 
 ShipHudRoutePlan ship_hud_route_icon_advance(int32_t mode, const ShipHudRoute *route,
                                              const Ship *ship, Racer *racer, HudBlink *blink)
@@ -90,42 +67,17 @@ void ship_hud_route_icon_emit(ShipHudWidgets *ctx, ShipHudRoutePlan plan)
 {
     if (!plan.enabled)
         return;
-    if (ctx->buffer < 0 || ctx->buffer > 2)
-        abort();
-    POLY_FT4 *quad = &ctx->resources->quads->route_icon_quads[ctx->buffer];
-    uint8_t shade = plan.lit ? (uint8_t)ctx->shade : 0;
-    quad->r0 = quad->g0 = quad->b0 = shade;
-    setSemiTrans(quad, !plan.lit);
-    const uint32_t phase = plan.phase;
-    const int32_t icon = ctx->layout->icon_cycle[phase];
-    const QuadTextureResource *texture = ctx->resources->direction_icon_textures[icon];
-    ShipHudCorners uv;
-    ship_hud_corners_load(texture, uv);
-    if (phase < 3)
-        ship_hud_corners_rotate(uv);
-    else if (phase < 7) {
-        ship_hud_corners_mirror(uv);
-        ship_hud_corners_rotate(uv);
-    } else if (phase >= 11) {
-        if (phase < 14)
-            ship_hud_corners_mirror(uv);
-        else if (phase < 17)
-            ship_hud_corners_rotate_back(uv);
-        else {
-            ship_hud_corners_mirror(uv);
-            ship_hud_corners_rotate_back(uv);
-        }
-    }
-    if (plan.draw)
-        draw_icon(ctx, quad, texture, uv);
-    if (plan.pit_mode) {
-        ctx->text->next = (void *)ctx->renderer->packets;
-        ctx->text->head = ctx->renderer->ot;
-        ship_text_string(ctx->text, (const uint8_t *)ctx->layout->pit_label,
-                         ctx->layout->pit_x[ctx->mode], ctx->layout->pit_y[ctx->mode], plan.pit_mode,
-                         ctx->screen_mode, ctx->font_override);
-        ctx->renderer->packets = (void *)ctx->text->next;
-    }
+    const ShipHudLayout *layout = ctx->layout;
+    const unsigned phase = plan.phase;
+    const unsigned transform = phase < 3 ? HUD_TURN : phase < 7 ? HUD_MIRROR | HUD_TURN :
+                               phase < 11 ? 0 : phase < 14 ? HUD_MIRROR :
+                               phase < 17 ? HUD_TURN_BACK : HUD_MIRROR | HUD_TURN_BACK;
+    HudImage *image = plan.draw ? ctx->resources->direction_icon_textures[layout->icon_cycle[phase]] : NULL;
+    hud_direction(ctx, image, layout->route_icon_x[ctx->mode], layout->route_icon_y[ctx->mode],
+                  transform, false, plan.lit, plan.draw);
+    if (plan.pit_mode)
+        hud_label(ctx, (const uint8_t *)layout->pit_label, layout->pit_x[ctx->mode],
+                  layout->pit_y[ctx->mode], plan.pit_mode);
 }
 
 void ship_hud_route_icon(ShipHudWidgets *ctx, const ShipHudRoute *route, const Ship *ship,

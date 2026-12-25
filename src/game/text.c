@@ -22,21 +22,33 @@ static const Glyph *glyph_font(const ShipTextRenderer *ctx, int32_t mode, int32_
     return ctx->fonts[font];
 }
 
-static void glyph_material(const ShipTextRenderer *ctx, int32_t mode, POLY_FT4 *poly)
+static ShipTextMaterial glyph_material(const ShipTextRenderer *ctx, int32_t mode)
 {
     const QuadTextureResource *tex = ctx->textures[ctx->texture_base + mode - 1];
     const bool semi = mode == 3 || mode == 9 || mode == 17;
-    poly->code = 0x2c | (semi ? 2 : 0);
-    poly->tpage = getTPage(0, semi, tex->pixel_x, tex->pixel_y);
-    poly->clut = getClut(tex->palette_x, tex->palette_y);
+    return (ShipTextMaterial){getTPage(0, semi, tex->pixel_x, tex->pixel_y),
+                              getClut(tex->palette_x, tex->palette_y), semi};
+}
+
+void ship_text_scene_glyph(const Glyph *glyph, int rows, int x, int y, int width, int height,
+                           ShipTextMaterial material, unsigned space, CVECTOR color)
+{
+    const uint8_t u = glyph->u, right = glyph->u + glyph->width + 1;
+    const uint16_t v = (uint8_t)glyph->v << 8, bottom = (uint8_t)(glyph->v + rows) << 8;
+    SceneOverlay draw = {.corners = 4, .space = space,
+        .flags = SCENE_DRAW_TEXTURED | (material.semi ? SCENE_DRAW_SEMI : 0),
+        .tpage = material.tpage, .clut = material.clut,
+        .xy = {{x, y}, {x + width, y}, {x, y + height}, {x + width, y + height}},
+        .uv = {u | v, right | v, u | bottom, right | bottom}};
+    ship_overlay_color(&draw, color);
+    ship_scene_overlay(&draw, NULL);
 }
 
 #if !defined(SHIP_PSX) && !defined(SHIP_DS)
 static void menu_shape(const ShipTextRenderer *ctx, LinkMenuShape *shape, const Glyph *g)
 {
     if (!shape->width) {
-        POLY_FT4 material;
-        glyph_material(ctx, 15, &material);
+        const ShipTextMaterial material = glyph_material(ctx, 15);
         shape->width = g->width + 1;
         for (unsigned row = 0; row < LINK_MENU_ROWS; ++row)
             shape->row[row] = gpu_glyph_row(material.tpage, material.clut, g->u, g->v + row, shape->width);
@@ -61,18 +73,15 @@ static void menu_glyph(const ShipTextRenderer *ctx, unsigned code, const Glyph *
 }
 #endif
 
-static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int height, uint8_t shade)
+static POLY_FT4 *glyph_packet(ShipTextRenderer *ctx, const Glyph *glyph, int rows, uint8_t shade,
+                              ShipTextMaterial material)
 {
     POLY_FT4 *poly = ctx->next++;
     setlen(poly, 9);
-    poly->u0 = glyph->u;
-    poly->v0 = glyph->v;
-    poly->u1 = glyph->u + glyph->width + 1;
-    poly->v1 = glyph->v;
-    poly->u2 = glyph->u;
-    poly->v2 = glyph->v + height;
-    poly->u3 = poly->u1;
-    poly->v3 = glyph->v + height;
+    poly->code = 0x2c | (material.semi ? 2 : 0);
+    poly->tpage = material.tpage;
+    poly->clut = material.clut;
+    setUVWH(poly, glyph->u, glyph->v, glyph->width + 1, rows);
     poly->r0 = poly->g0 = poly->b0 = shade;
 #ifndef SHIP_PSX
     if ((poly->pad2 & ~1u) == SHIP_TEXT_TINT_MARK) poly->pad2 = 0;
@@ -86,8 +95,8 @@ static void menu_glyph(ShipTextRenderer *ctx, unsigned code, const Glyph *g,
                        int x, int y, int width, int height, unsigned style)
 {
     const bool muted = style == LINK_MENU_MUTED || style == LINK_MENU_FRONT_MUTED;
-    POLY_FT4 *p = glyph_packet(ctx, g, 16, muted ? 0x58 : 0x80);
-    glyph_material(ctx, style == LINK_MENU_SELECTED || style == LINK_MENU_FRONT_SELECTED ? 16 : 15, p);
+    const int mode = style == LINK_MENU_SELECTED || style == LINK_MENU_FRONT_SELECTED ? 16 : 15;
+    POLY_FT4 *p = glyph_packet(ctx, g, 16, muted ? 0x58 : 0x80, glyph_material(ctx, mode));
     setXYWH(p, x, y, width, height);
     ship_renderer_link(ctx->head, p);
 }
@@ -95,28 +104,21 @@ static void menu_glyph(ShipTextRenderer *ctx, unsigned code, const Glyph *g,
 
 static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, bool compact, uint8_t shade)
 {
-    int32_t height;
-    const Glyph *glyph = &glyph_font(ctx, mode, &height)[code];
-    POLY_FT4 *poly = glyph_packet(ctx, glyph, height, shade);
-    glyph_material(ctx, mode, poly);
+    int32_t rows;
+    const Glyph *glyph = &glyph_font(ctx, mode, &rows)[code];
+    const ShipTextMaterial material = glyph_material(ctx, mode);
     const s32 width = glyph->width * 2;
     const s32 left = x - !compact;
-    const s32 right = left + (compact ? ((width + 1) * 5 + 4) / 8 : width + 1);
-    if (compact) height = 10;
-    if (ship_scene_on && (compact || !hide_scene_glyphs)) {
-        SceneOverlay draw = { .corners = 4, .space = compact ? SCENE_OVERLAY_FILTERED : 0,
-            .xy = {{left, y}, {right, y}, {left, y + height}, {right, y + height}} };
-        ship_overlay_ft4_material(&draw, poly);
-        ship_scene_overlay(&draw, NULL);
-    }
-    poly->x0 = left;
-    poly->y0 = y;
-    poly->x1 = right;
-    poly->y1 = y;
-    poly->x2 = left;
-    poly->y2 = y + height;
-    poly->x3 = right;
-    poly->y3 = y + height;
+    const s32 span = compact ? ((width + 1) * 5 + 4) / 8 : width + 1;
+    const s32 height = compact ? 10 : rows;
+    const s32 next = x + (compact ? ((width + 2) * 5 + 4) / 8 : width + 2);
+    if (ship_scene_on && (compact || !hide_scene_glyphs))
+        ship_text_scene_glyph(glyph, rows, left, y, span, height, material,
+                              compact ? SCENE_OVERLAY_FILTERED : 0, (CVECTOR){shade, shade, shade, 0});
+    if (SHIP_SCENE_AVAILABLE && ctx->hud_scene_only) return next;
+
+    POLY_FT4 *poly = glyph_packet(ctx, glyph, rows, shade, material);
+    setXYWH(poly, left, y, span, height);
     if (!compact && hide_scene_glyphs && ship_scene_classic_live) {
         if (classic_extra_digits) {
             ship_scene_classic_digits(poly, classic_digit_index, classic_extra_digits);
@@ -127,7 +129,7 @@ static s32 glyph_draw(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode, b
         ++classic_digit_index;
     }
     ship_renderer_link(ctx->head, poly);
-    return x + (compact ? ((width + 2) * 5 + 4) / 8 : width + 2);
+    return next;
 }
 
 s32 ship_text_glyph(ShipTextRenderer *ctx, s32 code, s32 x, s32 y, s32 mode)
@@ -140,11 +142,10 @@ void ship_text_hud_digits(const ShipTextRenderer *ctx, uint8_t source, uint8_t f
 {
     int32_t height;
     const Glyph *font = glyph_font(ctx, mode, &height);
-    POLY_FT4 material;
-    glyph_material(ctx, mode, &material);
+    const ShipTextMaterial material = glyph_material(ctx, mode);
     SceneHudDigits digits = { .value = value, .x = x, .y = y, .tpage = material.tpage, .clut = material.clut,
         .height = height, .source = source, .format = format,
-        .flags = SCENE_DRAW_TEXTURED | ((material.code & 2) ? SCENE_DRAW_SEMI : 0) };
+        .flags = SCENE_DRAW_TEXTURED | (material.semi ? SCENE_DRAW_SEMI : 0) };
     for (unsigned d = 0; d < 12; d++) {
         const Glyph *g = &font[d < 10 ? 26 + d : 0x24 + d - 10];
         digits.glyph[d][0] = g->u;

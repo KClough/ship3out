@@ -1158,6 +1158,64 @@ static void hud_setup(int32_t mode)
                            .shade = 193,
                            .speed_scale = 32};
 }
+/* A scene without a compatibility consumer has no packet storage. Make sure
+ * a four-digit speed, a zero-width bar, its moving cap and the static energy
+ * glyphs all survive that path, in the same order as on a feedback page. */
+static void hud_scene_only(void)
+{
+    uint8_t reference[2048];
+    size_t size = 0;
+    ship_scene_enable(SCENE_DRAW_ALL);
+    ship_scene_discard();
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        hud_setup(0);
+        ShipRenderer scratch = {.scratch_only = true};
+        if (pass) hud.renderer = &scratch;
+        hud.speed_scale = 2;
+        Ship ship = {.update_displacement = 2084, .base_max_thrust = 100};
+        HudBlink blink = {.timer = -1};
+        ship_scene_camera(&(ShipSceneCamera){.aspect = 256, .screen = 256});
+        ship_hud_energy(&hud, &ship, &(Racer){0}, 100, 0, &blink);
+        ship_hud_pulse(&hud, &ship, 0);
+        ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, true, false);
+        const uint32_t serial = ship_scene_close(&(DISPENV){0});
+        SceneField field;
+        const uint8_t *records;
+        size_t bytes;
+        bool skipped;
+        char detail[256];
+        assert(serial && ship_scene_take(serial, 0, &field, &records, &bytes, &skipped, detail, sizeof detail));
+        size_t used = 0;
+        unsigned gauges = 0, glyphs = 0, speeds = 0;
+        for (size_t at = 0; at < bytes;) {
+            const SceneHeader *head = (const void *)(records + at);
+            assert(head->bytes && head->bytes <= bytes - at);
+            at += head->bytes;
+            if (head->type == SCENE_HUD_DIGITS) {
+                const SceneHudDigits *digits = (const void *)head;
+                assert(digits->source == SCENE_HUD_SPEED && digits->value == 100032);
+                ++speeds;
+            } else if (head->type == SCENE_OVERLAY) {
+                const SceneOverlay *draw = (const void *)head;
+                if (draw->space & SCENE_OVERLAY_GAUGE) {
+                    if (draw->gauge.index == SCENE_GAUGE_ENERGY) assert(draw->xy[0][0] == draw->xy[1][0]);
+                    if (draw->gauge.index == SCENE_GAUGE_ENERGY + SCENE_GAUGES)
+                        assert(draw->xy[1][0] - draw->xy[0][0] == 16);
+                    gauges |= 1u << draw->gauge.index;
+                } else ++glyphs;
+            } else continue;
+            assert(used + head->bytes <= sizeof reference);
+            if (!pass) memcpy(reference + used, head, head->bytes);
+            else assert(used + head->bytes <= size && !memcmp(reference + used, head, head->bytes));
+            used += head->bytes;
+        }
+        assert(gauges == (1u << (2 * SCENE_GAUGES)) - 1 && speeds == 1 && glyphs);
+        if (!pass) size = used;
+        else assert(used == size);
+    }
+    ship_scene_enable(0);
+}
+
 static void hud_cases(FILE *out)
 {
     const int32_t thrust[] = {0, 29, 100, 173};
@@ -2770,6 +2828,7 @@ int main(int argc, char **argv)
     burst_cases(out);
     drain_marker_cases(out);
     assert(fclose(out) == 0);
+    hud_scene_only();
     printf("effects: %u retail graphics/effect scenarios\n", cases);
     return 0;
 }

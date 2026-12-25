@@ -1,7 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
-#include "hud_corners.h"
-#include "scene_overlay.h"
 #include "ship_geometry.h"
 #include "ship_neighbor.h"
 #include "ship_abort.h"
@@ -52,57 +50,19 @@ ShipHudArrowPlan ship_hud_rival_arrow_advance(const ShipHudRival *rival, Ship *s
 
 void ship_hud_rival_arrow_emit(ShipHudWidgets *ctx, ShipHudArrowPlan plan)
 {
-    if (ctx->buffer < 0 || ctx->buffer > 2)
-        abort();
     const int32_t shown = plan.frame;
-    POLY_FT4 *quad = &ctx->resources->quads->rival_arrow_quads[ctx->buffer];
-    if (plan.active) {
-        quad->r0 = quad->g0 = quad->b0 = (uint8_t)ctx->shade;
-        setSemiTrans(quad, 0);
-    }
-    if (shown != -1) {
-        /* Retail copies the 15-entry table to the stack; other indices
-         * would read neighbouring stack words. */
-        if (shown < 0 || shown > 14)
-            abort();
-        int32_t direction = ctx->layout->arrow_table[shown];
-        const QuadTextureResource *texture = ctx->resources->direction_icon_textures[direction];
-        ShipHudCorners uv;
-        ship_hud_corners_load(texture, uv);
-        if (shown < 4) {
-            ship_hud_corners_mirror(uv);
-            ship_hud_corners_rotate(uv);
-        } else if (shown >= 8) {
-            if (shown < 11)
-                ship_hud_corners_mirror(uv);
-            else
-                ship_hud_corners_rotate_back(uv);
-        }
-        int16_t x = (int16_t)ctx->layout->arrow_x[ctx->mode], y = (int16_t)ctx->layout->arrow_y[ctx->mode];
-        quad->x0 = quad->x2 = x;
-        quad->x1 = quad->x3 = (int16_t)(x + 32);
-        quad->y0 = quad->y1 = y;
-        quad->y2 = quad->y3 = (int16_t)(y + 15);
-        quad->u0 = (uint8_t)uv[0][0];
-        quad->v0 = (uint8_t)uv[0][1];
-        quad->u1 = (uint8_t)uv[1][0];
-        quad->v1 = (uint8_t)uv[1][1];
-        quad->u2 = (uint8_t)uv[2][0];
-        quad->v2 = (uint8_t)uv[2][1];
-        quad->u3 = (uint8_t)uv[3][0];
-        quad->v3 = (uint8_t)uv[3][1];
-        quad->tpage = getTPage(0, 0, texture->pixel_x, texture->pixel_y);
-        quad->clut = texture->header.component_2_or_clut;
-        if (plan.active)
-            ship_overlay_link_ft4(ctx->renderer->ot, quad);
-    }
-    if ((uint32_t)(ctx->mode - 1) >= 4) {
-        POLY_FT4 *plate = ship_effect_texture_rect(ctx->renderer, ctx->resources->pickup_and_rival_textures[3],
-            (int16_t)ctx->layout->rival_x[ctx->mode], (int16_t)ctx->layout->rival_y[ctx->mode], 32, 16, 1, 1, 0);
-        /* The standalone additive plate is only useful as the arrow's backing. */
-        if (shown != -1 && plan.active) ship_overlay_ft4(plate);
-        ship_renderer_link(ctx->renderer->ot, plate);
-    }
+    /* The direction table contains exactly fifteen entries. */
+    if (shown < -1 || shown > 14) abort();
+    const ShipHudLayout *layout = ctx->layout;
+    HudImage *image = shown == -1 ? NULL : ctx->resources->direction_icon_textures[layout->arrow_table[shown]];
+    const unsigned transform = shown < 4 ? HUD_MIRROR | HUD_TURN : shown < 8 ? 0 :
+                               shown < 11 ? HUD_MIRROR : HUD_TURN_BACK;
+    const bool visible = shown != -1 && plan.active;
+    hud_direction(ctx, image, layout->arrow_x[ctx->mode], layout->arrow_y[ctx->mode],
+                  transform, true, plan.active, visible);
+    if ((uint32_t)(ctx->mode - 1) >= 4)
+        hud_sprite(ctx, ctx->resources->pickup_and_rival_textures[3], layout->rival_x[ctx->mode],
+                   layout->rival_y[ctx->mode], 32, 16, HUD_ADD | (visible ? 0 : HUD_BACKING_ONLY));
 }
 
 void ship_hud_rival_arrow(ShipHudWidgets *ctx, const ShipHudRival *rival, Ship *ships,

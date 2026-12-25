@@ -13,9 +13,19 @@ typedef struct {
     const Glyph *fonts[4]; /* 18-, 8-, 9- and 16-pixel fonts. */
     const QuadTextureResource *const *textures;
     int32_t texture_base;
+    bool hud_scene_only; /* HUD glyphs record overlays without touching next or head. */
     POLY_FT4 *next;
     ShipOrderingTag *head;
 } ShipTextRenderer;
+
+/* Shared by the basic and extended fonts. Atlas rows can differ from the
+ * displayed height (the compact pause face). */
+typedef struct {
+    uint16_t tpage, clut;
+    bool semi;
+} ShipTextMaterial;
+void ship_text_scene_glyph(const Glyph *, int rows, int x, int y, int width, int height,
+                           ShipTextMaterial, unsigned space, CVECTOR color);
 
 /* Retail 80105354: always semi-transparent, with the supplied gray level. */
 int32_t ship_text_semi(ShipTextRenderer *, int32_t code, int32_t x, int32_t y, int32_t mode, int32_t color);

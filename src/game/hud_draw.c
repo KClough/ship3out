@@ -1,15 +1,10 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
-#include "scene_overlay.h"
 #include <string.h>
 
 static void hud_tag(ShipHudWidgets *ctx, const char *text, int32_t x, int32_t y)
 {
-    ShipTextRenderer *t = ctx->text;
-    t->next = (void *)ctx->renderer->packets;
-    t->head = ctx->renderer->ot;
-    ship_text_string(t, (const uint8_t *)text, x, y, 1, ctx->screen_mode, ctx->font_override);
-    ctx->renderer->packets = (void *)t->next;
+    hud_label(ctx, (const uint8_t *)text, x, y, 1);
 }
 
 ShipHudPlan ship_hud_advance(ShipHudWidgets *ctx, const ShipHudFrame *frame, Ship *ships, Racer *racers,
@@ -82,19 +77,14 @@ void ship_hud_emit(ShipHudWidgets *ctx, ShipExtendedTextRenderer *extended, cons
                    const ShipHudReadout *view, const ShipHudPlan *plan)
 {
     const ShipHudLayout *layout = ctx->layout;
-    ship_effect_drawmode(ctx->renderer, ctx->dither, 1, 0);
+    hud_blend(ctx, HUD_ADD);
     if (plan->demo) {
         static const int16_t top[4][2] = {{0, 0}, {512, 0}, {0, 50}, {512, 50}},
                              bottom[4][2] = {{0, 206}, {512, 206}, {0, 256}, {512, 256}};
-        POLY_F4 *first = ship_effect_flat_quad(ctx->renderer, top, (CVECTOR){0, 0, 0, 0}, 0);
-        POLY_F4 *second = ship_effect_flat_quad(ctx->renderer, bottom, (CVECTOR){0, 0, 0, 0}, 0);
-        ship_renderer_link(ctx->renderer->ot, first);
-        ship_overlay_flat(top, (CVECTOR){0, 0, 0, 0}, 0, false);
-        ship_renderer_link(ctx->renderer->ot, second);
-        ship_overlay_flat(bottom, (CVECTOR){0, 0, 0, 0}, 0, false);
-        extended->base.head = ctx->renderer->ot;
+        hud_solid(ctx->renderer, top, 0, 0, 0);
+        hud_solid(ctx->renderer, bottom, 0, 0, 0);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_BOTTOM_LEFT);
-        ship_text_extended_string(extended, (const uint8_t *)layout->demo_tag, 28, 190, 8, 7, plan->demo_shade);
+        hud_demo_label(ctx, extended, plan->demo_shade);
         if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_SCREEN);
     }
     if (plan->racing) {
@@ -131,7 +121,7 @@ void ship_hud_emit(ShipHudWidgets *ctx, ShipExtendedTextRenderer *extended, cons
         }
     }
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_SCREEN);
-    ship_effect_drawmode(ctx->renderer, ctx->dither, 1, 0);
+    hud_blend(ctx, HUD_ADD);
 }
 
 void ship_hud_draw(ShipHudWidgets *ctx, const ShipHudFrame *frame, Ship *ships, Racer *racers,

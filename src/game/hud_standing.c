@@ -1,6 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
-#include "scene_overlay.h"
 #include "racer_effects.h"
 
 ShipHudMessages ship_hud_standing_advance(int32_t link, const ShipHudStanding *race, Racer *racer)
@@ -56,37 +55,28 @@ void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudPosition *pos, con
                             ShipHudMessages messages)
 {
     const ShipHudLayout *layout = ctx->layout;
-    ShipTextRenderer *text = ctx->text;
+    ShipTextRenderer *text = hud_text_begin(ctx);
     const int32_t mode = ctx->mode, link = ctx->screen_mode;
-    text->next = (void *)ctx->renderer->packets;
-    text->head = ctx->renderer->ot;
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_LEFT);
     if (pos->show_score)
         ship_text_signed(text, pos->score, layout->score_x[mode], layout->score_y[mode], 15, 2, link);
     if (pos->place_mode)
         ship_text_signed(text, pos->place, layout->place_x[mode], layout->place_y[mode], pos->place_mode, 2, link);
     ship_text_signed(text, pos->field, layout->field_x[mode], layout->field_y[mode], 5, 2, link);
-    ctx->renderer->packets = (void *)text->next;
-    POLY_FT4 *first, *second;
+    hud_text_end(ctx);
     if ((uint32_t)(mode - 1) >= 2) {
-        first = ship_effect_texture_rect(ctx->renderer, ctx->resources->frame_textures[3],
-                                         (int16_t)layout->standing_x[mode], (int16_t)layout->standing_y[mode],
-                                         64, 16, 0, 0, 0);
-        second = ship_effect_texture_rect(ctx->renderer, ctx->resources->frame_textures[4],
-                                          (int16_t)layout->standing_frame_x[mode],
-                                          (int16_t)layout->standing_frame_y[mode], 64, 16, 1, 1, 0);
+        hud_sprite(ctx, ctx->resources->frame_textures[3], layout->standing_x[mode],
+                   layout->standing_y[mode], 64, 16, HUD_OPAQUE);
+        hud_sprite(ctx, ctx->resources->frame_textures[4], layout->standing_frame_x[mode],
+                   layout->standing_frame_y[mode], 64, 16, HUD_ADD);
     } else {
-        first = ship_effect_texture_rect(ctx->renderer, ctx->resources->split_frame_textures[2],
-                                         (int16_t)layout->split_standing_frame_x[mode],
-                                         (int16_t)layout->split_standing_frame_y[mode], 64, 16, 1, 1, 0);
-        second = ship_effect_texture_rect(ctx->renderer, ctx->resources->split_frame_textures[1],
-                                          (int16_t)layout->split_standing_x[mode],
-                                          (int16_t)layout->split_standing_y[mode], 64, 16, 0, 0, 0);
+        hud_sprite(ctx, ctx->resources->split_frame_textures[2], layout->split_standing_frame_x[mode],
+                   layout->split_standing_frame_y[mode], 64, 16, HUD_ADD);
+        hud_sprite(ctx, ctx->resources->split_frame_textures[1], layout->split_standing_x[mode],
+                   layout->split_standing_y[mode], 64, 16, HUD_OPAQUE);
     }
-    ship_overlay_link_ft4(ctx->renderer->ot, first);
-    ship_overlay_link_ft4(ctx->renderer->ot, second);
     if (ship_scene_on) ship_scene_overlay_layout(SCENE_LAYOUT_TOP_RIGHT);
-    text->next = (void *)ctx->renderer->packets;
+    hud_text_begin(ctx);
     const uint8_t *check = (const uint8_t *)layout->check_label;
     const int label = (uint32_t)(mode - 1) >= 2;
     if (pos->checkpoints) {
@@ -101,17 +91,10 @@ void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudPosition *pos, con
             show = time >= 500 ? (int16_t)(time % 100) >= 51 : (int16_t)(time % 50) >= 26;
         }
         if (show) {
-            if (ship_scene_on)
-                ship_text_hud_digits(text, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_TIME, time,
-                    layout->check_time_x[mode], layout->check_time_y[mode], link == 2 ? 15 : 1);
-            ship_text_race_time(text, time, layout->check_time_x[mode], layout->check_time_y[mode], 1, -1,
-                                link);
-            if (ship_scene_on)
-                ship_text_hud_digits(text, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_FRACTION, time,
-                    layout->check_hundredths_x[mode], layout->check_hundredths_y[mode], 7);
-            ship_text_signed(text, (int16_t)(time % 100), layout->check_hundredths_x[mode],
-                             layout->check_hundredths_y[mode], 7, 2, link);
-            if (ship_scene_on) ship_text_hud_end();
+            hud_digits(ctx, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_TIME, time,
+                       layout->check_time_x[mode], layout->check_time_y[mode], link == 2 ? 15 : 1);
+            hud_digits(ctx, SCENE_HUD_CHECK_CLOCK, SCENE_HUD_FRACTION, time,
+                       layout->check_hundredths_x[mode], layout->check_hundredths_y[mode], 7);
         }
         if (pos->check_mode)
             ship_text_string(text, check, layout->check_x[mode], layout->check_y[mode],
@@ -126,7 +109,7 @@ void ship_hud_standing_emit(ShipHudWidgets *ctx, const ShipHudPosition *pos, con
             ship_text_string(text, strings[327], 28, messages.lap_mark ? 180 : 200, 18,
                              link, ctx->font_override);
     }
-    ctx->renderer->packets = (void *)text->next;
+    hud_text_end(ctx);
 }
 
 void ship_hud_standing(ShipHudWidgets *ctx, const ShipHudStanding *race, const Ship *ships,

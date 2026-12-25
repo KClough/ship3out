@@ -5,15 +5,8 @@
 s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s32 font, s32 color, s32 mode)
 {
     const Glyph *glyphs;
-    const Glyph *glyph;
-    s32 u;
-    s32 r1, r3;
     const QuadTextureResource *tex;
-    POLY_FT4 *poly;
-    s32 width;
     s32 adjust;
-    s32 spacing;
-    spacing = 2;
     const bool amber = mode == SHIP_TEXT_SIDE_AMBER || mode == SHIP_TEXT_SIDE_AMBER_DARK;
     const bool tinted = mode >= SHIP_TEXT_SIDE_DISABLED && mode <= SHIP_TEXT_SIDE_MUTED;
     switch (font) {
@@ -92,7 +85,6 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
             tex = ctx->base.textures[ctx->font16_textures[3]];
         }
         adjust = 1;
-        spacing = 2;
         break;
     default:
     /* Retail 8010eb1c/8010eb38 leave these selector values in v0. Retail
@@ -114,18 +106,56 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         y = (s32)((u32)y - 2);
         font = 9;
     }
-    glyph = &glyphs[code];
-    width = glyph->width;
-    poly = ctx->base.next;
-    poly->u0 = glyph->u;
-    poly->v0 = glyph->v;
-    poly->u1 = glyph->u + width + 1;
-    poly->v1 = glyph->v;
-    poly->u2 = glyph->u;
-    poly->v2 = glyph->v + font;
-    poly->u3 = glyph->u + width + 1;
-    poly->v3 = glyph->v + font;
-    poly->clut = tex->header.component_2_or_clut;
+    const Glyph *glyph = &glyphs[code];
+    int width = glyph->width, spacing = 1;
+    unsigned blend = 1;
+    bool semi = true, set_color = true;
+    CVECTOR rgb;
+    if (mode == 6 || mode == 7 || mode == 0x900 || tinted) {
+        semi = mode == 0x900;
+        if (amber) {
+            const bool dark = mode == SHIP_TEXT_SIDE_AMBER_DARK;
+            rgb = dark ? (CVECTOR){0x36, 0x20, 0x08, 0} : (CVECTOR){0xa8, 0x88, 0x36, 0};
+        } else {
+            const uint8_t shade = mode == SHIP_TEXT_SIDE_DISABLED ? 0x27 : mode == SHIP_TEXT_SIDE_MUTED ? 0x50 : 0x7f;
+            rgb = (CVECTOR){shade, shade, shade, 0};
+        }
+    } else if (mode == 8 || mode == 9 || mode == 0x901) {
+        blend = 2;
+        rgb = (CVECTOR){0x1f, 0x1f, 0x1f, 0};
+    } else {
+        if (mode != SHIP_TEXT_TAB) {
+            width *= 2;
+            spacing = 2;
+        }
+        if (mode == 0x300 || mode == 0x301) {
+            rgb = (CVECTOR){0};
+        } else if (mode == 0x302 || mode == 0x201) {
+            rgb = (CVECTOR){color, color, color, 0};
+        } else {
+            semi = mode == 0x200 || (mode == 3 && font == 18);
+            blend = semi;
+            set_color = false;
+        }
+    }
+
+    const ShipTextMaterial material = {getTPage(0, blend, tex->pixel_x, tex->pixel_y),
+                                       tex->header.component_2_or_clut, semi};
+    const int left = x - adjust, next = x + width + spacing;
+    if (SHIP_SCENE_AVAILABLE && ctx->base.hud_scene_only) {
+        /* The indexed font pool starts raw white. The demo tag takes the
+         * side face's 0x7f shade, not the string's supplied color. */
+        if (!set_color) rgb = (CVECTOR){255, 255, 255, 0};
+        ship_text_scene_glyph(glyph, font, left, y, width + 1, font, material,
+                              tinted ? 0 : SCENE_OVERLAY_RAW, rgb);
+        return next;
+    }
+
+    POLY_FT4 *poly = ctx->base.next++;
+    setUVWH(poly, glyph->u, glyph->v, glyph->width + 1, font);
+    setXYWH(poly, left, y, width + 1, font);
+    poly->clut = material.clut;
+    poly->tpage = material.tpage;
 #ifdef SHIP_PSX
     /* Fitted labels and scroll marks share these slots. A previous frame
      * can leave a modulated quad or even a shorter triangle here. */
@@ -140,77 +170,10 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         poly->pad2 = 0;
     }
 #endif
-
-    if (mode == 6 || mode == 7 || mode == 0x900 || tinted) {
-        if (mode == 0x900) {
-            setSemiTrans(poly, 1);
-        } else {
-            setSemiTrans(poly, 0);
-        }
-        spacing = 1;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-        poly->r0 = poly->g0 = poly->b0 = mode == SHIP_TEXT_SIDE_DISABLED ? 0x27 : mode == SHIP_TEXT_SIDE_MUTED ? 0x50 : 0x7f;
-        if (amber) {
-            const bool dark = mode == SHIP_TEXT_SIDE_AMBER_DARK;
-            poly->r0 = dark ? 0x36 : 0xa8;
-            poly->g0 = dark ? 0x20 : 0x88;
-            poly->b0 = dark ? 0x08 : 0x36;
-        }
-    } else if (mode == 0x300 || mode == 0x301) {
-        setSemiTrans(poly, 1);
-        width *= 2;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-        poly->r0 = 0;
-        poly->g0 = 0;
-        poly->b0 = 0;
-    } else if (mode == 8 || mode == 9 || mode == 0x901) {
-        setSemiTrans(poly, 1);
-        spacing = 1;
-        poly->tpage = getTPage(0, 2, tex->pixel_x, tex->pixel_y);
-        poly->r0 = 0x1f;
-        poly->g0 = 0x1f;
-        poly->b0 = 0x1f;
-    } else if (mode == 0x302) {
-        setSemiTrans(poly, 1);
-        width *= 2;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-        poly->r0 = color;
-        poly->g0 = color;
-        poly->b0 = color;
-    } else if (mode == 0x200) {
-        setSemiTrans(poly, 1);
-        width *= 2;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-    } else if (mode == 0x201) {
-        setSemiTrans(poly, 1);
-        width *= 2;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-        poly->r0 = color;
-        poly->g0 = color;
-        poly->b0 = color;
-    } else if (mode == 3 && font == 18) {
-        setSemiTrans(poly, 1);
-        width *= 2;
-        poly->tpage = getTPage(0, 1, tex->pixel_x, tex->pixel_y);
-    } else {
-        setSemiTrans(poly, 0);
-        if (mode == SHIP_TEXT_TAB) spacing = 1;
-        else width *= 2;
-        poly->tpage = getTPage(0, 0, tex->pixel_x, tex->pixel_y);
-    }
-
-    r3 = x - adjust;
-    r1 = x + width;
-    r1 = r1 + 1 - adjust;
-    poly->x1 = poly->x3 = r1;
-    poly->x0 = poly->x2 = r3;
-    poly->y0 = poly->y1 = y;
-    poly->y2 = poly->y3 = y + font;
+    setSemiTrans(poly, semi);
+    if (set_color) setRGB0(poly, rgb.r, rgb.g, rgb.b);
     ship_overlay_link_ft4(ctx->base.head, poly);
-    u = width + spacing;
-    x += u;
-    ctx->base.next++;
-    return x;
+    return next;
 }
 
 int32_t ship_text_side_clip(ShipExtendedTextRenderer *ctx, int32_t code, int32_t x, int32_t y,

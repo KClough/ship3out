@@ -1035,22 +1035,67 @@ static uint32_t emit_effects(RWorld *r, const DecodedScene *scene, const Decoded
     return count;
 }
 
-static void push_overlay(RWorld *r, size_t start, size_t *used, OverlayDraw draw)
+typedef struct {
+    OverlayDraw *draws;
+    size_t count;
+    unsigned palette, passes; /* Last indexed palette in this view's bucket. */
+} OverlayBatch;
+
+static void push_overlay(OverlayBatch *batch, OverlayDraw draw)
 {
-    if (*used != start) {
-        OverlayDraw *last = &r->overlays[*used - 1];
-        if (draw.blend != R_FADE && last->blend == draw.blend && last->field == draw.field && last->layout == draw.layout &&
-            last->raster_phase == draw.raster_phase && last->first + last->count == draw.first) {
+    if (batch->count) {
+        OverlayDraw *last = &batch->draws[batch->count - 1];
+        if (last->blend == draw.blend && last->field == draw.field && last->layout == draw.layout &&
+            last->raster_phase == draw.raster_phase && last->first + last->count == draw.first &&
+            (draw.blend != R_FADE || (last->fade_material == draw.fade_material &&
+             last->fade_uv == draw.fade_uv && last->fade_weight == draw.fade_weight))) {
             last->count += draw.count;
             return;
         }
     }
-    r->overlays[(*used)++] = draw;
+    batch->draws[batch->count++] = draw;
+}
+
+enum { HUD_OPAQUE = 1, HUD_BLEND = 2 };
+
+/* Both backends discard zero and split semi-transparent sprites on bit 15.
+ * Skip a pass only if no index in the whole palette can contribute to it. */
+static unsigned hud_passes(OverlayBatch *batch, const DecodedScene *scene, uint32_t material)
+{
+    const unsigned flags = material >> 24;
+    if (!(flags & SCENE_DRAW_SEMI)) return HUD_OPAQUE;
+    if (!(flags & SCENE_DRAW_TEXTURED)) return HUD_BLEND;
+    const unsigned mode = (material >> 7) & 3;
+    if (mode >= 2) return HUD_OPAQUE | HUD_BLEND;
+    const unsigned clut = (material >> 9) & 32767u;
+    const unsigned key = (clut << 1) | mode;
+    if (key == batch->palette) return batch->passes;
+    const unsigned x = (clut & 63) * 16;
+    const uint16_t *row = scene->vram + (clut >> 6) * SCENE_VRAM_W;
+    unsigned passes = 0;
+    for (unsigned i = 0; i < (mode ? 256u : 16u); ++i) {
+        const uint16_t color = row[(x + i) % SCENE_VRAM_W];
+        if (color) passes |= color & 0x8000 ? HUD_BLEND : HUD_OPAQUE;
+        if (passes == (HUD_OPAQUE | HUD_BLEND)) break;
+    }
+    batch->palette = key;
+    batch->passes = passes;
+    return passes;
+}
+
+static void push_hud(OverlayBatch *batch, const DecodedScene *scene, uint32_t material, OverlayDraw draw)
+{
+    const unsigned passes = hud_passes(batch, scene, material);
+    if (passes & HUD_OPAQUE) push_overlay(batch, draw);
+    if (passes & HUD_BLEND) {
+        draw.blend = 1u + ((material >> 5) & 3u);
+        push_overlay(batch, draw);
+    }
 }
 
 static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const SceneRacePlayer *player,
                                 const DecodedScene *scene, const DecodedView *view, const DrawView *frame,
-                                Vertex *out, uint32_t count, size_t start, size_t *used, float sx, float sy)
+                                Vertex *out, uint32_t count, OverlayBatch *batch, float sx, float sy)
 {
     uint32_t value = digits->value;
     if (player) {
@@ -1143,14 +1188,10 @@ static uint32_t emit_hud_digits(RWorld *r, const SceneHudDigits *digits, const S
     }
     const uint32_t plain_end = compact && fraction != SCENE_HUD_DIGIT_LIMIT ?
         first + 6 * (fraction - first_digit) : count;
-    if (plain_end > first) {
-        push_overlay(r, start, used, (OverlayDraw){ .first = first, .count = plain_end - first, .layout = layout });
-        if (digits->flags & SCENE_DRAW_SEMI)
-            push_overlay(r, start, used, (OverlayDraw){ .first = first, .count = plain_end - first,
-                .blend = 1u + ((digits->tpage >> 5) & 3u), .layout = layout });
-    }
+    if (plain_end > first)
+        push_hud(batch, scene, material, (OverlayDraw){ .first = first, .count = plain_end - first, .layout = layout });
     if (plain_end != count)
-        push_overlay(r, start, used, (OverlayDraw){ .first = plain_end, .count = count - plain_end,
+        push_overlay(batch, (OverlayDraw){ .first = plain_end, .count = count - plain_end,
             .blend = R_AVERAGE, .layout = layout });
     return count;
 }
@@ -1159,7 +1200,8 @@ static uint32_t emit_overlays(RWorld *r, const DecodedScene *scene, const Decode
                               uint32_t count, size_t *used, unsigned bucket, const DrawView *frame, float sx, float sy,
                               const SceneView *camera_view, const float rotation[9], float blend)
 {
-    const size_t start = *used;
+    if (view->remastered.overlays_first == view->remastered.overlays_end) return count;
+    OverlayBatch batch = { .draws = r->overlays + *used, .palette = UINT32_MAX };
     uint32_t current = UINT32_MAX;
     EffectProjection projection = {0};
     float offset[3];
@@ -1178,7 +1220,7 @@ static uint32_t emit_overlays(RWorld *r, const DecodedScene *scene, const Decode
         const ROverlay *record = &scene->remastered.overlays[--i];
         if (record->head.type == SCENE_HUD_DIGITS) {
             if (bucket == SCENE_OVERLAY_FRONT)
-                count = emit_hud_digits(r, &record->digits, hud, scene, view, frame, out, count, start, used, sx, sy);
+                count = emit_hud_digits(r, &record->digits, hud, scene, view, frame, out, count, &batch, sx, sy);
             continue;
         }
         const SceneOverlay *src = &record->draw;
@@ -1211,8 +1253,6 @@ static uint32_t emit_overlays(RWorld *r, const DecodedScene *scene, const Decode
             x += px;
             y += py;
         }
-        const bool textured = src->flags & SCENE_DRAW_TEXTURED;
-        const bool semi = src->flags & SCENE_DRAW_SEMI;
         const bool filtered = src->space & SCENE_OVERLAY_FILTERED;
         const uint32_t material = R_CLEAR | (src->tpage & 511u) | (src->clut & 32767u) << 9 |
                                   (uint32_t)(src->flags & ~(SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) << 24 |
@@ -1265,20 +1305,16 @@ static uint32_t emit_overlays(RWorld *r, const DecodedScene *scene, const Decode
             draw.fade_material = (src->fade.tpage & 511u) | (src->fade.clut & 32767u) << 9;
             draw.fade_uv = src->fade.uv_shift;
             draw.fade_weight = fade;
-            push_overlay(r, start, used, draw);
+            push_overlay(&batch, draw);
         } else if (filtered) {
             draw.blend = R_AVERAGE;
-            push_overlay(r, start, used, draw);
+            push_overlay(&batch, draw);
         } else {
-            if (!semi || textured)
-                push_overlay(r, start, used, draw);
-            if (semi) {
-                draw.blend = 1u + ((src->tpage >> 5) & 3u);
-                push_overlay(r, start, used, draw);
-            }
+            push_hud(&batch, scene, material, draw);
         }
         for (unsigned k = 0; k < n; k++) out[count++] = corner[quad_indices[k]];
     }
+    *used += batch.count;
     return count;
 }
 
@@ -1696,8 +1732,10 @@ bool r_world_draw(RWorld *r, SDL_GPUCommandBuffer *cmd, const RWorldTarget *targ
         r->semi = semi;
         r->semi_cap = faces;
     }
-    if (scene->remastered.overlay_count * 2 > r->overlay_cap) {
-        const size_t cap = scene->remastered.overlay_count * 2;
+    /* At most one opaque pass per record plus one blend per span. A compact
+     * lap can have both plain passes followed by the filtered fraction. */
+    const size_t cap = scene->remastered.overlay_count + scene->remastered.overlay_quads;
+    if (cap > r->overlay_cap) {
         OverlayDraw *overlays = realloc(r->overlays, cap * sizeof *overlays);
         if (!overlays) return SDL_OutOfMemory();
         r->overlays = overlays;

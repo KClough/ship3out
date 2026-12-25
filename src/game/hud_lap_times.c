@@ -1,22 +1,17 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "hud_widgets_internal.h"
-#include "scene_overlay.h"
 #include <stdio.h>
 #include "ship_abort.h"
 static void lap_time(ShipHudWidgets *ctx, int32_t time, int32_t x, int32_t y, int32_t mode)
 {
-    ctx->text->next = (void *)ctx->renderer->packets;
-    ctx->text->head = ctx->renderer->ot;
-    ship_text_race_time(ctx->text, time, x, y, mode, mode, ctx->screen_mode);
-    ctx->renderer->packets = (void *)ctx->text->next;
+    ship_text_race_time(hud_text_begin(ctx), time, x, y, mode, mode, ctx->screen_mode);
+    hud_text_end(ctx);
 }
-static void lap_mark(ShipHudWidgets *ctx, QuadTextureResource *texture, int32_t row, int32_t blend)
+static void lap_mark(ShipHudWidgets *ctx, HudImage *texture, int32_t row, int32_t blend)
 {
     const ShipHudLayout *layout = ctx->layout;
-    ship_overlay_link_ft4(ctx->renderer->ot,
-        ship_effect_texture_rect(ctx->renderer, texture,
-                                 (int16_t)layout->lap_mark_x[row][ctx->mode],
-                                 (int16_t)layout->lap_mark_y[row][ctx->mode], 16, 8, 1, blend, 0));
+    hud_sprite(ctx, texture, layout->lap_mark_x[row][ctx->mode], layout->lap_mark_y[row][ctx->mode],
+               16, 8, blend ? HUD_ADD : HUD_HALF);
 }
 
 int16_t ship_hud_lap_times_advance(int32_t mode, const ShipHudLaps *race, Racer *racer)
@@ -49,10 +44,12 @@ void ship_hud_lap_times_emit(ShipHudWidgets *ctx, const ShipHudLaps *race, const
                 lap_time(ctx, -1, x, y, 9);
             else {
                 const bool current = time > 0 && i == (lap ? lap : 1) - 1;
-                if (ship_scene_on && current)
-                    ship_text_hud_digits(ctx->text, SCENE_HUD_RACE_CLOCK, SCENE_HUD_LAP, time, x, y, 7);
-                lap_time(ctx, time, x, y, 7);
-                if (ship_scene_on && current) ship_text_hud_end();
+                if (current) {
+                    hud_text_begin(ctx);
+                    hud_digits(ctx, SCENE_HUD_RACE_CLOCK, SCENE_HUD_LAP, time, x, y, 7);
+                    hud_text_end(ctx);
+                } else
+                    lap_time(ctx, time, x, y, 7);
             }
             if (i == lap - 1 || (i == 0 && lap == 0 && race->replay == 1))
                 lap_mark(ctx, marks[0], i, 0);
@@ -67,11 +64,7 @@ void ship_hud_lap_times_emit(ShipHudWidgets *ctx, const ShipHudLaps *race, const
         return;
     char text[32];
     snprintf(text, sizeof text, layout->lap_format, lap, race->laps);
-    ctx->text->next = (void *)ctx->renderer->packets;
-    ctx->text->head = ctx->renderer->ot;
-    ship_text_string(ctx->text, (const uint8_t *)text, layout->lap_label_x[mode],
-                     layout->lap_label_y[mode], 7, ctx->screen_mode, ctx->font_override);
-    ctx->renderer->packets = (void *)ctx->text->next;
+    hud_label(ctx, (const uint8_t *)text, layout->lap_label_x[mode], layout->lap_label_y[mode], 7);
     if (banner < 128 || (banner & 15) >= 9) {
         /* The previous lap's time; retail reads outside the five times for
          * laps below 2 or above 6. */

@@ -1,7 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "hud_widgets.h"
-#include "effects.h"
-#include "scene_overlay.h"
+#include "hud_canvas.h"
 void ship_hud_border(ShipRenderer *renderer, int32_t mode)
 {
     if (mode)
@@ -21,8 +19,6 @@ void ship_hud_border(ShipRenderer *renderer, int32_t mode)
             xy[j][0] = vertices[i][j][0] - 173;
             xy[j][1] = vertices[i][j][1] - 47;
         }
-        ship_renderer_link(renderer->ot,
-                           ship_effect_flat_quad(renderer, xy, (CVECTOR){255, 0, 0, 0}, false));
-        ship_overlay_flat(xy, (CVECTOR){255, 0, 0, 0}, 0, false);
+        hud_solid(renderer, xy, 255, 0, 0);
     }
 }
