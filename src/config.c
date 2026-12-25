@@ -5,6 +5,10 @@
 #include "wipe/link.h"
 #include "wipe/scene.h"
 #include "wipe/pad.h"
+#include "game/language_catalog.h"
+
+_Static_assert(SHIP_LANGUAGE_ROWS <= (LINK_SETTINGS_LANGUAGE_MASK >> LINK_SETTINGS_LANGUAGE_SHIFT),
+               "Language rows exceed the saved menu field");
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_error.h>
@@ -907,7 +911,8 @@ bool config_set(Config *cfg, const char *key, const char *value)
     }
     if (!strcmp(key, "language")) {
         if (!strcmp(value, "ask")) cfg->language = 0;
-        else if (value[0] >= '1' && value[0] <= '6' && !value[1]) cfg->language = (unsigned)(value[0] - '0');
+        else if (value[0] >= '1' && value[0] <= '0' + SHIP_LANGUAGE_ROWS && !value[1])
+            cfg->language = (unsigned)(value[0] - '0');
         else return false;
         return true;
     }

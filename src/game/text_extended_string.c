@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "text.h"
+#include "font_metrics.h"
 #include <stdbool.h>
 #include "ship_abort.h"
 static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *text, int32_t x, int32_t y,
@@ -113,16 +114,14 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
     draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
                  : ship_text_extended(ctx, code, x, y, font, shade, mode);
-        /* At tab size the diagonal of Л fits beneath Г's arm. */
-        if (color == SHIP_TEXT_TAB && c == 0x84 && *text == 0x8c) x -= 2;
-        else if (side && (c == 0x84 || c == 0xa5)) { /* Г, г */
-            if (*text == 0x8f || *text == 0x92) x -= 2; /* О, С */
-            if (*text == 0xb1 || *text == 0xb4) x -= c == 0x84 ? 3 : 1; /* о, с */
-        } else if (side && ((c == 0xb3 && *text == 0xb1) || (c == 0x8d && *text == 0x8f))) { /* ро, МО */
-            x = (int32_t)((uint32_t)x - 1);
-        } else if (side && c == 0x88 && (*text == 0x83 || *text == 0x86 || *text == 0x91 || *text == 0x9c)) {
-            /* З borrows digit 3, whose bowl touches the stem of В, Е, Р or Ы. */
-            x = (int32_t)((uint32_t)x + 1);
+        if (c >= 128 && *text >= 128 && (side || color == SHIP_TEXT_TAB)) {
+            const ShipKern *pairs = side ? ship_font_metrics.side : ship_font_metrics.tab;
+            unsigned count = (side ? sizeof ship_font_metrics.side : sizeof ship_font_metrics.tab) / sizeof *pairs;
+            for (unsigned i = 0; i < count; ++i) {
+                if (pairs[i].first != c || pairs[i].second != *text) continue;
+                x = (int32_t)((uint32_t)x + pairs[i].adjustment);
+                break;
+            }
         }
     }
 }

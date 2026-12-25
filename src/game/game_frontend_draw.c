@@ -174,7 +174,7 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
     const int32_t shade = game->text_shade, kind = result->kind;
     char line[256];
     if (result->speed_class > 7) abort();
-    snprintf(line, sizeof line, FRONTEND_LABEL(game, format_speed_class, RU_SPEED_CLASS_FORMAT),
+    snprintf(line, sizeof line, FRONTEND_LABEL(game, format_speed_class, SPEED_CLASS_FORMAT),
              frontend_bounded(speeds[result->speed_class], 8));
     ship_text_extended_string(text, (const uint8_t *)line, 0x1c, 0x2f, 16, 10, shade);
     const ShipFrontendSelection selection = ship_game_frontend_selection(front->pages);
@@ -199,7 +199,7 @@ static void frontend_challenge_result(ShipGame *game, ShipFrontendDraw *draw, Sh
         if (kind == 0 || kind == 3) {
             const uint8_t place = result->place[i];
             const char *suffix = place == 1 ? ordinal_st : place == 2 ? ordinal_nd : place == 3 ? ordinal_rd : ordinal_th;
-            snprintf(line, sizeof line, format_placing, place, FRONTEND_LABEL(game, suffix, RU_PLACE_SUFFIX));
+            snprintf(line, sizeof line, format_placing, place, FRONTEND_LABEL(game, suffix, PLACE_SUFFIX));
             ship_text_extended_string(text, (const uint8_t *)line, 0x8c, y, 16, 10, shade);
         }
         if (kind == 2) ship_text_extended_time(text, result->time[i], 0x8c, y, 16, 0, 0, 0x80, 10);
@@ -221,10 +221,11 @@ static void frontend_class_page(ShipGame *game, ShipFrontendDraw *draw, ShipExte
     const int16_t mode = pages[3].selected, option = pages[39].selected, link = pages[40].selected;
     const uint8_t role = race_link_mode;
     char title[32];
+    const char *class_label = FRONTEND_TEXT(game, SPEED_CLASS);
     if (((mode == 3 || (mode == 6 && option == 2)) && role == 2) || (link == 2 && role == 0)) {
         frontend_class_records(game, draw, text);
-    } else if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
-        frontend_string(game, text, ship_russian_label((char[sizeof RU_SPEED_CLASS]){0}, RU_SPEED_CLASS), 0x1c, 0x1b, 2);
+    } else if (class_label) {
+        frontend_string(game, text, class_label, 0x1c, 0x1b, 2);
     } else if (mode == 1) {
         if (game->display_mode == 1) snprintf(title, sizeof title, "%s", frontend_message(game, 95));
         else snprintf(title, sizeof title, "%s %s", frontend_message(game, 95), frontend_message(game, 195));
@@ -405,11 +406,13 @@ static void frontend_language(ShipGame *game, ShipFrontendDraw *draw, ShipExtend
     ship_text_extended_string(text, page->title + 3, (int16_t)ship_asset_u16(page->title + 0x20),
         (int16_t)ship_asset_u16(page->title + 0x22), 16, 11, game->text_shade);
     assert(count <= SHIP_LANGUAGE_ROWS);
-    for (int i = 0; i < count; ++i) {
+    enum { VISIBLE_ROWS = 7 };
+    const int first = count > VISIBLE_ROWS && page->selected >= VISIBLE_ROWS ? page->selected - VISIBLE_ROWS + 1 : 0;
+    for (int i = first; i < count && i < first + VISIBLE_ROWS; ++i) {
         const ShipFrontendMenuItem *item = &page->items[i];
         if (!item->enabled) continue;
         const int x = (int16_t)ship_asset_u16(item->retained + 0xd8);
-        const int y = 126 + 8 * i;
+        const int y = 126 + 8 * (i - first);
         ship_text_extended_string(text, item->retained, x, y,
             (int16_t)ship_asset_u16(item->retained + 0x32), i == page->selected ? 7 : 8, game->text_shade);
         ship_menu_target(2, i, 28, y, 110, 8);
@@ -573,7 +576,7 @@ static void frontend_player_count(ShipGame *game, ShipFrontendDraw *draw, ShipEx
     const bool two = front->pages[2].selected == 1;
     ship_frontend_texture(draw, front->textures[3], 26, 43, 0, 0);
     ship_frontend_texture(draw, front->textures[two ? 3 : 4], 56, 43, 0, 0);
-    ship_text_extended_string(text, (const uint8_t *)FRONTEND_LABEL(game, "NUMBER OF PLAYERS", RU_PLAYERS),
+    ship_text_extended_string(text, (const uint8_t *)FRONTEND_LABEL(game, "NUMBER OF PLAYERS", PLAYERS),
                               28, 83, 16, 10, game->text_shade);
     if (!(front->connected & 1)) return;
     const int one_width = ship_text_extended_string(text, two ? (const uint8_t *)"1" : frontend_message(game, 54),
@@ -656,10 +659,9 @@ static void frontend_legend(ShipGame *game, ShipFrontendDraw *draw, ShipExtended
         if (screen == SHIP_FRONTEND_SINGLE_MENU) {
             /* Match texture 191's five ink rows with the tiny display face.
              * Its two blank rows sit above the tab, not inside it. */
-            if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) {
-                uint8_t label[sizeof RU_MAIN_MENU];
-                ship_russian_encode(label, RU_MAIN_MENU);
-                ship_text_extended_string(text, label, 28, 234, 8, SHIP_TEXT_TAB, game->text_shade);
+            const char *label = FRONTEND_TEXT(game, MAIN_MENU);
+            if (label) {
+                ship_text_extended_string(text, (const uint8_t *)label, 28, 234, 8, SHIP_TEXT_TAB, game->text_shade);
             } else {
                 ship_frontend_texture(draw, front->textures[191], 28, 236, 0, 10);
             }
@@ -792,10 +794,10 @@ static void frontend_credit_roll(ShipGame *game, ShipFrontendDraw *draw, ShipExt
 static void frontend_attract(ShipGame *game, ShipFrontendDraw *draw, ShipExtendedTextRenderer *text)
 {
     const char *const credits[4][4] = {
-        {"WIPEOUT THREE", FRONTEND_LABEL(game, "LOGO", RU_LOGO)},
-        {FRONTEND_LABEL(game, "TEXT READS", RU_TEXT_READS), FRONTEND_LABEL(game, "LEFT TO RIGHT", RU_LEFT_TO_RIGHT)},
-        {FRONTEND_LABEL(game, "FONT:", RU_FONT), "F500 [ANG-U-LAR]", FRONTEND_LABEL(game, "DESIGN: MITDR", RU_DESIGN), "SOYO/UK"},
-        {FRONTEND_LABEL(game, "IMPLEMENTATION:", RU_IMPLEMENTATION), "MITDR VS", "LEEDS R+D"},
+        {"WIPEOUT THREE", FRONTEND_LABEL(game, "LOGO", LOGO)},
+        {FRONTEND_LABEL(game, "TEXT READS", TEXT_READS), FRONTEND_LABEL(game, "LEFT TO RIGHT", LEFT_TO_RIGHT)},
+        {FRONTEND_LABEL(game, "FONT:", FONT), "F500 [ANG-U-LAR]", FRONTEND_LABEL(game, "DESIGN: MITDR", DESIGN), "SOYO/UK"},
+        {FRONTEND_LABEL(game, "IMPLEMENTATION:", IMPLEMENTATION), "MITDR VS", "LEEDS R+D"},
     };
     const ShipFrontendRuntime *front = &game->host->frontend;
     const uint8_t phase = front->attract_phase;

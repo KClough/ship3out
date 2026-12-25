@@ -752,11 +752,10 @@ void ship_game_startup(ShipGame *game)
     ShipStartupFonts fonts = startup_fonts(game);
     fonts.fonts = &game->host->fonts;
 #ifdef SHIP_DS
-    /* The DS has its own frontend, but offers the same sixth language. */
     fonts.fonts->cyrillic = true;
 #elif !defined(SHIP_PSX)
     fonts.fonts->cyrillic = (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) ||
-        game->display_mode == SHIP_LANGUAGE_RUSSIAN;
+        ship_language_script(game->display_mode) == SHIP_SCRIPT_CYRILLIC;
 #endif
     fonts.packets = game->host->text_packets;
     fonts.display = &game->host->display;

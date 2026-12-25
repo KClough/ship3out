@@ -24,6 +24,8 @@ void ship_font_resources_load(ShipFontResources *fonts, ShipTextureStore *textur
 {
     s16 base = textures->count;
 #ifdef SHIP_PSX
+    /* Retain pointers into the fixed CD load window, not copies of its
+     * current glyphs: language selection replaces the layout in place. */
     const PsxFonts *layout = &psx_fonts;
 #else
     const ShipFontLayouts *layout = &fonts->layouts;

@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "text.h"
+#include "font_metrics.h"
 #include "scene_overlay.h"
 
 s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s32 font, s32 color, s32 mode)
@@ -96,15 +97,14 @@ s32 ship_text_extended(ShipExtendedTextRenderer *ctx, s32 code, s32 x, s32 y, s3
         return font < 10 ? 6 : 18;
     }
 
-    /* The two spare rows sit above the baseline for Й and Ё. Draw all
-     * nine rows even in the side face normally drawn eight rows tall. */
-#ifdef SHIP_PSX
-    if (code >= SHIP_RU_SIDE && (code == psx_fonts.side[0x8a - 128] || code == psx_fonts.side[0xcb - 128])) {
-#else
-    if (code == SHIP_RU_SIDE + 9 || code == SHIP_RU_SIDE + 32) {
-#endif
-        y = (s32)((u32)y - 2);
-        font = 9;
+    if (code >= SHIP_RU_SIDE) {
+        const ShipBearing *raised = ship_font_metrics.raised;
+        for (unsigned i = 0; i < sizeof ship_font_metrics.raised / sizeof *raised; ++i) {
+            if (raised[i].glyph != code) continue;
+            y = (s32)((u32)y + raised[i].top);
+            font = 9;
+            break;
+        }
     }
     const Glyph *glyph = &glyphs[code];
     int width = glyph->width, spacing = 1;

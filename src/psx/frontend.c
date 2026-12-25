@@ -1,10 +1,6 @@
 #include "frontend_psx.h"
 #include "frontend_language.h"
 #include "psx.h"
-#include "languages/de.h"
-#include "languages/es.h"
-#include "languages/fr.h"
-#include "languages/it.h"
 #include "asset.h"
 #include "nfe_state.h"
 #include "sound_init.h"
@@ -23,9 +19,7 @@ void ship_game_frontend_setup_pages(ShipGame *game)
     ship_asset_put16(setup->title + 0x42, 9);
     uint8_t *label = setup->items[7].retained;
     ship_asset_put16(label + 0xe0, 999);
-    static const char *const labels[] = {DE_LANGUAGE, FR_LANGUAGE, EN_LANGUAGE, IT_LANGUAGE, ES_LANGUAGE};
-    if (game->display_mode == SHIP_LANGUAGE_RUSSIAN) ship_russian_encode(label, RU_LANGUAGE);
-    else strcpy((char *)label, labels[game->display_mode]);
+    strcpy((char *)label, FRONTEND_TEXT(game, LANGUAGE));
 
     /* The original audio rows 2/3 contain values, not labels. */
     strcpy((char *)pages[16].items[2].retained, (const char *)game->language.strings[64]);
@@ -40,7 +34,7 @@ void ship_game_frontend_setup_pages(ShipGame *game)
     strcpy((char *)video->items[0].retained, (const char *)game->language.strings[66]);
     strcpy((char *)video->items[1].retained, (const char *)game->language.strings[67]);
     strcpy((char *)video->items[2].retained, FRONTEND_TEXT(game, FPS_LIMIT));
-    strcpy((char *)video->items[3].retained, FRONTEND_LABEL(game, "VIDEO", RU_PSX_VIDEO));
+    strcpy((char *)video->items[3].retained, FRONTEND_LABEL(game, "VIDEO", PSX_VIDEO));
     ship_asset_put16(video->title + 0x42, 7);
 }
 
@@ -174,12 +168,12 @@ static void frontend_draw_video_value(ShipGame *game, ShipExtendedTextRenderer *
     static const char *const limits[] = {"25", "30", "50", "60"};
     const char *value;
     if (row == 0) value = (const char *)game->language.strings[card[0x10e] ? 154 : 153];
-    else if (row == 1) value = card[0x10f] ? FRONTEND_LABEL(game, "16:9 WIDESCREEN", RU_PSX_WIDE)
-                                           : FRONTEND_LABEL(game, "4:3 STANDARD", RU_PSX_STANDARD);
+    else if (row == 1) value = card[0x10f] ? FRONTEND_LABEL(game, "16:9 WIDESCREEN", PSX_WIDE)
+                                           : FRONTEND_LABEL(game, "4:3 STANDARD", PSX_STANDARD);
     else if (row == 2) value = psx_menu_fps == PSX_FPS_UNLIMITED ? FRONTEND_TEXT(game, UNCAPPED)
                                                                  : limits[psx_menu_fps];
-    else value = psx_menu_ntsc ? FRONTEND_LABEL(game, "NTSC 60 HZ", RU_PSX_NTSC)
-                               : FRONTEND_LABEL(game, "PAL 50 HZ", RU_PSX_PAL);
+    else value = psx_menu_ntsc ? FRONTEND_LABEL(game, "NTSC 60 HZ", PSX_NTSC)
+                               : FRONTEND_LABEL(game, "PAL 50 HZ", PSX_PAL);
     ship_text_extended_string(text, (const uint8_t *)value, 330, y, 8, color, game->text_shade);
 }
 

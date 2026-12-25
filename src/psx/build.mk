@@ -9,10 +9,10 @@ PSX_FLAGS := -march=r3000 -msoft-float -mno-abicalls -fno-pic -G0 -mno-check-zer
     -O3 -flto=auto -ffunction-sections -fdata-sections -fwrapv -fno-strict-aliasing \
     -std=gnu11 -DSHIP_PSX -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT \
     -isystem $(PSX_LIBC)/include -Isrc/psx/include -Ithird_party/psyz/psyz/include \
-    -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz
+    -Iinclude -Isrc/game/types -Isrc/game -Isrc/psyz -I$(BUILD)/languages
 PSX_HOST := sim_main sim_input machine_main machine_process game_stack semantic_native raster_worker disc file_backend \
     music_playlist music_decode music_source cdda recording_browser game_movie mdec str frame_redraw scene_record gpu_footer_data
-PSX_HOST += archive_open language_select font_layout circuit_triangles port_settings port_text
+PSX_HOST += archive_open language_select font_layout circuit_triangles port_settings
 PSX_SRCS := $(filter-out $(addprefix src/game/,$(addsuffix .c,$(PSX_HOST))),$(wildcard src/game/*.c src/game/data/*.c)) \
     $(wildcard src/psx/*.c)
 PSX_OBJS := $(PSX)/psx/entry.o $(PSX_SRCS:src/%.c=$(PSX)/%.o)
@@ -87,16 +87,17 @@ $(PSX)/tracks.inputs: psx-tracks-force
 $(PSX)/tracks.stamp: src/psx/pack.py $(PSX)/tracks.inputs
 	python3 $< $(PSX)/tracks $(PSX_TRACKS)
 	@touch $@
-$(PSX)/font-tool: tools/psx_fonts.c src/game/cyrillic.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \
-    src/game/cyrillic.h src/game/languages/ru.h src/game/font_cyrillic.h src/game/text_resources.h \
+$(PSX)/font-tool: tools/psx_fonts.c src/game/font_layout.c src/game/texture_unpack.c src/game/resource_lzss.c \
+    src/game/cyrillic.h src/game/language_catalog.h src/game/languages/catalog.inc src/game/languages/cyrillic.inc \
+    src/game/font_metrics.h src/game/font_cyrillic.h src/game/text_resources.h \
     src/game/text.h src/game/types/glyph.h src/psx/include/psx_fonts.h
 	@mkdir -p $(@D)
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -O2 $(filter %.c,$^) -o $@
 PSX_MOVIES := $(addprefix $(PSX_ASSETS)/files/,PSYG.STR PSYGLEED.STR WO3.STR)
 $(PSX)/data.iso: $(addprefix $(PSX_IMAGE).,program menu boot loader extra) src/psx/disc.py $(PSX_ASSETS)/files/SCES_028.45 \
-    $(PSX_MOVIES) src/psx/movies.py src/psx/boot_logo.py \
+    $(PSX_MOVIES) src/psx/movies.py src/psx/boot_logo.py $(LANGUAGE_INPUTS) \
     $(PSX_ASSETS)/files/WIPEOUT3/NFE.PB $(PSX)/tracks.stamp $(PSX)/font-tool src/psx/pack.py
-	python3 src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks $(PSX)/font-tool
+	python3 -B src/psx/disc.py $< "$(PSX_ASSETS)/files" $@ $(PSX)/tracks $(PSX)/font-tool
 
 $(PSX)/sector-tool: tools/psx_sectors.c $(CHDR_SRC)/unity.c
 	@mkdir -p $(@D)

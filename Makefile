@@ -154,7 +154,7 @@ GAME_HEAP_SUPPORT := src/game/bios_libc.c src/game/heap_state.c src/game/data/mo
 GAME_HEAP_OBJS := $(addprefix $(BUILD)/game/,$(addsuffix .o,$(GAME_HEAP_UNITS))) \
     $(BUILD)/game/bios_libc.o $(BUILD)/game/heap_state.o $(BUILD)/game/heap_data.o
 GAME_ABI_CFLAGS := -std=gnu11 -Wall -Wextra -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast \
-    -fwrapv -fno-strict-aliasing -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT -I$(PSYZ)/psyz/include
+    -fwrapv -fno-strict-aliasing -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT -I$(PSYZ)/psyz/include -I$(BUILD)/languages
 GAME_CFLAGS := $(GAME_ABI_CFLAGS) -Isrc/game/types -Isrc/game -Isrc/psyz
 
 GAME_LOADER_UNITS := model_loader file_loader file_size file_backend archive archive_open resource_complete resource_lzss
@@ -205,7 +205,7 @@ MATH_NATIVE_OBJS := $(BUILD)/game/math/gte_math.o $(BUILD)/game/math/square_root
 TEXT_CORE := src/game/text.c
 TEXT_HEADERS := src/game/text.h src/game/renderer.h src/game/types/glyph.h src/game/types/quad_texture.h src/game/types/variable_records.h
 TEXT_HEADERS += src/game/scene_overlay.h src/game/scene_record.h include/wipe/scene.h
-TEXT_HEADERS += src/game/cyrillic.h
+TEXT_HEADERS += src/game/cyrillic.h src/game/font_metrics.h src/game/languages/cyrillic.inc
 TEXT_EXTENDED_CORE := src/game/text_extended.c
 
 $(BUILD)/game/graphics/text.o $(BUILD)/game/graphics/text_extended.o: $(TEXT_HEADERS)
@@ -1091,7 +1091,11 @@ check-scene-resources-sanitize check-renderer-sanitize check-billboards-sanitize
 check-archive-sanitize check-models-sanitize): src/game/asset.h
 
 $(BUILD)/game/graphics/font_resources.o $(BUILD)/game/check-text-resources-sanitize: src/game/font_cyrillic.h
-$(BUILD)/game/graphics/language_select.o $(BUILD)/game/check-text-resources-sanitize: src/game/languages/ru.h
+LANGUAGE_INPUTS := tools/language_packs.py tools/language_labels.py $(wildcard src/game/languages/*.h src/game/languages/*.inc)
+$(BUILD)/languages/language_messages.inc $(BUILD)/languages/port_labels.inc &: $(LANGUAGE_INPUTS)
+	python3 -B tools/language_packs.py $(BUILD)/languages
+$(BUILD)/game/graphics/language_select.o $(addprefix $(BUILD)/game/check-,scene-models-sanitize circuit-sanitize text-resources-sanitize): $(BUILD)/languages/language_messages.inc
+$(BUILD)/game/loading/port_text.o $(BUILD)/game/check-loading-screen-sanitize $(NFE_STATE_TARGETS) $(BUILD)/psx/game/port_text.o: $(BUILD)/languages/port_labels.inc
 $(BUILD)/game/graphics/language_select.o $(BUILD)/game/graphics/cyrillic.o $(BUILD)/game/check-text-resources-sanitize: src/game/cyrillic.h
 GAME_LOADER_HEADERS := src/game/circuit_resources.h src/game/circuit_ops.h src/game/text_resources.h src/game/scene_models.h src/game/animation_assets.h src/game/model_winding.h src/game/asset.h src/game/types/track_object.h src/game/texture_store.h src/game/hud_resources.h src/game/resource_runtime.h src/psyz/pal.h src/game/model_loader.h src/game/file_io.h src/game/files.h \
     src/game/types/object_header.h src/game/types/variable_records.h src/game/types/transform_object.h src/game/types/quad_texture.h

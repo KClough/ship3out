@@ -9,6 +9,9 @@ from pack import compress
 from movies import pack_movie
 from boot_logo import boot_logo
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
+from language_packs import encode, languages, translations
+
 program, files, iso, staging, font_tool = map(Path, sys.argv[1:])
 original = (files / 'SCES_028.45').read_bytes()
 # SDK entry points and absolute data pointers are specific to this pressing.
@@ -27,18 +30,23 @@ widths = (0x80173c74, 0x80173cd8, 0x80173de8, 0x80173d30, 0x80173ea0, 0x80173f0c
 bank = payload[0x2c010:0x321d0]
 header_size = 4 + 27 * 4
 image_bytes = sum(struct.unpack_from('<27I', bank, 4))
-generated = subprocess.run([font_tool], check=True, stdout=subprocess.PIPE,
+names = b''.join(encode(tag, name) for tag, _, _, name, _ in languages)
+generated = subprocess.run([font_tool, '--scripts', names], check=True, stdout=subprocess.PIPE,
                            input=b''.join(payload[w-base:w-base+200] for w in widths) + bank).stdout
 layout_size, = struct.unpack_from('<I', generated)
-layouts = generated[4:4+layout_size]
-images = generated[4+layout_size:4+layout_size+image_bytes]
-russian = generated[4+layout_size+image_bytes:]
+layouts = generated[4:-image_bytes]
+images = generated[-image_bytes:]
 extra = program.with_suffix('.extra').read_bytes()
-extra_base = 0x801708a0  # .race_extra in game.ld
+extra_base = 0x801708d0  # .race_extra in game.ld
 if not extra or extra_base + len(extra) > 0x80173218:
     sys.exit('Invalid resident race code layout')
-if len(layouts) > extra_base - 0x8016f94c or russian.count(b'\0') != 346 or len(russian) > 8384:
-    sys.exit('Invalid font or Russian message layout')
+if not layouts or not layout_size or ((layout_size + 3) & ~3) > extra_base - 0x8016f94c or len(layouts) % layout_size:
+    sys.exit('Invalid script font layout')
+fonts = []
+for script, offset in enumerate(range(0, len(layouts), layout_size)):
+    path = iso.with_name(f'FONT{script}.BIN')
+    path.write_bytes(layouts[offset:offset+layout_size])
+    fonts.append(f'{path.name}={path}')
 font_bank = bank[:header_size] + compress(images)
 if len(font_bank) > 0x2484c:
     sys.exit('Font bank overlaps shadow pixels')
@@ -61,7 +69,7 @@ with exe.open('wb') as out:
         out.seek(2048 + first)
         out.write(payload[first:end])
     out.seek(2048 + 0x8016f94c - base)  # psx_fonts in game.ld
-    out.write(layouts)
+    out.write(layouts[:layout_size])  # Latin at boot
     out.seek(2048 + extra_base - base)
     out.write(extra)
 
@@ -119,14 +127,22 @@ def pack_language(messages):
     return packed
 
 
-languages = []
+language_files = []
 tables = (0x8004d208, 0x8004b4f4, 0x80049bf0, 0x8004eeec, 0x80048004, 0x80050c30)
-for selector in range(len(tables) + 1):
-    messages = (retail_messages(selector, tables[selector]) if selector < len(tables)
-                else russian[:-1].split(b'\0'))
-    path = iso.with_name(f'LANG{selector}.BIN')
-    path.write_bytes(pack_language(messages))
-    languages.append(f'{path.name}={path}')
+additional = translations()
+english = retail_messages(2, tables[2])
+for selector in range(len(tables) + len(additional)):
+    if selector < len(tables):
+        messages = english if selector == 2 else retail_messages(selector, tables[selector])
+    else:
+        messages = [fallback if text is None else text
+                    for text, fallback in zip(additional[selector], english, strict=True)]
+    packed = pack_language(messages)
+    if selector >= 16 or len(packed) > 8384:
+        sys.exit(f'Language {selector} exceeds PSX selector or message capacity')
+    path = iso.with_name(f'LANG{selector:X}.BIN')
+    path.write_bytes(packed)
+    language_files.append(f'{path.name}={path}')
 
 config = iso.with_name('system.cnf')
 # Keep the PAL prefix for auto-detection, not the original game's serial
@@ -151,7 +167,7 @@ for name in ('PSYG.STR', 'PSYGLEED.STR', 'WO3.STR'):
 subprocess.run(['mkisofs', '-quiet', '-iso-level', '1', '-V', 'SHIP3OUT', '-o', iso,
                 '-graft-points', f'SYSTEM.CNF={config}', f'{boot}={exe}', f'STARTUP.BIN={startup}',
                 f'BOOT.BIN={program.with_suffix(".boot")}', f'MENU.BIN={program.with_suffix(".menu")}',
-                f'COURSE.BIN={program.with_suffix(".loader")}', *languages, *movies, *archives], check=True)
+                f'COURSE.BIN={program.with_suffix(".loader")}', *fonts, *language_files, *movies, *archives], check=True)
 
 # The BIOS reads the PAL licence text and logo outside the ISO filesystem.
 # Preserve the original sector 4 spacing, including the split in "Europe".

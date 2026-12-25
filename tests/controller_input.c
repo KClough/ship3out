@@ -3,6 +3,7 @@
 #include "wipe/demo.h"
 #include "wipe/pad.h"
 #include "wipe/platform.h"
+#include "../src/game/language_catalog.h"
 
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_version.h>
@@ -880,7 +881,8 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "port-2-map-drop-1", "device-9 Keypad Enter"));
     assert(cfg.map[1][RACE_DROP][0].device == MAP_DEVICE_FIRST + 8 &&
            cfg.map[1][RACE_DROP][0].code == SDL_SCANCODE_KP_ENTER && !cfg.map[1][RACE_DROP][1].device);
-    assert(!config_set(&cfg, "language", "7"));
+    const char invalid_language[] = {'1' + SHIP_LANGUAGE_ROWS, 0};
+    assert(!config_set(&cfg, "language", invalid_language));
     assert(config_set(&cfg, "language", "6") && config_set(&cfg, "gpu-adapter", "0"));
     assert(config_update_page(&cfg, 20000) == UPDATE_CONSENT);
     assert(config_set(&cfg, "startup-updates", "off") && config_update_page(&cfg, 20000) == 0);

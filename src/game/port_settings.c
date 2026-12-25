@@ -1,5 +1,5 @@
 #include "game_main.h"
-#include "cyrillic.h"
+#include "language_catalog.h"
 #include "settings_game.h"
 #include "sound_init.h"
 #include "wipe/config.h"
@@ -1551,7 +1551,7 @@ void ship_port_settings_draw(const ShipGame *game, ShipSettingsPage section,
     }
     /* A nine-row step puts the feet of Д, Ц and Щ directly on the
      * following capitals. Use the console's spacing when it fits. */
-    const bool cyrillic = !legacy && !pause && language == SHIP_LANGUAGE_RUSSIAN;
+    const bool cyrillic = !legacy && !pause && ship_language_script(language) == SHIP_SCRIPT_CYRILLIC;
     if (cyrillic) dy = 11;
     if (presets || cyrillic) {
         int count = 1; /* Back */

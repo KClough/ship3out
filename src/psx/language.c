@@ -11,7 +11,7 @@
 void ship_language_select(ShipLanguageResources *resources, u32 language)
 {
     static u32 selected;
-    if (language > SHIP_LANGUAGE_RUSSIAN) abort();
+    if (language >= SHIP_LANGUAGE_LIMIT) abort();
     if (resources->buffer && selected == language) return;
 
     /* Data reads displace frontend CD-DA. Resume at its absolute MSF rather
@@ -24,8 +24,17 @@ void ship_language_select(ShipLanguageResources *resources, u32 language)
         resume = CdControlB(CdlGetlocP, NULL, location) && location[0] >= 2 && location[0] != 0xaa;
         cdda_stop();
     }
+    /* The executable starts with Latin. Reload in place only when crossing
+     * scripts; both layouts address the same TIMs already in VRAM. */
+    unsigned script = ship_language_script(language);
+    if (script != ship_language_script(selected)) {
+        char font[] = "\\FONT0.BIN;1";
+        font[5] += script;
+        if (ship_file_size(&game.files, font) != sizeof psx_fonts ||
+            ship_read_file(&game.files, font, &psx_fonts) != sizeof psx_fonts) abort();
+    }
     char path[] = "\\LANG0.BIN;1";
-    path[5] += language;
+    path[5] = language < 10 ? '0' + language : 'A' + language - 10;
     u32 size = ship_file_size(&game.files, path);
     if (!size || size > 8384) abort();
     /* The reader rounds its last copy to a word. Keep only the selected

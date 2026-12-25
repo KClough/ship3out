@@ -834,19 +834,18 @@ static void frontend_language_check(void)
     while (count < LINK_MENU_TARGETS && menu->targets[count].w) ++count;
     assert(count >= 2);
     const unsigned tap = menu->view * 256 + count - 1; /* Language precedes Back. */
-    split_menu_frame(0, tap, 11); /* Русский -> Deutsch */
+    split_menu_frame(0, tap, 11); /* Last menu row wraps to Deutsch. */
     assert(game.display_mode == 0 && s->game_row == count - 2);
     split_menu_frame(0, 0, 11);
     split_menu_frame(PAD_LEFT, 0, 11);
-    assert(game.display_mode == SHIP_LANGUAGE_RUSSIAN);
+    assert(game.display_mode == SHIP_LANGUAGE_LIMIT - 1);
 
-    const int selectors[] = {0, 1, 2, 3, 4, SHIP_LANGUAGE_RUSSIAN};
     for (unsigned i = 0; i < SHIP_LANGUAGE_ROWS; ++i) {
         s->changed = false;
         split_menu_frame(0, 0, 11);
         split_menu_frame(i ? PAD_RIGHT : PAD_CROSS, 0, 11);
         assert(s->page == SHIP_SETTINGS_GAME && s->game_row == count - 2 && s->changed);
-        assert(game.display_mode == selectors[i]);
+        assert(game.display_mode == (int)(i < 5 ? i : i + 1));
         assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == ((i + 1) << LINK_SETTINGS_LANGUAGE_SHIFT));
         assert(!strcmp((const char *)pages[3].items[0].retained, (const char *)game.language.strings[94]));
         assert(ship_asset_u16(pages[11].title + 0x44) == 39 && pages[39].selected == 4);
@@ -1159,9 +1158,9 @@ int main(int argc, char **argv)
             s->update = UPDATE_CONSENT;
             split_menu_frame(0, 0, 1); /* language selection still owns the first frame */
             assert(game.host->frame.menu_shown.menu.view != SHIP_MENU_UPDATE);
-            split_menu_tap(5, 0);
-            assert(game.display_mode == 6 && s->changed);
-            assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (6u << LINK_SETTINGS_LANGUAGE_SHIFT));
+            split_menu_tap(SHIP_LANGUAGE_ROWS - 1, 0);
+            assert(game.display_mode == SHIP_LANGUAGE_LIMIT - 1 && s->changed);
+            assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (SHIP_LANGUAGE_ROWS << LINK_SETTINGS_LANGUAGE_SHIFT));
             s->changed = false;
             assert(game.host->frame.menu_shown.menu.view == SHIP_MENU_UPDATE);
             const int states[] = {UPDATE_CONSENT, UPDATE_CONSENT, UPDATE_DUE, 7, 7, UPDATE_FAILED};

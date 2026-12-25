@@ -190,14 +190,14 @@ void dashboard_menu(const ShipGame *game)
         map_load(game, id, false);
         char distance[16];
         snprintf(distance, sizeof distance, "%d.%02d KM", length[0], length[1]);
-        label(148, 36, FRONTEND_LABEL(game, "DISTANCE", "ДЛИНА"), 1, CYAN);
+        label(148, 36, FRONTEND_LABEL(game, "DISTANCE", DS_DISTANCE), 1, CYAN);
         label(148, 49, distance, 2, PAPER);
-        label(148, 78, FRONTEND_LABEL(game, "RACE RECORD", "РЕКОРД ГОНКИ"), 1, CYAN);
+        label(148, 78, FRONTEND_LABEL(game, "RACE RECORD", DS_RACE_RECORD), 1, CYAN);
         time_label(148, 91, record[0][speed].time, 2);
-        label(148, 120, FRONTEND_LABEL(game, "LAP RECORD", "РЕКОРД КРУГА"), 1, CYAN);
+        label(148, 120, FRONTEND_LABEL(game, "LAP RECORD", DS_LAP_RECORD), 1, CYAN);
         time_label(148, 133, record[1][speed].time, 2);
     } else if (screen == 6 || screen == 7) {
-        page((const char *)f->pages[screen].items[row].retained, FRONTEND_LABEL(game, "TEAM", "КОМАНДА"));
+        page((const char *)f->pages[screen].items[row].retained, FRONTEND_LABEL(game, "TEAM", DS_TEAM));
         const int team = race_force_class_one && !race_cheat_flags.boosted_handling ? 8 : ship_challenge_track_order(row);
         const uint8_t *scores = ship_team_ratings[team];
         for (int i = 0; i < 4; ++i) {
@@ -209,13 +209,13 @@ void dashboard_menu(const ShipGame *game)
     } else {
         const char *title = screen == 4 ? speed_name(game, speed) : screen == 1 ?
             (const char *)f->pages[1].items[row].retained : "WIP3OUT";
-        page(title, screen == 4 ? FRONTEND_LABEL(game, "CLASS", "КЛАСС") :
-                    FRONTEND_LABEL(game, "PILOT GUIDE", "УПРАВЛЕНИЕ"));
+        page(title, screen == 4 ? FRONTEND_LABEL(game, "CLASS", DS_CLASS) :
+                    FRONTEND_LABEL(game, "PILOT GUIDE", DS_PILOT_GUIDE));
         static const char *const keys[] = {"B", "A", "Y", "X", "L / R", "START"};
-        const char *action[] = {FRONTEND_LABEL(game, "THRUST / CONFIRM", "ГАЗ / ВЫБОР"),
-            FRONTEND_LABEL(game, "FIRE WEAPON", "ОГОНЬ"), FRONTEND_LABEL(game, "DISCARD WEAPON", "СБРОС ОРУЖИЯ"),
-            FRONTEND_LABEL(game, "CAMERA / BACK", "КАМЕРА / НАЗАД"), FRONTEND_LABEL(game, "AIRBRAKES", "АЭРОТОРМОЗА"),
-            FRONTEND_LABEL(game, "PAUSE", "ПАУЗА")};
+        const char *action[] = {FRONTEND_LABEL(game, "THRUST / CONFIRM", DS_THRUST_CONFIRM),
+            FRONTEND_LABEL(game, "FIRE WEAPON", DS_FIRE_WEAPON), FRONTEND_LABEL(game, "DISCARD WEAPON", DS_DISCARD_WEAPON),
+            FRONTEND_LABEL(game, "CAMERA / BACK", DS_CAMERA_BACK), FRONTEND_LABEL(game, "AIRBRAKES", DS_AIRBRAKES),
+            FRONTEND_LABEL(game, "PAUSE", DS_PAUSE)};
         for (int i = 0; i < 6; ++i) {
             int y = 39 + 21 * i;
             panel(12, y - 4, 48, 15, PANEL);
@@ -223,7 +223,7 @@ void dashboard_menu(const ShipGame *game)
             label(76, y, action[i], 1, PAPER);
         }
     }
-    label(12, 176, status ? status : FRONTEND_LABEL(game, "B  SELECT     X  BACK", "B  ВЫБОР     X  НАЗАД"),
+    label(12, 176, status ? status : FRONTEND_LABEL(game, "B  SELECT     X  BACK", DS_B_SELECT_X_BACK),
           1, status ? AMBER : MUTED);
 }
 
@@ -305,25 +305,25 @@ void dashboard_race(const ShipGame *game, bool paused)
         memset(&shown, 0xff, sizeof shown);
         panel(140, 31, 116, 129, BLACK);
         panel(0, 168, 256, 24, BLACK);
-        label(144, 35, FRONTEND_LABEL(game, "POSITION", "ПОЗИЦИЯ"), 1, CYAN);
-        label(208, 35, FRONTEND_LABEL(game, "LAP", "КРУГ"), 1, CYAN);
+        label(144, 35, FRONTEND_LABEL(game, "POSITION", DS_POSITION), 1, CYAN);
+        label(208, 35, FRONTEND_LABEL(game, "LAP", DS_LAP), 1, CYAN);
         if (state) {
-            label(144, 73, state == 1 ? FRONTEND_LABEL(game, "PAUSED", "ПАУЗА") :
-                  FRONTEND_LABEL(game, "RESULTS", "РЕЗУЛЬТАТЫ"), 1, AMBER);
+            label(144, 73, state == 1 ? FRONTEND_LABEL(game, "PAUSED", DS_PAUSED) :
+                  FRONTEND_LABEL(game, "RESULTS", DS_RESULTS), 1, AMBER);
             for (int i = 0; i < laps && i < 5; ++i) {
                 char line[] = "L1";
                 line[1] += i;
                 label(144, 89 + i * 14, line, 1, MUTED);
                 time_label(172, 89 + i * 14, s->lap_times[i], 1);
             }
-            label(12, 176, FRONTEND_LABEL(game, "RACE TIME", "ВРЕМЯ ГОНКИ"), 1, CYAN);
+            label(12, 176, FRONTEND_LABEL(game, "RACE TIME", DS_RACE_TIME), 1, CYAN);
             time_label(84, 176, s->race_time, 1);
         } else {
-            label(144, 73, FRONTEND_LABEL(game, "SPEED", "СКОРОСТЬ"), 1, CYAN);
-            label(210, 91, FRONTEND_LABEL(game, "KM/H", "КМ/Ч"), 1, MUTED);
-            label(144, 116, FRONTEND_LABEL(game, "LAST", "КРУГ"), 1, MUTED);
-            label(144, 132, FRONTEND_LABEL(game, "BEST", "ЛУЧШИЙ"), 1, MUTED);
-            label(12, 176, FRONTEND_LABEL(game, "ENERGY", "ЭНЕРГИЯ"), 1, MUTED);
+            label(144, 73, FRONTEND_LABEL(game, "SPEED", DS_SPEED), 1, CYAN);
+            label(210, 91, FRONTEND_LABEL(game, "KM/H", DS_KM_H), 1, MUTED);
+            label(144, 116, FRONTEND_LABEL(game, "LAST", DS_LAST), 1, MUTED);
+            label(144, 132, FRONTEND_LABEL(game, "BEST", DS_BEST), 1, MUTED);
+            label(12, 176, FRONTEND_LABEL(game, "ENERGY", DS_ENERGY), 1, MUTED);
         }
     }
     if (!state || change) race_map(player);

@@ -4,9 +4,9 @@
 #ifndef SHIP_TEXT_RU_H
 #define SHIP_TEXT_RU_H
 
-/* Оригинал: номера сообщений LANG2. */
+/* Оригинал: номера сообщений LANG2. Пропущенные номера берутся из английского. */
 #ifdef SHIP_LANG2_MESSAGES
-static const char *const russian_messages[] = {
+static const char *const messages[] = {
     [0] = "ПИТ",
     [1] = "КП",
     [2] = "НЕУДАЧА",
@@ -357,7 +357,30 @@ static const char *const russian_messages[] = {
 #endif
 
 /* Подписи оригинала вне LANG2. */
-#define RU_LANGUAGE_NAME "Русский"
+#define RU_DS_DISTANCE "ДЛИНА"
+#define RU_DS_RACE_RECORD "РЕКОРД ГОНКИ"
+#define RU_DS_LAP_RECORD "РЕКОРД КРУГА"
+#define RU_DS_TEAM "КОМАНДА"
+#define RU_DS_CLASS "КЛАСС"
+#define RU_DS_PILOT_GUIDE "УПРАВЛЕНИЕ"
+#define RU_DS_THRUST_CONFIRM "ГАЗ / ВЫБОР"
+#define RU_DS_FIRE_WEAPON "ОГОНЬ"
+#define RU_DS_DISCARD_WEAPON "СБРОС ОРУЖИЯ"
+#define RU_DS_CAMERA_BACK "КАМЕРА / НАЗАД"
+#define RU_DS_AIRBRAKES "АЭРОТОРМОЗА"
+#define RU_DS_PAUSE "ПАУЗА"
+#define RU_DS_B_SELECT_X_BACK "B  ВЫБОР     X  НАЗАД"
+#define RU_DS_POSITION "ПОЗИЦИЯ"
+#define RU_DS_LAP "КРУГ"
+#define RU_DS_PAUSED "ПАУЗА"
+#define RU_DS_RESULTS "РЕЗУЛЬТАТЫ"
+#define RU_DS_RACE_TIME "ВРЕМЯ ГОНКИ"
+#define RU_DS_SPEED "СКОРОСТЬ"
+#define RU_DS_KM_H "КМ/Ч"
+#define RU_DS_LAST "КРУГ"
+#define RU_DS_BEST "ЛУЧШИЙ"
+#define RU_DS_ENERGY "ЭНЕРГИЯ"
+
 #define RU_MAIN_MENU "ГЛАВНОЕ МЕНЮ"
 #define RU_SPEED_CLASS_FORMAT "КЛАСС %s"
 #define RU_PLACE_SUFFIX "-Е"

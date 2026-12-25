@@ -1,8 +1,6 @@
-/* Host-side part of disc.py. Reuse the native encoder and atlas builder;
+/* Host-side part of disc.py. Reuse the native atlas builder;
  * the console needs neither a UTF-8 message table nor a glyph rasterizer. */
 #include "font_cyrillic.h"
-#define SHIP_LANG2_MESSAGES
-#include "languages/ru.h"
 #include "../src/psx/include/psx_fonts.h"
 #include <stdio.h>
 #include <string.h>
@@ -17,7 +15,7 @@ static void emit(const void *data, size_t bytes)
     if (fwrite(data, 1, bytes, stdout) != bytes) abort();
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static ShipFontLayouts source;
     static PsxFonts out;
@@ -78,15 +76,38 @@ int main(void)
             (compact ? out.compact : out.side)[i] = j;
         }
     }
+    out.metrics = ship_font_metrics;
+    for (unsigned i = 0; i < sizeof out.metrics.raised / sizeof *out.metrics.raised; ++i) {
+        ShipBearing *bearing = &out.metrics.raised[i];
+        for (unsigned j = 0; j < 128; ++j) {
+            if (ship_russian_letter(j + 128) + SHIP_RU_SIDE != bearing->glyph) continue;
+            if (out.side[j] != out.compact[j]) abort();
+            bearing->glyph = out.side[j];
+            break;
+        }
+    }
     uint32_t layout_size = sizeof out;
     emit(&layout_size, sizeof layout_size);
-    emit(&out, sizeof out);
+    if (argc == 1) {
+        emit(&out, sizeof out);
+    } else {
+        /* Emit layouts in script ID order. The TIMs and all glyph positions
+         * are common. Keep native names readable before selecting a script. */
+        if (argc != 3 || strcmp(argv[1], "--scripts")) abort();
+        PsxFonts latin = out;
+        for (unsigned i = 0; i < 128; ++i) {
+            if (strchr(argv[2], i + 128)) continue;
+            latin.display[i] = latin.side[i] = latin.compact[i] = 0xff;
+        }
+        const PsxFonts *layouts[SHIP_SCRIPT_COUNT] = {
+            [SHIP_SCRIPT_LATIN] = &latin, [SHIP_SCRIPT_CYRILLIC] = &out,
+        };
+        for (unsigned i = 0; i < SHIP_SCRIPT_COUNT; ++i) {
+            if (!layouts[i]) abort();
+            emit(layouts[i], sizeof out);
+        }
+    }
     for (int i = 0; i < batch.count; ++i) emit(images[i], ship_asset_u32(bank + 4 + 4*i));
     free(batch.storage);
-    for (unsigned i = 0; i < sizeof russian_messages / sizeof *russian_messages; ++i) {
-        char message[256];
-        if (ship_russian_encode(NULL, russian_messages[i]) >= sizeof message) abort();
-        emit(message, ship_russian_encode(message, russian_messages[i]) + 1);
-    }
     return fflush(stdout) != 0;
 }

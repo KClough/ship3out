@@ -62,10 +62,14 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
 #endif
     {
         ShipFrontendMenuPage *languages = &front->pages[1];
-        ShipFrontendMenuItem *russian = &languages->items[SHIP_LANGUAGE_ROWS - 1];
-        *russian = languages->items[4];
-        ship_russian_encode(russian->retained, RU_LANGUAGE_NAME);
-        ship_asset_put16(russian->retained + 0xda, 166);
+        _Static_assert(SHIP_LANGUAGE_ROWS <= sizeof languages->items / sizeof languages->items[0],
+                       "language page overflow");
+        for (int row = SHIP_RETAIL_LANGUAGE_ROWS; row < SHIP_LANGUAGE_ROWS; ++row) {
+            ShipFrontendMenuItem *item = &languages->items[row];
+            *item = languages->items[SHIP_RETAIL_LANGUAGE_ROWS - 1];
+            strcpy((char *)item->retained, ship_port_text(ship_frontend_language_selector(row), PORT_LANGUAGE_NAME));
+            ship_asset_put16(item->retained + 0xda, 126 + 8 * row);
+        }
         ship_asset_put16(languages->title + 0x42, SHIP_LANGUAGE_ROWS);
     }
 #ifdef SHIP_PSX

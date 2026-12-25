@@ -4,9 +4,20 @@
 /* Native additions only. Retail LANG2 messages keep their original IDs. */
 typedef enum {
     PORT_NONE_SELECTED = 0,
+#define PORT_FIXED(key) PORT_##key,
+#define PORT_SHARED(key) PORT_##key,
+#ifdef SHIP_PSX
+#define PORT_TEXT(key)
+#define PORT_DASHBOARD(key)
+#else
 #define PORT_TEXT(key) PORT_##key,
+#define PORT_DASHBOARD(key) PORT_##key,
+#endif
 #include "languages/keys.inc"
+#undef PORT_FIXED
+#undef PORT_SHARED
 #undef PORT_TEXT
+#undef PORT_DASHBOARD
     PORT_TEXT_COUNT
 } ShipPortText;
 

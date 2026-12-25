@@ -11,15 +11,15 @@ EXTERN(ship_game_race_pause ship_game_race_restart)
    Leave 64 KiB for malloc below the SDK work area on all consoles. */
 course_base = 0x800b8000;
 globals_end = 0x801d9000;
-/* The retail assembly renderer is absent. disc.py writes the prepared
-   font tables here, ending before initialized game data at 80173218. */
+/* The omitted retail renderer holds one mutable script layout followed
+   by resident race code, before initialized game data at 80173218. */
 psx_fonts = 0x8016f94c;
 MEMORY
 {
     program : ORIGIN = 0x80010000, LENGTH = course_base - 0x80010000
     globals : ORIGIN = 0x8017c000, LENGTH = globals_end - 0x8017c000
     course  : ORIGIN = course_base, LENGTH = 0x8015c000 - course_base
-    extra   : ORIGIN = 0x801708a0, LENGTH = 0x80173218 - 0x801708a0
+    extra   : ORIGIN = 0x801708d0, LENGTH = 0x80173218 - 0x801708d0
 }
 SECTIONS
 {

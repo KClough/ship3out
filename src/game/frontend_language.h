@@ -2,27 +2,27 @@
 #define SHIP_FRONTEND_LANGUAGE_H
 
 #include "cyrillic.h"
-#include "languages/ru.h"
-enum { SHIP_LANGUAGE_ROWS = 6 };
+#include "language_catalog.h"
+#include "port_text.h"
 
-/* Retail pages have fixed English literals outside LANG2. Keep those
- * unchanged for the original five languages, including capture playback. */
-#define FRONTEND_LABEL(game, original, russian) \
-    ((game)->display_mode == SHIP_LANGUAGE_RUSSIAN ? \
-        ship_russian_label((char[sizeof(russian)]){0}, russian) : (original))
+/* Fixed labels outside LANG2 keep their retail fallback, which may be a
+ * format string, a placement suffix, or another context-dependent value. */
+static inline const char *ship_frontend_label(unsigned selector, ShipPortText key, const char *original)
+{
+    const char *label = ship_port_text(selector, key);
+    return label ? label : original;
+}
+
+#define FRONTEND_LABEL(game, original, key) ship_frontend_label((game)->display_mode, PORT_##key, original)
+#define FRONTEND_TEXT(game, key) ship_port_text((game)->display_mode, PORT_##key)
 
 #ifdef SHIP_PSX
-/* Only the English/Russian literals used by shared screens make it into
- * the PSX image. No runtime catalogue or new language tables there. */
-typedef const char *ShipFrontendNotice;
 #include "languages/en.h"
+typedef const char *ShipFrontendNotice;
 #define FRONTEND_NOTICE(key) EN_##key
-#define FRONTEND_TEXT(game, key) FRONTEND_LABEL(game, EN_##key, RU_##key)
 #else
-#include "port_text.h"
 typedef ShipPortText ShipFrontendNotice;
 #define FRONTEND_NOTICE(key) PORT_##key
-#define FRONTEND_TEXT(game, key) ship_port_text((game)->display_mode, PORT_##key)
 #endif
 
 static inline const char *ship_frontend_notice(unsigned selector, ShipFrontendNotice notice)
@@ -35,16 +35,18 @@ static inline const char *ship_frontend_notice(unsigned selector, ShipFrontendNo
 #endif
 }
 
-/* Saved choices are one-based rows. Retail table 5 is not a menu language. */
+/* Saved choices are one-based rows. Selector 5 is the hidden retail alternate. */
+enum { SHIP_RETAIL_LANGUAGE_ROWS = 5 };
+
 static inline int ship_frontend_language_selector(int row)
 {
-    if (row == 5) return SHIP_LANGUAGE_RUSSIAN;
-    return row;
+    return row + (row >= SHIP_RETAIL_LANGUAGE_ROWS);
 }
 
 static inline int ship_frontend_language_row(int selector)
 {
-    return selector == SHIP_LANGUAGE_RUSSIAN ? SHIP_LANGUAGE_ROWS - 1 : selector;
+    if (selector == SHIP_RETAIL_LANGUAGE_ROWS) return SHIP_LANGUAGE_EN;
+    return selector - (selector > SHIP_RETAIL_LANGUAGE_ROWS);
 }
 
 #endif
