@@ -12,6 +12,8 @@ Other systems and handhelds are untested.
 You need Docker. It has only been built on a Mac.
 
 ```sh
+git clone -b rgds https://github.com/KClough/ship3out.git
+cd ship3out
 rgds/build-mesa.sh    # once: the graphics driver
 rgds/build.sh
 ```
