@@ -198,7 +198,7 @@ static void wall_response_cases(void)
                                      w.two ? &input->cameras[input->geometry.selected[1]] : NULL,
                                      w.mode, &w.debris, &w.random, false};
         if (scrape)
-            ship_wall_scrape(&game->ships[slot], face, NULL, spin, distance, &in);
+            ship_wall_scrape(&game->ships[slot], face, NULL, spin, distance, 0, &in);
         else
             ship_wall_hit(&game->ships[slot], face, spin, distance, position, &in);
         assert(w.debris.records == game->missile_debris);

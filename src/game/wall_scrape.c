@@ -10,7 +10,7 @@
 extern s32 weapon_damage_table[13];
 
 void ship_wall_scrape(Ship *ship, const TrackFace *face, const TrackPoint *corner,
-                      int32_t spin, int32_t distance, const ShipWallResponse *in)
+                      int32_t spin, int32_t distance, int32_t charge_depth, const ShipWallResponse *in)
 {
     if (ship->ship_index > 14)
         abort();
@@ -46,6 +46,8 @@ void ship_wall_scrape(Ship *ship, const TrackFace *face, const TrackPoint *corne
     if (in->second)
         ship_sound_position_play(damage->sound, damage->spatial, 5, 1, at, in->second, 0x1180);
     const VECTOR velocity = {vel->vx >> 6, vel->vy >> 6, vel->vz >> 6, 0};
+    if (charge_depth > 0 && charge_depth > strength)
+        strength = charge_depth;
     const uint32_t scale = (uint32_t)weapon_damage_table[11];
     int32_t amount = (int32_t)(scale * (uint32_t)strength) >> 5;
     if ((int32_t)(scale << 2) < amount)

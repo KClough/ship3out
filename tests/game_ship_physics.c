@@ -185,10 +185,109 @@ static void wall_substep_cases(Gte *gte)
         assert(debris.index == (step == 8 ? 16 : 8));
     }
 
-    /* Match one PAL step of longitudinal recovery, including an 8x to
-     * 4x transition halfway through the response. */
+    /* At 160 units/tick a 10-unit scrape halfway through the tick
+     * charges for 90 units. Only damage varies with the contact phase. */
+    const unsigned phases[] = {0, 1, 4, 7};
+    const int charges[] = {50, 128, 90, 50};
+    ShipDamage active = damage;
+    active.racer_count = 1;
+    active.wrecks[0] = -1;
+    in.response.damage = &active;
+    for (unsigned i = 0; i < 4; ++i) {
+        memset(impacts, 0, sizeof impacts);
+        *ship = (Ship){.pos = nose[0], .vel = {-10240,0,0,0}, .cls = 1};
+        active.fractions[0] = 0;
+        in.now = ship_motion_time(103, (ShipMotionStep){8, phases[i]});
+        assert(ship_wall_contact(ship, nose, &section, 1, &in) == 1);
+        assert(active.fractions[0] == charges[i] * 6);
+        assert(ship->pos.vx == 111 && ship->vel.vx == -3520);
+    }
+    /* Beyond the end of the panel, the nose still takes the retail
+     * scrape. Only a side on the panel may displace the ship. */
+    VECTOR edge[] = {{100,500,900,0}, {-80,500,1300,0}, {15,500,600,0}, {25,500,600,0}};
+    for (unsigned carried = 0; carried <= 1; ++carried) {
+        memset(impacts, 0, sizeof impacts);
+        impacts[0].separation.vx = carried * 6;
+        *ship = (Ship){.pos = edge[0], .vel = {-800,0,0,0}, .cls = 1};
+        active.fractions[0] = 0;
+        in.now = 104 * SHIP_MOTION_UNITS;
+        assert(ship_wall_contact(ship, edge, &section, 1, &in) == 1);
+        assert(active.fractions[0] == (80 + (int)carried * 6) * 6);
+        assert(ship->pos.vx == 100 && ship->vel.vx > 0);
+        edge[2].vx = -5;
+        memset(impacts, 0, sizeof impacts);
+        impacts[0].separation.vx = carried * 6;
+        *ship = (Ship){.pos = edge[0], .vel = {-800,0,0,0}, .cls = 1};
+        assert(ship_wall_contact(ship, edge, &section, 1, &in) == 1);
+        assert(ship->pos.vx == 106 && ship->pos.vz == 900);
+        edge[2].vx = 15;
+    }
+    in.response.damage = &damage;
+
     Section track = section;
     track.prev = track.next = &track;
+    /* A 50-unit side overlap kicks x by 1706 before retail's extra
+     * (-86, 0, 53) drift. Clear the probe after one impact. Along-wall
+     * travel ends at 40 ms; the normal component takes twice as long. */
+    for (unsigned n = 2; n <= 8; ++n) {
+        memset(impacts, 0, sizeof impacts);
+        *ship = (Ship){.section = &track, .pos = probe[0], .lateral_x = 2400, .vel = {-7200,0,3392,0}};
+        for (unsigned tick = 0; tick < 3; ++tick) {
+            const unsigned rate = tick ? 10 - n : n;
+            for (unsigned phase = 0; phase < rate; ++phase) {
+                in.now = ship_motion_time(105 + tick, (ShipMotionStep){rate, phase});
+                ship_wall_collision_step(ship, ground.point, &in, rate);
+                ship->lateral_x = 0;
+                if (!tick && !phase) assert(ship->pos.vz == 500 + 53 / (int)n);
+            }
+            assert(ship->pos.vx == (tick ? 65 : 108) && ship->pos.vz == 553);
+        }
+    }
+
+    /* A fast side touch at depth 40 gets the shallow kick. One more
+     * unit on the next probe earns exactly one tick of tangential travel,
+     * with no second kick or delayed pull towards the wall. */
+    const Ship slide = {.section = &track, .pos = {200,500,500,0}, .lateral_x = 240 * 16,
+                        .vel = {-9000,0,4096,0}};
+    for (unsigned n = 2; n <= 8; ++n) {
+        memset(impacts, 0, sizeof impacts);
+        *ship = slide;
+        in.now = ship_motion_time(108, (ShipMotionStep){n, n - 1});
+        ship_wall_collision_step(ship, ground.point, &in, n);
+        assert(ship->pos.vx == 241 && ship->pos.vz == 500 && ship->vel.vx == -4904);
+        ship->pos.vx = 239;
+        for (unsigned j = 0; j < 2 * n; ++j) {
+            in.now += SHIP_MOTION_UNITS / n;
+            ship_wall_collision_step(ship, ground.point, &in, n);
+            ship->lateral_x = 0;
+            assert(ship->pos.vx == 241 && ship->vel.vx == -4904);
+            assert(ship->pos.vz == 500 + (int)(j < n ? 64 * (j + 1) / n : 64));
+        }
+    }
+
+    /* 20 + 20 isn't deep. The third probe must be real and consecutive:
+     * neither a clear step, skipped update nor another panel counts. */
+    Section seam = other;
+    seam.prev = seam.next = &seam;
+    for (unsigned gap = 0; gap < 4; ++gap) {
+        memset(impacts, 0, sizeof impacts);
+        *ship = slide;
+        for (unsigned j = 1; j <= 4; ++j) {
+            in.now = ship_motion_time(110, (ShipMotionStep){8, j});
+            ship->pos.vx = j <= 2 ? 220 : 239;
+            ship->section = &track;
+            if (j == 3) {
+                if (gap == 1) ship->pos.vx = 250;
+                if (gap == 2) continue;
+                if (gap == 3) ship->section = &seam;
+            }
+            ship_wall_collision_step(ship, ground.point, &in, 8);
+            assert(ship->pos.vz == 500 + (int)(!gap && j > 2 ? (j - 2) * 8 : 0));
+        }
+    }
+
+    /* Match one PAL step of longitudinal recovery, including an 8x to
+     * 4x transition halfway through the response. */
     const Ship launch = {.section = &track, .pos = {502,500,500,0}, .dir = {-4096,0,0},
                          .vel = {-16384,0,0,0}, .flags = 0x20, .skip_ground_angles = 1,
                          .mass = 140, .base_drag_divisor = 500, .ground_response_divisor = 10};
@@ -299,6 +398,9 @@ static void track_substep_cases(Gte *gte)
     }
 
     enum { FLOOR, PAD, STRONG_PAD, REVERSE_EXIT };
+    Ship coast = flying;
+    ship_physics_step(&coast, (ShipDrive){0}, &physics);
+    int32_t pad_push[2];
     for (int event = FLOOR; event <= REVERSE_EXIT; ++event) {
         Ship start = flying;
         const bool pad = event == PAD || event == STRONG_PAD;
@@ -316,11 +418,18 @@ static void track_substep_cases(Gte *gte)
         Ship pal = start;
         physics.surface.step = (ShipMotionStep){0};
         ship_physics_step(&pal, (ShipDrive){0}, &physics);
+        if (pad) {
+            Ship stationary = start;
+            stationary.vel.vz = 0;
+            ship_physics_step(&stationary, (ShipDrive){0}, &physics);
+            pad_push[event - PAD] = stationary.vel.vz;
+        }
         for (unsigned n = 2; n <= 8; ++n) {
             /* Enter on the last substep: the response must start now, not
              * one tick later or twice on opposite sides of phase zero. */
             Ship ship = start;
             motion = (ShipTrackMotion){0};
+            Ship graze;
             for (unsigned i = 0; i < n; ++i) {
                 const unsigned step = n - 1 + i;
                 physics.surface.step = (ShipMotionStep){n, step % n};
@@ -328,25 +437,41 @@ static void track_substep_cases(Gte *gte)
                 const int32_t z = ship.pos.vz;
                 ship_physics_step(&ship, (ShipDrive){0}, &physics);
                 assert(ship.pos.vz > z);
-                if (!i && pad) {
-                    assert(ship.vel.vz == pal.vel.vz && ship.vel.vy == pal.vel.vy);
-                    faces[0].flags = faces[1].flags = 1;
+                if (pad) {
+                    if (!i) {
+                        graze = ship;
+                        const int32_t share = (pal.vel.vz - coast.vel.vz) / (int32_t)n;
+                        assert(abs(ship.vel.vz - coast.vel.vz - share) <= 3);
+                        assert(ship.vel.vy == pal.vel.vy);
+                    } else {
+                        /* Leaving after one substep must stop the push even
+                         * while the same support/drive interval continues. */
+                        const int32_t speed = graze.vel.vz;
+                        faces[0].flags = faces[1].flags = 1;
+                        ship_physics_step(&graze, (ShipDrive){0}, &physics);
+                        assert(graze.vel.vz == speed);
+                        faces[0].flags = faces[1].flags = 0x21;
+                    }
                 }
                 if (!i && event == FLOOR) assert(ship.vel.vy < 0 && ship.vel.vz < start.vel.vz);
             }
-            if (pad) faces[0].flags = faces[1].flags = 0x21;
-            assert(ship.pos.vz == pal.pos.vz && ship.vel.vz == pal.vel.vz);
+            if (!pad) assert(ship.pos.vz == pal.pos.vz && ship.vel.vz == pal.vel.vz);
             assert(ship.pos.vy == pal.pos.vy && ship.vel.vy == pal.vel.vy);
             if (pad) {
-                /* Returning to a pad after exactly 40 ms earns a second
-                 * full pulse, even when the first began just before phase zero. */
+                /* A full exposure earns PAL's speed, modulo integer rounding
+                 * of the separately damped shares. Test the next pulse too. */
+                assert(abs(ship.vel.vz - pal.vel.vz) <= 3);
+                assert(graze.pos.vz < ship.pos.vz && ship.pos.vz < pal.pos.vz);
                 Ship next = pal;
                 physics.surface.step = (ShipMotionStep){0};
                 ship_physics_step(&next, (ShipDrive){0}, &physics);
-                physics.surface.step = (ShipMotionStep){n, n - 1};
-                physics.wall.now = ship_motion_time(11, physics.surface.step);
-                ship_physics_step(&ship, (ShipDrive){0}, &physics);
-                assert(ship.vel.vz == next.vel.vz && ship.vel.vy == next.vel.vy);
+                for (unsigned i = 0; i < n; ++i) {
+                    const unsigned step = n - 1 + i;
+                    physics.surface.step = (ShipMotionStep){n, step % n};
+                    physics.wall.now = ship_motion_time(11 + step / n, physics.surface.step);
+                    ship_physics_step(&ship, (ShipDrive){0}, &physics);
+                }
+                assert(abs(ship.vel.vz - next.vel.vz) <= 6 && ship.vel.vy == next.vel.vy);
             }
         }
     }
@@ -387,6 +512,7 @@ static void track_substep_cases(Gte *gte)
         }
         physics.surface.step = (ShipMotionStep){4, 0};
         physics.wall.now = ship_motion_time(22, physics.surface.step);
+        faces[0].flags = faces[1].flags = 1;
         Ship throttle = ship, braking = ship;
         ship_physics_step(&throttle, (ShipDrive){.thrust = 1024}, &physics);
         ship_physics_step(&braking, (ShipDrive){.brakes = {256, 256}}, &physics);
@@ -396,9 +522,10 @@ static void track_substep_cases(Gte *gte)
         ship.pos.vy = 4;
         ship.vel.vy = 2880;
         ship_physics_step(&ship, (ShipDrive){0}, &physics);
-        /* The jump hasn't consumed either event. The other starts have
-         * consumed exactly one. A landing removes 1/8 after the pad kick. */
-        const int32_t boosted = speed + (event == FLOOR || event == REVERSE_EXIT ? 2048 * 77 / 64 : 0);
+        /* The active drift damps the 4x share before the landing removes
+         * 1/8. A previous floor hit gates only the landing, not the pad. */
+        const int32_t push = pad_push[event == STRONG_PAD];
+        const int32_t boosted = speed + ship_motion_delta(physics.surface.step, push);
         if (event == FLOOR) {
             assert(ship.vel.vy == 2880 && ship.vel.vz == boosted);
         } else {
@@ -409,7 +536,8 @@ static void track_substep_cases(Gte *gte)
         physics.wall.now = ship_motion_time(22, physics.surface.step);
         ship.pos.vy = 4;
         ship_physics_step(&ship, (ShipDrive){0}, &physics);
-        assert(ship.vel.vy == after.vy && ship.vel.vz == after.vz);
+        assert(ship.vel.vy == after.vy);
+        assert(ship.vel.vz == after.vz + ship_motion_delta(physics.surface.step, push));
     }
 }
 

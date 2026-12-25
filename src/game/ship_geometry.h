@@ -32,6 +32,7 @@ int32_t ship_vector_angle(VECTOR, VECTOR, Gte *);
  * remains one byte. Includes the separate destroyed==1/5 rank increments. */
 int32_t ship_race_place(const Ship *, const Racer *, const int16_t *order,
                        uint8_t count, int32_t self, Gte *);
+enum { SHIP_WALL_DEEP_SIDE = 41 }; /* first depth that also advances the ship */
 /* 800eaf60: soft wall impulse and the actual indexed racer request.
  * The selected slot controls the two signed-halfword level owners; no GTE
  * command or device output. Original unused spin/probe arguments omitted. */
