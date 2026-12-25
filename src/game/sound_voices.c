@@ -339,3 +339,16 @@ void ship_frame_audio(ShipSoundState *sound, const CountdownState *countdown)
     }
     ship_sound_update(sound, ship_countdown(countdown->halt, countdown->countdown_phase));
 }
+
+#ifndef SHIP_PSX
+void ship_sound_dispatch(ShipSoundState *sound, ShipSoundEvent event)
+{
+    const ShipSoundDriver *driver = sound->driver;
+    if (driver) {
+        driver->until(event.at);
+        driver->advance(2);
+        driver->atomic(2);
+    }
+    ship_sound_update(sound, event.countdown);
+}
+#endif

@@ -37,13 +37,19 @@ def variants(root):
         path.write_text(native[:session.start(1)] + str(flags | (rate << 17)) + native[session.end(1):])
         yield path
 
-    # Same session and input words with simulation-owned timing. PAL can
-    # end between fields; 3× and 8× exercise fractional input deadlines.
-    for rate in (0, 3, 8):
+    # Exercise both lag policies at every simulation-owned rate, including
+    # fractional deadlines, the unified PAL path and legacy 1x input tapes.
+    for rate in range(9):
         path = root / f'clock-{rate}x.dmo'
         header = native[:session.start(1)] + str(flags | (rate << 17)) + native[session.end(1):]
         path.write_text(re.sub(r'^session .+$', r'\g<0> 2', header, count=1, flags=re.MULTILINE))
         yield path
+        # Original consumes field reports, Reduced also sees substep requests.
+        original = root / f'clock-original-{rate}x.dmo'
+        lag_flags = flags | (rate << 17) | (1 << 8)
+        original.write_text(re.sub(r'^session \d+ ', f'session {lag_flags} ',
+                                   path.read_text(), count=1, flags=re.MULTILINE))
+        yield original
 
     # Stock input reaches the controller one field after the request.
     # Exercise both halves of a PAL update at EOF, including the grid.
@@ -109,7 +115,7 @@ def compare(build, assets, tape):
              '--replay', tape, '--replay-settings', '--fps', 'pal', '--no-verify'],
             SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host,
             SHIP3OUT_CLOCK_AUDIT='1',
-            **({'SHIP3OUT_DRAW_AUDIT': '1'} if tape.name in ('native-1x.dmo', 'native-8x.dmo') else {}))
+            **({'SHIP3OUT_DRAW_AUDIT': '1'} if tape.name in ('native-1x.dmo', 'native-8x.dmo', 'clock-8x.dmo') else {}))
         summary = run([build / 'ship3out-sim', assets, tape, start], SHIP3OUT_RACE_AUDIT=sim)
         run([build / 'race-state-compare', host, sim])
         if tape.name in ('race1.dmo', 'porta-kora-pal8x.dmo'):
@@ -120,7 +126,7 @@ def compare(build, assets, tape):
                      '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed,
                     SHIP3OUT_DRAW_AUDIT='1')
                 run([build / 'race-state-compare', observed, sim])
-        if tape.name in ('race1.dmo', 'native-8x.dmo'):
+        if tape.name in ('race1.dmo', 'native-8x.dmo', 'clock-8x.dmo'):
             for view in ('c', 'r'):
                 # Ten-update intervals, then irregular gaps and repeated draws.
                 observed = root / f'scheduled-{view}.bin'

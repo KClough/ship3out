@@ -118,7 +118,8 @@ static bool run(void)
             ship_game_race_leave(&game, tick.exit == SHIP_RACE_RESET);
             break;
         }
-        const bool restart = ship_game_race_complete(&game, false, NULL, 0);
+        const ShipRaceCommit timing = {.audio_at = input.scheduled_pal ? input.next_field : input.now};
+        const bool restart = ship_game_race_complete(&game, NULL, timing);
         if (input.steps && !ship_sim_input_resume(&input)) goto tape_end;
         if (restart) {
             if (!ship_sim_input_restart(&input)) goto tape_end;

@@ -3,6 +3,7 @@
 #include "game_main.h"
 #include "sim_start.h"
 #include "race_schedule.h"
+#include "race_compat.h"
 #ifndef __EMSCRIPTEN__
 #include "../disc_import.h"
 #endif
@@ -277,7 +278,7 @@ static bool at_line;   /* in line_park: the only place a hold is taken */
 static void line_park(void)
 {
     at_line = true;
-    do ship_psyz_advance_to(ship_psyz_clock()->next_field); while (line_hold);
+    do ship_race_compat_field(); while (line_hold);
     at_line = false;
 }
 
@@ -292,7 +293,7 @@ static void race_advance_to(uint64_t deadline)
 {
     ShipRaceClock *clock = &game.race_clock;
     if (clock->active || clock->shadow) ship_race_clock_advance(clock, deadline);
-    if (ship_psyz_clock()->ticks < deadline) ship_psyz_advance_to(deadline);
+    ship_race_compat_until(deadline);
 }
 
 static void race_wait_deadline(void)
@@ -525,21 +526,13 @@ static void race_wait_tick(void)
     if (!native && !shadow) {
         *clock = (ShipRaceClock){0};
     } else if (!clock->active && !clock->shadow) {
-        /* Preserve the phase at the handoff, including a practice takeover
-         * between two fields. The first interval already has latched input. */
-        const ShipPsyzClock *bus = ship_psyz_clock();
-        *clock = (ShipRaceClock){
-            .now = bus->ticks, .next_field = bus->next_field, .phase = ship_psyz_field_phase(),
-            .milliseconds = (uint32_t)game.poll.clock,
-            .polls = (game.poll.write_index - game.poll.read_index) & 15,
-            .early = ship_race_early_flip(settings->flags) || race_early != LINK_EARLY_NONE ||
-                     race_second != LINK_SECOND_NONE,
-        };
-        ship_race_field_ticks(&clock->phase);
+        *clock = ship_race_compat_epoch(&game.poll);
+        clock->early = ship_race_early_flip(settings->flags) || race_early != LINK_EARLY_NONE ||
+                       race_second != LINK_SECOND_NONE;
     }
     clock->active = native;
     clock->shadow = shadow;
-    if (!fixed_race_enabled()) {
+    if (!running || !race_steps_requested) {
         schedule = (ShipRaceSchedule){0};
         race_tick_busy = false;
         race_motion_serial = 0;
@@ -553,7 +546,7 @@ static void race_wait_tick(void)
     }
     const unsigned replay_steps = ship_game_race_replay_steps(&game);
     const unsigned wanted = replay_steps ? replay_steps : race_steps_requested;
-    ship_race_schedule_begin(&schedule, native ? clock->now : ship_psyz_clock()->ticks, wanted);
+    ship_race_schedule_begin(&schedule, ship_race_compat_step_epoch(clock), wanted);
     const bool live = game.race.playback_mode == 1;
     game.motion_step = (ShipMotionStep){live || replay_steps ? schedule.steps : 0, 0};
     game.presentation_steps = schedule.steps;
@@ -583,35 +576,6 @@ static void live_race_projection(void)
         if (!race_racers[i].local_view_slot) continue;
         race_racers[i].camera_left += left;
         race_racers[i].camera_right += right;
-    }
-}
-
-static void race_before_submit(unsigned update)
-{
-    /* Retail's frame work before its first draw (800eea44) usually
-     * spans a PAL field: E's poll callback lands between 8010d808 and
-     * that draw on all but 22/208/115/141 updates of race1/race2/
-     * race3/minimar. G always takes it, except in the second update
-     * of a recorded `early` race or restart: there E drew the first
-     * update's picture and ran the second update within one field,
-     * so the next VSync flips that picture, with the fields loading
-     * left, and the third update starts a field early. With `early
-     * next` E's second update still took the field, but its picture
-     * was done before the field ended, so the third starts as early.
-     * G's GPU work otherwise completes at the next field, after its
-     * VSync. Sound commits after it. */
-    if (!game.host->frame.fast_menu && !game.fixed_race) {
-        const bool live_original = ship_race_early_flip(game.port_settings.values.flags);
-        const uint32_t early = update == 1 ? race_early : LINK_EARLY_NONE;
-        if (early != LINK_EARLY_NONE) ship_psyz_gpu_finish_in_field();
-        if (early != LINK_EARLY_SAME) {
-            if (game.race_clock.active) race_advance_to(game.race_clock.next_field);
-            else ship_psyz_advance_to(ship_psyz_clock()->next_field);
-            /* In live Original presentation, retire this draw before the next
-             * VBlank checks the flip barrier. If DMA goes second,
-             * a two-field flip can slip to three on every frame. */
-            if (live_original) ship_psyz_gpu_finish_in_field();
-        }
     }
 }
 
@@ -826,13 +790,13 @@ static bool race_main(bool park, bool late)
             goto resume_update;
         }
         const uint32_t second = update == 1 ? race_second : LINK_SECOND_NONE;
-        if (second == LINK_SECOND_SAMPLE) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+        if (second == LINK_SECOND_SAMPLE) ship_race_compat_field();
         if (sample_game) semantic_native_sample(&game, SEM_AT_UPDATE);
         /* Latch presentation for the entire update, even across a VBlank. */
         game.race_menu.director = (race_view & LINK_RACE_DIRECTOR) != 0;
         game.race_menu.hide_hud = (race_view & LINK_RACE_HIDE_HUD) != 0;
         game.race_menu.hide_music_title = (race_view & LINK_RACE_HIDE_MUSIC_TITLE) != 0;
-        if (second == LINK_SECOND_CLOCK) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+        if (second == LINK_SECOND_CLOCK) ship_race_compat_field();
         if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && !fixed_race_enabled()) dev_autopilot(); /* dev: */
         if (dev_bits & DEV_RESCUE && !fixed_race_enabled()) dev_rescue(); /* dev: */
         if (park) {
@@ -842,7 +806,7 @@ static bool race_main(bool park, bool late)
         }
         if (late) {
             late = false;
-            ship_psyz_advance_to(ship_psyz_clock()->next_field);
+            ship_race_compat_field();
         }
         race_wait_tick();
         if (race_browser_stop) {
@@ -868,13 +832,22 @@ static bool race_main(bool park, bool late)
         }
         ship_cpu_enter(before_physics);
         ShipRaceClock *clock = &game.race_clock;
-        const uint64_t pal_end = !game.fixed_race && (clock->active || clock->shadow)
-            ? ship_race_pal_end(clock, update) : 0;
+        ShipRaceCommit timing = ship_race_plan(clock, update, game.fixed_race, race_early,
+                                               ship_race_compat_commit);
+        /* Latch the pause transition before menu input can clear it.
+         * The fast frontend owns its field, not the pending audio event. */
+        timing.pause_menu = race_countdown_state.halt == 1 && !race_countdown_state.run_on &&
+                            !race_countdown_state.countdown_phase;
+        timing.fast_menu = timing.pause_menu && (game.port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
+        if (timing.fast_menu) {
+            timing.boundary = NULL;
+            timing.audio_at = clock->now;
+        }
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
-        const bool restart = ship_game_race_complete(&game, skip_scene_draw, race_before_submit, update);
-        if (pal_end && !restart && ship_game_race_can_step(&game)) {
-            if (clock->active) race_advance_to(pal_end);
-            else ship_race_clock_advance(clock, pal_end);
+        const bool restart = ship_game_race_present(&game, skip_scene_draw, timing);
+        if (timing.pal_end && !restart && ship_game_race_can_step(&game)) {
+            if (clock->active) race_advance_to(timing.pal_end);
+            else ship_race_clock_advance(clock, timing.pal_end);
         }
         ship_cpu_enter(before_draw);
         if (game.fixed_race) {
@@ -933,7 +906,7 @@ static bool race_main(bool park, bool late)
              * until its queue is idle, then holds at its line until E's
              * restart turn. */
             phase = PHASE_ELSEWHERE;
-            while (game.host->frame.busy) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+            while (game.host->frame.busy) ship_race_compat_field();
             phase = PHASE_LINE;
             line_park();
             phase = PHASE_RACE;
@@ -1586,6 +1559,16 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                            controllers->axes[0], (uint16_t)controllers->airbrakes, (controllers->rumble & 1) != 0);
         ship_psyz_pad_input(1, second_pad && !(ask.dev & DEV_UNPLUG(1)), (uint16_t)(ask.pad >> 16),
                            controllers->axes[1], (uint16_t)(controllers->airbrakes >> 16), (controllers->rumble & 2) != 0);
+        if (ask.settings.race_timing == LINK_TIMING_SIMULATION) {
+            /* A field resumes before its SDK poll. A substep resumes at its
+             * simulation timestamp, not the next VBlank. */
+            ship_race_offer(&game.reports, (ShipRaceReport){
+                .at = ship_race_compat_stamp(&game.race_clock, race_sample != 0),
+                .held = ask.pad, .axes = {controllers->axes[0], controllers->axes[1]},
+                .brakes = controllers->airbrakes,
+                .connected = {!(ask.dev & DEV_UNPLUG(0)), second_pad && !(ask.dev & DEV_UNPLUG(1))},
+            }, !race_sample);
+        }
         spu_write_count = spu_uploads = 0;
         spu_writes_lost = false;
         ShipCpuPhase before_audio = ship_cpu_enter(SHIP_CPU_AUDIO);
@@ -1607,18 +1590,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
          * ends E's race part before the exit's mute and music fade. Menu
          * input waits for G's front end to name a screen. */
         const LinkPhase shown = phase == PHASE_RACE && race_phase == 99 ? PHASE_MENU : phase;
-        uint32_t until = 0;
-        if (race_tick_busy) {
-            /* SDK work in this tick crossed VBlank. Finish the tick before
-             * waiting for the next field or simulation deadline. */
-            until = 1;
-        } else if (schedule.deadline || race_sample) {
-            uint64_t next = clock->next_field;
-            if (schedule.deadline && schedule.deadline < next) next = schedule.deadline;
-            /* Resume immediately if SDK work crossed the deadline. Zero
-             * is reserved for legacy field-only pacing. */
-            until = next > clock->ticks ? (uint32_t)(next - clock->ticks) : 1;
-        }
+        const uint32_t until = ship_race_wake_delay(&schedule, race_tick_busy, race_sample != 0,
+                                                    clock->ticks, clock->next_field);
         before_audio = ship_cpu_enter(SHIP_CPU_AUDIO);
         const uint32_t spu_frames = (uint32_t)spu_take(spu_pcm, LINK_MAX_AUDIO);
         ship_cpu_enter(before_audio);

@@ -85,7 +85,7 @@ fail:
     return false;
 }
 
-static bool request(ShipSimInput *input)
+static bool request(ShipSimInput *input, bool field)
 {
     DemoCursor *cursor = &input->cursor;
     /* Stock checkpoints can extend a race beyond its last held word.
@@ -93,6 +93,15 @@ static bool request(ShipSimInput *input)
     if (demo_over(input->demo, cursor)) return false;
     demo_pad(input->demo, cursor, PHASE_RACE, UINT32_MAX);
     if (input->native) input->settings = cursor->settings;
+    if (input->settings.race_timing == LINK_TIMING_SIMULATION) {
+        ship_race_offer(&input->reports, (ShipRaceReport){
+            .at = field ? input->next_field : input->now,
+            .held = cursor->held, .axes = {cursor->controllers.axes[0], cursor->controllers.axes[1]},
+            .brakes = cursor->controllers.airbrakes,
+            .connected = {!(cursor->dev & DEV_UNPLUG(0)),
+                          demo_pads(input->demo) == 2 && !(cursor->dev & DEV_UNPLUG(1))},
+        }, field);
+    }
     return true;
 }
 
@@ -127,13 +136,13 @@ void ship_sim_input_bind(ShipSimInput *input, ShipControllerPoll *poll)
 static bool poll_field(ShipSimInput *input)
 {
     if (input->native) {
-        if (!request(input)) return false;
+        if (!request(input, true)) return false;
         input->field_at = input->next_field;
         input->next_field += ship_race_field_ticks(&input->phase);
     } else if (input->field >= 3u + input->begun && (input->update || !input->restarts)) {
         /* Release, line, then the first shared word. G sees that word one
          * field later. A changed race clock on frame 1 skips a tape word. */
-        if (!request(input)) return false;
+        if (!request(input, true)) return false;
         if (input->cursor.race_frames == 1 && (input->late || input->early || input->second))
             demo_skip(input->demo, &input->cursor);
         /* The host finishes on the request, one field before the stock
@@ -154,7 +163,7 @@ bool ship_sim_input_resume(ShipSimInput *input)
         if (!poll_field(input)) return false;
         input->pending_poll = false;
     }
-    return request(input);
+    return request(input, false);
 }
 
 static bool wait_deadline(ShipSimInput *input)
@@ -170,6 +179,14 @@ static void latch(ShipSimInput *input, ShipRaceInput *controls, bool substep)
     if (!substep) {
         controls->polls = (int32_t)(input->field - input->last_poll);
         input->last_poll = input->field;
+    }
+    if (input->settings.race_timing == LINK_TIMING_SIMULATION && (input->steps || input->scheduled_pal)) {
+        if (substep && !input->immediate) return;
+        const ShipRaceReport *sample = ship_race_report_at(&input->reports, input->now, input->immediate);
+        for (unsigned port = 0; port < 2; ++port)
+            controls->pad[port] = ship_race_report_pad(sample, port, &input->settings,
+                input->immediate ? NULL : input->poll, input->samples[port], &controls->brakes[port], substep);
+        return;
     }
     for (unsigned port = 0; port < 2; ++port) {
         if (input->immediate) {
@@ -244,8 +261,9 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_
          * latch wins, that poll falls inside the PAL update, *before*
          * its checkpoint, rather than in the following step's wait. */
         input->pending_poll = input->next_field == input->schedule.deadline + 1;
+        input->now = input->schedule.deadline;
         ship_race_schedule_begin(&input->schedule, input->schedule.deadline, input->steps);
-    }
+    } else input->now = input->field_at;
     ++input->update;
     latch(input, controls, false);
     return true;
@@ -254,6 +272,7 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_
 bool ship_sim_input_substep(ShipSimInput *input, ShipRaceInput *controls)
 {
     if (!wait_deadline(input)) return false;
+    input->now = input->schedule.deadline;
     ship_race_schedule_advance(&input->schedule);
     if (controls) latch(input, controls, true);
     return true;

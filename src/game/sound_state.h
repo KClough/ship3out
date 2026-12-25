@@ -56,6 +56,9 @@ typedef struct {
     void (*voice)(unsigned index, const ShipSoundChannel *channel, uint32_t dirty, bool muted);
     bool (*ended)(uint32_t mask);
     void (*reverb_depth)(uint8_t depth);
+#ifndef SHIP_PSX
+    void (*until)(uint64_t ticks);
+#endif
 } ShipSoundDriver;
 extern const ShipSoundDriver ship_sound_spu;
 
@@ -118,6 +121,16 @@ void ship_sound_play(ShipSoundState *sound, unsigned sample, int32_t volume,
 void ship_sound_update(ShipSoundState *sound, ShipCountdown countdown);
 /* Frame-end caller timing precedes the countdown read, even after a field wait. */
 void ship_frame_audio(ShipSoundState *sound, const CountdownState *countdown);
+
+#ifndef SHIP_PSX
+/* One ordered batch per update. Release masks and dirty voices already
+ * queue the commands; consume before the next update reuses those slots. */
+typedef struct {
+    uint64_t at;
+    ShipCountdown countdown;
+} ShipSoundEvent;
+void ship_sound_dispatch(ShipSoundState *sound, ShipSoundEvent event);
+#endif
 
 /* 801217f4: automatic protected slot, duration zero. Returns its index,
  * -1 on slot/primary exhaustion (leaving initialized fields intact), or the

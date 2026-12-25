@@ -21,6 +21,19 @@ typedef struct {
     int controller;
 } ShipRaceSnapshot;
 
+#ifndef SHIP_PSX
+/* Synchronous consumer of one borrowed view at a time. Only the retained
+ * scene or Classic packet stream can outlive consume(). */
+typedef struct ShipRaceOutput {
+    const ShipWorldSink *selection;
+    void (*begin)(ShipGame *);
+    void (*consume)(ShipGame *, const ShipRaceSnapshot *, bool first, const struct ShipRaceOutput *);
+    void (*submit)(ShipGame *, int32_t index);
+    void (*flip)(ShipGame *);
+    bool skip_scene;
+} ShipRaceOutput;
+#endif
+
 /* Both outputs may be NULL. Director views select their own world later. */
 void ship_game_race_update_view(ShipGame *, int32_t index, ShipRaceSnapshot *, const ShipWorldSink *selection);
 void ship_game_race_draw_view(ShipGame *, const ShipRaceSnapshot *, bool first, bool skip_scene);

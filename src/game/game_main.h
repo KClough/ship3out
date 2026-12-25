@@ -27,6 +27,9 @@
 #include "text_input.h"
 #include "motion_step.h"
 #include "race_schedule.h"
+#ifndef SHIP_PSX
+#include "race_reports.h"
+#endif
 #include "wipe/scene.h"
 
 /* Retail temp heap 80010000..800e2d00 (its 80053dc8 prefix holds startup
@@ -109,6 +112,9 @@ typedef struct ShipGame {
 
     ShipControllerPoll poll;
     ShipRaceClock race_clock; /* saved alongside the input latch in race_memory */
+#ifndef SHIP_PSX
+    ShipRaceReports reports;
+#endif
     ShipControlMap controls;
     bool immediate_race_input;
     ShipMotionStep motion_step;
@@ -243,7 +249,13 @@ typedef enum { SHIP_STEP_SKIP, SHIP_STEP_SAMPLE, SHIP_STEP_CAMERA, SHIP_STEP_MOT
 ShipRacePhase ship_game_race_phase(const ShipGame *, const ShipRaceTick *);
 void ship_game_race_clear_delay(ShipGame *);
 bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
+#ifdef SHIP_PSX
 bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
+#else
+struct ShipRaceOutput;
+bool ship_game_race_complete(ShipGame *, const struct ShipRaceOutput *, ShipRaceCommit);
+bool ship_game_race_present(ShipGame *, bool skip_scene, ShipRaceCommit);
+#endif
 int32_t ship_game_race_clock(ShipGame *);
 
 static inline bool ship_game_race_substep_actions(const ShipGame *game)

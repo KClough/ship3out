@@ -113,6 +113,15 @@ void ship_sound_reverb_activate(ShipSoundReverb *state)
     }
 }
 
+#ifndef SHIP_PSX
+static void until(uint64_t ticks)
+{
+    /* Device feedback is synchronous. DMA or an interrupt can already
+     * have taken the mixer past this event; never rewind it. */
+    if (ship_psyz_clock()->ticks < ticks) ship_psyz_advance_to(ticks);
+}
+#endif
+
 const ShipSoundDriver ship_sound_spu = {
     .initialize = initialize,
     .common_volume = common_volume,
@@ -126,4 +135,7 @@ const ShipSoundDriver ship_sound_spu = {
     .voice = voice,
     .ended = ended,
     .reverb_depth = reverb_depth,
+#ifndef SHIP_PSX
+    .until = until,
+#endif
 };

@@ -86,8 +86,13 @@ $(BUILD)/presentation-camera: tests/presentation_camera.c src/game/presentation_
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/game $(CFLAGS) $(LDFLAGS) -MMD -MP -o $@ $<
 -include $(BUILD)/presentation-camera.d
 
+$(BUILD)/race-schedule: tests/race_schedule.c src/game/race_schedule.h src/game/race_reports.h | $(BUILD)
+	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/game $(CFLAGS) $(LDFLAGS) -MMD -MP -o $@ $<
+-include $(BUILD)/race-schedule.d
+
 .PHONY: check-race-separation
-check-race-separation: $(BUILD)/ship3out $(BUILD)/ship3out-machine-g $(BUILD)/race-state-compare $(BUILD)/presentation-camera sim
+check-race-separation: $(BUILD)/ship3out $(BUILD)/ship3out-machine-g $(BUILD)/race-state-compare $(BUILD)/presentation-camera $(BUILD)/race-schedule sim
+	$(BUILD)/race-schedule
 	$(BUILD)/presentation-camera
 	python3 tests/race_separation.py $(BUILD) $(if $(ASSETS),"$(ASSETS)")
 

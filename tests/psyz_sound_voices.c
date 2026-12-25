@@ -261,15 +261,24 @@ static void generation_only(void)
     ship_sound_play(sound, 0, 128, 15, 15, 256, 0, 21, (ShipSoundPhase){0});
     ShipSoundSlot *effect = &sound->slots[sound->channels[21].owner];
     effect->lifetime = 2;
-    ship_frame_audio(sound, &(CountdownState){.halt = 1});
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 100, SHIP_COUNTDOWN_MUTED});
     assert(sound->mute_ticks == 4 && sound->channels[0].key_on_delay == 1);
     assert(effect->lifetime == 2 && !sound->channels[21].key_on_delay);
-    ship_frame_audio(sound, &(CountdownState){0});
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 200, SHIP_COUNTDOWN_OTHER});
     assert(effect->lifetime == 1 && !sound->channels[0].key_on_delay);
     ship_frame_audio(sound, &(CountdownState){0});
     assert(!effect->flags && !sound->channels[21].voice_flags);
     assert(sound->channels[0].voice_flags && completion->calls == 0);
     assert(ship_psyz_clock()->ticks == before);
+
+    /* With a device, wait for a future batch, but a late batch cannot
+     * move playback backwards. Neither waits for a picture. */
+    sound->driver = &ship_sound_spu;
+    sound->reverb.enabled = false;
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 100, SHIP_COUNTDOWN_OTHER});
+    assert(ship_psyz_clock()->ticks == before + 104);
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 80, SHIP_COUNTDOWN_OTHER});
+    assert(ship_psyz_clock()->ticks == before + 108);
 }
 
 static void engine_cases(ShipSoundPhase phase)

@@ -69,17 +69,17 @@ static void publish_pickups(ShipSceneSignals *scene)
     scene->pulse_count = 0;
 }
 
+static void sample_pads(ShipGame *game, ShipRaceInput *input,
+                        uint8_t samples[2][8], bool substep);
+
 bool ship_game_race_substep(ShipGame *game, unsigned phase)
 {
+    /* Original holds the controls latched at the start of this update.
+     * Reduced can see a new report at each integration deadline. */
     uint8_t samples[2][8];
     ShipRaceInput input = {0};
     if (game->immediate_race_input) {
-        for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
-            if (!ship_psyz_pad_snapshot(port, samples[port])) continue;
-            input.pad[port] = samples[port];
-            if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG)
-                input.brakes[port] = ship_psyz_pad_airbrakes(port);
-        }
+        sample_pads(game, &input, samples, true);
     }
     const bool advanced = ship_game_race_integrate(game, phase, game->immediate_race_input ? &input : NULL);
     publish_pickups(game->race.signals->scene);
@@ -118,6 +118,10 @@ bool ship_game_race_frame_input(ShipGame *game)
     if (clock->active) input.polls = (int32_t)clock->polls;
     clock->polls = 0;
     uint8_t samples[2][8];
+#ifndef SHIP_PSX
+    if (clock->active) sample_pads(game, &input, samples, false);
+    else
+#endif
     for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
         if (game->immediate_race_input) {
             memcpy(samples[port], (uint8_t[]){0, 0, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80}, 8);
@@ -152,6 +156,30 @@ bool ship_game_race_frame_input(ShipGame *game)
     }
 #endif
     return true;
+}
+
+static void sample_pads(ShipGame *game, ShipRaceInput *input, uint8_t samples[2][8], bool substep)
+{
+#ifdef SHIP_PSX
+    (void)substep;
+#else
+    const ShipRaceReport *report = game->race_clock.active ?
+        ship_race_report_at(&game->reports, game->race_clock.now, game->immediate_race_input) : NULL;
+#endif
+    for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
+#ifndef SHIP_PSX
+        if (report) {
+            input->pad[port] = ship_race_report_pad(report, port, &game->port_settings.values,
+                game->immediate_race_input ? NULL : &game->poll, samples[port], &input->brakes[port], substep);
+            continue;
+        }
+#endif
+        /* Only legacy substeps reach here. */
+        if (!ship_psyz_pad_snapshot(port, samples[port])) continue;
+        input->pad[port] = samples[port];
+        if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG)
+            input->brakes[port] = ship_psyz_pad_airbrakes(port);
+    }
 }
 
 void ship_game_race_publish_world(ShipGame *game)
@@ -273,6 +301,16 @@ bool ship_game_race_frame_end(ShipGame *game)
     return false;
 }
 
+#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
+static void flip_picture(ShipGame *game)
+{
+    ShipFrame *frame = &game->host->frame;
+    frame->scheduled_race = game->race_clock.active && !frame->pause_menu;
+    ship_frame_flip(&game->host->presentation, &game->host->resources.loading, game->fixed_race);
+    frame->scheduled_race = false;
+}
+#endif
+
 /* The authored object walk owns stamp transitions. Recording its ordered
  * result must never call a renderer while the walk is in progress. */
 void ship_game_race_update_view(ShipGame *game, int32_t i, ShipRaceSnapshot *snapshot, const ShipWorldSink *selection)
@@ -392,48 +430,66 @@ void ship_game_race_draw_view(ShipGame *game, const ShipRaceSnapshot *snapshot, 
 }
 #endif
 
-/* One visit per local racer in grid order. Split-screen shares mutable
- * event pools, so consume a completed visit before updating the next. */
+#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
+static void begin_view(ShipGame *game)
+{
+    SHIP_EMIT(game, "begin view", ship_game_race_view_begin(game));
+}
+
+static void consume_view(ShipGame *game, const ShipRaceSnapshot *snapshot, bool first, const ShipRaceOutput *output)
+{
+    SHIP_EMIT(game, "completed view",
+        ship_game_race_draw_view(game, snapshot, first, output->skip_scene));
+}
+
+static void submit_view(ShipGame *game, int32_t index)
+{
+    SHIP_EMIT(game, "submit", ship_frame_draw(&game->host->presentation, index));
+    game->host->renderer.scratch_only = false;
+}
+#endif
+
+#ifndef SHIP_NO_DISPLAY
+#ifdef SHIP_PSX
 bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_submit)(unsigned), unsigned update)
+#else
+bool ship_game_race_present(ShipGame *game, bool skip_scene, ShipRaceCommit timing)
+#endif
 {
     ShipGameRace *race = &game->race;
     const bool capture = ship_game_capturing(game);
-    bool first = true;
     if (capture) {
         /* Mark the picture, not the current halt value observed a field
          * later. A pause action can change halt while building its menu. */
+#ifdef SHIP_PSX
         game->host->frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
                                 race_countdown_state.countdown_phase == 0;
         game->host->frame.fast_menu = game->host->frame.pause_menu &&
                                (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
-#ifndef SHIP_NO_DISPLAY
+#else
+        game->host->frame.pause_menu = timing.pause_menu;
+        game->host->frame.fast_menu = timing.fast_menu;
+#endif
         race->visual->director = game->race_menu.director;
         if (race->visual->director)
             SHIP_EMIT(game, "spectator",
                 ship_game_watch_prepare(game));
-#endif
     }
+#ifdef SHIP_PSX
+    /* The console builds its ordering tables in place. No native sink,
+     * indirect calls or additional snapshot storage on its stack. */
+    bool first = true;
     for (int32_t i = 0; i < race_racer_count; ++i) {
         if (race_racers[i].local_view_slot == 0) continue;
         if (capture) SHIP_EMIT(game, "begin view", ship_game_race_view_begin(game));
         ship_game_race_view_menu(game);
         ShipRaceSnapshot snapshot;
         const ShipWorldSink *storage = capture && !ship_race_watch(race->visual) ? &ship_game_world_storage : NULL;
-#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
-        const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_VISIT);
-#endif
         SHIP_EMIT(game, "simulation visit",
             ship_game_race_update_view(game, i, capture ? &snapshot : NULL, storage));
-#if !defined(SHIP_PSX) && !defined(SHIP_NO_DISPLAY)
-        ship_cpu_enter(previous);
-#endif
         if (capture) {
-#ifndef SHIP_NO_DISPLAY
             SHIP_EMIT(game, "completed view",
                 ship_game_race_draw_view(game, &snapshot, first, skip_scene));
-#else
-            (void)skip_scene;
-#endif
             if (first && before_submit) before_submit(update);
         }
         ship_game_race_view_submit(game, i);
@@ -441,9 +497,63 @@ bool ship_game_race_complete(ShipGame *game, bool skip_scene, void (*before_subm
         first = false;
     }
     const bool restart = ship_game_race_frame_end(game);
+#else
+    const ShipRaceOutput output = {
+        .selection = capture && !ship_race_watch(race->visual) ? &ship_game_world_storage : NULL,
+        .begin = begin_view, .consume = consume_view, .submit = submit_view, .flip = flip_picture,
+        .skip_scene = skip_scene,
+    };
+    const bool restart = ship_game_race_complete(game, capture ? &output : NULL, timing);
+#endif
     if (capture) {
         game->host->frame.pause_menu = false;
         game->host->frame.fast_menu = false;
     }
     return restart;
 }
+#endif
+
+#ifndef SHIP_PSX
+bool ship_game_race_complete(ShipGame *game, const ShipRaceOutput *output, ShipRaceCommit timing)
+{
+    bool first = true;
+    /* Grid order is gameplay. Split-screen borrows shared event pools, so
+     * finish each visit before the next one changes those pools. */
+    for (int32_t i = 0; i < race_racer_count; ++i) {
+        if (race_racers[i].local_view_slot == 0) continue;
+        if (output) output->begin(game);
+        ship_game_race_view_menu(game);
+        ShipRaceSnapshot snapshot;
+        const ShipWorldSink *storage = output ? output->selection : NULL;
+        const bool capture = output != NULL;
+#ifndef SHIP_NO_DISPLAY
+        const ShipCpuPhase previous = ship_cpu_enter(SHIP_CPU_VISIT);
+#endif
+        SHIP_EMIT(game, "simulation visit",
+            ship_game_race_update_view(game, i, capture ? &snapshot : NULL, storage));
+#ifndef SHIP_NO_DISPLAY
+        ship_cpu_enter(previous);
+#endif
+        if (output) output->consume(game, &snapshot, first, output);
+        /* The first field can fall between the two authored visits,
+         * even without a display. Both listeners contribute to one mix. */
+        if (first) {
+            if (game->race_clock.active) ship_race_clock_advance(&game->race_clock, timing.audio_at);
+            if (timing.boundary) timing.boundary(game, timing.audio_at, timing.early);
+        }
+        if (output) output->submit(game, i);
+        game->race.first_view = 0;
+        first = false;
+    }
+    ship_game_race_listeners(game);
+    ship_sound_dispatch(&game->sound, (ShipSoundEvent){
+        .at = timing.audio_at,
+        .countdown = ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase),
+    });
+    game->race.event_page ^= 1;
+    if (output) output->flip(game);
+    if (game->race.exit_pending && race_countdown_state.run_on == 0) return true;
+    if (race_countdown_state.run_on) --race_countdown_state.run_on;
+    return false;
+}
+#endif

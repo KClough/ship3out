@@ -19,6 +19,8 @@ typedef struct {
 
     ShipControllerPoll *poll;
     ShipRaceSchedule schedule;
+    ShipRaceReports reports;
+    uint64_t now;
     uint64_t field_at, next_field;
     uint32_t phase, update, last_poll;
     bool begun, late, early, second, pending_poll;
