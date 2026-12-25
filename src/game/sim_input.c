@@ -1,6 +1,7 @@
 /* Race-only playback. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "sim_input.h"
 #include "sim_start.h"
+#include "race_entry.h"
 #include "pad_native.h"
 #include "wipe/dev.h"
 #include <stdio.h>
@@ -58,7 +59,7 @@ bool ship_sim_input_open(ShipSimInput *input, const char *path, const char *opti
         input->setup = *race;
         input->settings = demo_settings(demo);
         input->phase = race->pal_phase;
-        input->clock = 20;
+        input->clock = SHIP_DIRECT_RACE_CLOCK_MS;
     } else {
         if (!optional_setup) {
             fprintf(stderr, "%s: menu replay requires a race start\n", path);
@@ -127,9 +128,8 @@ static bool poll_field(ShipSimInput *input)
 {
     if (input->native) {
         if (!request(input)) return false;
-        const uint64_t ticks = PSX_FRAME_PAL_NUM + input->phase;
-        input->next_field += ticks / PSX_FRAME_PAL_DEN;
-        input->phase = ticks % PSX_FRAME_PAL_DEN;
+        input->field_at = input->next_field;
+        input->next_field += ship_race_field_ticks(&input->phase);
     } else if (input->field >= 3u + input->begun && (input->update || !input->restarts)) {
         /* Release, line, then the first shared word. G sees that word one
          * field later. A changed race clock on frame 1 skips a tape word. */
@@ -187,10 +187,13 @@ static void latch(ShipSimInput *input, ShipRaceInput *controls, bool substep)
 
 bool ship_sim_input_restart(ShipSimInput *input)
 {
-    /* A stock restart finishes the current PAL frame before reset. Loading
-     * then holds the pad for the two fields retiring the queued picture
-     * and the poll at the line. Only PHASE_RACE spends another word. */
-    if (!input->native && (!poll_field(input) || !poll_field(input))) return false;
+    /* Scheduled PAL leaves a flip one field away. Substeps flush the
+     * queue, so the halted frame submits and retires its own picture. */
+    if (!input->steps) {
+        unsigned fields = input->handoff == FROM_SUBSTEPS ? 2u + !input->early :
+                          input->handoff == FROM_SCHEDULED_PAL ? 1 : 2;
+        while (fields--) if (!poll_field(input)) return false;
+    }
     input->update = 0;
     input->begun = input->late = false;
     ++input->restarts;
@@ -204,31 +207,38 @@ bool ship_sim_input_next(ShipSimInput *input, ShipRaceInput *controls, bool can_
     if (!input->native && demo_has_next_part(input->demo, &input->cursor) &&
         demo_part_over(input->demo, &input->cursor)) return false;
     if (input->steps) {
-        if (can_step) {
-            if (!wait_deadline(input)) return false;
-        } else {
-            input->schedule = (ShipRaceSchedule){0};
-        }
+        if (can_step && !wait_deadline(input)) return false;
     } else {
         /* The first update normally runs on release; the next starts one
          * field later. A late second still leaves the third on its field. */
-        if (!input->update && input->restarts && !input->native) {
-            input->field += 2;
-            input->clock = (int32_t)((uint32_t)input->clock + 40u);
-        }
-        unsigned fields = 2;
-        if (!input->update) fields = 1 + input->begun + input->late;
-        else if (input->update == 1) fields = 1 + input->second;
-        else if (input->update == 2 && (input->early || input->second)) fields = 1;
+        unsigned fields = !input->update ? 1u + input->begun + input->late :
+                          ship_race_interval(input->update - 1, input->early || input->second);
+        /* Drain queued pictures before the line poll. A halt that cut
+         * short a scheduled interval leaves two pictures instead of one.
+         * Native tapes spend a word per field; stock tapes hold the pad. */
+        if (!input->update && input->restarts && input->handoff != FROM_SUBSTEPS)
+            fields += input->handoff == FROM_SCHEDULED_PAL ? 4 : 2;
+        if (input->scheduled_pal && !can_step) fields = 1;
+        /* A paused update following a substep flush has no warm-up flip. */
+        if (input->update && input->handoff == FROM_SUBSTEPS) fields = 2;
+        if (input->update == 1 && input->second) ++fields;
         for (unsigned i = 0; i < fields; ++i)
             if (!poll_field(input)) return false;
     }
     const uint32_t flags = input->settings.flags;
     if (input->native && !input->update) input->early = ship_race_early_flip(flags);
     input->steps = can_step ? (flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT : 0;
-    input->immediate = (input->steps || (can_step && input->settings.pal_snapshot)) &&
+    input->handoff = can_step ? CONTINUOUS_PAL : input->scheduled_pal ? FROM_SCHEDULED_PAL :
+                     input->schedule.steps ? FROM_SUBSTEPS : CONTINUOUS_PAL;
+    input->scheduled_pal = can_step && !input->steps && input->settings.race_timing == LINK_TIMING_SIMULATION;
+    if (!input->steps) input->schedule = (ShipRaceSchedule){0};
+    input->immediate = (input->steps || (can_step && input->settings.race_timing >= LINK_TIMING_SNAPSHOT)) &&
                        (flags & LINK_SETTINGS_INPUT_LAG) && !(flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL);
     if (input->steps) {
+        /* Every new schedule starts at the release field, including
+         * pre-scheduler recordings that restart mid-tape. */
+        if (!input->schedule.steps)
+            input->schedule.deadline = input->field_at;
         /* The step clock starts at phase zero; the PAL bus keeps the
          * recorded phase. The two can differ by one CPU tick. When the
          * latch wins, that poll falls inside the PAL update, *before*

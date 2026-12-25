@@ -138,6 +138,13 @@ static void print_settings(FILE *out, const LinkSettings *s)
             s->draw_distance, s->r_resolution, s->r_box);
 }
 
+static void print_video_settings(FILE *out, const LinkSettings *s)
+{
+    fprintf(out, " %u %u %u %u", s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
+    if (s->race_timing) fprintf(out, " %u", s->race_timing);
+    fputc('\n', out);
+}
+
 /* The session's opening lines: settings, card state, playlist seed, card
  * bytes and game options. */
 static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *original, unsigned state,
@@ -147,8 +154,8 @@ static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *or
     d->music_seed = music_seed;
     fputs("session ", d->out);
     print_settings(d->out, s);
-    fprintf(d->out, " %u %u %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices, s->video_preset,
-            s->pal_snapshot);
+    fprintf(d->out, " %u", state);
+    print_video_settings(d->out, s);
     if (music_seed) fprintf(d->out, "music-seed %08" PRIx32 "\n", music_seed);
     fputs("# Native driving: actions MASK REQUESTS [AXES1 AXES2 RUMBLE AIRBRAKES]; "
           "MASK is a RaceAction bitset per player.\n", d->out);
@@ -317,6 +324,30 @@ const uint8_t *demo_race_ghost(const Demo *d)
 LinkSettings demo_settings(const Demo *d)
 {
     return d->session;
+}
+
+void demo_apply_profile(Demo *d, const LinkSettings *profile)
+{
+    /* A run carries a complete port snapshot, even when only the bindings
+     * changed. Keep its input layout, menu protocol and field ordering. */
+    const uint32_t mask = LINK_SETTINGS_SIM_RATE | LINK_SETTINGS_SIM_MASK | LINK_SETTINGS_INPUT_LAG |
+        LINK_SETTINGS_INPUT_LAG_ORIGINAL | LINK_SETTINGS_R_PROJECTION | LINK_SETTINGS_R_VSYNC_OFF |
+        LINK_SETTINGS_PRESENTATION | LINK_SETTINGS_PRESENTATION_ORIGINAL | LINK_SETTINGS_MUSIC |
+        LINK_SETTINGS_FULLSCREEN | LINK_SETTINGS_TURBO;
+    for (size_t i = 0; i <= d->run_n; ++i) {
+        LinkSettings *s = i ? &d->runs[i - 1].settings : &d->session;
+        s->flags = (s->flags & ~mask) | (profile->flags & mask);
+        s->race_timing = profile->race_timing;
+        s->scale = profile->scale;
+        s->aspect = profile->aspect;
+        s->dither = profile->dither;
+        s->draw_distance = profile->draw_distance;
+        s->r_resolution = profile->r_resolution;
+        s->r_box = profile->r_box;
+        s->r_fps = profile->r_fps;
+        s->r_box_limit = profile->r_box_limit;
+        if (s->video_preset) s->video_preset = profile->video_preset;
+    }
 }
 
 int demo_session(const Demo *d)
@@ -531,8 +562,7 @@ static void record_settings(Demo *d, const LinkSettings *settings)
         d->session = *settings;
         fputs("port ", d->out);
         print_settings(d->out, settings);
-        fprintf(d->out, " %u %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
-                settings->video_preset, settings->pal_snapshot);
+        print_video_settings(d->out, settings);
     }
 }
 
@@ -939,7 +969,8 @@ static bool valid_settings(const LinkSettings *s)
         (inputs < 2 * LINK_INPUT_DEVICE_SELECT && p1 < INPUT_DEVICE_COUNT && p2 < INPUT_DEVICE_COUNT);
     const unsigned preset = s->video_preset & ~VIDEO_HAS_CUSTOM;
     if (s->video_preset && (preset < VIDEO_CLASSIC || preset > VIDEO_CUSTOM)) return false;
-    return s->pal_snapshot <= 1 && (s->flags & LINK_SETTINGS_ENABLED) && s->scale <= max && s->aspect <= ASPECT_OFF &&
+    return s->race_timing <= LINK_TIMING_SIMULATION && (s->flags & LINK_SETTINGS_ENABLED) &&
+           s->scale <= max && s->aspect <= ASPECT_OFF &&
            s->dither <= COLOUR_TRUE && (s->draw_distance <= SCENE_DRAW_ALL || s->draw_distance == SCENE_DRAW_ORIGINAL) &&
            s->r_resolution <= R_SCALE_MAX && s->r_box <= R_SCALE_MAX &&
            s->r_fps < R_FPS_COUNT && s->r_box_limit <= R_SCALE_MAX &&
@@ -982,7 +1013,7 @@ Demo *demo_load(const char *path, char *err, size_t len)
             ok = !d->run_n && !s->flags && d->part_n == 1 &&
                  sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
                         &s->dither, &s->draw_distance, &s->r_resolution, &s->r_box, &d->card_state,
-                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->pal_snapshot) >= 8 &&
+                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->race_timing) >= 8 &&
                  valid_settings(s) &&
                  (d->card_state & DEMO_CARD_MASK) <= 2 && d->card_state <= (DEMO_CARD_AUTO | 2);
             current = *s;
@@ -1031,12 +1062,12 @@ Demo *demo_load(const char *path, char *err, size_t len)
             current.r_box_limit = 0;
             current.input_devices = 0;
             current.video_preset = 0;
-            current.pal_snapshot = 0;
+            current.race_timing = LINK_TIMING_RETAIL;
             ok = d->session.flags &&
                  sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
                         &current.aspect, &current.dither, &current.draw_distance, &current.r_resolution,
                         &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices,
-                        &current.video_preset, &current.pal_snapshot) >= 7 && valid_settings(&current);
+                        &current.video_preset, &current.race_timing) >= 7 && valid_settings(&current);
         } else if (!strncmp(text, "controls ", 9)) {
             ok = (current.input_devices & LINK_INPUT_ACTION_MENU) != 0 &&
                  read_input_menu(d, text + 9, &input_menu, current.input_devices);

@@ -287,8 +287,14 @@ typedef struct {
     uint32_t r_box_limit;      /* largest raster scale on the box grid; 0 in older demos */
     uint32_t input_devices;   /* control layout and per-port brake settings, or legacy input selectors */
     uint32_t video_preset;    /* VideoPreset | VIDEO_HAS_CUSTOM; zero keeps the recorded pre-preset layout */
-    uint32_t pal_snapshot;    /* Reduced lag bypasses stick settling; absent in old recordings */
+    uint32_t race_timing;     /* Versioned input and clock policy, zero in original tapes */
 } LinkSettings;
+
+enum {
+    LINK_TIMING_RETAIL,       /* filtered sticks and SDK timing */
+    LINK_TIMING_SNAPSHOT,     /* Reduced bypasses stick settling */
+    LINK_TIMING_SIMULATION,   /* simulation supplies field and step deadlines */
+};
 
 static inline OsdMode link_osd_mode(const LinkSettings *settings)
 {
@@ -679,6 +685,7 @@ enum {
     LINK_RACE_HIDE_HUD = 2048,
     LINK_RACE_DIRECTOR_CLEARANCE = 4096, /* Only the Remastered pane can move off the authored path. */
     LINK_RACE_HISTORY = 8192, LINK_RACE_PRACTICE = 16384,
+    LINK_RACE_HIDE_MUSIC_TITLE = 32768,
 };
 /* Includes VBlank requests between detached physics steps. */
 enum { LINK_HISTORY_WORDS = 10000 };

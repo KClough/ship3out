@@ -2,6 +2,7 @@
 #define SHIP_CLI_H
 
 #include "wipe/config.h"
+#include "wipe/demo.h"
 
 typedef struct { uint32_t lo, hi; } FrameRange;
 
@@ -19,6 +20,7 @@ typedef struct {
     unsigned race_view;
     bool no_save, isolated, headless, print_config, list_adapters;
     bool verbose, g_process, os_file_picker, legacy, no_verify, decoupled;
+    Demo *recorded; /* --replay-settings: loaded before video overrides */
 } Cli;
 
 /* Returns -1 to launch, otherwise the exit status. The caller frees ranges. */

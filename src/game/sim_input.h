@@ -19,9 +19,11 @@ typedef struct {
 
     ShipControllerPoll *poll;
     ShipRaceSchedule schedule;
-    uint64_t next_field;
+    uint64_t field_at, next_field;
     uint32_t phase, update, last_poll;
     bool begun, late, early, second, pending_poll;
+    bool scheduled_pal;
+    enum { CONTINUOUS_PAL, FROM_SCHEDULED_PAL, FROM_SUBSTEPS } handoff;
     uint8_t samples[2][8];
 } ShipSimInput;
 

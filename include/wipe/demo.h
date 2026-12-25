@@ -124,6 +124,8 @@ typedef struct {
 } DemoMark;
 
 Demo *demo_load(const char *path, char *err, size_t len);
+/* Apply the viewer's profile without changing recorded controls or boot state. */
+void demo_apply_profile(Demo *d, const LinkSettings *profile);
 /* The browser reads only the header for listing, and loads the full tape on play. */
 bool demo_race_preview(const char *path, LinkRaceSetup *race);
 bool demo_recording_path(char *path, size_t size, const char *directory, const char *name);

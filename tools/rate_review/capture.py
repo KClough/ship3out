@@ -33,7 +33,7 @@ def require(ok, message):
 def run(work, tape, script=None):
     cmd = [BUILD / 'ship3out', '--g-process', '--isolated', '--headless', '--turbo', '--music', 'off',
            '--view', 'r', '--fps', 'pal', '--resolution', '2x' if script else '1x', '--r-aspect', '16:9',
-           '--draw-distance', 'original', '--hud', 'off', '--no-verify', '--replay', tape]
+           '--draw-distance', 'original', '--hud', 'off', '--no-verify', '--replay', tape, '--replay-settings']
     if script:
         (work / 'commands').write_text('\n'.join(script) + '\n')
         cmd += ['--dev', work / 'fifo']

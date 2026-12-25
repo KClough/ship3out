@@ -1,5 +1,6 @@
 #include "cli.h"
 #include "wipe/platform.h"
+#include "wipe/scene.h"
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_version.h>
 #include <errno.h>
@@ -18,7 +19,7 @@ typedef enum {
     SETTING, VIDEO, REMASTERED, BINDING, HELP, ALL, VERSION, CONFIG, NO_CONFIG, NO_SAVE,
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
     RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
-    REPLAY, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
+    REPLAY, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
     SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, DEV, VIDEO_SIZE
 } Kind;
 
@@ -111,6 +112,7 @@ static const Option options[] = {
 #ifdef SHIP_VIDEO
     {RECORDING, VIDEO_SIZE, "video-resolution", "WIDTHxHEIGHT", "Render and record at an even size from 256x144 to 3840x2160", 0, true},
 #endif
+    OPT(RECORDING, REPLAY_SETTINGS, "replay-settings", NULL, "Use recorded game timing and initial video profile"),
     OPT(RECORDING, VERIFY_OFF, "no-verify", NULL, "Skip replay picture checks, not input completion"),
     OPT(RECORDING, POLICY, "recording", "ask|auto|off", "Prompt, autosave or disable race captures"),
     OPT(RECORDING, RECORDINGS, "recordings-dir", "DIR", "Override the race recording directory"),
@@ -337,6 +339,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     bool positional = false, no_config = false, have_assets = false, launch = false;
     bool video_driver = false;
     const char *renderer = NULL;
+    bool replay_settings = false;
     VideoPreset preset = 0;
     ViewList view = {0};
     size_t count = 0;
@@ -435,6 +438,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             break;
         }
 #endif
+        case REPLAY_SETTINGS: replay_settings = true; break;
         case VERIFY_OFF: cli->no_verify = true; break;
         case RECORDINGS: cli->recordings_dir = v; break;
         case CAMERA: case HUD: {
@@ -461,6 +465,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         default: count++; break;
         }
     }
+    if (replay_settings && !cli->replay) return error("--replay-settings requires --replay");
     if (cli->no_verify && !cli->replay) return error("--no-verify requires --replay");
     if (cli->config && (no_config || cli->isolated)) return error("--config conflicts with --no-config or --isolated");
     if (cli->isolated && cli->import_image) return error("--isolated cannot import assets");
@@ -485,6 +490,31 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     config_remember_custom(cfg, TIMING_C);
     config_remember_custom(cfg, TIMING_R);
     const Config saved = *cfg;
+    if (replay_settings) {
+        char message[256];
+        cli->recorded = demo_load(cli->replay, message, sizeof message);
+        if (!cli->recorded) {
+            fprintf(stderr, "%s\n", message);
+            return 1;
+        }
+        /* Legacy field tapes have no session. Native timing stays on the
+         * input stream; explicit viewer options can still change the picture. */
+        if (demo_session(cli->recorded) >= 0) {
+            const LinkSettings s = demo_settings(cli->recorded);
+            const bool r = (s.flags & LINK_SETTINGS_R_PROJECTION) != 0;
+            if (!view.cell_count && !renderer && !preset) view_from_text(r ? "r" : "c", &view);
+            cfg->video[r ? TIMING_R : TIMING_C] = (VideoProfile){
+                .fps = s.r_fps, .steps = (s.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT,
+                .color = s.dither, .aspect = s.aspect,
+                .vsync = R_VSYNC_REQUIRED || !(s.flags & LINK_SETTINGS_R_VSYNC_OFF),
+                .input_lag_original = !(s.flags & LINK_SETTINGS_INPUT_LAG) ||
+                                      (s.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL),
+                .draw_distance = s.draw_distance == SCENE_DRAW_ALL ? SCENE_DRAW_ALL : SCENE_DRAW_ORIGINAL,
+                .resolution = !r && s.r_resolution > CLASSIC_SCALE_MAX ? CLASSIC_SCALE_MAX : s.r_resolution,
+                .box = r ? s.r_box : 0,
+            };
+        }
+    }
     if (preset) {
         const bool classic = preset == VIDEO_CLASSIC || preset == VIDEO_IMPROVED;
         const char *target = classic ? "classic" : "remastered";
@@ -620,6 +650,9 @@ int cli_parse(Cli *cli, Config *cfg, int argc, char **argv)
     if (!settings) return 1;
     const int status = parse(cli, cfg, argc, argv, settings);
     free(settings);
-    if (status >= 0) free(cli->ranges);
+    if (status >= 0) {
+        free(cli->ranges);
+        if (cli->recorded) demo_close(cli->recorded);
+    }
     return status;
 }

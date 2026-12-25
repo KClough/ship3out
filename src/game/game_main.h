@@ -26,6 +26,7 @@
 #include "port_settings.h"
 #include "text_input.h"
 #include "motion_step.h"
+#include "race_schedule.h"
 #include "wipe/scene.h"
 
 /* Retail temp heap 80010000..800e2d00 (its 80053dc8 prefix holds startup
@@ -107,6 +108,7 @@ typedef struct ShipGame {
     ShipExecutableData executable;
 
     ShipControllerPoll poll;
+    ShipRaceClock race_clock; /* saved alongside the input latch in race_memory */
     ShipControlMap controls;
     bool immediate_race_input;
     ShipMotionStep motion_step;
@@ -177,7 +179,7 @@ typedef struct ShipGame {
     /* A race demo resumes via the normal pause exit, never by sending menu buttons.
      * `updates` counts the pause updates within this ask, `resumed` is its exit. */
     struct {
-        bool blind, watching, director, hide_hud, practice;
+        bool blind, watching, director, hide_hud, hide_music_title, practice;
         bool save_requested, save_offered;
         uint32_t save_status;
         uint32_t updates;
@@ -240,7 +242,6 @@ bool ship_game_race_can_step(const ShipGame *);
 typedef enum { SHIP_STEP_SKIP, SHIP_STEP_SAMPLE, SHIP_STEP_CAMERA, SHIP_STEP_MOTION } ShipRacePhase;
 ShipRacePhase ship_game_race_phase(const ShipGame *, const ShipRaceTick *);
 void ship_game_race_clear_delay(ShipGame *);
-uint64_t ship_game_banner_time(const ShipGame *);
 bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
 bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
 int32_t ship_game_race_clock(ShipGame *);

@@ -213,8 +213,9 @@ static bool compare(Sample *host, Sample *sim)
 
 int main(int argc, char **argv)
 {
-    if (argc != 3) {
-        fprintf(stderr, "usage: race-state-compare HOST.bin SIM.bin\n");
+    const bool first_session = argc == 4 && !strcmp(argv[3], "--first-session");
+    if (argc != 3 && !first_session) {
+        fprintf(stderr, "usage: race-state-compare HOST.bin SIM.bin [--first-session]\n");
         return 2;
     }
     static Stream host, sim;
@@ -229,6 +230,13 @@ int main(int argc, char **argv)
         int x = next_sample(&host, &a), y = next_sample(&sim, &b);
         if (x < 0 || y < 0) return 2;
         if (!x && !y) break;
+        /* A race-only simulator cannot drive the frontend. Require the
+         * matched exit AND a well-formed next entry, never a prefix match. */
+        if (first_session && x && !y && prev.boundary == SEM_AT_SESSION_EXIT &&
+            a.key.boundary == SEM_AT_SESSION_ENTER && follows(prev, a.key)) {
+            printf("Additional host session %" PRIu32 " not simulated\n", a.key.session);
+            break;
+        }
         if (!x || !y || a.key.boundary != b.key.boundary || a.key.session != b.key.session ||
             a.key.start != b.key.start || a.key.update != b.key.update) {
             fputs("host: ", stderr);

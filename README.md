@@ -130,7 +130,17 @@ Classic shows the original PAL pictures even for an 8× recording. For Stock PAL
 view, use `--record-legacy FILE`. For individual races, `--recording ask|auto|off`
 controls saving and `--recordings-dir DIR` chooses the folder.
 
-`--replay FILE` checks recorded pictures and exits after playback.
+`--replay FILE` uses your configured video, simulation rate and input lag,
+including command-line overrides. It checks recorded pictures and exits after playback.
+Native recordings count input requests, not elapsed time: changing the rate
+can change the driving line and race duration. Use `--replay-settings` with
+`--replay FILE` to restore recorded game timing and the initial video profile.
+You can still override the viewer separately. Both modes keep recorded controls,
+seeds and starting state. Legacy field recordings stay on Stock PAL.
+Explicit recording and replay hide the song-title popup so a different
+playlist won't change picture checks. Music still plays. Automatic race
+recording leaves the popup visible during live play.
+
 `--director-camera on|off` and `--hud on|off` set the starting camera and
 HUD (defaults: off and on) for all views. During a race, F8 switches the
 camera and F9 toggles the HUD across all panes. Emulator comparisons use

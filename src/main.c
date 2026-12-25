@@ -2637,7 +2637,7 @@ static LinkSettings game_settings(const Config *cfg, unsigned box_limit, OsdMode
                          LINK_SETTINGS_INPUT_LAG |
                          (profile->input_lag_original ? LINK_SETTINGS_INPUT_LAG_ORIGINAL : 0) : 0),
         .scale = (uint32_t)cfg->scale, .aspect = profile->aspect, .dither = profile->color,
-        .pal_snapshot = live,
+        .race_timing = live ? LINK_TIMING_SIMULATION : LINK_TIMING_RETAIL,
         .draw_distance = cfg->view.cells[0].classic || box_limit ? profile->draw_distance : 0,
         .r_resolution = cfg->view.cells[0].classic ? classic_scale(profile->resolution) : profile->resolution,
         .r_box = profile->box,
@@ -3080,8 +3080,8 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    Demo *played = NULL, *recording = NULL;
-    if (play_path) {
+    Demo *played = cli.recorded, *recording = NULL;
+    if (play_path && !played) {
         char err[256];
         if (!(played = demo_load(play_path, err, sizeof err))) {
             log_printf(stderr, LOG_DIFFERENCE, "%s\n", err);
@@ -3138,6 +3138,12 @@ int main(int argc, char **argv)
     /* Live solo game keeps both ports connected for menu mode changes.
      * CLI playback and legacy runs keep their recorded or configured ports. */
     const unsigned pad_count = played ? demo_pads(played) : solo_game && !record_legacy ? 2 : cfg.pads;
+    if (exact_playback && !cli.recorded) {
+        const bool remastered = cfg.view.cells[0].r;
+        const LinkSettings launch = game_settings(&cfg, remastered ? R_SCALE_MAX : 0, cfg.osd_mode,
+                                                   turbo, remastered, true, true, pad_count);
+        demo_apply_profile(played, &launch);
+    }
     setenv("SHIP3OUT_PADS", pad_count == 2 ? "2" : "1", 1);
     /* Field-indexed recordings run on PAL fields (see race_steps). Never
      * apply this constraint to the editable renderer profile. */
@@ -3316,8 +3322,8 @@ int main(int argc, char **argv)
     if (card) setenv("SHIP3OUT_CARD", card, 1);
     uint32_t music_seed = exact_playback ? demo_music_seed(played) : 0;
     const bool capture_native = game_only && !play_path && !record_legacy;
-    /* The song title is part of the picture. Shuffle unseeded autosaves
-     * only when neither producing nor replaying picture checks. */
+    /* Preserve the recorded shuffle sequence. Unchecked saved races
+     * without a playlist seed can still shuffle on each viewing. */
     if (capture_native || (race_demo && !music_seed && !rerecord && !demo_check_count(played))) {
         SDL_Time now = 0;
         SDL_GetCurrentTime(&now);
@@ -4782,6 +4788,9 @@ int main(int argc, char **argv)
                                 .resume = playing && m->cursor.resume ? *m->cursor.resume : (LinkRaceResume){0},
                                 .adapters = adapter_prompt };
                 ask.race_demo |= race_view;
+                /* Explicit recordings and playback must not draw local track
+                 * metadata. Background race capture leaves live play alone. */
+                if (record_path || play_path || watched) ask.race_demo |= LINK_RACE_HIDE_MUSIC_TITLE;
                 if (profile_history || (time_enabled && (!watched || timeline.loading))) ask.race_demo |= LINK_RACE_HISTORY;
                 if (restore_start || (!playing && timeline.practice)) ask.race_demo |= LINK_RACE_PRACTICE;
                 dev.ask[i] = 0; /* dev: */

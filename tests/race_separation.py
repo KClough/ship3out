@@ -31,9 +31,18 @@ def variants(root):
     if not session:
         raise ValueError('porta-kora-pal8x.dmo: missing session flags')
     flags = int(session[1]) & ~(0xf << 17)
-    for rate in range(1, 9):
+    # At PAL cadence these inputs wreck the ship and cross a restart.
+    for rate in range(9):
         path = root / f'native-{rate}x.dmo'
         path.write_text(native[:session.start(1)] + str(flags | (rate << 17)) + native[session.end(1):])
+        yield path
+
+    # Same session and input words with simulation-owned timing. PAL can
+    # end between fields; 3× and 8× exercise fractional input deadlines.
+    for rate in (0, 3, 8):
+        path = root / f'clock-{rate}x.dmo'
+        header = native[:session.start(1)] + str(flags | (rate << 17)) + native[session.end(1):]
+        path.write_text(re.sub(r'^session .+$', r'\g<0> 2', header, count=1, flags=re.MULTILINE))
         yield path
 
     # Stock input reaches the controller one field after the request.
@@ -78,14 +87,28 @@ def run(command, **env):
     return result.stdout
 
 
+def compare_direct(build, assets, tape):
+    # Picture verification covers the whole host tape. The standalone
+    # input contains one grid, including any in-race restarts.
+    with TemporaryDirectory() as directory:
+        host, sim = Path(directory) / 'host.bin', Path(directory) / 'sim.bin'
+        source = ['--disc', assets] if assets.is_file() else [assets]
+        run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo',
+             '--preset', 'classic', '--replay', tape, '--replay-settings', '--fps', 'pal'],
+            SHIP3OUT_RACE_AUDIT=host)
+        run([build / 'ship3out-sim', assets, tape.with_name('input.dmo')], SHIP3OUT_RACE_AUDIT=sim)
+        return run([build / 'race-state-compare', host, sim, '--first-session'])
+
+
 def compare(build, assets, tape):
     with TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         start, host, sim = root / 'start', root / 'host.bin', root / 'sim.bin'
         source = ['--disc', assets] if assets.is_file() else [assets]
         run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', 'c',
-             '--replay', tape, '--fps', 'pal', '--no-verify'],
+             '--replay', tape, '--replay-settings', '--fps', 'pal', '--no-verify'],
             SHIP3OUT_RACE_SETUP=start, SHIP3OUT_RACE_AUDIT=host,
+            SHIP3OUT_CLOCK_AUDIT='1',
             **({'SHIP3OUT_DRAW_AUDIT': '1'} if tape.name in ('native-1x.dmo', 'native-8x.dmo') else {}))
         summary = run([build / 'ship3out-sim', assets, tape, start], SHIP3OUT_RACE_AUDIT=sim)
         run([build / 'race-state-compare', host, sim])
@@ -93,7 +116,7 @@ def compare(build, assets, tape):
             for view, resolution in (('c', '--c-resolution'), ('r', '--resolution')):
                 observed = root / f'director-{view}.bin'
                 run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
-                     '--replay', tape, '--fps', 'pal', '--no-verify', '--director-camera', 'on', '--hud', 'off',
+                     '--replay', tape, '--replay-settings', '--fps', 'pal', '--no-verify', '--director-camera', 'on', '--hud', 'off',
                      '--draw-distance', 'full', resolution, '2x'], SHIP3OUT_RACE_AUDIT=observed,
                     SHIP3OUT_DRAW_AUDIT='1')
                 run([build / 'race-state-compare', observed, sim])
@@ -102,7 +125,7 @@ def compare(build, assets, tape):
                 # Ten-update intervals, then irregular gaps and repeated draws.
                 observed = root / f'scheduled-{view}.bin'
                 output = run([build / 'ship3out', *source, '--isolated', '--headless', '--turbo', '--view', view,
-                              '--replay', tape, '--fps', 'pal', '--no-verify'], SHIP3OUT_RACE_AUDIT=observed,
+                              '--replay', tape, '--replay-settings', '--fps', 'pal', '--no-verify'], SHIP3OUT_RACE_AUDIT=observed,
                              SHIP3OUT_PRESENT_PATTERN='100000000010000000003002011', SHIP3OUT_RETAIN_CHECK='1')
                 if not re.search(r'Retained scene \d+ after \d+: 100 matching redraws', output):
                     raise RuntimeError(f'{view}: missing retained-scene check: {output[-500:]}')
@@ -124,10 +147,20 @@ def main():
     parser.add_argument('build', type=Path, metavar='BUILD')
     default = Path(os.getenv('XDG_DATA_HOME', Path.home() / '.local/share')) / 'ship3out/assets'
     parser.add_argument('assets', type=Path, metavar='ASSETS_OR_CHD', nargs='?', default=default)
+    parser.add_argument('--corpus', type=Path, help='check direct input.dmo/picture.dmo pairs instead')
     args = parser.parse_args()
     build, assets = args.build.resolve(), args.assets.resolve()
     if not assets.is_dir() and not assets.is_file():
         parser.error(f'not an asset directory or disc: {assets}')
+    if args.corpus:
+        tapes = sorted(args.corpus.resolve().glob('*/picture.dmo'))
+        if not tapes:
+            parser.error('no direct race fixtures found')
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            jobs = [pool.submit(compare_direct, build, assets, tape) for tape in tapes]
+            for i, (tape, job) in enumerate(zip(tapes, jobs), 1):
+                print(f'{i}/{len(tapes)} {tape.parent.name}: {job.result().strip()}', flush=True)
+        return 0
 
     with TemporaryDirectory() as directory:
         root = Path(directory).resolve()

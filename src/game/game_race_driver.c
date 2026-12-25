@@ -15,6 +15,7 @@
 #include "ship_abort.h"
 #include "cpu_profile.h"
 #include "pal.h"
+#include <stdio.h>
 #include <string.h>
 #ifdef SHIP_PSX
 #include "psx.h"
@@ -38,6 +39,7 @@ void ship_game_race_exit(ShipGame *game, bool reset_session)
     /* The music fade can run the loading callback before race_main returns.
      * Its display barriers belong to VBlank, not the live race deadline. */
     game->fixed_race = false;
+    game->race_clock = (ShipRaceClock){0};
     ship_frame_reset(&game->host->frame);
     ship_frame_mask(&game->host->frame, 0);
     ship_frame_resize(&game->host->frame, ship_temp_heap, 2);
@@ -53,6 +55,7 @@ int32_t ship_game_race_clock(ShipGame *game)
      * The ordinary two-field queue still owns setup and menus. */
     if (game->host->frame.period < 2) return (int32_t)psx_tick_ms;
 #endif
+    if (game->race_clock.active) return (int32_t)game->race_clock.milliseconds;
     return ship_controller_clock(&game->poll, &game->host->frame);
 }
 
@@ -105,6 +108,15 @@ bool ship_game_race_frame_input(ShipGame *game)
 #endif
     ShipRaceInput input = {0};
     while (ship_controller_take(&game->poll, &game->host->frame)) ++input.polls;
+    ShipRaceClock *clock = &game->race_clock;
+    if (clock->shadow && ((uint32_t)game->poll.clock != clock->milliseconds ||
+                          (int32_t)clock->polls != input.polls)) {
+        fprintf(stderr, "race clock mismatch at update %d: expected %u ms/%u polls, got %d ms/%d polls\n",
+                race->frame_clock, clock->milliseconds, clock->polls, game->poll.clock, input.polls);
+        abort();
+    }
+    if (clock->active) input.polls = (int32_t)clock->polls;
+    clock->polls = 0;
     uint8_t samples[2][8];
     for (unsigned port = 0; port < (race_split_screen ? 2u : 1u); ++port) {
         if (game->immediate_race_input) {
@@ -195,19 +207,6 @@ void ship_game_race_view_begin(const ShipGame *game)
         ship_effect_banks(&game->race.visual->effect_banks, 0, game->entry.track_id,
                           (int16_t)game->host->frame.index, &game->race.weather.state, &game->race.backdrop.state);
 }
-
-/* Only the music label uses wall time. Locked recordings use the field
- * counter so an identical recording has an identical fly-by. */
-uint64_t ship_game_banner_time(const ShipGame *game)
-{
-#ifndef SHIP_PSX
-    if (game->port_settings.values.input_devices & LINK_INPUT_SIM_LOCKED)
-        return ship_psyz_clock()->fields * UINT64_C(20000000);
-#else
-    (void)game;
-#endif
-    return ship_cpu_now();
-}
 #endif
 
 void ship_game_race_clear_delay(ShipGame *game)
@@ -261,8 +260,14 @@ bool ship_game_race_frame_end(ShipGame *game)
     ship_game_race_listeners(game);
     ship_frame_audio(&game->sound, &race_countdown_state);
     game->race.event_page ^= 1;
-    if (ship_game_capturing(game))
+    if (ship_game_capturing(game)) {
+        /* Native PAL still queues its picture for scanout, but the simulation
+         * sets the next update time. Pause menus keep their own pacing. */
+        ShipFrame *frame = &game->host->frame;
+        frame->scheduled_race = game->race_clock.active && !frame->pause_menu;
         ship_frame_flip(&game->host->presentation, &game->host->resources.loading, game->fixed_race);
+        frame->scheduled_race = false;
+    }
     if (game->race.exit_pending && race_countdown_state.run_on == 0) return true;
     if (race_countdown_state.run_on) --race_countdown_state.run_on;
     return false;

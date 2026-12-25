@@ -1,5 +1,6 @@
 /* Retail 8012abe8. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "cpu_profile.h"
 #include "game_state.h"
 #include "ai_control.h"
 #include "pause_menu.h"
@@ -232,8 +233,8 @@ void ship_game_race_music_banner(const ShipGame *game, bool running)
     enum { RISE = 11, LEFT = 16, RIGHT = 496, SLIDE_MS = 300, HOLD_MS = 3000, FIELD_MS = 20 };
     const uint64_t ms = 1000000, slide = SLIDE_MS * ms, end = (2 * SLIDE_MS + HOLD_MS) * ms;
     const ShipGameRace *race = &game->race;
-    if (race->visual->music_banner != 1) return;
-    const uint64_t now = ship_game_banner_time(game);
+    if (race->visual->music_banner != 1 || game->race_menu.hide_music_title) return;
+    const uint64_t now = ship_cpu_now();
     if (running && race->visual->music_banner_at) race->visual->music_banner_ns += now - race->visual->music_banner_at;
     race->visual->music_banner_at = now;
     const uint64_t shown = race->visual->music_banner_ns;

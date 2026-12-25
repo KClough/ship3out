@@ -31,7 +31,7 @@ void ship_race_demo_capture(const ShipGame *game, LinkRaceSetup *setup)
     }
 }
 
-void ship_race_demo_seeds(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use)
+void ship_race_demo_prepare(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use, bool capture)
 {
     if (use) {
         game->random_master = use->master_seed;
@@ -43,11 +43,9 @@ void ship_race_demo_seeds(ShipGame *game, LinkRaceSetup *take, const LinkRaceSet
         take->pickup_seed = (uint32_t)game->random_pickup;
         take->query_seed = (uint32_t)game->random_query;
         take->effects_seed = cosmetic_random;
+        if (!capture || !take->mode) return;
     }
-}
-
-void ship_race_demo_reset_pulses(ShipGame *game)
-{
+    /* Independently playable attempts cannot inherit the previous track's pulses. */
     ShipGameRace *race = &game->race;
     for (int32_t i = 0; i < race->section_marker_count; ++i)
         game->assets.markers[i].angle = 0;

@@ -75,13 +75,14 @@ static bool run(void)
     ship_controller_calibrate(&game.poll, 4, entry->p2_twist_center_offset,
                               entry->p2_twist_dead_zone, entry->p2_twist_endpoint, 0, 255);
     ship_sim_input_bind(&input, &game.poll);
-    game.bios_random.state = input.bios_seed;
+    /* Direct races keep the startup roster roll. Only menu exports
+     * carry a later BIOS state, which may itself be zero. */
+    if (!demo_race_setup(input.demo)) game.bios_random.state = input.bios_seed;
     ship_game_race_session(&game);
     sample(SEM_AT_SESSION_ENTER);
     ship_race_demo_progress(&game, &input.setup);
     ship_sim_load(&game);
-    ship_race_demo_seeds(&game, NULL, &input.setup);
-    ship_race_demo_reset_pulses(&game);
+    ship_race_demo_prepare(&game, NULL, &input.setup, false);
     ship_game_race_reset(&game, game.frontend_result, poll_clock(&game));
     game.race.event_page = input.setup.page;
     sample(SEM_AT_START);
@@ -89,11 +90,13 @@ static bool run(void)
     unsigned updates = 0;
     ShipRaceInput controls;
     for (;;) {
-        /* Detached updates yield at the deadline after the boundary;
-         * stock tapes can instead run out before the next pad latch. */
-        if (input.native) sample(SEM_AT_UPDATE);
+        /* A subdivided update publishes before its final deadline wait.
+         * PAL instead consumes its fields before the next update exists.
+         * The tape can end at either of those input requests. */
+        const bool before_wait = input.native && input.steps;
+        if (before_wait) sample(SEM_AT_UPDATE);
         if (!ship_sim_input_next(&input, &controls, ship_game_race_can_step(&game))) goto tape_end;
-        if (!input.native) sample(SEM_AT_UPDATE);
+        if (!before_wait) sample(SEM_AT_UPDATE);
         if (input.native) {
             game.port_settings.values = input.settings;
             game.race_menu.blind = true;

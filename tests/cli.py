@@ -113,6 +113,7 @@ class CliTests(unittest.TestCase):
         for args in [('--view', 'classic', '--resolution', '2x'), ('--compare', 'off'),
                      ('--preset', 'improved', '--renderer', 'remastered'),
                      ('--record', 'out', '--record-legacy', 'out'), ('--no-verify',),
+                     ('--replay-settings',),
                      ('--config', '--fullscreen'), ('--frames', '0'), ('--frames', '9ms'),
                      ('--screenshot-at', '1,4-2'), ('--screenshot-at', '4294967296')]:
             with self.subTest(args=args):

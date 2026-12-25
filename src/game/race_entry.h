@@ -6,10 +6,11 @@
  * effective track/class and options at the line. A restart keeps its grid. */
 void ship_race_demo_capture(const ShipGame *game, LinkRaceSetup *setup);
 void ship_race_demo_line(const ShipGame *game, LinkRaceSetup *setup);
-/* Seed the normal restart (or record the seeds it will use). */
-void ship_race_demo_seeds(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use);
-/* Each independently playable attempt starts with fresh track pulses. */
-void ship_race_demo_reset_pulses(ShipGame *game);
+/* Direct tapes omit menu history. Preserve the native loading epoch
+ * (20 PAL fields): absolute race time also drives visual animation. */
+enum { SHIP_DIRECT_RACE_CLOCK_MS = 20 * 20 };
+/* Restore a recorded grid or capture its seeds before the first reset. */
+void ship_race_demo_prepare(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use, bool capture);
 /* Select before the normal frontend exit; restore progress after session reset. */
 void ship_race_demo_select(ShipGame *game, const LinkRaceSetup *setup);
 void ship_race_demo_progress(ShipGame *game, const LinkRaceSetup *setup);
