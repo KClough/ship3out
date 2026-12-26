@@ -3,8 +3,8 @@
 <p>
   <img src="https://img.shields.io/badge/tested%20on-RG%20DS%20Plus%20only-ffce5f?labelColor=1f3b47" alt="Tested only on the Anbernic RG DS Plus">
   <a href="https://github.com/Bananalinux/BananaLinux"><img src="https://img.shields.io/badge/BananaOS-tested%20on%200.8-ffce5f?labelColor=1f3b47" alt="Tested on BananaOS 0.8"></a>
-  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0"><img src="https://img.shields.io/badge/download-rgds--v0.1.0-ffce5f?labelColor=1f3b47" alt="Download RG DS Plus v0.1.0"></a>
-  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0"><img src="https://img.shields.io/github/downloads/KClough/ship3out/rgds-v0.1.0/total?label=downloads&labelColor=1f3b47&color=ffce5f" alt="Downloads of the RG DS Plus release"></a>
+  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.2.0"><img src="https://img.shields.io/badge/download-rgds--v0.2.0-ffce5f?labelColor=1f3b47" alt="Download RG DS Plus v0.2.0"></a>
+  <a href="https://github.com/KClough/ship3out/releases/tag/rgds-v0.2.0"><img src="https://img.shields.io/github/downloads/KClough/ship3out/rgds-v0.2.0/total?label=downloads&labelColor=1f3b47&color=ffce5f" alt="Downloads of the RG DS Plus release"></a>
   <img src="https://img.shields.io/badge/status-work%20in%20progress-ffce5f?labelColor=1f3b47" alt="Work in progress">
   <a href="../LICENSE"><img src="https://img.shields.io/badge/license-ship3out-ffce5f?labelColor=1f3b47" alt="License: ship3out license"></a>
 </p>
@@ -18,7 +18,7 @@ Other systems and handhelds are untested.
 
 ## Download
 
-Get `ship3out-rgds-v0.1.0.zip` from the [RG DS Plus release](https://github.com/KClough/ship3out/releases/tag/rgds-v0.1.0) and unzip it into the top folder of the SD card that holds BananaOS (the one with the `roms` folder in it). Then put your disc image in `roms/ports/ship3out/disc/`, and restart the handheld if the game is not in Ports. To build it yourself instead, see below.
+Get `ship3out-rgds-v0.2.0.zip` from the [RG DS Plus release](https://github.com/KClough/ship3out/releases/tag/rgds-v0.2.0) and unzip it into the top folder of the SD card that holds BananaOS (the one with the `roms` folder in it). Then put your disc image in `roms/ports/ship3out/disc/`, and restart the handheld if the game is not in Ports. To build it yourself instead, see below.
 
 ## Build and install
 
@@ -30,9 +30,10 @@ cd ship3out
 rgds/build.sh
 ```
 
-Put your disc image (CUE and BIN, or CHD) in `rgds/out/ports/ship3out/disc/`, then copy what is in `rgds/out/ports/` to
-`roms/ports/` on the card. If the game is not in Ports, restart the handheld. When updating, keep the handheld's
-`ship3out/config/` and `ship3out/data/`: they hold your settings and saves.
+It writes `rgds/out/ports/` and the release zip. Copy what is in `rgds/out/ports/` to `roms/ports/` on the card. Your disc
+image (CUE and BIN, or CHD) goes in `roms/ports/ship3out/disc/`; without one the game says so on the screen. If the game
+is not in Ports, restart the handheld. Your settings are in `ship3out/config/`, made from `ship3out/defaults/` the first
+time; keep `config/` and `data/` when updating.
 
 ## What changed
 
