@@ -3,13 +3,12 @@
 # handheld in rgds/out/ports/. SDL 3 is the project's pinned, patched release, linked statically.
 set -e
 cd "$(dirname "$0")"
-docker build --platform linux/arm64 -t ship3out-rgds-build .
+docker image inspect ship3out-rgds-build >/dev/null 2>&1 || docker build --platform linux/arm64 -t ship3out-rgds-build .
 mkdir -p out
 docker run --rm --platform linux/arm64 -v "$PWD/..:/src" -w /src ship3out-rgds-build sh -c '
   set -e
   D=build/rgds; S=$D/deps/SDL3-3.4.22
   make RELEASE_DEPS=$D/deps $S/CMakeLists.txt
-  grep -q SHIP3OUT_SWAP_IMAGES $S/src/gpu/vulkan/SDL_gpu_vulkan.c || patch -p1 -d $S < rgds/sdl3-rgds.patch
   [ -f $D/sdl/build.ninja ] || cmake -S $S -B $D/sdl -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST_LIBRARY=OFF -DSDL_UNIX_CONSOLE_BUILD=ON \
     -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_OPENGL=OFF -DSDL_OPENGLES=ON -DSDL_VULKAN=ON -DSDL_KMSDRM=ON \
