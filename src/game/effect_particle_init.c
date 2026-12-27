@@ -1,5 +1,5 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "effects_internal.h"
+#include "effects.h"
 #include "heap.h"
 void ship_effect_particle_init(ShipParticleStorage *storage, heap_blk *heap,
                                const QuadTextureResource *const textures[24])
@@ -9,6 +9,9 @@ void ship_effect_particle_init(ShipParticleStorage *storage, heap_blk *heap,
     storage->records[0].slot_prefix = 0;
     for (unsigned i = 0; i < 31; ++i)
         storage->records[i].body.active = 0;
+#ifdef SHIP_NO_DISPLAY
+    (void)textures;
+#else
     for (unsigned i = 0; i < 24; ++i) {
         POLY_FT4 *packet = &storage->templates[i];
         const QuadTextureResource *texture = textures[i];
@@ -24,4 +27,5 @@ void ship_effect_particle_init(ShipParticleStorage *storage, heap_blk *heap,
         packet->tpage = getTPage(0, 1, texture->pixel_x, texture->pixel_y);
         packet->clut = (texture->palette_y << 6) | ((texture->palette_x >> 4) & 0x3f);
     }
+#endif
 }

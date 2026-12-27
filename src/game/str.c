@@ -22,7 +22,11 @@ static bool     streaming;
 /* Sectors are read ahead of the drive clock so audio decodes early; video
  * sectors wait here and are released at drive pace. */
 #define READ_AHEAD  48u
+#ifdef SHIP_DS
+#define SECTOR_FIFO 4u  /* the DS build carries no movie streams; keep the memory for sound */
+#else
 #define SECTOR_FIFO 64u
+#endif
 
 typedef struct {
     uint32_t off;                       /* sectors from the stream's start */
@@ -45,7 +49,11 @@ static unsigned sector_rate = CD_SECTORS_PER_SECOND;
 static unsigned have_chunks;
 static unsigned want_chunks;
 
+#ifdef SHIP_DS
+#define AUDIO_RING 8192u
+#else
 #define AUDIO_RING 262144u
+#endif
 static int16_t  audio[AUDIO_RING];
 static size_t   audio_head, audio_tail;
 static int      audio_rate = 37800;

@@ -13,17 +13,20 @@ typedef struct {
 typedef struct {
     uint64_t epoch;
     uint32_t generation, held;
-    uint32_t pixels[4096/2];
-    int32_t brightness[SCENE_SHIP_COUNT];
     ClassicGlowView view[SCENE_VIEWS_MAX];
     double blend;
     bool pal;
 } ClassicGlow;
 
-void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, double blend, bool pal);
+void classic_glow_sample(ClassicGlow *state, const DecodedScene *scene, const uint16_t *pixels,
+                         double blend, bool pal);
+
+/* Private links and patched words. Run descriptors stay in the publication. */
+typedef struct { uint8_t *retained, *step; } ClassicDrawPackets;
+bool classic_bind_packets(uint8_t **page,size_t *capacity,const ClassicPackets *source);
 
 /* Classic draws trackside objects between strips and batch triangles;
  * the model queue (ships, weapons, scenery) follows the circuit. */
 void classic_models_submit(const DecodedScene *scene, unsigned view, double blend, bool trackside,
-                           ClassicGlowView *glow, ShipRenderer *renderer);
+                           ClassicDrawPackets packets, ClassicGlowView *glow, ShipRenderer *renderer);
 #endif

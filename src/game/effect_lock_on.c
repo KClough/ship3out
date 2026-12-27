@@ -30,7 +30,7 @@ void ship_effect_lock_on(ShipRenderer *renderer, const Ship *ship, ShipLockOn *s
             packet->tpage =
                 getTPage(texture->header.component_0_or_depth, 1, texture->pixel_x, texture->pixel_y);
             ship_renderer_link(renderer->ot, packet);
-            if (overlays && overlays[slot].view.screen) {
+            if (ship_scene_on && overlays && overlays[slot].view.screen) {
                 const ShipLockOnOverlay *overlay = &overlays[slot];
                 static const uint8_t order[4] = {0, 3, 1, 2};
                 SceneOverlay draw = { .corners = 4,

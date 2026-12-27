@@ -2,31 +2,31 @@
  * buttons and keyboard mappings arrive at this boundary as virtual pad bits. */
 static void split_menu_frame(uint32_t pads, uint32_t tap, int screen)
 {
-    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendRuntime *front = &game.host->frontend;
     ship_psyz_pad_input(0, true, (uint16_t)pads, 0, 0, false);
     ship_psyz_pad_input(1, true, (uint16_t)(pads >> 16), 0, 0, false);
-    front->menu_tap = tap;
+    game.session.menu_tap = tap;
     ship_game_frontend_poll(&game);
     ship_game_frontend_prepare_input(&game);
     ship_game_frontend_input(&game);
     if (screen == -1) {
-        assert(front->quit == 1);
+        assert(game.session.quit == 1);
         return;
     }
-    assert(!front->quit && front->screen == screen);
+    assert(!game.session.quit && front->screen == screen);
     ship_game_frontend_draw(&game);
     const uint32_t shown = ship_psyz_display_puts();
-    game.frame.enabled = 0;
-    game.frame.fast_menu = true;
+    game.host->frame.enabled = 0;
+    game.host->frame.fast_menu = true;
     ship_game_frontend_present(&game);
-    game.frame.fast_menu = false;
+    game.host->frame.fast_menu = false;
     assert(ship_psyz_display_puts() != shown);
 }
 
 static const LinkMenuTarget *split_menu_target(unsigned row)
 {
-    const LinkMenu *shown = &game.frame.menu_shown.menu;
-    assert(shown->view == (uint32_t)game.frontend.screen + 1);
+    const LinkMenu *shown = &game.host->frame.menu_shown.menu;
+    assert(shown->view == (uint32_t)game.host->frontend.screen + 1);
     const LinkMenuTarget *target = &shown->targets[row];
     assert(target->w > 0 && target->h > 0);
     return target;
@@ -35,12 +35,12 @@ static const LinkMenuTarget *split_menu_target(unsigned row)
 static void split_menu_tap(unsigned row, int next)
 {
     split_menu_target(row);
-    split_menu_frame(0, game.frame.menu_shown.menu.view << 8 | (row + 1), next);
+    split_menu_frame(0, game.host->frame.menu_shown.menu.view << 8 | (row + 1), next);
 }
 
 static void split_menu_race(int phase)
 {
-    ShipFrontendMenuPage *pages = game.frontend.pages;
+    ShipFrontendMenuPage *pages = game.host->frontend.pages;
     split_menu_tap(0, 4);
     split_menu_tap((unsigned)pages[4].selected, 5);
     split_menu_tap(0, 6);
@@ -58,7 +58,7 @@ static void split_menu_race(int phase)
     assert(race_phase == phase && race_split_screen != 0 && race_secondary_racer_index >= 0);
     assert(race_primary_racer_index != race_secondary_racer_index);
     ship_game_frontend_end(&game);
-    assert(game.frontend.menu_counter == phase && game.frontend.link_mode != 0);
+    assert(game.host->frontend.menu_counter == phase && game.host->frontend.link_mode != 0);
     assert(game.entry.track_id == 1);
     ship_game_race_session(&game);
     ship_game_race_resources(&game);
@@ -79,11 +79,23 @@ static void split_menu_race(int phase)
 
 static void split_menu_check(bool eliminator)
 {
-    ShipFrontendMenuPage *pages = game.frontend.pages;
+    ShipFrontendMenuPage *pages = game.host->frontend.pages;
     split_menu_frame(0, 0, 0);
     split_menu_frame(PAD_CROSS, 0, 3);
     /* Two attached controllers don't force the two-player menu. */
-    assert((game.frontend.connected & 3) == 3 && pages[3].selected == 0 && !race_split_screen);
+    assert((game.host->frontend.connected & 3) == 3 && pages[3].selected == 0 && !race_split_screen);
+    /* With a saved language there is no language-page rebuild to set the
+     * initial league. A fresh Single Race and Back from class differ. */
+    split_menu_tap(0, 43);
+    assert(pages[43].selected == 0);
+    split_menu_tap(1, 4);
+    split_menu_frame(PAD_TRIANGLE, 0, 43);
+    assert(pages[43].selected == 1);
+    split_menu_frame(0, 0, 43);
+    split_menu_frame(PAD_TRIANGLE, 0, 3);
+    split_menu_tap(0, 43);
+    assert(pages[43].selected == 0);
+    split_menu_frame(PAD_TRIANGLE, 0, 3);
     split_menu_frame(PAD_R1, 0, 39);
     assert(pages[3].selected == 6);
     if (eliminator) {
@@ -110,7 +122,19 @@ static void split_menu_check(bool eliminator)
         split_menu_tap(0, 43);
         split_menu_race(7);
         assert(game.challenge_tallies[0x1e] == 98);
-        puts("native split eliminator: displayed target, hold bounds, and phase-7 entry");
+        ship_game_race_restart(&game, 0, ship_game_race_clock(&game));
+        race_countdown_state.halt = race_countdown_state.countdown_phase = 0;
+        race_ships[race_secondary_racer_index].flags |= 0x40;
+        game.challenge_tallies[race_secondary_racer_index] = 98;
+        assert(!ship_game_race_frame_finish(&game));
+        ship_game_race_event_time(&game, ship_game_race_clock(&game));
+        const Racer *winner = &race_racers[race_secondary_racer_index];
+        assert(winner->destroyed == 2);
+        ship_game_race_frame_ships(&game);
+        assert(winner->replay_camera_timer == 149 && winner->camera->section);
+        ship_game_race_frame_ships(&game);
+        assert(winner->replay_camera_timer == 148);
+        puts("native split eliminator: target bounds, phase-7 entry and player two victory camera");
         return;
     }
 
@@ -160,7 +184,7 @@ static void split_menu_check(bool eliminator)
 
 static void split_menu_legacy_check(void)
 {
-    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendRuntime *front = &game.host->frontend;
     /* Check the retained legacy player-count page without synthesizing a
      * saved split race or changing the old tape's boot checkpoints. */
     front->screen = 2;
@@ -171,7 +195,7 @@ static void split_menu_legacy_check(void)
     split_menu_frame(PAD_R1, 0, 3);
     assert(front->pages[3].selected == 0 && !race_split_screen);
     split_menu_tap(6, 39);
-    assert(game.frame.menu_shown.menu.targets[5].w == 0);
+    assert(game.host->frame.menu_shown.menu.targets[5].w == 0);
     split_menu_frame(PAD_L1, 0, 39);
     split_menu_frame(PAD_TRIANGLE, 0, 3);
     puts("native legacy menu: player-count selection, no live player-mode shortcuts or return row");

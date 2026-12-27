@@ -6,6 +6,8 @@
 #include "../shot_png.h"
 #include "r_shader.h"
 #include "r_world.h"
+#include "r_gl.h"
+#include <string.h>
 #include "r_box_vert.h"
 #include "r_box_frag.h"
 #include "r_box_compute.h"
@@ -27,8 +29,10 @@
 struct RGpu {
     SDL_Renderer *renderer;
     SDL_GPUDevice *device;
+    RGL *gl;
     SDL_GPUTextureFormat format;
     SDL_GPUTexture *target;          /* R's picture, w x h */
+    SDL_GPUFence *previous_draw;
     SDL_Texture *shown;              /* the target, for the renderer */
     int w, h;
     SDL_GPUTexture *raster, *depth, *depth_copy;
@@ -47,8 +51,8 @@ struct RGpu {
     SDL_GPUTransferBuffer *upload;   /* decoded video, allocated on first use */
     RWorld *world;
     uint64_t texture_version, motion_version, video_version;
-    uint32_t serial, hud_clock_ms;
-    double blend;
+    uint32_t serial;
+    RSample sample;
     float horizontal;
     RProfiler profile;
 #ifdef R_VULKAN_BUDGET
@@ -162,7 +166,7 @@ static SDL_GPUTexture *texture(RGpu *r, int w, int h, SDL_GPUTextureUsageFlags u
     });
 }
 
-RGpu *r_gpu_create(SDL_Renderer *renderer)
+RGpu *r_gpu_create(SDL_Renderer *renderer, int *texture_limit)
 {
     RGpu *r = calloc(1, sizeof *r);
     if (!r) {
@@ -170,6 +174,17 @@ RGpu *r_gpu_create(SDL_Renderer *renderer)
         return NULL;
     }
     r->renderer = renderer;
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    const char *name = SDL_GetRendererName(renderer);
+    if (!strcmp(name, "opengl") || !strcmp(name, "opengles2")) {
+        r->gl = r_gl_create(renderer, texture_limit);
+        if (r->gl) return r;
+        free(r);
+        return NULL;
+    }
+#endif
+    *texture_limit = (int)SDL_GetNumberProperty(SDL_GetRendererProperties(renderer),
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER, 16384);
     r->device = SDL_GetGPURendererDevice(renderer);
     r->format = SDL_GetGPUTextureFormatFromPixelFormat(SDL_PIXELFORMAT_RGBA32);
     if (!r->device) {
@@ -196,6 +211,14 @@ const RProfile *r_gpu_profile(const RGpu *r)
 void r_gpu_destroy(RGpu *r)
 {
     if (!r) return;
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r_gl_destroy(r->gl);
+        free(r);
+        return;
+    }
+#endif
+    if (r->previous_draw) SDL_ReleaseGPUFence(r->device, r->previous_draw);
     r_world_destroy(r->world);
     SDL_DestroyTexture(r->shown);
     if (r->target) SDL_ReleaseGPUTexture(r->device, r->target);
@@ -456,35 +479,29 @@ static void resolve_tile(void *context, SDL_GPUCommandBuffer *cmd, SDL_Rect tile
     r_profile_cpu(&r->profile, R_CPU_RESOLVE, started);
 }
 
-SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w, int h, int factor, int texture_limit,
+SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal)
 {
     RProfiler *profile = &r->profile;
-    r_profile_frame(profile, SDL_GetGPUDeviceDriver(r->device));
+    r_profile_frame(profile, r->gl ? SDL_GetRendererName(r->renderer) : SDL_GetGPUDeviceDriver(r->device));
     const uint64_t prepared = r_profile_clock(profile);
     if (!scene->field.serial || w <= 0 || h <= 0 || width <= 0 || height <= 0) {
         SDL_SetError("invalid R scene or target size %dx%d", w, h);
         return NULL;
     }
-    if (factor > 1 && !r->box_compute_checked) {
+    if (!r->gl && factor > 1 && !r->box_compute_checked) {
         r->box_compute = create_box_compute(r);
         r->box_compute_checked = true;
     }
     const bool storage = factor > 1 && r->box_compute;
     const bool same_target = r->shown && w == r->w && h == r->h && storage == r->target_storage;
-    static int bench = -1; /* local patch: SHIP3OUT_BENCH redraws a paused frame, minus the parts /tmp/r_skip names */
-    if (bench < 0) bench = SDL_getenv("SHIP3OUT_BENCH") != NULL;
-    if (bench) {
-        FILE *f = fopen("/tmp/r_skip", "r");
-        if (!f || fscanf(f, "%u", &r_bench_skip) != 1) r_bench_skip = 0;
-        if (f) fclose(f);
-    }
     const uint32_t serial = scene->field.serial;
     const uint32_t generation = scene->field.head.flags & SCENE_FIELD_UI ? 0 : scene->field.generation;
     const bool same_world = generation && r->world_generation == generation &&
                             r->resource_epoch == scene->resource_epoch;
-    if (!bench && same_target && r->serial == serial && r->factor == factor && r->color == color &&
-        r->blend == blend && r->horizontal == horizontal && r->hud_clock_ms == scene->remastered.hud_clock_ms &&
+    if (same_target && r->serial == serial && r->factor == factor && r->color == color &&
+        r->sample.blend == sample.blend && r->horizontal == horizontal &&
+        r->sample.hud_clock_ms == sample.hud_clock_ms && r->sample.road_paced == sample.road_paced &&
         r->texture_version == scene->texture_version && r->motion_version == scene->motion_version) {
         profile->value.cache_reused = true;
         if (profile->value.enabled) {
@@ -502,6 +519,22 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
         }
         return r->shown;
     }
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r->shown = r_gl_draw(r->gl, scene, sample, w, h, factor, color, width, height, horizontal, profile);
+        if (!r->shown) return NULL;
+        r->w = w;
+        r->h = h;
+        r->tile_w = w * factor;
+        r->tile_h = h * factor;
+        profile->value.output_w = w;
+        profile->value.output_h = h;
+        profile->value.raster_w = profile->value.tile_w = r->tile_w;
+        profile->value.raster_h = profile->value.tile_h = r->tile_h;
+        profile->value.tiles = 1;
+        goto submitted;
+    }
+#endif
     if (!target_size(r, w, h, storage)) return NULL;
     if (!r->world) r->world = r_world_create(r->device, r->format);
     if (!r->world) return NULL;
@@ -561,18 +594,35 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
                                    .finish_tile = post ? resolve_tile : NULL, .context = &resolve,
                                    .profile = profile };
     r_profile_cpu(profile, R_CPU_ENCODE, encoded);
-    if (!r_world_draw(r->world, cmd, &target, scene, blend, width, height, horizontal)) {
+    if (!r_world_draw(r->world, cmd, &target, scene, sample, width, height, horizontal)) {
         SDL_CancelGPUCommandBuffer(cmd);
         r_profile_gpu_cancel(profile);
         return NULL;
     }
     encoded = r_profile_clock(profile);
     r_profile_gpu_end(profile);
-    if (!SDL_SubmitGPUCommandBuffer(cmd)) {
+    /* Submit before waiting so the GPU can start this picture immediately.
+     * Retire the previous draw here rather than letting the driver build up
+     * a backlog and block a later submission for several frames. */
+    SDL_GPUFence *draw = SDL_SubmitGPUCommandBufferAndAcquireFence(cmd);
+    if (!draw) {
         r_profile_gpu_cancel(profile);
         return NULL;
     }
+    if (r->previous_draw) {
+        const bool ready = SDL_WaitForGPUFences(r->device, true, &r->previous_draw, 1);
+        SDL_ReleaseGPUFence(r->device, r->previous_draw);
+        if (!ready) {
+            r->previous_draw = NULL;
+            SDL_ReleaseGPUFence(r->device, draw);
+            return NULL;
+        }
+    }
+    r->previous_draw = draw;
     r_profile_cpu(profile, R_CPU_SUBMIT, encoded);
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+submitted:
+#endif
     if (profile->value.enabled) profile->value.submissions++;
     r->factor = factor;
     r->color = color;
@@ -580,8 +630,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
     r->world_generation = generation;
     r->resource_epoch = scene->resource_epoch;
     memcpy(r->display, scene->field.display, sizeof r->display);
-    r->blend = blend;
-    r->hud_clock_ms = scene->remastered.hud_clock_ms;
+    r->sample = sample;
     r->horizontal = horizontal;
     r->texture_version = scene->texture_version;
     r->motion_version = scene->motion_version;
@@ -592,7 +641,7 @@ SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w,
 SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int width, int height, int pitch)
 {
     RProfiler *profile = &r->profile;
-    r_profile_frame(profile, SDL_GetGPUDeviceDriver(r->device));
+    r_profile_frame(profile, r->gl ? SDL_GetRendererName(r->renderer) : SDL_GetGPUDeviceDriver(r->device));
     const uint64_t prepared = r_profile_clock(profile);
     if (r->shown && !r->serial && r->video_version == version) {
         profile->value.cache_reused = true;
@@ -605,6 +654,20 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
         r_profile_finish(profile);
         return r->shown;
     }
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) {
+        r->shown = r_gl_video(r->gl, rgb, width, height, pitch);
+        if (!r->shown) return NULL;
+        r->serial = 0;
+        r->video_version = version;
+        profile->value.output_w = profile->value.raster_w = profile->value.tile_w = width;
+        profile->value.output_h = profile->value.raster_h = profile->value.tile_h = height;
+        profile->value.tiles = 1;
+        r_profile_cpu(profile, R_CPU_UPLOAD, prepared);
+        r_profile_finish(profile);
+        return r->shown;
+    }
+#endif
     if (!target_size(r, width, height, false)) return NULL;
     if (!r->upload) {
         r->upload = SDL_CreateGPUTransferBuffer(r->device, &(SDL_GPUTransferBufferCreateInfo){
@@ -650,8 +713,11 @@ SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int widt
     return r->shown;
 }
 
-bool r_gpu_shot(RGpu *r, const char *path)
+static bool read_target(RGpu *r, const char *path, uint32_t *crc)
 {
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    if (r->gl) return r_gl_read(r->gl, path, crc);
+#endif
     if (!r->target) return SDL_SetError("R has drawn nothing yet");
     const Uint32 bytes = (Uint32)r->w * (Uint32)r->h * 4;
     SDL_GPUTransferBuffer *download = SDL_CreateGPUTransferBuffer(r->device, &(SDL_GPUTransferBufferCreateInfo){
@@ -669,8 +735,13 @@ bool r_gpu_shot(RGpu *r, const char *path)
         if (fence && SDL_WaitForGPUFences(r->device, true, &fence, 1)) {
             const uint8_t *rgba = SDL_MapGPUTransferBuffer(r->device, download, false);
             if (rgba) {
-                ok = ship_shot_png(path, r->w, r->h, 4, rgba);
-                if (!ok) SDL_SetError("cannot write %s", path);
+                if (crc) {
+                    *crc = SDL_crc32(0, rgba, bytes);
+                    ok = true;
+                } else {
+                    ok = ship_shot_png(path, r->w, r->h, 4, rgba);
+                    if (!ok) SDL_SetError("cannot write %s", path);
+                }
                 SDL_UnmapGPUTransferBuffer(r->device, download);
             }
         }
@@ -678,4 +749,16 @@ bool r_gpu_shot(RGpu *r, const char *path)
     }
     SDL_ReleaseGPUTransferBuffer(r->device, download);
     return ok;
+}
+
+bool r_gpu_shot(RGpu *r, const char *path)
+{
+    return read_target(r, path, NULL);
+}
+
+bool r_gpu_check_redraw(RGpu *r, uint32_t *crc)
+{
+    /* The next submission must exercise the renderer, not reuse this target. */
+    r->serial = 0;
+    return read_target(r, NULL, crc);
 }

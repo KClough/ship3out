@@ -21,12 +21,15 @@ void ship_scene_load_resources(u8 track_id)
     if (red >= 9U) scene_clear_red = red + 4;
     if (green >= 9U) scene_clear_green = green + 4;
     if (blue >= 9U) scene_clear_blue = blue + 4;
+#ifdef SHIP_DS3D
+    ship_texture_ds_cutout(data, false);
+#endif
     texture = ship_texture_upload_indexed(data, 0);
     ship_archive_next();
     ship_backdrop_setup(ship_archive_entry(0), track_id);
     ship_archive_next();
     record = scene_grid_primitives;
-    for (i = 2; i >= 0; i--) {
+    for (i = 0; i < SHIP_FRAME_PAGES; ++i) {
         ship_grid_primitives_init(record, (const u16 *)texture);
         record++;
     }

@@ -70,6 +70,12 @@ static void video_write(unsigned page, int x, int y, int row_bytes, int rows, co
 
 void ship_video_logo(const RECT *rectangle, const uint8_t *pixels)
 {
+#ifdef SHIP_DS
+    /* No window picture on the DS: the logo still goes through PS1 VRAM. */
+    (void)rectangle;
+    (void)pixels;
+    return;
+#endif
     video_begin(640, 480, 1);
     video_write(0, rectangle->x * 2, rectangle->y, rectangle->w * 2, rectangle->h, pixels);
     video.page = 0;
@@ -268,6 +274,11 @@ static void movie_picture(MoviePlayback *play)
 
 static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_adjust, bool honor_skip)
 {
+#ifdef SHIP_DS
+    /* NitroFS omits all STR files, including rewards and the cheat clips
+     * that deliberately ignore the player's skip setting. */
+    return 1;
+#endif
     static const int32_t fade_frames[5] = {0, 5, 0, 5, 5};
     static const int32_t heights[5] = {192, 155, 192, 155, 155};
     static const uint8_t volumes[5] = {0, 127, 127, 127, 127};
@@ -285,7 +296,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     play.limit = 0x00ffffffu;
     /* 8015bdc4 builds the table in the scratchpad, which race effects share:
      * kind-3 particles read words the race never rewrites in full. */
-    play.vlc = (ShipVlc){(uint16_t *)game->race.effects.scratch, play.coefficients, &play.limit, &play.saved};
+    play.vlc = (ShipVlc){(uint16_t *)game->race.visual->effects.scratch, play.coefficients, &play.limit, &play.saved};
     ship_vlc_build_table(&play.vlc);
     if (honor_skip && (game->port_settings.values.flags & LINK_SETTINGS_SKIP_MOVIES))
         return 1; /* the same front-end transition as dismissing the movie */
@@ -296,8 +307,8 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     for (unsigned i = 0; i < 2; ++i) {
         SetDefDispEnv(&environments[i], 0, (int32_t)i * 256, 480, 256);
         environments[i].isrgb24 = 1;
-        environments[i].screen.x = game->display.display[0].screen.x + screen_adjust;
-        environments[i].screen.y = game->display.display[0].screen.y;
+        environments[i].screen.x = game->host->display.display[0].screen.x + screen_adjust;
+        environments[i].screen.y = game->host->display.display[0].screen.y;
         environments[i].disp.w = environments[i].disp.w * 2 / 3;
     }
     video_begin(320, 256, 2);
@@ -306,7 +317,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
     play.movie = (MovieState){0};
     play.fade = 0;
     MovieState *movie = &play.movie;
-    movie->index = game->presentation.page ^ 1;
+    movie->index = game->host->presentation.page ^ 1;
     movie->scaled = movie->first_column = 1;
     movie->environments = environments;
     movie->end = (int32_t)source.end;
@@ -316,7 +327,7 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         movie->vlc_buf[i] = (u_long *)play.runlevel[i];
         movie->img_buf[i] = (u_long *)play.image[i];
     }
-    play.input = (ShipMovieInput){&game->poll, &game->frame, heights[index], &game->movie_buttons};
+    play.input = (ShipMovieInput){&game->poll, &game->host->frame, heights[index], &game->movie_buttons};
     ship_movie_input(&play.input, 0, &movie->offset_x, &movie->offset_y);
     for (unsigned i = 0; i < 2; ++i) {
         movie->buffers[i].x = movie->offset_x * 3 / 2 + environments[i].disp.x;
@@ -341,9 +352,9 @@ static int32_t game_movie_play(ShipGame *game, unsigned index, int16_t screen_ad
         movie_next(&play);
         movie->busy = 0;
         VSync(0);
-        game->presentation.page ^= 1;
-        PutDispEnv(&environments[game->presentation.page]);
-        video.page = game->presentation.page;
+        game->host->presentation.page ^= 1;
+        PutDispEnv(&environments[game->host->presentation.page]);
+        video.page = game->host->presentation.page;
         video.stamp = ship_psyz_display_puts();
         SetDispMask(1);
         if (play.fade) {
@@ -375,9 +386,11 @@ void ship_game_movie_cheat(ShipGame *game)
 
 int32_t ship_game_reward_movie(ShipGame *game, unsigned index)
 {
-    int32_t result = game_movie_play(game, index, 0, true);
+    int32_t result = game_movie_play(game, index, 0, false);
+#ifndef SHIP_DS3D
     for (unsigned i = 0; i < 2; ++i)
         for (unsigned j = 0; j < 750; ++j)
-            SetPolyFT4(&game->frame.buffers[i].quads[j]);
+            SetPolyFT4(&game->host->frame.buffers[i].quads[j]);
+#endif
     return result;
 }

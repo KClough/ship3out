@@ -3,6 +3,20 @@
 #include "race_rules.h"
 #include "racer_effects.h"
 
+int32_t ship_view_distance(const Ship *ship, const ViewObject *object, Gte *gte)
+{
+    const int32_t dx = (int32_t)((uint32_t)ship->pos.vx + (uint32_t)object->x) >> 3;
+    const int32_t dy = (int32_t)((uint32_t)ship->pos.vy + (uint32_t)object->y) >> 3;
+    const int32_t dz = (int32_t)((uint32_t)ship->pos.vz + (uint32_t)object->z) >> 3;
+    int32_t distance = 0x895440;
+    /* Retail range bits: 1 dx negative, 2 dx in range, 4 dy negative, 8 dy in range. */
+    uint32_t range = (dx < 0) | (abs(dx) < 3001) << 1;
+    if (range & 2)
+        range |= (dy < 0) << 2 | (abs(dy) < 3001) << 3;
+    if (range & 8) distance = gte_square_sum(gte, dx, dy, dz, 0);
+    return distance;
+}
+
 void ship_view_proximity(const ShipViewProximity *state, Gte *gte)
 {
     Ship *ships = state->ships;
@@ -23,23 +37,7 @@ void ship_view_proximity(const ShipViewProximity *state, Gte *gte)
             Ship *ship = &ships[id];
             ship->flags &= ~0x8200u;
             ship->flags_ec &= ~0x80u;
-            const ViewObject *object = viewer->camera->object;
-            const int32_t dx = (int32_t)((uint32_t)ship->pos.vx + (uint32_t)object->x) >> 3;
-            const int32_t dy = (int32_t)((uint32_t)ship->pos.vy + (uint32_t)object->y) >> 3;
-            const int32_t dz = (int32_t)((uint32_t)ship->pos.vz + (uint32_t)object->z) >> 3;
-            int32_t distance = 0x895440;
-            /* Retail range bits: 1 dx negative, 2 dx in range, 4 dy negative, 8 dy in range. */
-            uint32_t range = (dx < 0) | (abs(dx) < 3001) << 1;
-            if (range & 2)
-                range |= (dy < 0) << 2 | (abs(dy) < 3001) << 3;
-            if (range & 8) {
-                gte_write_data(gte, 9, (uint32_t)dx);
-                gte_write_data(gte, 10, (uint32_t)dy);
-                gte_write_data(gte, 11, (uint32_t)dz);
-                gte_execute(gte, 0x4aa00428);
-                distance = (int32_t)(gte_read_data(gte, 25) + gte_read_data(gte, 26) +
-                                     gte_read_data(gte, 27));
-            }
+            const int32_t distance = ship_view_distance(ship, viewer->camera->object, gte);
             ship->camera_distance_sq = distance;
             /* Stage: 0 mode 2, 1 flags not 4, 2 other ship, 3 own ship (skipped). */
             const uint32_t stage = state->mode == 2 ? 0 : (ship->flags & 0x10004) != 4 ? 1 : id == (int32_t)j ? 3 : 2;

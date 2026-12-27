@@ -2,14 +2,26 @@
 #include "effects.h"
 #include "scene_overlay.h"
 #include <libgte.h>
+#ifdef SHIP_PSX
+#include "psx.h"
+#include "game_state.h"
+#endif
 
 void ship_lock_on_project(ShipLockOn *lock, int32_t slot, const Ship *target, const ViewCamera *camera,
                           int32_t aspect, Gte *gte, ShipLockOnOverlay *overlay)
 {
     const ViewObject *view = camera->object;
-    const int16_t x = (int16_t)(uint32_t)((uint32_t)target->pos.vx + (uint32_t)view->x);
-    const int16_t y = (int16_t)(uint32_t)((uint32_t)target->pos.vy + (uint32_t)view->y);
-    const int16_t z = (int16_t)(uint32_t)((uint32_t)target->pos.vz + (uint32_t)view->z);
+    int16_t x = (int16_t)(uint32_t)((uint32_t)target->pos.vx + (uint32_t)view->x);
+    int16_t y = (int16_t)(uint32_t)((uint32_t)target->pos.vy + (uint32_t)view->y);
+    int16_t z = (int16_t)(uint32_t)((uint32_t)target->pos.vz + (uint32_t)view->z);
+#ifdef SHIP_PSX
+    if (psx_drawing_motion) {
+        const unsigned ship = target - race_ships;
+        x += psx_ship_offset(ship, 0);
+        y += psx_ship_offset(ship, 1);
+        z += psx_ship_offset(ship, 2);
+    }
+#endif
     gte_write_data(gte, 0, (uint16_t)x | (uint32_t)(uint16_t)y << 16);
     gte_write_data(gte, 1, (uint32_t)(int32_t)z);
     gte_execute(gte, 0x4a180001);
@@ -38,7 +50,7 @@ void ship_lock_on_project(ShipLockOn *lock, int32_t slot, const Ship *target, co
         rx = 8;
     lock->visible[slot] = 1;
     const int32_t phase = (int16_t)lock->phase[slot];
-    if (overlay) {
+    if (ship_scene_on && overlay) {
         overlay->view = ship_scene_effect_camera(gte);
         overlay->anchor[0] = x;
         overlay->anchor[1] = y;

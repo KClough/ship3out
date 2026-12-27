@@ -43,45 +43,17 @@ static inline void ship_overlay_ramp(SceneOverlay *draw, const CVECTOR *next)
 
 /* At these call sites the vertices are already authored in picture pixels,
  * not projected by G. Share the resolved layout and atlas/material data. */
-static inline void ship_overlay_ft4_next(const POLY_FT4 *p, const CVECTOR *next)
+static inline void ship_overlay_ft4(const POLY_FT4 *p)
 {
     if (ship_scene_on) {
         SceneOverlay draw = ship_overlay_ft4_draw(p);
-        ship_overlay_ramp(&draw, next);
         ship_scene_overlay(&draw, NULL);
     }
-}
-
-static inline void ship_overlay_ft4(const POLY_FT4 *p)
-{
-    ship_overlay_ft4_next(p, NULL);
-}
-
-static inline void ship_overlay_link_ft4_next(ShipOrderingTag *bucket, POLY_FT4 *p, const CVECTOR *next)
-{
-    ship_overlay_ft4_next(p, next);
-    ship_renderer_link(bucket, p);
 }
 
 static inline void ship_overlay_link_ft4(ShipOrderingTag *bucket, POLY_FT4 *p)
 {
-    ship_overlay_link_ft4_next(bucket, p, NULL);
-}
-
-static inline void ship_overlay_gauge(ShipOrderingTag *bucket, POLY_FT4 *p, uint16_t index,
-                                     uint16_t width, int16_t original, bool cap)
-{
-    if (ship_scene_on) {
-        SceneOverlay draw = { .corners = 4, .space = SCENE_OVERLAY_GAUGE,
-            .gauge = {index, width, original},
-            .xy = {{p->x0, p->y0}, {p->x1, p->y1}, {p->x2, p->y2}, {p->x3, p->y3}} };
-        /* A cap moves as a unit; on the fill only the right edge moves. */
-        if (cap) draw.gauge.index += SCENE_GAUGES;
-        ship_overlay_ft4_material(&draw, p);
-        ship_scene_overlay(&draw, NULL);
-        if (ship_scene_classic_live)
-            ship_scene_classic_patch(p, SCENE_PATCH_GAUGE, ship_scene_overlay_count() - 1);
-    }
+    ship_overlay_ft4(p);
     ship_renderer_link(bucket, p);
 }
 

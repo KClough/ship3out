@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "callback.h"
-#include "controller.h"
 #include "countdown_state.h"
 #include "effect_simulation.h"
 #include "face_slot.h"
@@ -19,10 +18,9 @@ typedef struct {
     int32_t elapsed, previous, sample, step;
 } ShipEventClock;
 /* 800e735c. started is DAT_801732b2 (ShipAnimationAssets.pending); hold is
- * countdown byte 801d1b3e == 1. Samples the poll clock and returns the new
- * event_script_timer. */
-int32_t ship_event_clock(ShipEventClock *, uint8_t *started, ShipControllerPoll *,
-                         ShipFrame *, bool hold, int32_t speed_scale);
+ * countdown byte 801d1b3e == 1. Returns the new event_script_timer. */
+int32_t ship_event_clock(ShipEventClock *, uint8_t *started, int32_t poll_clock,
+                         bool hold, int32_t speed_scale);
 
 /* 80124a58: sets both colour triplets (TrackFace.unknown_10[0..2], [4..6]) of
  * faces[0..count) to level * (16, 96, 192) >> 8, then advances level by step,
@@ -128,6 +126,7 @@ typedef struct {
  * flags 0x10004 == 4 is skipped, as is a non-type-zero ship with flags_ec
  * 0x8000. */
 void ship_view_proximity(const ShipViewProximity *, Gte *);
+int32_t ship_view_distance(const Ship *ship, const ViewObject *eye, Gte *gte);
 
 /* 800f8278: weapon records 0..14 whose active is -1 or -2 emit a particle
  * burst at their position and section, then become inactive. */

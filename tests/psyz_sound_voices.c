@@ -238,6 +238,49 @@ static void engine_action(unsigned action, unsigned ship, bool muted, ShipSoundP
     else ship_sound_engine_stop(sound,spatial,&input->engine,(uint32_t)phase.left);
     engine_snapshot();
 }
+/* No speaker: restart must still replace stale voices, count down effects
+ * and update the listeners without inventing protected-voice completions. */
+static void generation_only(void)
+{
+    engine_prepare();
+    sound->driver = NULL;
+    sound->reverb.reserved = sound->reverb.active = 0;
+    sound->voice_callbacks_enabled = 1;
+    sound->slots[23].flags = sound->channels[23].voice_flags = 1;
+    input->engine.active = 0;
+    uint64_t before = ship_psyz_clock()->ticks;
+    ship_sound_engine_start(sound, spatial, &input->geometry, &input->engine);
+    assert(!sound->slots[23].flags && !sound->channels[23].voice_flags);
+    assert(spatial->slot[0][0] == 0 && spatial->slot[0][1] == 4);
+    assert(input->geometry.tracking[0].changed && !input->geometry.tracking[0].previous_handler);
+    ship_sound_engine_update(sound, spatial, &input->geometry, &input->engine,
+        &input->ships[1], &input->sections[1], SHIP_COUNTDOWN_COUNTING, (ShipSoundPhase){0});
+    assert(input->engine.pulse[0] == 75 && input->engine.pulse[1] == 15);
+    assert(sound->reverb.depth == 87 && !sound->reverb.reserved);
+
+    ship_sound_play(sound, 0, 128, 15, 15, 256, 0, 21, (ShipSoundPhase){0});
+    ShipSoundSlot *effect = &sound->slots[sound->channels[21].owner];
+    effect->lifetime = 2;
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 100, SHIP_COUNTDOWN_MUTED});
+    assert(sound->mute_ticks == 4 && sound->channels[0].key_on_delay == 1);
+    assert(effect->lifetime == 2 && !sound->channels[21].key_on_delay);
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 200, SHIP_COUNTDOWN_OTHER});
+    assert(effect->lifetime == 1 && !sound->channels[0].key_on_delay);
+    ship_frame_audio(sound, &(CountdownState){0});
+    assert(!effect->flags && !sound->channels[21].voice_flags);
+    assert(sound->channels[0].voice_flags && completion->calls == 0);
+    assert(ship_psyz_clock()->ticks == before);
+
+    /* With a device, wait for a future batch, but a late batch cannot
+     * move playback backwards. Neither waits for a picture. */
+    sound->driver = &ship_sound_spu;
+    sound->reverb.enabled = false;
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 100, SHIP_COUNTDOWN_OTHER});
+    assert(ship_psyz_clock()->ticks == before + 104);
+    ship_sound_dispatch(sound, (ShipSoundEvent){before + 80, SHIP_COUNTDOWN_OTHER});
+    assert(ship_psyz_clock()->ticks == before + 108);
+}
+
 static void engine_cases(ShipSoundPhase phase)
 {
     const int16_t counts[] = {INT16_MIN,-1,0,1,6,7,8,9,10,20};
@@ -843,8 +886,11 @@ static void missile_lock_cases(void)
         Ship before_ships[15]; memcpy(before_ships, game->ships, sizeof before_ships);
         ShipLockOn before_locks[15]; memcpy(before_locks, game->locks, sizeof before_locks);
         begin(); emit(75); emit((uint32_t)index);
+        uint8_t acquired[2] = {0};
         ship_missile_lock_on_refresh(sound, spatial, game->ships, game->order, count, game->racers,
-                                     game->laps, lap_length, game->locks, index);
+                                     game->laps, lap_length, acquired, index);
+        for (unsigned slot = 0; slot < 2; ++slot)
+            if (acquired[slot]) game->locks[index].weight[slot] = acquired[slot];
         for (unsigned i = 0; i < 15; ++i) {
             for (unsigned slot = 0; slot < 2; ++slot) {
                 emit((uint8_t)game->ships[i].target[slot]);
@@ -2013,9 +2059,11 @@ static void wave_cases(void)
         uint8_t distance = (uint8_t)game_random();
         uint8_t reservation = (uint8_t)game_random();
         ShipEventStorage *events = &game->wave_events;
-        for (unsigned b = 0; b < sizeof *events; ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
+        /* The derived index must not consume fixture RNG draws. */
+        for (unsigned b = 0; b < offsetof(ShipEventStorage, live); ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
         events->index = n % 23 == 0 ? game_random() : n % 9 == 0 ? 200 + game_random() % 56 : game_random() % 256;
         events->mask = 255;
+        ship_effect_event_reindex(events);
         memset(game->wave_particles, 0, sizeof game->wave_particles);
         for (unsigned i = 0; i < 32; ++i) {
             game->wave_particles[i].slot_prefix = 0x7700 + i;
@@ -2412,9 +2460,11 @@ static void missile_cases(bool targeted)
         const int32_t target = (int32_t)(game_random() % 16) - 1;
         const int8_t control = (int8_t)(game_random() % (targeted ? 4 : 8));
         ShipEventStorage *events = &game->wave_events;
-        for (unsigned b = 0; b < sizeof *events; ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
+        /* The derived index must not consume fixture RNG draws. */
+        for (unsigned b = 0; b < offsetof(ShipEventStorage, live); ++b) ((uint8_t *)events)[b] = (uint8_t)game_random();
         events->index = n % 23 == 0 ? game_random() : n % 9 == 0 ? 250 + game_random() % 6 : game_random() % 256;
         events->mask = 255;
+        ship_effect_event_reindex(events);
         for (unsigned b = 0; b < sizeof game->missile_debris; ++b) ((uint8_t *)game->missile_debris)[b] = (uint8_t)game_random();
         DebrisRing debris = {.mask = masks[game_random() % 4], .records = game->missile_debris};
         debris.index = n % 19 == 0 ? (int32_t)game_random() : (int32_t)(game_random() % 128);
@@ -5145,6 +5195,7 @@ static void voice_cases(void)
     event_cases();
     sound_game_cases();
     output_list_cases();
+    generation_only();
     printf("sound voices: %u independent cases, %u game/SDK/register captures; SPU RAM unchanged\n", cases, captures);
 }
 

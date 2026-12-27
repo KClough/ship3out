@@ -1,4 +1,5 @@
 /* R's recorder; see scene_record.h. */
+#define SHIP_SCENE_IMPLEMENTATION
 #include "scene_record.h"
 #include "cpu_profile.h"
 #include "gte_native.h"
@@ -48,9 +49,12 @@ static SceneBuffer open_scene, waiting[SCENE_WAITING];
  * queued view may still need it on reset. A wave carries its own vertices. */
 enum { TRACK_USE = UINT16_MAX };
 typedef struct {
-    SceneMesh mesh;
+    int32_t xyz[4][3];
     SceneDraw draw;
 } TrackTemplate;
+/* Most track uses repeat. Scan the stamps without fetching the vertices
+ * and material of every template on both recording and publication. */
+typedef struct { uint32_t id, revision; } TrackStamp;
 typedef struct {
     uint32_t slot;
     uint16_t bank, pulse;
@@ -67,6 +71,7 @@ typedef struct {
 typedef struct StaticWorld {
     unsigned refs;
     TrackTemplate *track;
+    TrackStamp *stamps;
     SceneEffect *billboards;
     SceneBuffer models;
     uint32_t offsets[INT16_MAX];
@@ -79,6 +84,7 @@ static void release_world(StaticWorld *w)
 {
     if (w && !--w->refs) {
         free(w->track);
+        free(w->stamps);
         free(w->billboards);
         free(w->models.bytes);
         free(w);
@@ -117,7 +123,14 @@ static unsigned classic_flares;
 static bool classic_live_view, classic_full_view; /* frame submission can follow the race draw */
 static bool check_projection;
 static Gte projection_gte;
-static struct { SceneMesh mesh; uint32_t last_scene; } sent_meshes[SCENE_MESH_LIMIT];
+#ifdef SHIP_DS
+/* The DS never records scenes for a window: keep the capture state tiny. */
+enum { SENT_MESH_COUNT = 1 };
+#else
+enum { SENT_MESH_COUNT = SCENE_MESH_LIMIT };
+#endif
+static struct { uint32_t revision, last_scene; } sent_meshes[SENT_MESH_COUNT];
+static int32_t sent_xyz[SENT_MESH_COUNT][4][3];
 static uint16_t track_pulses[SCENE_MESH_BATCH / 2];
 static bool sent_banks[SCENE_TRACK_BANKS];
 static SceneBuffer publication;
@@ -133,7 +146,11 @@ static int32_t trail_anchor[3];
 static int16_t trail_xyz[SCENE_MODEL_VERTICES][3];
 static uint32_t exhaust_face, exhaust_layer, trail_face;
 static const int32_t *exhaust_offset;
+#ifdef SHIP_DS
+static uint16_t mirror[1];
+#else
 static uint16_t mirror[SCENE_VRAM_W * SCENE_VRAM_H];
+#endif
 /* Gaps come from the mirror, not from pixels G drew there since. */
 static struct { uint16_t lo, hi; } dirty[SCENE_VRAM_H];
 static bool textures_dirty;
@@ -244,16 +261,28 @@ static void publish_texture(unsigned x, unsigned y, unsigned w, unsigned h)
     if (aligned != pixels) memset(out + pixels, 0, aligned - pixels);
 }
 
-uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+#ifndef SHIP_DS3D
+uint32_t ship_scene_point_revision[SHIP_SCENE_POINT_REVISIONS];
+#endif
 
 void ship_scene_circuit(void)
 {
     if (++generation == 0) abort();
     release_world(world);
     world = NULL;
+#ifdef SHIP_DS3D
+    /* DS bounds and display lists survive the race heap. Even unchanged
+     * points must get a newer revision when the heap addresses are reused. */
+    if (++geometry_revision == 0) abort();
+    for (unsigned i = 0; i < SHIP_SCENE_POINT_REVISIONS; ++i)
+        ship_scene_point_revision[i] = geometry_revision;
+#else
     geometry_revision = 1;
     memset(ship_scene_point_revision, 0, sizeof ship_scene_point_revision);
+#endif
+#if SHIP_SCENE_RECORDER
     memset(track_pulses, 0, sizeof track_pulses);
+#endif
 }
 
 void ship_scene_geometry_changed(const TrackFace *floor)
@@ -261,9 +290,9 @@ void ship_scene_geometry_changed(const TrackFace *floor)
     if (++geometry_revision == 0) abort();
     /* Also track edits while presentation is disabled: it can resume
      * after the wave has moved on or restored the original floor. */
-    ship_scene_point_revision[(uint16_t)floor->point[0]] = geometry_revision;
-    ship_scene_point_revision[(uint16_t)floor->point[3]] = geometry_revision;
-    ship_scene_point_revision[(uint16_t)floor[1].point[0]] = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor->point[0]) = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor->point[3]) = geometry_revision;
+    SHIP_SCENE_POINT_REVISION(floor[1].point[0]) = geometry_revision;
 }
 
 void ship_scene_track_pulse(unsigned face, uint16_t pulse)
@@ -342,14 +371,14 @@ void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
     StaticWorld *w = open_scene.resident;
     if (w && !w->track) {
         w->track = calloc(count, sizeof *w->track);
-        if (!w->track) abort();
+        w->stamps = calloc(count, sizeof *w->stamps);
+        if (!w->track || !w->stamps) abort();
     }
     TrackTemplate local;
     TrackTemplate *base = w ? &w->track[slot] : &local;
-    if (!w || !base->mesh.revision) {
-        base->mesh = (SceneMesh){.head = {SCENE_MESH, 0, sizeof(SceneMesh)},
-            .id = id, .generation = generation, .revision = revision};
-        memcpy(base->mesh.xyz, xyz, sizeof base->mesh.xyz);
+    if (!w || !w->stamps[slot].revision) {
+        if (w) w->stamps[slot] = (TrackStamp){id, revision};
+        memcpy(base->xyz, xyz, sizeof base->xyz);
         base->draw = face ? (SceneDraw){.corners = 4, .flags = SCENE_DRAW_TEXTURED |
             (face->flags & 1 ? SCENE_DRAW_FLOOR : 0)} : *triangle;
         if (!face && !ship_scene_classic) base->draw.batch_flags = 0;
@@ -360,8 +389,8 @@ void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
         ship_scene_draw(id, xyz, track_draw(base, &key));
         return;
     }
-    const size_t extra = revision != base->mesh.revision &&
-        memcmp(base->mesh.xyz, xyz, sizeof base->mesh.xyz) ? sizeof base->mesh.xyz : 0;
+    const size_t extra = revision != w->stamps[slot].revision &&
+        memcmp(base->xyz, xyz, sizeof base->xyz) ? sizeof base->xyz : 0;
     TrackUse *use = scene_append(&open_scene, sizeof *use + extra);
     if (!use) return;
     *use = (TrackUse){.head = {TRACK_USE, 0, sizeof *use + extra}, .key = key, .revision = revision};
@@ -542,10 +571,11 @@ static void retain_scenery(const SceneInstance *pose, size_t start)
     if (!w || pose->mode != SCENE_MODEL_WORLD || index >= INT16_MAX) return;
     if (!w->offsets[index]) {
         const size_t bytes = open_scene.used - start;
-        w->offsets[index] = w->models.used + 1;
+        const uint32_t offset = (uint32_t)w->models.used + 1;
         void *dst = scene_append(&w->models, bytes);
         if (!dst) return;
         memcpy(dst, open_scene.bytes + start, bytes);
+        w->offsets[index] = offset;
     }
     open_scene.used = start;
     SceneHeader *ref = scene_append(&open_scene, sizeof *ref);
@@ -877,6 +907,11 @@ bool ship_scene_check_projection(void)
     return camera_set && check_projection;
 }
 
+bool ship_scene_replaces_world(void)
+{
+    return camera_set && !open_partial && !failed && !check_projection;
+}
+
 void ship_scene_projection(uint32_t expected, uint32_t actual, const char *site)
 {
     projection_checks++;
@@ -949,6 +984,21 @@ void ship_scene_reset(void)
     reset_pending = true;
     sent_serial = 0;
     sent_generation = 0;
+}
+
+bool ship_scene_memory(bool (*visit)(void *, void *, size_t), void *ctx)
+{
+    return visit(ctx, mirror, sizeof mirror);
+}
+
+void ship_scene_rewind(void)
+{
+    /* Keep monotonic serials and immutable models, never reuse a draw or
+     * interpolate a camera from the abandoned future. */
+    ship_scene_discard();
+    waiting_clear();
+    classic_ot = NULL;
+    ship_scene_reset();
 }
 
 void ship_scene_classic_mark(const ShipOrderingTag *ot)
@@ -1174,8 +1224,7 @@ uint32_t ship_scene_retain_view(const OT_TYPE *tag, const ShipSkyProjection *sky
         }
         const size_t n = getlen(tag);
         if (n) {
-            /* Trackside TV polygons use the previous display as a direct-color
-             * texture. Its pixels are an input even when nobody asked for RGB. */
+            /* Trackside TV polygons use the previous display as a direct-color texture. */
             const uint32_t *packet = (const uint32_t *)(tag + 1);
             const unsigned op = packet[0] >> 24;
             if (!source && prior && prior->skipped_draw && (op & 0xe4) == 0x24) {
@@ -1203,6 +1252,14 @@ uint32_t ship_scene_retain_view(const OT_TYPE *tag, const ShipSkyProjection *sky
         tag = nextPrim(tag);
     }
     return source;
+}
+
+uint32_t ship_scene_feedback_source(void)
+{
+    if (!waiting_count) return 0;
+    const SceneBuffer *prior = &waiting[(waiting_first + waiting_count - 1) % SCENE_WAITING];
+    return prior->skipped_draw && !prior->ui && prior->classic.count && prior->display[1] == 0
+        ? prior->serial : 0;
 }
 
 const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped)
@@ -1313,14 +1370,18 @@ const uint8_t *ship_scene_step_block(uint32_t phase, size_t *bytes)
     return step_block.bytes;
 }
 
-static void retire_scenes(uint32_t shown)
+static SceneBuffer *retire_scenes(uint32_t shown)
 {
-    /* Scenes older than the one on display were shown already or never. */
-    while (shown && waiting_count && waiting[waiting_first].serial < shown) {
-        scene_clear(&waiting[waiting_first]);
-        waiting_first = (waiting_first + 1) % SCENE_WAITING;
+    while (shown && waiting_count) {
+        SceneBuffer *first = &waiting[waiting_first];
+        if (first->serial == shown) return first;
+        if (first->serial > shown) break;
+        const unsigned next = (waiting_first + 1) % SCENE_WAITING;
+        scene_clear(first);
+        waiting_first = next;
         waiting_count--;
     }
+    return NULL;
 }
 
 const char *ship_scene_defer(uint32_t shown)
@@ -1463,6 +1524,9 @@ void ship_scene_drawn(uint32_t serial)
     }
 }
 
+static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t **records,
+                          size_t *bytes, char *detail, size_t detail_size);
+
 bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const uint8_t **records,
                      size_t *bytes, bool *skipped_draw, char *detail, size_t detail_size)
 {
@@ -1473,12 +1537,8 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
         snprintf(detail, detail_size, "%s", failure);
         return false;
     }
-    retire_scenes(shown);
-    SceneBuffer *scene = NULL;
-    if (shown && waiting_count && waiting[waiting_first].serial == shown) {
-        scene = &waiting[waiting_first];
-        *skipped_draw = scene->skipped_draw;
-    }
+    SceneBuffer *scene = retire_scenes(shown);
+    if (scene) *skipped_draw = scene->skipped_draw;
     /* Keep the classic scene until it flips out, but don't show an older pose
      * in R if reduced timing is turned off before that flip. */
     if (sent_serial > ready) ready = sent_serial;
@@ -1490,6 +1550,12 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
             break;
         }
     }
+    return publish_scene(scene, field, records, bytes, detail, detail_size);
+}
+
+static bool publish_scene(SceneBuffer *scene, SceneField *field, const uint8_t **records,
+                          size_t *bytes, char *detail, size_t detail_size)
+{
     const uint64_t start = ship_scene_time();
     publication.used = 0;
     *field = (SceneField){
@@ -1548,19 +1614,19 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 SceneDraw expanded;
                 if (use) {
                     base = &scene->resident->track[use->key.slot];
-                    const unsigned id = base->mesh.id;
-                    SceneMesh *known = &sent_meshes[id].mesh;
-                    if (known->revision != use->revision) {
+                    const unsigned id = scene->resident->stamps[use->key.slot].id;
+                    if (sent_meshes[id].revision != use->revision) {
                         const void *xyz = use->head.bytes == sizeof *use ?
-                            (const void *)base->mesh.xyz : (const void *)(use + 1);
-                        if (!known->generation || memcmp(known->xyz, xyz, sizeof known->xyz)) {
-                            *known = base->mesh;
-                            known->revision = use->revision;
-                            memcpy(known->xyz, xyz, sizeof known->xyz);
-                            void *out = scene_append(&publication, sizeof *known);
+                            (const void *)base->xyz : (const void *)(use + 1);
+                        if (!sent_meshes[id].last_scene || memcmp(sent_xyz[id], xyz, sizeof sent_xyz[id])) {
+                            SceneMesh *out = scene_append(&publication, sizeof *out);
                             if (!out) break;
-                            memcpy(out, known, sizeof *known);
-                        } else known->revision = use->revision;
+                            *out = (SceneMesh){.head = {SCENE_MESH, 0, sizeof *out}, .id = id,
+                                .generation = scene->generation, .revision = use->revision};
+                            memcpy(out->xyz, xyz, sizeof out->xyz);
+                            memcpy(sent_xyz[id], xyz, sizeof sent_xyz[id]);
+                        }
+                        sent_meshes[id].revision = use->revision;
                     }
                     sent_meshes[id].last_scene = scene->serial;
                 }
@@ -1580,22 +1646,23 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
                 }
                 if (head->type == SCENE_MESH) {
                     const SceneMesh *mesh = (const void *)head;
-                    SceneMesh *known = &sent_meshes[mesh->id].mesh;
+                    uint32_t *revision = &sent_meshes[mesh->id].revision;
                     uint32_t *last_scene = &sent_meshes[mesh->id].last_scene;
-                    if (known->generation) {
-                        if (memcmp(known->xyz, mesh->xyz, sizeof mesh->xyz) == 0) {
-                            known->revision = mesh->revision;
+                    if (*last_scene) {
+                        if (memcmp(sent_xyz[mesh->id], mesh->xyz, sizeof mesh->xyz) == 0) {
+                            *revision = mesh->revision;
                             *last_scene = scene->serial;
                             continue;
                         }
-                        if (known->revision >= mesh->revision || *last_scene == scene->serial) {
+                        if (*revision >= mesh->revision || *last_scene == scene->serial) {
                             failed = true;
                             snprintf(failure, sizeof failure, "mesh %u changed without a new revision", mesh->id);
                             continue;
                         }
                     }
                     *last_scene = scene->serial;
-                    *known = *mesh;
+                    *revision = mesh->revision;
+                    memcpy(sent_xyz[mesh->id], mesh->xyz, sizeof mesh->xyz);
                 }
                 if (head->type == SCENE_SKY && ship_scene_classic && !sent_classic_sky) {
                     void *bank = scene_append(&publication,sizeof(SceneClassicSkyBank));
@@ -1660,4 +1727,91 @@ bool ship_scene_take(uint32_t shown, uint32_t ready, SceneField *field, const ui
     field->record_ns = record_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)record_ns;
     record_ns = 0;
     return true;
+}
+
+void ship_scene_frozen_emit(const void *record, size_t bytes)
+{
+    void *dst = scene_append(&open_scene, bytes);
+    if (dst) memcpy(dst, record, bytes);
+}
+
+bool ship_scene_frozen(uint32_t serial, uint32_t distance, void (*draw)(const ShipFrozenView *),
+                       SceneField *field, const uint8_t **records, size_t *bytes)
+{
+    const SceneBuffer *source = NULL;
+    for (unsigned i = 0; i < waiting_count; ++i) {
+        const SceneBuffer *s = &waiting[(waiting_first + i) % SCENE_WAITING];
+        if (s->serial == serial) source = s;
+    }
+    if (!source || source->generation != generation || source->views > SCENE_RACE_PLAYERS || failed) return false;
+
+    /* A field boundary can be inside the next game's draw. Borrow the recorder,
+     * never that draw's arena, OT, camera or resident asset dictionary. */
+    const SceneBuffer saved = open_scene;
+    StaticWorld *saved_world = world;
+    const ShipSceneCamera saved_camera = camera;
+    const SceneEffectCamera saved_effect = effect_camera;
+    const bool had_camera = camera_set, had_effect = effect_camera_set, check = check_projection;
+    const bool classic = ship_scene_classic, full = ship_scene_classic_full;
+    const bool stepped = effects_stepped;
+    const int64_t distance_before = draw_distance;
+    const uint64_t time_before = record_ns;
+    const uint32_t checks_before = projection_checks;
+    SceneBuffer *target = effect_target;
+    world = NULL;
+    open_scene = (SceneBuffer){.serial = serial, .generation = generation, .ui = source->ui};
+    memcpy(open_scene.display, source->display, sizeof source->display);
+    ship_scene_classic_full = distance == SCENE_DRAW_CLASSIC_FULL;
+    ship_scene_classic = ship_scene_classic_full || distance == SCENE_DRAW_CLASSIC;
+    open_scene.classic_replay = ship_scene_classic;
+    draw_distance = ship_scene_classic_full ? SCENE_DRAW_ALL : distance;
+    check_projection = false;
+    effect_target = &open_scene;
+    effects_stepped = false;
+    size_t first = 0;
+    for (size_t at = 0; at < source->used && !failed;) {
+        const SceneHeader *h = (const void *)(source->bytes + at);
+        if (h->type == SCENE_VIEW) {
+            const SceneView *v = (const void *)h;
+            const WorldSpan *span = &source->world[v->view];
+            camera = (ShipSceneCamera){.aspect = v->aspect, .screen = v->screen, .distance = v->distance};
+            memcpy(camera.geometry, v->geometry, sizeof camera.geometry);
+            memcpy(camera.position, v->position, sizeof camera.position);
+            memcpy(camera.rotation, v->rotation, sizeof camera.rotation);
+            camera_set = !source->ui;
+            effect_camera_set = false;
+            draw(&(ShipFrozenView){source->bytes + first, at - first,
+                span->first - first, span->end - first, &span->sample, v});
+            ++open_scene.views;
+            first = at + h->bytes;
+        }
+        at += h->bytes;
+    }
+    /* The two encodings use different mesh ids. Send a self-contained bank
+     * now, and start the next real publication from a clean dictionary. */
+    ship_scene_reset();
+    char detail[sizeof failure];
+    const bool ok = publish_scene(&open_scene, field, records, bytes, detail, sizeof detail);
+    if (!ok) fprintf(stderr, "[G] frozen scene: %s\n", detail);
+    ship_scene_reset();
+    effects_stepped = stepped;
+    free(open_scene.bytes);
+    free(open_scene.sky_bank);
+    release_world(open_scene.resident);
+    release_world(world);
+    world = saved_world;
+    open_scene = saved;
+    camera = saved_camera;
+    camera_set = had_camera;
+    effect_camera = saved_effect;
+    effect_camera_set = had_effect;
+    effect_target = target;
+    check_projection = check;
+    ship_scene_classic = classic;
+    ship_scene_classic_full = full;
+    draw_distance = distance_before;
+    record_ns = time_before;
+    projection_checks = checks_before;
+    failed = false;
+    return ok;
 }

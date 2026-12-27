@@ -4,7 +4,7 @@
 #include <SDL3/SDL.h>
 #include "wipe/link.h"
 
-enum { TOUCH_CONTROLS = 10, TOUCH_FINGERS = 12 };
+enum { TOUCH_CONTROLS = 11, TOUCH_FINGERS = 12, TOUCH_TIME_KEYS = 9 };
 
 typedef struct {
     SDL_FPoint center;
@@ -19,11 +19,19 @@ typedef struct {
     SDL_FPoint down, at;
     uint64_t since;
     const TouchControl *control;
-    bool active, tap;
+    const TouchControl *extra; /* fire or boost, while the throttle finger is over it */
+    uint32_t time_keys;        /* host hotkeys, never virtual controller buttons */
+    uint16_t slid;             /* every button this finger slid onto, to undo on cancel */
+    bool active, tap, slide;   /* slide: started on the throttle */
 } TouchFinger;
 
 typedef struct {
     TouchControl controls[TOUCH_CONTROLS];
+    SDL_FRect time_keys[TOUCH_TIME_KEYS];
+    bool time_open, time_folded;
+    /* Foldables only: unfolded, near-square screen in a race -> any touch off a control is L2 (left half) or R2 (right half). */
+    TouchControl zones[2];
+    bool brake_zones;
     TouchFinger fingers[TOUCH_FINGERS];
     SDL_Rect safe;
     SDL_FPoint tap_at;
@@ -43,12 +51,16 @@ typedef struct {
     bool steering;
 } TouchSample;
 
+/* The device has a hinge; without one the brake zones stay off. */
+void touch_pad_set_foldable(bool foldable);
 void touch_pad_configure(TouchPad *pad, int width, int height, SDL_Rect safe, float display_scale,
                          bool menu, bool digital, TouchOverlay policy);
 void touch_pad_physical_event(TouchPad *pad, const SDL_Event *event);
 void touch_pad_cancel(TouchPad *pad);
 bool touch_pad_over_control(const TouchPad *pad, const SDL_TouchFingerEvent *event);
 void touch_pad_event(TouchPad *pad, const SDL_TouchFingerEvent *event);
+/* Held LINK_HOTKEY_* bits, sampled independently of simulation advances. */
+uint32_t touch_pad_time(const TouchPad *pad);
 TouchSample touch_pad_sample(TouchPad *pad);
 void touch_pad_draw(const TouchPad *pad, SDL_Renderer *renderer);
 

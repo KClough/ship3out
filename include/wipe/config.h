@@ -11,6 +11,7 @@
 #define SCALE_DEFAULT 2
 #define SCALE_MAX 4
 #define SCALE_RECORDED_MAX 8
+#define CLASSIC_SCALE_MAX 16
 #define R_SCALE_MAX 32
 
 /* The browser compositor owns swap timing; a canvas cannot opt out. */
@@ -19,6 +20,19 @@
 #else
 #define R_VSYNC_REQUIRED 0
 #endif
+
+static inline unsigned classic_scale(unsigned resolution)
+{
+    return resolution ? resolution : 1;
+}
+
+/* Don't wrap from native straight to the most expensive software raster. */
+static inline unsigned classic_step_resolution(unsigned resolution, int direction)
+{
+    const unsigned scale = classic_scale(resolution);
+    if (direction < 0) return scale > 1 ? scale - 1 : 1;
+    return scale < CLASSIC_SCALE_MAX ? scale + 1 : CLASSIC_SCALE_MAX;
+}
 
 /* A box resolve keeps the requested output scale. The caller has already
  * checked that at least a 2x2 box fits the internal raster. */
@@ -70,7 +84,7 @@ static inline bool link_race_widescreen(const LinkSettings *settings, bool retai
 }
 
 typedef enum { R_FPS_DISPLAY, R_FPS_PAL, R_FPS_60, R_FPS_120, R_FPS_144, R_FPS_240,
-               R_FPS_UNCAPPED, R_FPS_30 /* local RG DS Plus patch */, R_FPS_COUNT } RFpsMode;
+               R_FPS_UNCAPPED, R_FPS_30, R_FPS_COUNT } RFpsMode;
 typedef enum { INPUT_AUTO, INPUT_KEYBOARD, INPUT_CONTROLLER, INPUT_DEVICE_COUNT } InputDevice;
 typedef enum {
     KEY_BIND_UP, KEY_BIND_DOWN, KEY_BIND_LEFT, KEY_BIND_RIGHT, KEY_BIND_START, KEY_BIND_SELECT,
@@ -94,10 +108,10 @@ typedef struct {
     char id[CONFIG_DEVICE_ID];
     char label[LINK_PAD_LABEL];
 } MapDevice;
-/* E is the GooseStation emulator (the reference); G is the game machine. */
-typedef enum { MACHINE_E, MACHINE_G, MACHINE_COUNT } MachineKind;
+/* GooseStation runs retail (E) and the ship3out PSX build (P) separately. */
+typedef enum { MACHINE_E, MACHINE_G, MACHINE_P, MACHINE_COUNT } MachineKind;
 /* Legacy, Classic and Remastered share G. Machine 0 is the oracle;
- * Classic comparisons with E always use E, independent of display order. */
+ * Classic and PSX comparisons with E use E regardless of display order. */
 #define VIEW_MACHINES_MAX MACHINE_COUNT
 #define VIEW_CELLS_MAX (MACHINE_COUNT + 2)
 typedef struct {
@@ -117,14 +131,13 @@ bool view_from_text(const char *value, ViewList *out);
 
 typedef struct {
     RFpsMode fps;
-    unsigned steps; /* 0 stock PAL, otherwise detached PAL multiplier */
+    unsigned steps; /* 0 for Stock PAL, 2..8 for subdivided updates */
     ColourMode color;
     AspectMode aspect;
     bool vsync, input_lag_original;
     unsigned draw_distance; /* SCENE_DRAW_ORIGINAL or SCENE_DRAW_ALL */
-    /* R only */
-    unsigned resolution;    /* 0 auto, or render scale relative to 512x384 */
-    unsigned box;           /* 0 off, or box-filtered output scale */
+    unsigned resolution;    /* Classic: native multiple (0 = 1x); R: 512x384 multiple (0 = auto) */
+    unsigned box;           /* R only: 0 off, or box-filtered output scale */
 } VideoProfile;
 
 /* Only named presets have fixed values; Custom belongs to each renderer. */
@@ -162,10 +175,11 @@ typedef struct {
     bool       fullscreen;
     bool       music;
     bool       skip_movies;
+    bool       rewind;
     bool       analog_airbrakes[2];
     bool       rumble[2];
     unsigned   trigger_feedback[2]; /* 0 = Off, 1 = Light, 2 = Strong */
-    unsigned   language;       /* 0 asks on boot; otherwise retail language index + 1 */
+    unsigned   language;       /* 0 asks on boot; otherwise one-based language menu row */
     int        startup_updates; /* -1 ask, 0 disabled, 1 enabled */
     int64_t    last_update_check;
     OsdMode    osd_mode;
@@ -189,6 +203,16 @@ static inline int config_update_page(const Config *cfg, int64_t now)
     if (cfg->startup_updates < 0) return UPDATE_CONSENT;
     if (!cfg->startup_updates) return 0;
     return now < cfg->last_update_check || now - cfg->last_update_check > 3 * 3600 ? UPDATE_DUE : 0;
+}
+
+/* The rewind modifier and paused steps can share driving and menu inputs.
+ * They still conflict with other hotkeys, including each other. */
+static inline bool config_map_same_domain(unsigned a, unsigned row_a, unsigned b, unsigned row_b)
+{
+    if (a == b) return true;
+    if (a != LINK_MAP_HOTKEYS && b != LINK_MAP_HOTKEYS) return a != LINK_MAP_MENU && b != LINK_MAP_MENU;
+    const unsigned hotkey = a == LINK_MAP_HOTKEYS ? row_a : row_b;
+    return hotkey != LINK_HOTKEY_REWIND_FAST && hotkey != LINK_HOTKEY_STEP_BACK && hotkey != LINK_HOTKEY_STEP_FORWARD;
 }
 
 void config_defaults(Config *cfg);

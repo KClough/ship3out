@@ -37,7 +37,10 @@
 #include <stdint.h>
 
 /* 80173fa0: 106 five-entry rows, one entry per display mode 0..4 */
-const int32_t hud_layout_modes[106][5] = {
+#ifndef SHIP_PSX
+const
+#endif
+int32_t hud_layout_modes[106][5] = {
     0x00000158, 0x00000096, 0x00000092, 0x0000018b, 0x0000018b, /* 80173fa0 */
     0x0000019d, 0x000000c7, 0x000000c3, 0x000001bc, 0x000001bc,
     0x000001e4, 0x000000f6, 0x000000f2, 0x000001eb, 0x000001eb,

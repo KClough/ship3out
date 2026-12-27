@@ -6,6 +6,7 @@
 #include "../internal.h"
 #ifdef PSYZ_RAW_GPU
 #include "pal.h"
+#include "psyz_memory.h"
 #include "asset.h"
 #include <stddef.h>
 #endif
@@ -53,7 +54,23 @@ static void GPU_read_image() { NOT_IMPLEMENTED; }
 #endif
 
 static int queue_len = 0;
+#if defined(SHIP_DS3D) && defined(PSYZ_RAW_GPU)
+/* Nintendo DS: the ordering table goes to the GPU as it is walked, so only
+ * loose GP0 words queue here; a smaller queue only flushes them sooner. */
+static PsyzGpuWord queue_buf[0x400];
+#else
 static PsyzGpuWord queue_buf[0x4000];
+#endif
+
+#ifdef PSYZ_RAW_GPU
+bool ship_psyz_gp0_memory(ShipPsyzVisit visit, void *ctx)
+{
+    return visit(ctx, gpu_controls, sizeof gpu_controls) &&
+           visit(ctx, &dma_busy, sizeof dma_busy) &&
+           visit(ctx, &queue_len, sizeof queue_len) &&
+           visit(ctx, queue_buf, sizeof queue_buf);
+}
+#endif
 
 #ifndef PSYZ_RAW_GPU
 typedef struct {
@@ -259,6 +276,18 @@ static void GPU_SyncIfPending(void) {
 
 #endif
 
+#ifdef SHIP_DS3D
+int Psyz_GpuBackendOtSlot(const void* header);
+void Psyz_GpuBackendListDone(void);
+void Psyz_GpuBackendPacket(const unsigned int* words, int count);
+void Psyz_GpuBackendSlot(int slot);
+void Psyz_GpuBackendOtRange(const void** base, int* count);
+#endif
+#if defined(SHIP_DS3D) && defined(DS3D_TIMING)
+unsigned int ds3d_now(void);
+extern unsigned int ds3d_t_enqueue;
+#define GPU_Enqueue GPU_Enqueue_
+#endif
 static void GPU_Enqueue(u_long* packets) {
 #ifndef PSYZ_RAW_GPU
     gpu_busy = 1;
@@ -266,8 +295,48 @@ static void GPU_Enqueue(u_long* packets) {
 #ifdef PSYZ_RAW_GPU
     Psyz_GpuBackendGP1(0x04000002u);
     const OT_TYPE* header = (const OT_TYPE*)packets;
+#ifdef SHIP_DS3D
+    {
+        /* Nintendo DS: packets go to the GPU as they are walked, without
+         * the queue; the entry each hangs from goes to the DS renderer. */
+        GPU_Flush();
+        const void* ot_base;
+        int ot_count;
+        Psyz_GpuBackendOtRange(&ot_base, &ot_count);
+        const uintptr_t lo = (uintptr_t)ot_base, span = (uintptr_t)ot_count * sizeof(OT_TYPE);
+        int pending = -1;
+        for (;;) {
+            if (!header->len) {
+                const uintptr_t at = (uintptr_t)header - lo;
+                if (ot_base && at < span && at % sizeof(OT_TYPE) == 0) pending = (int)(at / sizeof(OT_TYPE));
+            } else {
+                if (pending >= 0) { Psyz_GpuBackendSlot(pending); pending = -1; }
+                Psyz_GpuBackendPacket((const unsigned int*)(header + 1), (int)header->len);
+            }
+            if (isendprim(header)) break;
+            header = (const OT_TYPE*)nextPrim(header);
+        }
+        Psyz_GpuBackendListDone();
+        dma_busy = 1;
+        return;
+    }
+#endif
+#ifdef SHIP_DS3D
+    /* The DS renderer places 2D primitives by the ordering-table entry they
+     * hang from: name each entry passed before the next packet's words. */
+    int pending_slot = -1;
+#endif
     for (;;) {
         const u32* words = (const u32*)(header + 1);
+#ifdef SHIP_DS3D
+        if (!header->len) {
+            const int slot = Psyz_GpuBackendOtSlot(header);
+            if (slot >= 0) pending_slot = slot;
+        } else if (pending_slot >= 0) {
+            Psyz_GpuWriteGP0(0xEE000000u | (u32)pending_slot);
+            pending_slot = -1;
+        }
+#endif
         for (u_long i = 0; i < header->len; ++i) {
             Psyz_GpuWriteGP0(words[i]);
         }
@@ -275,6 +344,9 @@ static void GPU_Enqueue(u_long* packets) {
         header = (const OT_TYPE*)nextPrim(header);
     }
     GPU_Flush();
+#ifdef SHIP_DS3D
+    Psyz_GpuBackendListDone();
+#endif
     dma_busy = 1;
 #else
     DR_ENV* env = (DR_ENV*)packets;
@@ -331,6 +403,14 @@ static void GPU_Enqueue(u_long* packets) {
     }
 #endif
 }
+#if defined(SHIP_DS3D) && defined(DS3D_TIMING)
+#undef GPU_Enqueue
+static void GPU_Enqueue(u_long* packets) {
+    const unsigned int t = ds3d_now();
+    GPU_Enqueue_(packets);
+    ds3d_t_enqueue += ds3d_now() - t;
+}
+#endif
 
 static int GPU_DataWrite(RECT* rect, void* data) {
     GPU_Flush();

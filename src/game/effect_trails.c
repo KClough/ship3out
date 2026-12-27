@@ -1,10 +1,11 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
-static void draw_trails(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool)
+#ifndef SHIP_NO_DISPLAY
+static void draw_trails(ShipEffects *ctx, const ShipDebrisEffects *state, uint32_t pool, unsigned buffer)
 {
     if (!pool) ship_effect_camera(ctx);
-    LINE_G4 *line = pool ? NULL : state->trail_lines + state->buffer * state->trails.mask;
+    LINE_G4 *line = pool ? NULL : state->trail_lines + buffer * state->trails.mask;
     for (int32_t i = 0; i < state->trails.mask - 1; ++i) {
         const DebrisRecord *record = &state->trails.records[i * 2];
         if (!record->lifecycle[0])
@@ -57,12 +58,13 @@ static void draw_trails(ShipEffects *ctx, const ShipDebrisEffects *state, uint32
     }
 }
 
-void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
+void ship_effect_trails(ShipEffects *ctx, const ShipDebrisEffects *state, unsigned buffer)
 {
-    draw_trails(ctx, state, 0);
+    draw_trails(ctx, state, 0, buffer);
 }
 
 void ship_full_trails(ShipEffects *ctx, const ShipDebrisEffects *state)
 {
-    draw_trails(ctx, state, SCENE_EFFECT_PRIVATE);
+    draw_trails(ctx, state, SCENE_EFFECT_PRIVATE, 0);
 }
+#endif

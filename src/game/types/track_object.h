@@ -19,13 +19,22 @@ typedef struct TrackObject {
 static inline u32 ship_track_object_stamp(const TrackObject *object)
 {
     u32 stamp;
-    memcpy(&stamp, object->list.name, sizeof stamp);
+    const char *name = object->list.name;
+#ifdef SHIP_PSX
+    /* Packed scenery headers are word-aligned, unlike the name field. */
+    name = __builtin_assume_aligned(name, 4);
+#endif
+    memcpy(&stamp, name, sizeof stamp);
     return stamp;
 }
 
 static inline void ship_track_object_set_stamp(TrackObject *object, u32 stamp)
 {
-    memcpy(object->list.name, &stamp, sizeof stamp);
+    char *name = object->list.name;
+#ifdef SHIP_PSX
+    name = __builtin_assume_aligned(name, 4);
+#endif
+    memcpy(name, &stamp, sizeof stamp);
 }
 
 extern TrackObject **DAT_801cd984;

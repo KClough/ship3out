@@ -1,6 +1,7 @@
 /* Consumer parity for retail display, racer viewport/reset and HUD ownership. */
 #define _POSIX_C_SOURCE 200809L
 #include "racer_runtime.h"
+#include "racer_projection.h"
 #include "bios_libc.h"
 #include "frame.h"
 #ifdef SHIP_LOADING_SCREEN
@@ -133,7 +134,14 @@ static void racer_head_capture(FILE *out,const Racer *r,size_t size,int fill)
 static void asset_bytes(u32 address,void *bytes,size_t count){u8 header[32];rewind(exe);assert(fread(header,32,1,exe)==1);
  u32 load=ship_asset_u32(header+0x18);assert(address>=load&&fseek(exe,0x800+address-load,SEEK_SET)==0&&fread(bytes,count,1,exe)==1);}
 static u32 asset_word(u32 address){u8 bytes[4];asset_bytes(address,bytes,4);return ship_asset_u32(bytes);}
+/* Exit through any return path without leaving the fixtures to LeakSanitizer. */
+static void release_fixtures(void){
+ for(unsigned i=0;i<2;++i){free(display.ot[i]);free(display.packets[i]);}
+ free(indices);free(texture_records);free(geometry);free(sections);free(views);free(cameras);
+ free(ships);free(racers);free(main_heap);free(temp);
+}
 static void initialize(void){
+ assert(atexit(release_fixtures)==0);
  temp=malloc(0x30000);main_heap=malloc(0x20000);racers=malloc(16*sizeof *racers);ships=malloc(15*sizeof *ships);
  cameras=malloc(15*sizeof *cameras);views=malloc(30*sizeof *views);sections=malloc(3*sizeof *sections);
  geometry=malloc(0x6000);assert(geometry);
@@ -182,8 +190,8 @@ static void texture_case(FILE *out,unsigned buffer,unsigned count){arenas();
  assert(fwrite(banks,504,count,out)==count);assert(render_resources.quads==render_resources.quad_buffers[buffer]&&render_resources.split==render_resources.split_buffers[buffer]);
 }
 
-static s32 environment_index(const void *value){if(!value)return -1;
- for(unsigned i=0;i<20;++i)if(value==environment(i))return i;
+static s32 environment_index(const ShipViewport *value){if(!value)return -1;
+ for(unsigned i=0;i<20;++i)if(value->draw==environment(i))return i;
  abort();}
 static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mode,unsigned participant){
  arenas();unsigned secondary=(primary+1)%4,klass=(viewport*12+primary*4+mode*2+participant)%13;
@@ -198,7 +206,7 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
  }
  const u8 slots[4]={3,1,0,2};
  memset(&tracking,0x5c,sizeof tracking);
- runtime=(ShipRacerRuntime){.racers=racers,.capacity=15,.count=4,.ships=ships,.display=&display,.game=&game,.hud=&hud,
+ runtime=(ShipRacerRuntime){.racers=racers,.capacity=15,.count=4,.ships=ships,
   .callbacks={camera_trap,player_trap,ai_trap},.tracking=&tracking,.primary=primary,.secondary=secondary,.excluded={2,3},
   .viewport_mode=viewport,.race_mode=mode?99:0,.participant_mode=participant?2:0,.entrant_slots=slots,.entrant_count=4};
  const u32 addresses[6]={0x80173b04,0x80173b38,0x80173b6c,0x80173ba0,0x80173bd4,0x80173c08};
@@ -207,6 +215,17 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
   (ShipRacerClass){asset_word(addresses[0]+klass*4),asset_word(addresses[1]+klass*4),asset_word(addresses[2]+klass*4),asset_word(addresses[3]+klass*4),asset_word(addresses[4]+klass*4),asset_word(addresses[5]+klass*4)}:
   (ShipRacerClass){.d=320,.b38=256,.b6c=100,.ba0=356,.bd4=240,.c08=256};
  ship_racers_init(&runtime);
+ for(unsigned i=0;i<4;++i){
+  const Racer *r=&racers[i];
+  assert(!r->drawenv_page_0&&!r->drawenv_page_1);
+  if(i==1||i==primary||(viewport&&i==secondary)){
+   assert(r->geom_offset_x==(i!=1&&viewport==2?128:256));
+   assert(r->geom_offset_y==(i!=1&&viewport==1?64:128));
+  }
+ }
+ static ShipViewport pages[3][2];
+ ship_racers_bind_views(&runtime,pages,&display);
+ ship_racers_visual_reset(&runtime,&display,&game,&hud);
  word(out,runtime.selected-racers);word(out,runtime.active-racers);word(out,runtime.extra-racers);
  word(out,game.aspect);word(out,game.screen);word(out,game.distance);word(out,renderer.screen);word(out,renderer.horizontal);word(out,renderer.vertical);word(out,renderer.near);
  assert(fwrite(&tracking,offsetof(CameraTracking,previous_velocity),1,out)==1);
@@ -241,9 +260,13 @@ static void racer_case(FILE *out,unsigned viewport,unsigned primary,unsigned mod
  DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
  capture=NULL;
  const s16 amounts[6]={-1,0,15,16,17,32767};unsigned which=(viewport*12+primary*4+mode*2+participant)%6;
- for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
- hud.amounts[primary]=amounts[which];hud.force_flash=participant;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
- ClearOTagR(display.ot[buffer],1074);ship_hud_flash(&hud);word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
+ ShipHudFlash flash={.force_flash=participant,.flash_rgb={-30,100,250}};
+ for(unsigned i=0;i<15;++i)flash.amounts[i]=i*13-10;
+ flash.amounts[primary]=amounts[which];
+ ClearOTagR(display.ot[buffer],1074);
+ const int32_t index=ship_hud_flash_advance(&flash,runtime.active->ship_index);
+ ship_hud_flash_emit(&hud,&flash,index);
+ word(out,hud.point_count);word(out,flash.force_flash);assert(fwrite(flash.amounts,2,15,out)==15);
  capture=out;
  DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
  capture=NULL;
@@ -448,9 +471,164 @@ static void index_case(FILE *out,u16 initial){arenas();
  u16 count=initial;s16 (*rows)[21]=ship_texture_indices(&count);word(out,count);word(out,ship_archive.next);assert(fwrite(rows,42,16,out)==16);
 }
 
+typedef struct {
+    const TrackObject *source;
+    unsigned fresh, repeated;
+    u32 stamp;
+} WatchVisit;
+
+static void watch_draw(WatchVisit *visit, const ShipWorldView *view)
+{
+    const TrackObject *source = visit->source;
+    assert(ship_track_object_stamp(source) == 0xfeed);
+    assert(source->view->x == 0 && source->view->y == 0 && source->view->z == 0);
+    *visit = (WatchVisit){.source = source, .stamp = view->stamp};
+    assert(ship_circuit_object_seen(view->seen, 0));
+    for (size_t i = 0; i < view->object_count; ++i) {
+        const ShipWorldObject *object = &view->objects[i];
+        assert(object->index == 0);
+        assert(object->origin[0] == 17 && object->origin[1] == -5 && object->origin[2] == 29);
+        if (object->fresh) {
+            assert(i == 0);
+            ++visit->fresh;
+        } else ++visit->repeated;
+    }
+}
+
+static void driving_draw(TrackObject **objects, const ShipWorldView *view)
+{
+    assert(!view->seen && view->object_count == 3);
+    /* The last pose and tag are already installed at draw entry. */
+    for (unsigned i = 0; i < 2; ++i) {
+        assert(ship_track_object_stamp(objects[i]) == view->stamp);
+        assert(objects[i]->view->x == objects[i]->x);
+    }
+    assert(view->objects[0].index == 1 && view->objects[0].fresh);
+    assert(view->objects[1].index == 0 && view->objects[1].fresh);
+    assert(view->objects[2].index == 0 && !view->objects[2].fresh);
+    assert(view->objects[0].origin[0] == 42 && view->objects[1].origin[0] == 21);
+}
+
+static void watch_visibility_case(void)
+{
+    TrackPoint points[] = {{0, 0, 256}, {0, 0, 0}};
+    TrackFace face = {.flags = 1, .point = {0, 1}};
+    u16 forward[] = {(1 << 13) | (2 << 10), 1}, backward[] = {(1 << 13) | (1 << 10) | 2}, driving[] = {0};
+    s16 shared[] = {0};
+    ViewObject pose = {0};
+    TrackObject object = {.view = &pose, .x = 17, .y = -5, .z = 29};
+    TrackObject *objects[] = {&object};
+    ship_track_object_set_stamp(&object, 0xfeed);
+    Section track[4] = {
+        {.visibility_lists = {forward, backward, driving}, .visibility_counts = {2, 1, 1},
+         .objects = shared, .object_count = 1},
+        {.visibility_stamp = 0x1235},
+        {.visibility_stamp = 0x7892, .objects = shared, .object_count = 1},
+        {.visibility_stamp = 0x567b},
+    };
+    Circuit circuit = {.faces = &face, .face_count = 1, .points = points, .sections = track, .section_count = 4};
+    ViewCamera player = {.section = track}, first = {.section = track}, second = {.section = track, .rot = {2048}};
+    ShipGameVisibility players = {.frame = 0xfffffffcu, .directions = {0, 1}};
+    ship_game_visibility(&players, &circuit, 1, &player, 0, NULL);
+    assert(players.frame == 0 && track[0].visibility_stamp == 1);
+    ShipCircuitResources resources = {.circuit = circuit, .objects = objects, .object_count = 1};
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == 0xfeed && pose.x == 0); /* selector zero */
+    ShipWatchVisibility watch;
+    ship_game_watch_visibility(&watch, &circuit, &players, &first, &second);
+    assert(ship_game_watch_stamp(&watch, &track[0]) == (watch.view.frame | 1));
+    assert(ship_game_watch_stamp(&watch, &track[1]) == (watch.view.frame | 1));
+    assert(ship_game_watch_stamp(&watch, &track[2]) == (watch.view.frame | 3));
+    assert(ship_game_watch_stamp(&watch, &track[3]) == (watch.view.frame | 2));
+    assert(ship_game_watch_stamp(NULL, &track[2]) == 0x7892);
+    ShipWorldObject selected[2];
+    ShipWorldView world;
+    const ShipWorldSink sink = {.storage = selected, .capacity = 2, .repeats = true};
+    WatchVisit visit = {.source = &object};
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
+    assert(visit.stamp == watch.view.frame && visit.fresh == 1 && visit.repeated == 1);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
+    assert(visit.fresh == 0 && visit.repeated == 2);
+    ship_game_visit_watch_world(&resources, &watch, &second, &sink, &world);
+    watch_draw(&visit, &world);
+    assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 0);
+
+    /* A new spectator pass forgets the previous views, even at the same
+     * driving frame. Aliased cameras both use the second slot. */
+    ship_game_watch_visibility(&watch, &circuit, &players, &first, &first);
+    assert(ship_game_watch_stamp(&watch, &track[3]) == 0);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
+    assert(visit.stamp == (watch.view.frame | 1) && visit.fresh == 1 && visit.repeated == 1);
+    ship_game_visit_watch_world(&resources, &watch, &first, &sink, &world);
+    watch_draw(&visit, &world);
+    assert(visit.fresh == 0 && visit.repeated == 2);
+    assert(ship_track_object_stamp(&object) == 0xfeed && object.x == 17 && object.y == -5 && object.z == 29);
+    assert(pose.x == 0 && pose.y == 0 && pose.z == 0);
+    assert(track[0].visibility_stamp == 1 && track[1].visibility_stamp == 0x1235);
+    assert(track[2].visibility_stamp == 0x7892 && track[3].visibility_stamp == 0x567b);
+    assert(players.frame == 0 && players.cameras[0] == &player && !players.cameras[1]);
+    assert(players.directions[0] == 2 && players.directions[1] == 1);
+
+    /* Even without a sink the second slot wins, installs the pose once
+     * and leaves the stamp that gates a repeated visit and owned batches. */
+    ship_game_visibility(&players, &circuit, 1, &player, 0, &player);
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(ship_track_object_stamp(&object) == (players.frame | 1));
+    assert(pose.x == 17 && pose.y == -5 && pose.z == 29);
+    object.x = 21;
+    ship_game_visit_world(&resources, &players, &player, NULL, NULL);
+    assert(pose.x == 17);
+
+    /* Reverse object order within each section; retain the repeat
+     * from the later section without treating it as another pose write. */
+    ViewObject other_pose = {0};
+    TrackObject other = {.view = &other_pose, .x = 42};
+    TrackObject *both[] = {&object, &other};
+    s16 indices[] = {0, 1};
+    track[0].objects = indices;
+    track[0].object_count = 2;
+    resources.objects = both;
+    resources.object_count = 2;
+    ShipWorldObject entries[3];
+    const ShipWorldSink driving_sink = {.storage = entries, .capacity = 3, .repeats = true};
+    ship_game_visibility(&players, &circuit, 1, &player, 0, &player);
+    ship_game_visit_world(&resources, &players, &player, &driving_sink, &world);
+    driving_draw(both, &world);
+    assert(ship_track_object_stamp(&other) == (players.frame | 1));
+}
+
 typedef ShipBirdRecord BirdRecord;
 /* No call writes the model word; its low half keeps the fill pattern. */
 #define BIRD_RECORD_WORD(r) ((u32)(uintptr_t)(r).model)
+static void notify_model(const ShipWeaponView *view,const ShipWeapons *weapons,CallbackRecord *record,
+                         void (*notify)(CallbackRecord *,const ShipWeapons *))
+{
+ weapons->output->kind=SHIP_WEAPON_NONE;
+ notify(record,weapons);
+ ShipWeaponSample sample;
+ ship_weapon_sample(&sample,weapons,record,NULL);
+ ship_weapon_emit(view,&sample);
+}
+
+/* The retail dump interleaves local matrices and the last projection of
+ * each node. These fixtures flush at most once before the final draw;
+ * repeated preset nodes survive in the unused suffix of a full queue. */
+static void capture_projection(FILE *out,const ShipModelQueue *queue,int count,const TransformObject *source)
+{
+ TransformObject retail=*source;
+ for(int i=0;i<64;++i){
+  const int slot=(count+i)%64;
+  if(queue->nodes[slot] && queue->nodes[slot]->transform==source){
+   memcpy(retail.cached_transform,&queue->projected[slot],sizeof retail.cached_transform);
+   retail.transform_dirty=0;
+  }
+ }
+ assert(fwrite(&retail,68,1,out)==1);
+}
+
 /* kind 0: world and model pipeline; 1: record/gate notify hooks over the
  * model queue; 2: bird draws over the model queue; 3: bird projection
  * with HUD points and draws over the model queue. */
@@ -490,7 +668,8 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   for(unsigned j=0;j<3;++j){triangles[i].triangle.point[j]=(const ShipTrackPoint *)&points[j];triangles[i].triangle.color[j]=(CVECTOR){31,147,201,0};}
   batches[i]=(ShipCircuitBatch){.triangles=&triangles[i],.count=1};}
  ShipCircuitResources resources={.circuit=*c,.objects=table,.object_count=1,.batches=batches};
- game=(ShipGameRenderer){.renderer=&renderer,.circuit=&resources,.banks=banks,.frame=0x100+selector*16,.aspect=256,.screen=256,.distance=0};
+ game=(ShipGameRenderer){.renderer=&renderer,.circuit=&resources,.banks=banks,.aspect=256,.screen=256,.distance=0};
+ ShipGameVisibility views_visible={.frame=0x100+selector*16};
  ShipClipInput clip={0};ShipTrackVertex track[32];ShipTriangleWorkspace triangle;
  renderer=(ShipRenderer){.gte=&gte,.ot=display.ot[buffer],.packets=display.packets[buffer],.quads=render_resources.quad_buffers[buffer],
   .split=render_resources.split_buffers[buffer],.clip=&clip,.track_workspace=track,.triangle_workspace=&triangle,.shared=shared_words,
@@ -500,8 +679,14 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  gte_write_ctrl(live_gte,24,256<<16);gte_write_ctrl(live_gte,25,128<<16);gte_write_ctrl(live_gte,26,256);
  gte_write_ctrl(live_gte,27,-4194);gte_write_ctrl(live_gte,28,0x1400000);gte_write_ctrl(live_gte,29,1365);gte_write_ctrl(live_gte,30,1024);
  unsigned alias=selector==5;
- ship_game_visibility(&game,0,&cameras[0],1,&cameras[alias?0:1]);word(out,game.frame);word(out,game.directions[0]);word(out,game.directions[1]);
- ship_game_render_world(&game,&cameras[0]);ship_game_render_world(&game,&cameras[alias?0:1]);
+ ship_game_visibility(&views_visible,c,0,&cameras[0],1,&cameras[alias?0:1]);
+ game.frame=views_visible.frame;
+ word(out,game.frame);word(out,views_visible.directions[0]);word(out,views_visible.directions[1]);
+ ShipWorldView world;
+ ship_game_visit_world(&resources,&views_visible,&cameras[0],&ship_game_world_storage,&world);
+ ship_game_draw_world(&game,&world);
+ ship_game_visit_world(&resources,&views_visible,&cameras[alias?0:1],&ship_game_world_storage,&world);
+ ship_game_draw_world(&game,&world);
  word(out,game.frame);
  word(out,ship_track_object_stamp(object));word(out,sections[0].visibility_stamp);word(out,sections[1].visibility_stamp);assert(fwrite(&views[2].x,4,3,out)==3);
  for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}
@@ -509,10 +694,12 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  for(unsigned i=0;i<3;++i){nodes[i].list=*model;TransformObject *t=&transforms[i];t->local_m00=t->local_m11=t->local_m22=4096;t->local_tx=i*120;t->local_ty=-(s32)i*64;
   nodes[i].transform=t;t->parent=root;
  }
- static ShipModelQueue queue;queue.count=0;
+ ShipModelQueue queue={0};
  for(unsigned i=0;i<3;++i)ship_model_queue_push(&game,&queue,&nodes[i],(u8)i,0x7733aa+i,0);
+ TransformObject before[3];memcpy(before,transforms,sizeof before);
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<3;++i)assert(fwrite(&transforms[i],68,1,out)==1);
+ assert(!memcmp(before,transforms,sizeof before));
+ for(unsigned i=0;i<3;++i)capture_projection(out,&queue,3,&transforms[i]);
  }else if(kind==1){
  /* Model queue: a selector-dependent preset (up to the full 64), then the
     record/gate notify hooks, so the flush lands at each push position. */
@@ -530,25 +717,29 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
   record->x=(s32)(selector*100+r*37)-300;record->y=-(s32)(selector*53)+r*11;record->z=selector==6&&r==3?0x7fffffff:(s32)(r*400+selector*7);
   record->angle_x=record_angles[(selector+r)%8];record->angle_y=record_angles[(selector+r+3)%8];record->angle_z=record_angles[(selector+r+5)%8];}
  s32 preset=presets[selector];
- static ShipModelQueue queue;queue.count=0;static Position gate;
+ ShipModelQueue queue={0};static Position gate;
  const ShipGateHazard hazard={.gate=&gate};
- const ShipWeapons notify={.entries=entries,.game=&game,.queue=&queue,.gate_hazard=&hazard};
+ ShipWeaponOutput output;
+ const ShipWeapons notify={.entries=entries,.gate_hazard=&hazard,.output=&output};
+ const ShipWeaponView view={.game=&game,.queue=&queue};
  for(s32 j=0;j<preset;++j)ship_model_queue_push(&game,&queue,&nodes[j%NODES],(u8)(j%3),0x7733aa+j,0);
  for(unsigned k=0;k<9;++k)gate.grid[k]=(VECTOR){(s32)(k*1000+selector),-(s32)(k*300),(s32)(k*77-400),0};
  for(unsigned step=0;step<7;++step){
   switch((step+selector)%7){
-  case 0:ship_record_model_draw(&records[0],&notify);break;
-  case 1:ship_record_model_pitch_draw(&records[1],&notify);break;
-  case 2:ship_record_model_first_draw(&records[1],&notify);break;
-  case 3:ship_gate_hazard_draw(&records[2],&notify);break;
-  case 4:ship_record_model_draw(&records[3],&notify);break;
-  case 5:ship_record_model_draw(&records[3],&notify);ship_record_model_draw(&records[2],&notify);break;
-  default:ship_record_model_pitch_draw(&records[3],&notify);break;}
+  case 0:notify_model(&view,&notify,&records[0],ship_record_model_draw);break;
+  case 1:notify_model(&view,&notify,&records[1],ship_record_model_pitch_draw);break;
+  case 2:notify_model(&view,&notify,&records[1],ship_record_model_first_draw);break;
+  case 3:notify_model(&view,&notify,&records[2],ship_gate_hazard_draw);break;
+  case 4:notify_model(&view,&notify,&records[3],ship_record_model_draw);break;
+  case 5:notify_model(&view,&notify,&records[3],ship_record_model_draw);
+         notify_model(&view,&notify,&records[2],ship_record_model_draw);break;
+  default:notify_model(&view,&notify,&records[3],ship_record_model_pitch_draw);break;}
   word(out,queue.count);
  }
  for(s32 j=0;j<queue.count;++j){word(out,(u32)(queue.nodes[j]-nodes));word(out,queue.modes[j]);if(queue.modes[j]==1)word(out,queue.colors[j]);}
+ const int count=queue.count;
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<NODES;++i)assert(fwrite(&transforms[i],68,1,out)==1);
+ for(unsigned i=0;i<NODES;++i)capture_projection(out,&queue,count,&transforms[i]);
  }else{
  /* Bird draws (800fa864, identical 800fbeb8 over the other frames): the
     same presets put the 64-entry flush inside each hook in turn, and two
@@ -578,7 +769,7 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  }
  static const s32 presets[8]={0,64,64,64,61,64,63,2};
  s32 preset=presets[selector];
- static ShipModelQueue queue;queue.count=0;
+ ShipModelQueue queue={0};
  for(s32 j=0;j<preset;++j)ship_model_queue_push(&game,&queue,&nodes[j%NODES],(u8)(j%3),0x7733aa+j,0);
  if(kind==2)for(unsigned step=0;step<7;++step){unsigned k=(step+selector)%NODES,bbird=(step+selector/4)%2;
   ship_bird_draw(&game,&queue,&birds[k],&frames[bbird],k,false);word(out,queue.count);
@@ -613,14 +804,18 @@ static void world_case(FILE *out,unsigned selector,unsigned kind){
  s32 link=selector==6?2:0,count=selector==7?NODES-1:NODES;
  hud.display=&display;ship_hud_points_init(&hud);hud.buffer=(s16)buffer;hud.point_count=hud_presets[selector];
  ShipBirds set={.entries=birds,.count=count,.gte=&gte};
- ship_bird_project(&set,link,view,&hud,&game,&queue);word(out,(u32)hud.point_count);word(out,(u32)queue.count);
+ ShipBirdSamples samples;
+ ship_bird_observe(&set,link,view,game.renderer->gte,&samples);
+ if(!link)ship_bird_emit(&set,&samples,&hud,&game,&queue);
+ word(out,(u32)hud.point_count);word(out,(u32)queue.count);
  for(unsigned k=0;k<NODES;++k){const BirdEntry *c=&birds[k];
   word(out,(u32)c->depth_class);word(out,c->shown);word(out,(u16)c->angle_x);word(out,(u16)c->angle_y);word(out,(u16)c->angle_z);
   word(out,(u16)c->yaw_error);word(out,(u16)c->pitch_error);word(out,(u16)c->roll_rate);}
  }
  for(s32 j=0;j<queue.count;++j){word(out,(u32)(queue.nodes[j]-nodes));word(out,queue.modes[j]);if(queue.modes[j]==1)word(out,queue.colors[j]);}
+ const int count=queue.count;
  ship_game_render_models(&game,&queue);word(out,queue.count);
- for(unsigned i=0;i<NODES;++i){assert(fwrite(&transforms[i],68,1,out)==1);assert(fwrite(tables[i],sizeof tables[i],1,out)==1);}
+ for(unsigned i=0;i<NODES;++i){capture_projection(out,&queue,count,&transforms[i]);assert(fwrite(tables[i],sizeof tables[i],1,out)==1);}
  }
  for(unsigned i=0;i<32;++i){word(out,gte_read_data(live_gte,i));word(out,gte_read_ctrl(live_gte,i));}
  capture=out;
@@ -674,10 +869,11 @@ static unsigned clone_draw_cases(FILE *out,unsigned *retextured)
   u16 stamp_base=1+scenario%16,animate_base=scenario%16;s32 preset=(s32)(scenario%40);
   timers5[ship]=timer5;timers11[ship]=timer11;queue.count=0;
   for(s32 j=0;j<preset;++j)ship_model_queue_push(NULL,&queue,&nodes[0],2,0,0);
-  ShipWeapons clone={.ships=ships,.entries=entries,.timers5=timers5,.timers11=timers11,.queue=&queue,.control=control,
+  ShipWeaponOutput output;
+  const ShipWeaponView view={.queue=&queue};
+  ShipWeapons clone={.ships=ships,.entries=entries,.timers5=timers5,.timers11=timers11,.output=&output,.control=control,
    .stamp_base=stamp_base,.animate_base=animate_base,.textures=table,.texture_count=32,.viewed_ship=(u8)viewed};
-  if(animate)ship_racer_clone_animate_draw(record,&clone);
-  else ship_racer_clone_stamp_draw(record,&clone);
+  notify_model(&view,&clone,record,animate?ship_racer_clone_animate_draw:ship_racer_clone_stamp_draw);
   s32 count=queue.count;word(out,count);
   if(count>preset){word(out,(u32)(queue.nodes[count-1]-nodes));word(out,queue.modes[count-1]);}
   queued+=count>preset;
@@ -976,7 +1172,8 @@ static void bird_scene_cases(void)
   ShipBirds birds={.entries=flock,.count=5,.gte=&g};
   ViewObject view={0};
   ship_bird_proximity(&birds,&view);
-  gte_reset(&g);g.rt[0][0]=g.rt[1][1]=g.rt[2][2]=4096;
+  gte_reset(&g);
+  gte_reset(&gte);gte.rt[0][0]=gte.rt[1][1]=gte.rt[2][2]=4096;
   ShipHudPackets points={.display=&display};
   ship_hud_points_init(&points);
   ClearOTagR(display.ot[0],1074);
@@ -987,8 +1184,11 @@ static void bird_scene_cases(void)
    ship_scene_classic_runs(display.ot[0],SCENE_CLASSIC_EARLY);
    ship_scene_classic_mark(display.ot[0]);
   }
-  ship_bird_project(&birds,0,&view,&points,&game,&queue);
-  assert(points.point_count==1&&!queue.count&&gte_read_data(&g,19)==0x6000);
+  ShipBirdSamples samples;
+  ship_bird_observe(&birds,0,&view,&gte,&samples);
+  ship_bird_emit(&birds,&samples,&points,&game,&queue);
+  assert(points.point_count==1&&!queue.count&&gte_read_data(&gte,19)==0x6000);
+  assert(gte_read_data(&g,19)==0);
   assert(flock[0].shown&&flock[0].depth_class==1&&!flock[1].shown&&!flock[1].depth_class);
   for(unsigned i=2;i<5;++i)assert(!flock[i].shown&&flock[i].active==(i!=4)&&flock[i].depth_class==2);
   assert(!memcmp(body,record.model->list.table,sizeof body));
@@ -2121,11 +2321,22 @@ static unsigned weapon_dispatch_cases(FILE *out,unsigned *notified){
   const unsigned callback_logged=dispatch_logged;
   const unsigned buffer=n&1;const s16 amounts[6]={-1,0,15,16,17,32767};
   Racer *viewer=&racers[n%4];const unsigned viewed=viewer->ship_index;assert(viewed<4);
-  hud.buffer=buffer;hud.active=viewer;
-  for(unsigned i=0;i<15;++i)hud.amounts[i]=i*13-10;
-  hud.amounts[viewed]=amounts[n%6];hud.force_flash=n%3==0;hud.flash_rgb[0]=-30;hud.flash_rgb[1]=100;hud.flash_rgb[2]=250;
-  ClearOTagR(display.ot[buffer],1074);ship_weapon_notifies(&dispatch_weapons,&hud);
-  word(out,hud.point_count);word(out,hud.force_flash);assert(fwrite(hud.amounts,2,15,out)==15);
+  hud.buffer=buffer;
+  ShipHudFlash flash={.force_flash=n%3==0,.flash_rgb={-30,100,250}};
+  for(unsigned i=0;i<15;++i)flash.amounts[i]=i*13-10;
+  flash.amounts[viewed]=amounts[n%6];
+  ClearOTagR(display.ot[buffer],1074);
+  static ShipWeaponOutput output;
+  dispatch_weapons.output=&output;
+  unsigned next=0;
+  const CallbackRecord *record;
+  while((record=ship_weapon_notify_next(&dispatch_weapons,&next))){
+   assert(record==&records[dispatch_log[dispatch_logged-1][1]]);
+   assert(output.kind==SHIP_WEAPON_NONE);
+  }
+  const int32_t index=ship_hud_flash_advance(&flash,viewed);
+  ship_hud_flash_emit(&hud,&flash,index);
+  word(out,hud.point_count);word(out,flash.force_flash);assert(fwrite(flash.amounts,2,15,out)==15);
   capture=out;
   DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
   capture=NULL;
@@ -2149,7 +2360,12 @@ static void overlay_cases(FILE *out)
   unsigned buffer=(v+s)%2;
   ShipScreenOverlay state={.value=values[v],.step=steps[s],.peaked=7};
   ClearOTagR(display.ot[buffer],1074);renderer.ot=display.ot[buffer];renderer.packets=display.packets[buffer];
-  if(kind)ship_screen_fade(&renderer,&state,s%2);else ship_screen_dim(&renderer,&state,s%2);
+  if(kind){
+   ShipScreenOverlay before=state;
+   ship_screen_fade_advance(&state);ship_screen_fade(&renderer,&before,state.value,s%2);
+  }else{
+   ship_screen_dim(&renderer,state.value,s%2);ship_screen_dim_advance(&state);
+  }
   word(out,state.value);word(out,state.step);word(out,state.peaked);
   capture=out;
   DrawOTag(&display.ot[buffer][1073]);DrawSync(0);
@@ -2238,13 +2454,13 @@ static unsigned timing_cases(FILE *out)
   for(unsigned i=0;i<32;++i){gte_write_data(live_gte,i,timing_random());gte_write_ctrl(live_gte,i,timing_random());}
   s8 laps_before[15];for(unsigned i=0;i<15;++i)laps_before[i]=ships[i].lap_number;
   controller.clock=poll;
-  ShipRaceTiming context={.poll=&controller,.frame=&controller_frame,.gte=live_gte,.countdown=state,.racers=racers,
+  ShipRaceTiming context={.gte=live_gte,.countdown=state,.racers=racers,
    .positions=positions,.position_count=RING,.markers=markers,.order=order,.wrecks=wreck,.energy_target=energy_target,
    .energy_display=energy_display,.timers=timer,.tallies=tally,.player_handler=timing_player,.rescue_handler=timing_rescue,
    .ai_handler=timing_ai,.clock=(s32)timing_random(),.previous_clock=previous,.ticks=ticks,.delta=delta,.auxiliary_clock=auxiliary,
    .pulse_clock=pulse,.speed_scale=scale,.viewed=viewed,.selected=selected,.phase=phase,.positions_per_lap=lap_length,
    .last_place=(s16)timing_random(),.disabled_count=disabled,.ranking_count=ranking,.laps=laps};
-  ship_race_timing(ships,&context,marker_count);
+  ship_race_timing(ships,&context,marker_count,ship_controller_clock(&controller,&controller_frame));
   word(out,(u32)context.clock);word(out,(u32)context.previous_clock);word(out,(u32)context.ticks);word(out,(u32)context.delta);
   word(out,(u32)context.auxiliary_clock);word(out,(u32)context.pulse_clock);word(out,(u32)(u16)context.last_place);
   word(out,controller_frame.nesting);word(out,ship_psyz_interrupts_enabled());
@@ -2289,7 +2505,7 @@ static void race_rules_cases(FILE *out)
   const u8 hold=(u8)TR(3);
   started=first;clock=(ShipEventClock){elapsed,previous,(s32)timing_random(),(s32)timing_random()};
   controller.clock=poll;
-  const s32 timer=ship_event_clock(&clock,&started,&controller,&controller_frame,hold==1,scale);
+  const s32 timer=ship_event_clock(&clock,&started,ship_controller_clock(&controller,&controller_frame),hold==1,scale);
   word(out,started);word(out,(u32)clock.elapsed);word(out,(u32)clock.previous);word(out,(u32)clock.sample);
   word(out,(u32)clock.step);word(out,(u32)timer);word(out,controller_frame.nesting);word(out,ship_psyz_interrupts_enabled());
 
@@ -2951,6 +3167,7 @@ static void loading_gpu_seed(void)
 static void loading_sound_prepare(unsigned muted,unsigned reentry)
 {
  memset(&loading_sound,0,sizeof loading_sound);
+ loading_sound.driver=&ship_sound_spu;
  memset(loading_observations,0,sizeof loading_observations);
  loading_observations[5]=loading_mutation==1?24:-1;
  loading_observations[6]=loading_mutation==2?0:-1;
@@ -3045,7 +3262,9 @@ static unsigned loading_cases(FILE *out)
   loading_spu_write_count=0;loading_spu_capture=true;
   if(direct){
    s32 index=scenario<40?-1:(s32)((scenario-40)/2);
-   for(unsigned i=0;i<2;++i){racers[i].drawenv_page_0=&display.quadrants[i*2];racers[i].drawenv_page_1=&display.quadrants[i*2+1];}
+   static ShipViewport pages[4];
+   for(unsigned i=0;i<4;++i)pages[i]=(ShipViewport){.draw=&display.quadrants[i]};
+   for(unsigned i=0;i<2;++i){racers[i].drawenv_page_0=&pages[i*2];racers[i].drawenv_page_1=&pages[i*2+1];}
    ship_frame_claim(&loading_frame);ship_frame_color(&loading_frame,31,67,109);
    TILE *tile=(TILE *)renderer.packets;renderer.packets+=sizeof *tile;setTile(tile);
    tile->r0=241;tile->g0=41;tile->b0=73;tile->x0=12;tile->y0=20;tile->w=17;tile->h=11;
@@ -3279,6 +3498,7 @@ int main(int argc,char **argv){
  }
  display_case(out);for(unsigned buffer=0;buffer<2;++buffer)for(unsigned count=0;count<=4;++count)texture_case(out,buffer,count);
  for(unsigned viewport=0;viewport<3;++viewport)for(unsigned primary=0;primary<3;++primary)for(unsigned mode=0;mode<2;++mode)for(unsigned participant=0;participant<2;++participant)racer_case(out,viewport,primary,mode,participant);
+ watch_visibility_case();
  for(unsigned selector=0;selector<8;++selector)world_case(out,selector,0);
  libc_cases(out);projection_cases(out);
  if(track_archive){index_case(out,0);index_case(out,5);index_case(out,65519);}

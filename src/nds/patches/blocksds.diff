@@ -1,0 +1,173 @@
+diff --git a/libs/dswifi b/libs/dswifi
+--- a/libs/dswifi
++++ b/libs/dswifi
+@@ -1 +1 @@
+-Subproject commit 899afaace464ea60cd9ffe3e9cc1eb3b53c1e5ee
++Subproject commit 899afaace464ea60cd9ffe3e9cc1eb3b53c1e5ee-dirty
+diff --git a/libs/libath6k b/libs/libath6k
+--- a/libs/libath6k
++++ b/libs/libath6k
+@@ -1 +1 @@
+-Subproject commit a8dad7884cd735ffaeec478bc638b789cb7d6036
++Subproject commit a8dad7884cd735ffaeec478bc638b789cb7d6036-dirty
+diff --git a/libs/libnds b/libs/libnds
+--- a/libs/libnds
++++ b/libs/libnds
+@@ -1 +1 @@
+-Subproject commit 533f785615dd1ab32551c7c171b8ed8c882da574
++Subproject commit 533f785615dd1ab32551c7c171b8ed8c882da574-dirty
+diff --git a/libs/libxm7 b/libs/libxm7
+--- a/libs/libxm7
++++ b/libs/libxm7
+@@ -1 +1 @@
+-Subproject commit da362ce536df78ee58aa38550d03cda75c598545
++Subproject commit da362ce536df78ee58aa38550d03cda75c598545-dirty
+diff --git a/libs/maxmod b/libs/maxmod
+--- a/libs/maxmod
++++ b/libs/maxmod
+@@ -1 +1 @@
+-Subproject commit d02017cfb587e22ce0ad778a5609bbb10d851646
++Subproject commit d02017cfb587e22ce0ad778a5609bbb10d851646-dirty
+diff --git a/sys/arm7/main_core/Makefile.generic b/sys/arm7/main_core/Makefile.generic
+index bcd8e4f..9737961 100644
+--- a/sys/arm7/main_core/Makefile.generic
++++ b/sys/arm7/main_core/Makefile.generic
+@@ -128,7 +128,7 @@ ASFLAGS		:= -x assembler-with-cpp $(INCLUDEFLAGS) $(DEFINES) \
+ 		   $(ARCH) -ffunction-sections -fdata-sections \
+ 		   -specs=$(SPECS) $(ASFLAGS)
+ 
+-CFLAGS		:= -std=gnu23 $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
++CFLAGS		:= -std=gnu2x $(WARNFLAGS) $(INCLUDEFLAGS) $(DEFINES) \
+ 		   $(ARCH) -O2 -ffunction-sections -fdata-sections \
+ 		   -specs=$(SPECS) $(CFLAGS)
+ 
+diff --git a/sys/crts/dldi_arm7.specs b/sys/crts/dldi_arm7.specs
+index fe9fb51..3fc6fd5 100644
+--- a/sys/crts/dldi_arm7.specs
++++ b/sys/crts/dldi_arm7.specs
+@@ -19,7 +19,7 @@
+ -mcpu=arm7tdmi
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dldi.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dldi.ld) --gc-sections --no-warn-rwx-segments -z noexecstack
+ 
+ *lib:
+ %(libgcc)
+diff --git a/sys/crts/dldi_arm9.specs b/sys/crts/dldi_arm9.specs
+index 820452a..08d597a 100644
+--- a/sys/crts/dldi_arm9.specs
++++ b/sys/crts/dldi_arm9.specs
+@@ -19,7 +19,7 @@
+ -mcpu=arm946e-s+nofp
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dldi.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dldi.ld) --gc-sections --no-warn-rwx-segments -z noexecstack
+ 
+ *lib:
+ %(libgcc)
+diff --git a/sys/crts/ds_arm7.specs b/sys/crts/ds_arm7.specs
+index 4977c26..010a07a 100644
+--- a/sys/crts/ds_arm7.specs
++++ b/sys/crts/ds_arm7.specs
+@@ -14,7 +14,7 @@
+ %(cpp) %(blocksds_cc1plus)
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7.ld) --gc-sections --no-warn-rwx-segments -z noexecstack
+ 
+ *startfile:
+ %:getenv(BLOCKSDS /sys/crts/ds_arm7_crt0%O)
+diff --git a/sys/crts/ds_arm7_iwram.specs b/sys/crts/ds_arm7_iwram.specs
+index 7040808..9e87ab1 100644
+--- a/sys/crts/ds_arm7_iwram.specs
++++ b/sys/crts/ds_arm7_iwram.specs
+@@ -14,7 +14,7 @@
+ %(cpp) %(blocksds_cc1plus)
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7_iwram.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7_iwram.ld) --gc-sections --no-warn-rwx-segments -z noexecstack
+ 
+ *startfile:
+ %:getenv(BLOCKSDS /sys/crts/ds_arm7_iwram_crt0%O)
+diff --git a/sys/crts/ds_arm7_vram.specs b/sys/crts/ds_arm7_vram.specs
+index 10f9bbd..508dd9a 100644
+--- a/sys/crts/ds_arm7_vram.specs
++++ b/sys/crts/ds_arm7_vram.specs
+@@ -14,7 +14,7 @@
+ %(cpp) %(blocksds_cc1plus)
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7_vram.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm7_vram.ld) --gc-sections --no-warn-rwx-segments -z noexecstack
+ 
+ *startfile:
+ %:getenv(BLOCKSDS /sys/crts/ds_arm7_vram_crt0%O)
+diff --git a/sys/crts/ds_arm9.specs b/sys/crts/ds_arm9.specs
+index 75157fa..bf7eae3 100644
+--- a/sys/crts/ds_arm9.specs
++++ b/sys/crts/ds_arm9.specs
+@@ -14,7 +14,7 @@
+ %(cpp) %(blocksds_cc1plus)
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.mem) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --use-blx --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.mem) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --use-blx
+ 
+ *startfile:
+ %:getenv(BLOCKSDS /sys/crts/ds_arm9_crt0%O)
+diff --git a/sys/crts/dsi_arm9.specs b/sys/crts/dsi_arm9.specs
+index dddbaed..91d0adc 100644
+--- a/sys/crts/dsi_arm9.specs
++++ b/sys/crts/dsi_arm9.specs
+@@ -14,7 +14,7 @@
+ %(cpp) %(blocksds_cc1plus)
+ 
+ *link:
+-%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dsi_arm9.mem) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --use-blx --defsym=__sync_synchronize=__sync_synchronize_none
++%(blocksds_link) -T %:getenv(BLOCKSDS /sys/crts/dsi_arm9.mem) -T %:getenv(BLOCKSDS /sys/crts/ds_arm9.ld) --gc-sections --no-warn-rwx-segments -z noexecstack --use-blx
+ 
+ *startfile:
+ %:getenv(BLOCKSDS /sys/crts/ds_arm9_crt0%O)
+diff --git a/sys/dldi_r4 b/sys/dldi_r4
+--- a/sys/dldi_r4
++++ b/sys/dldi_r4
+@@ -1 +1 @@
+-Subproject commit 8dff29496cecdf64b83b6e7ebb76d3f89aa7520c
++Subproject commit 8dff29496cecdf64b83b6e7ebb76d3f89aa7520c-dirty
+diff --git a/tools/Makefile b/tools/Makefile
+index 7f7efab..0a6631d 100644
+--- a/tools/Makefile
++++ b/tools/Makefile
+@@ -44,7 +44,7 @@ endif
+ .PHONY: bin2c clean dldipatch dlditool dsltool grit install mkfatimg mmutil \
+ 	ndstool squeezer teaktool
+ 
+-all: bin2c dldipatch dlditool dsltool grit mkfatimg mmutil ndstool squeezer \
++all: bin2c dldipatch dlditool dsltool grit mkfatimg ndstool squeezer \
+ 	teaktool
+ 
+ bin2c:
+@@ -65,8 +65,8 @@ dsltool:
+ mkfatimg:
+ 	$(MAKE) -C mkfatimg VERSION_STRING=$(VERSION_STRING)
+ 
+-mmutil:
+-	$(MAKE) -C mmutil VERSION_STRING=$(VERSION_STRING)
++:
++	@true
+ 
+ ndstool:
+ 	$(MAKE) -C ndstool VERSION_STRING=$(VERSION_STRING)
+@@ -90,7 +90,7 @@ install: all
+ 	$(MAKE) -C dsltool install INSTALLDIR=$(INSTALLDIR_ABS)/dsltool
+ 	$(MAKE) -C grit install INSTALLDIR=$(INSTALLDIR_ABS)/grit
+ 	$(MAKE) -C mkfatimg install INSTALLDIR=$(INSTALLDIR_ABS)/mkfatimg
+-	$(MAKE) -C mmutil install INSTALLDIR=$(INSTALLDIR_ABS)/mmutil
++	@true
+ 	$(MAKE) -C ndstool install INSTALLDIR=$(INSTALLDIR_ABS)/ndstool
+ 	$(MAKE) -C squeezer install INSTALLDIR=$(INSTALLDIR_ABS)/squeezer
+ 	$(MAKE) -C teaktool install INSTALLDIR=$(INSTALLDIR_ABS)/teaktool

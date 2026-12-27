@@ -17,9 +17,9 @@ static const TrackFace *lead_face(const Circuit *circuit, const Section *section
 }
 
 /* Wrapping sum of the face's four points. */
-static TrackPoint face_sum(const Circuit *circuit, const TrackFace *face)
+static TrackVector face_sum(const Circuit *circuit, const TrackFace *face)
 {
-    TrackPoint sum = {0, 0, 0};
+    TrackVector sum = {0, 0, 0};
     for (unsigned i = 0; i < 4; ++i) {
         const TrackPoint *point = &circuit->points[face->point[i]];
         sum.vx = add(sum.vx, point->vx);
@@ -49,7 +49,7 @@ void ship_homing_update(CallbackRecord *record, const ShipWeapons *weapons)
             ship_model_shade_pulse_note(in->pulse,
                 (int16_t)((uint32_t)record->active - (uint16_t)in->steer.speed_scale));
     }
-    const TrackPoint ahead = face_sum(circuit, next);
+    const TrackVector ahead = face_sum(circuit, next);
     const VECTOR target = {ahead.vx >> 2, add(ahead.vy >> 2, -300), ahead.vz >> 2, 0};
     ship_homing_steer(record, &target, 1, &in->steer, in->gte, step);
     if (counts)
@@ -71,7 +71,7 @@ void ship_homing_update(CallbackRecord *record, const ShipWeapons *weapons)
     record->callback = in->settle;
     record->notify = NULL;
     record->active = (int16_t)(uint16_t)((uint32_t)in->settle_life * 5u);
-    const TrackPoint settle = face_sum(circuit, face);
+    const TrackVector settle = face_sum(circuit, face);
     in->settle_target->vx = settle.vx >> 2;
     in->settle_target->vy = settle.vy >> 2;
     in->settle_target->vz = settle.vz >> 2;

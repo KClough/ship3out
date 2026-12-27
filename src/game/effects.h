@@ -22,7 +22,9 @@
 
 typedef struct {
     SpawnRecord records[4];
+#ifndef SHIP_NO_DISPLAY
     POLY_FT4 packets[3][4][3];
+#endif
 } ShipSpawnEffects;
 
 typedef struct {
@@ -48,11 +50,27 @@ typedef struct {
 } ShipShadow;
 
 typedef struct {
-    ShipShadow *shadows;
+    VECTOR pos;
+    int32_t dir[3], side[3];
+    int32_t section; /* resident circuit index */
+    int16_t intensity, later;
+    uint8_t id;
+    bool classic, record;
+} ShipShadowCaster;
+
+typedef struct {
+    ShipShadowCaster casters[15];
+    unsigned count;
+    int32_t enabled;
+    bool classic_grid;
+} ShipShadowFrame;
+
+typedef struct {
     const Circuit *circuit;
     const Racer *racers, *active;
     const int16_t *order, *phase;
-    unsigned count, buffer;
+    const uint8_t *spectator_mask;
+    unsigned count;
     unsigned phase_step; /* PAL 2X-8X: the phase's advance by the next update */
     int32_t enabled;
     bool classic_grid;
@@ -63,13 +81,15 @@ typedef struct {
     TILE *tiles;
     TILE_1 *dots;
     unsigned buffer;
-    uint32_t *random_state;
+    unsigned tile_offset;
 } ShipWeatherEffects;
 
 typedef struct {
     uint32_t index;
     ParticlePoolRecord *records;
+#ifndef SHIP_NO_DISPLAY
     POLY_FT4 templates[24];
+#endif
     uint32_t free_count, free_indices[31];
     SceneWallPlane walls[31];
     uint16_t lifetimes[31];
@@ -78,13 +98,71 @@ typedef struct {
 /* Retail's ring: 256 records, mask 255. PAL 2X-8X trails missile smoke every
  * substep (weapon_missile.h), so substepped races widen the mask to the full
  * capacity and the ring keeps as long a span of updates. */
-enum { SHIP_EVENT_CAPACITY = SCENE_EVENT_CAPACITY, SHIP_SMOKE_RGB = 0x181820 };
+#ifdef SHIP_PSX
+/* Even at 30 Hz only presentation is interpolated. Simulation stays at PAL 1X. */
+enum { SHIP_EVENT_CAPACITY = 256 };
+#else
+enum { SHIP_EVENT_CAPACITY = SCENE_EVENT_CAPACITY };
+#endif
+enum { SHIP_SMOKE_RGB = 0x181820 };
 typedef struct {
     uint32_t index;
     EventRec48 records[SHIP_EVENT_CAPACITY];
     uint16_t lifetimes[SHIP_EVENT_CAPACITY]; /* R motion identity across ring reuse */
     uint32_t mask; /* native, after retail's index and records */
+    /* Derived index, not part of the retail image. Slot mask may be written
+     * but is never visited. Traversal order determines RNG assignment. */
+    uint32_t live[SHIP_EVENT_CAPACITY / 32];
 } ShipEventStorage;
+
+/* After the pool pass, up to 16 scene emitters can replace three ring
+ * entries apiece. Particles only fill free slots; sparks can be consumed. */
+typedef struct {
+    EventRec48 previous[16 * 3];
+    unsigned first, count;
+    uint32_t particles;
+#ifdef SHIP_PSX
+    unsigned used;
+    uint16_t *active; /* low byte: event slot; high byte: pending spark */
+#else
+    uint16_t lifetimes[16 * 3];
+    uint32_t sparks[SHIP_EVENT_CAPACITY / 32];
+#endif
+} ShipPoolSample;
+
+/* Rebuild after changing ring width or importing raw retail records. */
+static inline void ship_effect_event_reindex(ShipEventStorage *events)
+{
+    for (unsigned w = 0; w < SHIP_EVENT_CAPACITY / 32; ++w) events->live[w] = 0;
+    for (unsigned i = 0; i < events->mask; ++i)
+        if (events->records[i].active) events->live[i / 32] |= 1u << (i % 32);
+}
+
+#ifdef SHIP_PSX
+/* Keep the dense-ring test in both loops even in size-optimized builds.
+ * An out-of-line call spills registers for the rare software CTZ path. */
+__attribute__((always_inline))
+#endif
+/* First live index at or after start, or the non-visited end slot. */
+static inline unsigned ship_effect_event_next(const ShipEventStorage *events, unsigned start)
+{
+    unsigned word = start / 32;
+#ifdef SHIP_PSX
+    if (events->records[start].active) return start;
+#endif
+    uint32_t bits = events->live[word] & (UINT32_MAX << (start % 32));
+    while (!bits) {
+        if (++word > events->mask / 32) return events->mask;
+        bits = events->live[word];
+    }
+    return word * 32 + (unsigned)__builtin_ctz(bits);
+}
+
+static inline void ship_effect_event_expire(ShipEventStorage *events, unsigned i)
+{
+    events->records[i].active = 0;
+    events->live[i / 32] &= ~(1u << (i % 32));
+}
 
 typedef struct {
     const QuadTextureResource *const *textures;
@@ -94,6 +172,13 @@ typedef struct {
     uint8_t green, blue;
     uint8_t phase_step; /* PAL 2X-8X: the phase's advance by the next update */
 } ShipMarkerEffects;
+typedef struct {
+    const QuadTextureResource *const *textures;
+    int32_t position[3], energy, mode;
+    unsigned index;
+    int16_t phase, texture_base;
+    uint8_t green, blue, phase_step;
+} ShipMarkerSample;
 
 typedef struct ShipDebrisWall {
     const TrackPoint *point;
@@ -117,37 +202,45 @@ typedef struct {
     ShipDebrisWall walls[128];
     ObjectHeader *const *models; /* first slot model per racer, not a retail slot overlay */
     Ship *ships;
+#ifndef SHIP_NO_DISPLAY
     LINE_G2 *lines;
     LINE_G4 *trail_lines;
-    unsigned buffer;
+#endif
     bool trails_enabled;
     uint32_t *random_state;
 } ShipDebrisEffects;
 
 typedef struct {
-    BackdropState *state;
+    const BackdropState *state;
     TILE *tiles;
     POLY_G4 *quads;
     const struct ShipBackdropLifetimes *lifetimes;
     int32_t tile_offset;
 } ShipBackdropEffects;
 
+enum { SHIP_SCRATCH_WORDS = 256 };
+
 typedef struct {
     ShipRenderer *renderer;
     ViewCamera *camera;
     /* ShipRenderer.shared: kind-three particles read the words the
      * renderers and effects left after their screen pair. */
+#ifdef SHIP_PSX
+    uint32_t *scratch;
+#else
     union {
-        uint32_t scratch[256];
+        uint32_t scratch[SHIP_SCRATCH_WORDS];
         ShipTriangleWorkspace triangle_workspace;
     };
+#endif
+    const ShipPoolSample *pool_sample;
     const QuadTextureResource *particle_texture, *event_texture, *event_texture_two;
     const POLY_FT4 *particle_templates[2];
-    ParticlePoolRecord *particles; /* 31 slots */
+    const ParticlePoolRecord *particles; /* 31 slots */
     const SceneWallPlane *particle_walls;
     const Circuit *circuit;        /* scene only: particles' floor contacts */
     const uint16_t *particle_lifetimes;
-    EventRec48 *events;            /* first of the ring's records, not the retail prefix word */
+    const EventRec48 *events;            /* first of the ring's records, not the retail prefix word */
     const uint16_t *event_lifetimes;
     const uint32_t *event_mask;    /* records visited: the ring's mask, 255 retail */
     int32_t dither;
@@ -182,16 +275,13 @@ void ship_effect_spawn(ShipSpawnEffects *, uint32_t *random_state, int32_t x, in
  * (retail builds an unused particle from them). Enabled 0: size += random,
  * clamped below at 0. Sums wrap. */
 void ship_effect_spawn_step(SpawnRecord *, uint32_t *random_state);
-/* Retail inputs of 8011cdcc besides the record pool. */
+/* Drawing inputs of 8011cdcc besides the record pool and projections. */
 typedef struct {
     const QuadTextureResource *const *frames; /* DAT_801d5370: 16 */
     const QuadTextureResource *const *fades;  /* DAT_801d53f0: 8 */
     const QuadTextureResource *spark;         /* DAT_801d536c */
-    const Ship *ships;                        /* DAT_801d7038: 15 */
-    uint32_t *random_state;                   /* cosmetic_random (80173a94) */
     int32_t aspect;                           /* DAT_80173af0 */
     unsigned buffer;                          /* display_buffer_index */
-    bool stepped;                             /* PAL 2X-8X: the update moved the records */
 } ShipSpawnFrame;
 /* 8011cdcc: each record with life > 0 steps (8011c598), counts kind down to
  * 0 and draws only at 0. Then state counts down; at <= 0 the initial
@@ -214,7 +304,29 @@ typedef struct {
  * the blend mode. An owner above 14, an enabled-0 life above 15 or a drawing
  * buffer above 2 aborts: retail reads past the ships, frame textures or packet
  * copies. */
-void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *);
+typedef struct {
+    int32_t anchor[3], depth;
+    uint32_t sxy;
+    int16_t enabled;
+#ifndef SHIP_NO_DISPLAY
+    int16_t count, life;
+    uint8_t tint_rgb[3];
+    int32_t size, angle;
+#endif
+} ShipSpawnProjection;
+typedef struct {
+    ShipSpawnProjection slots[4];
+    unsigned candidates, visible;
+} ShipSpawnView;
+/* The last position advance is conditional on retail RTPS acceptance.
+ * Capture the pre-advance anchor and material of every candidate, even
+ * when only a spectator can see it or life just reached zero.
+ * At PAL 2X-8X simulation already moved the records: pass NULL for
+ * random_state to project only, including when resampling a moving eye. */
+void ship_effect_spawns_update(Gte *, const ViewObject *, SpawnRecord records[4], const Ship *ships,
+                                uint32_t *random_state, ShipSpawnView *);
+void ship_effect_spawns_reproject(Gte *, const ViewObject *source, const ViewObject *eye, ShipSpawnView *);
+void ship_effect_spawns(ShipEffects *, ShipSpawnEffects *, const ShipSpawnFrame *, const ShipSpawnView *);
 /* 80157be0: projects the target's position plus the camera object's
  * translation (wrapping, then truncated to halfwords) with RTPS on the bound
  * GTE. A FLAG with any of bits 0x80460000 sets blocked[slot]. Otherwise
@@ -241,7 +353,8 @@ POLY_FT4 *ship_effect_texture_rect(ShipRenderer *, const QuadTextureResource *, 
                                    int16_t blend, int16_t flat);
 void ship_effect_screen_sprite(ShipEffects *, int32_t x, int32_t y, int32_t depth, int32_t size,
                                CVECTOR, int32_t fade, const int32_t relative[3]);
-void ship_effect_screen_shade(ShipRenderer *, const DRAWENV *, uint32_t *random_state, CVECTOR);
+void ship_effect_lightning(uint32_t *random_state, CVECTOR color, CVECTOR corners[4]);
+void ship_effect_screen_shade(ShipRenderer *, const DRAWENV *, const CVECTOR corners[4]);
 void ship_effect_particle_init(ShipParticleStorage *, heap_blk *,
                                const QuadTextureResource *const textures[24]);
 /* Initialization clears only the first 255 active bytes (and the native
@@ -295,13 +408,14 @@ POLY_F4 *ship_effect_flat_quad(ShipRenderer *, const int16_t xy[4][2], CVECTOR, 
 POLY_F3 *ship_effect_flat_triangle(ShipRenderer *, const int16_t xy[3][2], CVECTOR, int16_t semi);
 void ship_effect_flat_line(ShipRenderer *, const int16_t xy[2][2], int32_t depth, CVECTOR,
                            uint8_t semi);
-Section *ship_effect_near_section(Section *, VECTOR);
+const Section *ship_effect_near_section(const Section *, VECTOR);
 /* Mode exactly 1 expands the local search. NULL denotes no branch in native
  * loaded circuits; next/prev/branch links must belong to live native owners. */
 Section *ship_effect_walk_section(Section *, VECTOR, int32_t mode);
 int32_t ship_effect_plane_distance(Gte *, VECTOR point, VECTOR origin, Normal normal);
 void ship_effect_normalize(Gte *, VECTOR *);
-void ship_effect_surface_glow(ShipEffects *, const Circuit *, Section *, VECTOR *, CVECTOR,
+const TrackFace *ship_effect_surface_anchor(Gte *, const Circuit *, const Section *, VECTOR *);
+void ship_effect_surface_glow(ShipEffects *, const Circuit *, const TrackFace *, const VECTOR *, CVECTOR,
                               bool record, uint32_t motion_key);
 /* 800f639c, from 8014683c on debris tracks: glows the surface between a ship
  * and the camera's track projection (800f7024) and, with `sparks`, draws three
@@ -309,7 +423,7 @@ void ship_effect_surface_glow(ShipEffects *, const Circuit *, Section *, VECTOR 
  * are sampled by the caller; draws come from `random` (80104aa0). */
 typedef struct {
     const Circuit *circuit; /* DAT_801985d4 */
-    uint32_t *random;       /* cosmetic_random (80173a94) */
+    uint32_t *random;       /* cosmetic_random at advance, local replay seed at draw */
     bool sparks;            /* primary ship lap_number */
     bool starting;          /* primary ship handler is 801196cc */
     bool countdown_camera;  /* primary racer camera is 800e98cc */
@@ -317,8 +431,13 @@ typedef struct {
     const int32_t *step_eye;  /* non-null for a scene-only substep on the scratch GTE */
     const Section *step_section;
 } ShipTrackGlow;
-void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, Section *, VECTOR *, CVECTOR);
-void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, Section *, const VECTOR *,
+typedef struct {
+    int32_t along[3];
+    int8_t sign[3], jitter[3];
+} ShipRoadSparks;
+ShipRoadSparks ship_effect_road_sparks(const ShipTrackGlow *);
+void ship_effect_road_glow(ShipEffects *, const ShipTrackGlow *, const Section *, VECTOR *, CVECTOR);
+void ship_effect_track_glow(ShipEffects *, const ShipTrackGlow *, const Section *, const VECTOR *,
                             CVECTOR);
 void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Section *source,
                                   const Section *eye_section, const int32_t eye_offset[3],
@@ -326,7 +445,9 @@ void ship_effect_track_reflection(const ShipEffects *, const Circuit *, const Se
                                   uint32_t tick, unsigned substep, unsigned steps);
 ShipShadow *ship_effect_shadow_init(heap_blk *, const Ship ships[15], const QuadTextureResource *,
                                     bool alternate);
-void ship_effect_shadows(ShipEffects *, const ShipShadowEffects *, Ship *ships);
+void ship_shadow_publish(ShipShadowFrame *, const ShipShadowEffects *, const Ship *ships);
+void ship_effect_shadows(ShipEffects *, const ShipShadowFrame *, const Circuit *, ShipShadow *, unsigned buffer);
+void ship_effect_frozen_shadow(const Circuit *, const ShipShadow *, const SceneShadow *, uint32_t dither);
 /* R's projection direction: the floor normal blended between section centers.
  * 4.12 units, not normalized. */
 void ship_effect_floor_normal(const Circuit *, const Section *, const VECTOR *, float out[3]);
@@ -340,9 +461,9 @@ void ship_effect_events(ShipEffects *, const struct ShipEffectBirths *births);
  * contract. Motion, lifetime, RGB, trail traversal and RNG remain unchanged.
  * Reached trail models supply the real vertex table and transform; rotation
  * updates that transform's matrix in place. An unbacked model aborts. */
-void ship_effect_debris_update(ShipEffects *, ShipDebrisEffects *);
-void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *);
-void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *);
+void ship_effect_debris_update(Gte *, ShipDebrisEffects *);
+void ship_effect_debris(ShipEffects *, const ShipDebrisEffects *, unsigned buffer);
+void ship_effect_trails(ShipEffects *, const ShipDebrisEffects *, unsigned buffer);
 /* Submit the Full-only pool to the current view without retail projection,
  * packet allocation or consuming one-shot flags. Scratch is private. */
 void ship_full_sprites(ShipEffects *);
@@ -401,8 +522,9 @@ void ship_effect_ship_trail(ShipEffects *, const Ship *, const RacerResetBlock *
                             int32_t fade, uint32_t *retail_packet_bytes);
 POLY_G4 *ship_effect_gouraud_quad(ShipRenderer *, const int16_t xy[4][2], const CVECTOR colors[4],
                                   bool semi, uint32_t *retail_packet_bytes);
-void ship_effect_marker(ShipEffects *, const ShipMarkerEffects *, const Ship *, unsigned index,
+void ship_marker_sample(ShipMarkerSample *, const ShipMarkerEffects *, const Ship *, unsigned index,
                         int32_t mode);
+void ship_effect_marker(ShipEffects *, const ShipMarkerSample *);
 void ship_effect_texture_quad(ShipRenderer *, const int16_t xy[4][2], int32_t depth, CVECTOR color,
                               bool semi, const QuadTextureResource *);
 void ship_effect_normal(Gte *, VECTOR *out, const VECTOR *first, const VECTOR *origin,
@@ -424,38 +546,44 @@ void ship_effect_screen_fan(ShipEffects *, const VECTOR *, int32_t size, int32_t
                             CVECTOR edge, CVECTOR center, uint8_t alpha, unsigned output);
 void ship_effect_halo(ShipEffects *, unsigned ship, const VECTOR *, CVECTOR color,
                       int32_t volume, int32_t page, unsigned output);
-int32_t ship_effect_glow_volume(int32_t *brightness, const uint32_t *pixels, int32_t total, uint32_t mask);
 void ship_effect_axis_fan(ShipEffects *, const VECTOR *, const VECTOR *a, const VECTOR *b,
                           int32_t radius, int32_t count, CVECTOR edge, CVECTOR center,
                           uint8_t alpha);
-/* 80149930: glow box for the record block->entries[block->value] (the
- * caller's player-racer reset block for this ship) and its ship. Builds the
- * oriented points (width 42, length 0), draws a white radius-2 and a
- * black-edged, class-coloured radius-6 axis fan (12 segments, alpha 255) at
- * the record center with axes (lateral_x/y/z) * 18 >> 12 and
- * up_axis * 18 >> 12, then projects the four points (RTPT, then RTPS for
- * the fourth) on the current GTE. The signed screen extremes start at
+/* 80149930: the two axis fans may be reprojected for each picture.
+ * White radius 2, black-edged class colour radius 6; the colour lookup
+ * rejects classes above 7 after the white fan. */
+void ship_effect_glow_fans(ShipEffects *, const VECTOR *pos, const Ship *);
+/* Project the PAL nozzle once for the next StoreImage. Oriented points
+ * (width 42, length 0), RTPT then RTPS. The signed screen extremes start at
  * (512, 256) and (-1, -1); the box stores halfword left/top/width/height.
  * A box with 0 < left < 511 - width, 0 < top < 255 - height and a nonzero
  * area stamps glow_box_clock with clock; any other box adds 256 to top while
- * page is 0. Ship classes above 7 abort when the class colour is read,
- * after the first fan. block->value must index entries, as the ring writer
- * keeps it. */
-void ship_effect_glow_box(ShipEffects *, const RacerResetBlock *block, const Ship *ship,
-                          RacerTrailState *state, int32_t clock, int16_t page);
+ * page is 0. */
+void ship_effect_glow_box(Gte *, const ViewCamera *, const RacerResetEntry *, const Ship *,
+                          RacerTrailState *, int32_t clock, int16_t page);
+enum { SHIP_GLOW_MAX_PIXELS = 0x1000 };
+#ifdef SHIP_PSX
+/* LIBGPU 8015e7fc clamps negative dimensions to zero and caps positive
+ * ones at VRAM size. It rounds the whole area up to pairs, not each row:
+ * the CPU takes the remainder before DMA transfers full 16-word blocks. */
+enum { SHIP_GLOW_WORDS = (SHIP_GLOW_MAX_PIXELS + 1) / 2 };
+#else
+enum { SHIP_GLOW_WORDS = 0x1000 };
+#endif
 /* 80145544: glow visibility 0..255 from the previous readback. Returns 0
  * unless state->glow_box_clock is clock or clock - 1 and the signed box area
- * width * height is nonzero and at most 0x1000. A type-zero racer
- * (8013491c on racers/index) then counts, over the first area >> 1 words of
+ * width * height is nonzero and at most 0x1000. A nonzero mask enables
+ * counting over the first area >> 1 words of
  * pixels, the halfwords with every mask bit set (0x4210 while the player
  * racer is destroyed, else 0x7fff), smooths lit * 255 / area into
  * glow_brightness (halfway from it, floored at 0), returns that times 8 clamped
- * to 0..255 and queues StoreImage of the box into pixels (0x1000 words).
+ * to 0..255 and queues StoreImage of the box into the shared pixel bank.
  * As in retail, which passes the state box as the RECT, a read the idle GPU
  * runs at once stores LIBGPU's clamped width (0..1024) and height back into
  * the state; a queued read clamps only its copy. Boxes outside VRAM are
  * reachable (a failing box sampled under the previous clock's stamp) and
- * are transferred as LIBGPU does. Other racers return 0. */
-int32_t ship_effect_glow_sample(RacerTrailState *, const Racer *racers, int32_t index,
-                                const Racer *player, int32_t clock, uint32_t pixels[0x1000]);
+ * are transferred as LIBGPU does. A zero mask disables the probe. `read` receives
+ * the original unclamped request for Classic, or an empty RECT if idle. */
+int32_t ship_effect_glow_sample(RacerTrailState *, uint16_t mask, int32_t clock,
+                                uint32_t pixels[SHIP_GLOW_WORDS], RECT *read);
 #endif

@@ -2,6 +2,9 @@
 #include "effects.h"
 void ship_effect_spawn_init(ShipSpawnEffects *state, const QuadTextureResource *const textures[3])
 {
+#ifdef SHIP_NO_DISPLAY
+    (void)textures;
+#endif
     for (unsigned slot = 0; slot < 4; ++slot) {
         SpawnRecord *record = &state->records[slot];
         record->x = record->y = record->z = 0;
@@ -11,6 +14,7 @@ void ship_effect_spawn_init(ShipSpawnEffects *state, const QuadTextureResource *
         record->owner = -1;
         record->count = 1;
         record->life = 0;
+#ifndef SHIP_NO_DISPLAY
         for (unsigned buffer = 0; buffer < 3; ++buffer)
             for (unsigned bank = 0; bank < 3; ++bank) {
                 POLY_FT4 *packet = &state->packets[bank][slot][buffer];
@@ -31,5 +35,6 @@ void ship_effect_spawn_init(ShipSpawnEffects *state, const QuadTextureResource *
                 packet->v3 = texture->v_bottom_right[0];
                 packet->tpage = getTPage(0, 1, texture->pixel_x, texture->pixel_y);
             }
+#endif
     }
 }

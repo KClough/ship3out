@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ship3out · Rewind lab</title>
+<style>
+:root{font:14px/1.45 system-ui,sans-serif;color-scheme:dark;background:#090f17;color:#e4ecf9;--muted:#a2b3c7;--line:#2a394b;--mint:#5de7d9}*{box-sizing:border-box}body,h1,h2,p{margin:0}body{display:grid;grid-template-columns:320px minmax(0,1fr);min-height:100vh}aside{padding:18px;background:#101a26;border-right:1px solid var(--line);max-height:100vh;overflow:auto}h1{font-size:19px;margin-bottom:18px}h1 span,small{color:var(--mint)}h2{font-size:11px;letter-spacing:1.6px;text-transform:uppercase;color:var(--muted);margin:18px 0 8px}label{font-size:12px;color:var(--muted);display:grid;gap:4px;min-width:0}form{display:grid;gap:10px}select,input,button,textarea,a{appearance:none;background:#192638;border:1px solid #34465d;border-radius:7px;padding:8px;font:inherit;color:#f2f6fd;min-width:0}select{appearance:auto;width:100%}input,textarea{width:100%}button,a,select{cursor:pointer}button,a{text-align:center;font-weight:600;text-decoration:none;font-size:13px}button:hover,select:hover,a:hover{border-color:var(--mint)}button:disabled{opacity:.45;cursor:not-allowed}.pair{display:grid;grid-template-columns:1fr 1fr;gap:9px}#capture{background:var(--mint);color:#0e202a;font-weight:750;padding:10px}output{display:block;margin-top:12px;overflow-wrap:anywhere;color:#ffcc91;font-size:13px;white-space:pre-line}#library{display:grid;gap:5px}#library button{text-align:left;overflow-wrap:anywhere}#library button[aria-pressed=true]{border-color:var(--mint);color:var(--mint)}#library small{display:block;color:var(--muted);font-weight:400}main{display:flex;flex-direction:column;min-width:0;position:relative}header{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}header span{margin-right:auto;color:var(--muted)}iframe{border:0;width:100%;flex:1;min-height:600px}article{max-width:550px;margin:auto;padding:24px}article p{color:var(--muted);margin-top:12px}article h1{font-size:30px}[hidden]{display:none!important}#undo{padding:0 2px;border:none;background:none;color:var(--mint);justify-self:start}body.wide{grid-template-columns:1fr}.wide aside{display:none}@media(max-width:900px){body{grid-template-columns:1fr}aside{max-height:none;border-bottom:1px solid var(--line)}main{min-height:100vh}#width{display:none}}
+</style></head><body>
+<aside><h1><span>//</span> Rewind lab</h1>
+<form id="form"><label>Stock PAL recording<select id="source"></select></label>
+<label>Detected contacts<select id="event"></select></label><small id="span"></small>
+<div class="pair"><label>Save after tick<input id="save" type="number" required min="1"></label><label>Key tick<input id="key" type="number" required min="2"></label></div>
+<button type="button" id="undo" hidden>Use displayed tick as save</button>
+<div class="pair"><label>Approach · ticks<input id="lead" type="number" required min="0" max="50" value="12"></label><label>Replay · ticks<input id="length" type="number" required min="1" max="125" value="25"></label></div>
+<label>Compare Stock PAL with<select id="rate"><option value="2">2× · 50 Hz</option><option value="4">4× · 100 Hz</option><option value="8" selected>8× · 200 Hz</option></select></label>
+<label>Caption<textarea id="note" rows="2" maxlength="450" placeholder="Leave empty for contact and gap at the key tick"></textarea></label>
+<button id="capture" disabled>Capture &amp; verify</button></form>
+<output id="message" aria-live="polite"></output>
+<h2>Verified comparisons</h2><div id="library"></div></aside>
+<main><header><button id="width">Hide lab</button><span id="current">Choose a recording</span><a id="csv" hidden>Telemetry CSV</a><a id="download" hidden>Save HTML</a><a id="all" hidden href="/export/all">Export tour</a></header>
+<article id="blank"><h1>One save. Two outcomes.</h1><p>Choose a contact or enter your own tick. The game runs PAL to the save, forks the process, then replays your commands at the chosen rate. One tick is 40 ms.</p><p>The player opens only after the game state, inputs, repeated PAL run and matching picture times all pass verification.</p></article>
+<iframe title="Comparison player" id="player" allowfullscreen hidden></iframe></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),say=s=>$('message').textContent=s;
+let recordings,library,active,scanId=0;
+async function post(path,fields){
+ const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(fields)});
+ const result=await response.json();if(!response.ok)throw Error(result.error);return result;
+}
+function show(id){
+ active=library.find(c=>c.id===id);$('player').src='/view/'+id;$('current').textContent=active.track+' · '+active.rate+'×';
+ $('blank').hidden=true;for(const el of ['player','csv','download','all'])$(el).hidden=false;
+ $('csv').href='/csv/'+id;$('download').href='/export/'+id;
+ $('undo').hidden=active.donor!==$('source').selectedOptions[0]?.textContent;
+ for(const button of $('library').children)button.setAttribute('aria-pressed',String(button.value===id));
+}
+function list(){
+ $('library').replaceChildren();
+ for(const c of library){
+  const b=document.createElement('button');b.type='button';b.value=c.id;b.textContent=c.track;
+  const s=document.createElement('small');s.textContent='Save #'+c.save+' · '+c.rate+'× · '+c.length*40+' ms';b.append(s);b.onclick=()=>show(c.id);$('library').append(b);
+ }
+}
+function choose(){
+ const key=Number($('event').value);if(!key)return;
+ const start=Math.max(Number($('save').min),key-4);$('key').value=key;$('save').value=start;
+ $('lead').value=Math.min(12,start-Number($('save').min));$('length').value=Math.min(25,Number($('key').max)-start);
+}
+async function scan(){
+ const ticket=++scanId;$('capture').disabled=true;$('undo').hidden=true;$('event').replaceChildren();$('span').textContent='';say('Scanning PAL inputs and wall contacts…');
+ try{
+  const d=await post('/scan',{source:Number($('source').value)});if(ticket!==scanId)return;
+  $('save').min=d.first;$('key').max=d.ticks-4;$('event').add(new Option('Manual tick',''));
+  for(const e of d.events)$('event').add(new Option(e.label,e.tick));
+  $('span').textContent='Player from #'+d.first+' · '+d.ticks+' ticks · 40 ms each';
+  const first=d.events.find(e=>e.tick>d.first&&e.tick<=d.ticks-4&&e.label.includes('Hit'))||d.events.find(e=>e.tick>d.first&&e.tick<=d.ticks-4);
+  if(first){$('event').value=first.tick;choose();}
+  else{$('save').value=d.first+12;$('key').value=d.first+18;}
+  $('capture').disabled=false;$('undo').hidden=active?.donor!==d.name;say('');
+ }catch(e){if(ticket===scanId)say(e.message);}
+}
+$('undo').onclick=()=>{
+ const clock=$('player').contentDocument.getElementById('clock').textContent;
+ if(!clock)return;const t=parseInt(clock.slice(1));$('event').value='';$('save').value=t;
+ if(Number($('key').value)<=t)$('key').value=t+1;
+};
+$('source').onchange=scan;$('event').onchange=choose;$('key').oninput=()=>$('event').value='';
+$('width').onclick=()=>{$('width').textContent=document.body.classList.toggle('wide')?'Show lab':'Hide lab';};
+$('form').onsubmit=async e=>{
+ e.preventDefault();const req={note:$('note').value};for(const id of ['source','rate','save','key','length','lead'])req[id]=Number($(id).value);
+ $('capture').disabled=$('source').disabled=true;say('Capturing PAL, restoring the snapshot and verifying both paths…');
+ try{const clip=await post('/capture',req);library.unshift(clip);list();show(clip.id);say('Verified · '+clip.length*clip.rate+' decoded steps · PAL repeat matched.');}
+ catch(e){say(e.message);}finally{$('capture').disabled=$('source').disabled=false;}
+};
+async function init(){
+ ({recordings,library}=await (await fetch('/library')).json());list();
+ for(const [id,name] of recordings.entries())$('source').add(new Option(name,id));
+ if(library.length)show(library[0].id);if(recordings.length)scan();else say('Pass Stock PAL .dmo files to the desktop launcher to add captures.');
+}
+init().catch(e=>say(e.message));
+</script></body></html>

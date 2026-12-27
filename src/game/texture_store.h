@@ -19,6 +19,9 @@ typedef struct {
 typedef struct {
     u8 *storage;
     u8 **images;
+#ifdef SHIP_NO_DISPLAY
+    const u8 *bank;
+#endif
     size_t capacity;
     s16 count;
 } ShipTextureBatch;
@@ -26,13 +29,17 @@ typedef struct {
 QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 blend, s16 alternate);
 QuadTextureResource *ship_texture_opaque(void *data, s16 blend);
 /* A bank: u16 count, u16 pad, u32 image lengths, then the images as one LZSS
- * stream. Expands into host-owned batch storage that the publish calls free. */
+ * stream. Display builds expand into batch storage freed on publish. Without
+ * a display, images may be NULL; the bank is borrowed until publication,
+ * which reads one TIM header at a time and discards the pixel payloads. */
 void ship_texture_unpack(ShipTextureBatch *batch, const void *data);
 void ship_texture_publish(ShipTextureStore *store, ShipTextureBatch *batch);
 void ship_texture_publish_opaque(ShipTextureStore *store, ShipTextureBatch *batch);
 /* 80111f64: publish with blend 1 and alternate CLUT upload enabled; skipped
  * image kinds do not consume texture slots. Frees the batch storage. */
 void ship_texture_publish_alternate(ShipTextureStore *store, ShipTextureBatch *batch);
+typedef enum { SHIP_TEXTURE_NORMAL, SHIP_TEXTURE_OPAQUE, SHIP_TEXTURE_ALTERNATE } ShipTextureMode;
+void ship_texture_publish_bank(ShipTextureStore *store, ShipTextureBatch *batch, ShipTextureMode mode);
 
 typedef struct {
     QuadTextureResource *frames[16], *fades[8], *sparks[5], *event;

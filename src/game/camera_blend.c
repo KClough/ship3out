@@ -90,12 +90,10 @@ void ship_camera_blend(ShipCameraBlend *blend, int32_t out[3], int32_t a[3], int
 
     const int32_t *saved_index = route->entry_index;
     const CircuitEntry *saved_entry = route->entry;
-    Racer *racer = &route->racers[ship->ship_index];
     int32_t blend_a = 0, blend_b = 0, pull_a = 0, pull_b = 0, distance_a, distance_b;
     route->entry_index = &config->entry_a;
     route->entry = &route->entries[config->entry_a];
-    racer->camera_left = (int16_t)(uint16_t)route->class_width;
-    racer->camera_right = (int16_t)(uint16_t)route->class_height;
+    ship_camera_set_lens(ship_camera_route_lens(route, ship), route->class_width, route->class_height);
     ship_camera_route_ticks(route, a, &blend_a, &pull_a, &distance_a, range, ship, view,
                             config->param_a, denominator);
     if (blend->blend_mode == 2 && saved_index == &config->entry_b && route->entry_b_mode == 2) {

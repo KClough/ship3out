@@ -1,4 +1,4 @@
-/* Native: Classic's frozen display for a checkpoint or renderer switch. */
+/* Native: redraw a retained Legacy checkpoint. */
 #include "frame.h"
 #include "scene_submit.h"
 #include "wipe/gpu.h"

@@ -4,6 +4,10 @@
 #include <libgte.h>
 #include "race_assets.h"
 #include "circuit_resources.h"
+#include "game_visibility.h"
+#include "presentation_camera.h"
+#include "presentation_fleet.h"
+#include "presentation_trails.h"
 #include "event_scene.h"
 #include "billboards.h"
 #include "route_markers.h"
@@ -17,7 +21,12 @@
 #include "race_timing.h"
 #include "effect_simulation.h"
 #include "full_effects.h"
+#include "sound_game.h"
+#include "hud_packets.h"
 #include "scene_record.h"
+#ifdef SHIP_DS
+#include "quad_texture.h"
+#endif
 #include "camera_update.h"
 #include "gate_hazard.h"
 #include "race_rules.h"
@@ -29,25 +38,34 @@
 /* Independent route state for a spectator. The recorded player camera keeps
  * consuming its input and updating its filters even when it isn't drawn. */
 typedef struct {
-    ViewCamera camera, *player_camera;
+    ViewCamera camera;
     TransformObject position, rotation;
     CircuitView views[CIRCUIT_VIEW_COUNT];
     ShipCameraBlend blend;
+    ShipDirectorBoom boom;
     ShipSoundTracking tracking[2];
     float basis[9];
-    int16_t left, right, player_left, player_right;
+    int16_t left, right;
 } ShipWatchCamera;
 
 typedef struct {
-    int32_t position[3];
+    ShipMotionPose pose;
     int16_t left_airbrake, right_airbrake;
-    Section *section;
     VECTOR velocity;
     float pitch_fraction;
-    int16_t angle[3], forward[3], side[3], up[3];
+    int16_t forward[3], side[3], up[3];
     int16_t thrust;
     uint16_t speed;
 } ShipReplaySample;
+
+static inline void ship_motion_pose_restore(Ship *ship, const ShipMotionPose *pose, Section *sections)
+{
+    ship->pos.vx = pose->position[0];
+    ship->pos.vy = pose->position[1];
+    ship->pos.vz = pose->position[2];
+    ship->section = pose->section < 0 ? NULL : &sections[pose->section];
+    for (unsigned a = 0; a < 3; ++a) ship->angle[a] = pose->angle[a];
+}
 
 typedef struct {
     ShipReplaySample sample;
@@ -76,11 +94,10 @@ typedef struct {
  * substep blocks (ship_game_race_step_effects). */
 typedef struct {
     Gte gte;
-    ViewCamera camera;
-    ViewObject object;
+    ShipCameraFrame camera;
     ShipSceneCamera scene;
     uint32_t scene_view;
-    uint32_t pool_random;
+    uint8_t weather_offset;
     unsigned buffer;
     unsigned viewed; /* the view's own ship, which has no world ribbon */
     unsigned road_count;
@@ -127,7 +144,112 @@ typedef struct {
     bool capture, detached;
 } ShipRaceReplay;
 
+/* One native renderer, one shared VRAM transfer bank. A restart resets the
+ * filters, not the bank: a shorter transfer leaves its old tail intact. */
 typedef struct {
+    RacerTrailState history[15];
+    RECT read[15];
+    uint8_t volume[15];
+    uint32_t pixels[SHIP_GLOW_WORDS];
+} ShipGlowFeedback;
+
+/* Retained by the renderer, never allocated by a detached race. */
+typedef struct {
+#ifdef SHIP_DS
+    /* The menu rebuilds both lookup tables on entry. publish_trails writes
+     * the next view's transient sample before use; glow history stays live. */
+    union {
+        ShipTrailFrame trails;
+        struct {
+            QuadTextureResource *textures[218];
+            uint8_t *lines[171];
+        } menu;
+    };
+#else
+    ShipTrailFrame trails;
+#endif
+    ShipGlowFeedback glow;
+#if SHIP_SCENE_RECORDER
+    RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
+    ShipTrailHistory scene_trail_samples[15];
+#endif
+    ObjectHeader *trail_models;
+#if SHIP_SCENE_RECORDER
+    uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
+#endif
+    ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
+#if SHIP_SCENE_RECORDER
+    ShipRaceStepView step_views[2];
+    uint8_t step_view_count;
+#endif
+    ShipCameraFrame published[SCENE_RACE_PLAYERS];
+    ShipCameraBinding binding;
+    unsigned current_view;
+    ViewCamera *eye; /* Current output eye, never installed as the gameplay camera. */
+#ifndef SHIP_PSX
+    ShipWatchCamera watch[SCENE_RACE_PLAYERS];
+    bool director, director_clearance;
+    ShipWatchVisibility watch_visibility;
+#else
+    ShipWatchCamera *watch;
+    ShipWatchVisibility *watch_visibility;
+    bool director;
+#endif
+    Gte watch_gte;
+    uint8_t watch_mask[15];
+    ShipHudPackets hud_packets;
+    ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
+    ShipRenderResources render;
+    ShipClipInput clip;
+    ShipTrackVertex *track_workspace; /* sections too long for the shared words */
+    ShipShadow *shadows;
+    uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
+    int32_t trail_quads;         /* 801e5684 */
+    ShipFleetFrame fleet[2]; /* two most recently published local views */
+    unsigned fleet_slot;
+    ShipShadowFrame shadow_frame[2];
+    ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
+    ShipOutputSample outputs;
+    ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
+    uint32_t text_index;
+    /* The playing track's banner: 0 before the fly-by, 1 showing, 2 done.
+     * music_banner_ns counts the wall clock it has shown, not under the
+     * pause menu, from music_banner_at (0 until it first draws). */
+    uint8_t music_banner;
+    uint64_t music_banner_ns, music_banner_at;
+    ShipLockOnOverlay lock_overlays[15][2];
+    SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
+    ShipEffects effects;
+} ShipRaceVisual;
+
+static inline ShipWatchVisibility *ship_race_watch(ShipRaceVisual *visual)
+{
+    if (!visual->director) return NULL;
+#ifdef SHIP_PSX
+    return visual->watch_visibility;
+#else
+    return &visual->watch_visibility;
+#endif
+}
+
+/* Optional observations, never inputs to gameplay. A scene recorder
+ * needs the last substep's pad state and weapon contact provenance.
+ * Native pages need neither. */
+typedef struct {
+    SceneWallPlane impacts[15];
+    ShipPickupPulse pad_pulses[64];
+    unsigned pulse_count;
+} ShipSceneSignals;
+
+typedef struct {
+    uint16_t lifetimes[30];
+    uint8_t acquired[15][2]; /* last assignment per slot across substeps */
+    ShipSceneSignals *scene;
+    ShipFullEffects *full_effects;
+} ShipRaceSignals;
+
+typedef struct {
+    ShipRaceVisual *visual;
     uint8_t classes[15];
     int8_t limits[4];
     int32_t result_mode, pickup_level;
@@ -144,7 +266,6 @@ typedef struct {
     ShipAnimationAssets animations;
     ShipEventScene events;
     ShipBillboards billboards;
-    ShipShadow *shadows;
     ShipSectionMarker *section_markers;
     int32_t section_marker_count, glow_count;
     uint16_t route_marker_count;
@@ -160,17 +281,7 @@ typedef struct {
     int32_t trail_shade;         /* 80176324 */
     uint8_t trails_first;        /* 8012268c's persistent first local */
     int32_t menu_columns[4], menu_rows[16]; /* initialized 80175ef8/80175f08 */
-    RacerTrailState trail_state[15];
     RacerTrailPair trail_pairs[15];
-    RacerResetBlock scene_trails[15]; /* world history independent of classic visibility */
-    ShipTrailHistory scene_trail_samples[15];
-    uint32_t scene_trail_clock; /* PAL updates that sampled scene_trails */
-    uint32_t gouraud_quad_bytes; /* 80176348, retail accounting */
-    int32_t trail_quads;         /* 801e5684 */
-    uint32_t glow_pixels[0x1000]; /* 801e57f8, shared StoreImage readback */
-    ObjectHeader *trail_models;
-    ShipLockOn locks[15];        /* 801e9e74, retained BSS across race restarts */
-    ShipLockOnOverlay lock_overlays[15][2];
     uint8_t pickup_profile;
     int16_t pickup_thresholds[2][8];
     uint8_t pad_phases[64]; /* PAL 2X-8X: each pickup pad's collection phase */
@@ -194,18 +305,25 @@ typedef struct {
     int16_t route_levels[7];
     uint8_t route_palette[7][4];
     uint8_t config[SHIP_CIRCUIT_CONFIG_BYTES];
+#if defined(SHIP_PSX) || defined(SHIP_DS)
+    /* The loader packs the little-endian camera fields directly into this array. */
+    union {
+        uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
+        CircuitEntry camera_entries[CIRCUIT_ENTRY_COUNT];
+    };
+#else
     uint8_t config_entries[SHIP_CIRCUIT_ENTRIES_BYTES];
+#endif
     FaceSlot bonuses[24];
     /* 8012268c's pre-loop setup (800f8464..800edec0). */
     ShipBirds birds;
-    ShipTextureBank banks[(0x801e5664 - 0x801e2724) / 504][2]; /* 801e2724 */
-    ShipRenderResources render;
     ShipOutputList outputs;
     ShipCircuitRoutes routes;
     int32_t frames; /* 8012268c's fields per race frame: 1, or 2 linked */
     int32_t first_view; /* 80175eb8, cleared after the first submitted view */
     /* 8012268c's frame-loop owners, reset by 8012bb58. */
     ShipRaceTiming timing;        /* 80173ae0/e4/e8 clocks, 801cda30 */
+    ShipGameVisibility visibility;
     ViewCamera *active_camera;    /* 80194b94 */
     int32_t frame_clock;          /* 80173aec: race-loop frames, stored in replays */
     int32_t unknown_d75c0;        /* 801d75c0 */
@@ -214,11 +332,11 @@ typedef struct {
     int32_t unknown_8f0ac, menu_page, dim_value, fade_step, fade_value;
     int32_t menu_state;           /* 80174938 */
     int8_t replay_override;       /* 80175cc0 */
+    VECTOR replay_position;       /* 8017ed28: fixed shot's eye across PAL updates */
+    void (*replay_shot[SCENE_RACE_PLAYERS])(ViewCamera *, Racer *); /* shot sampled at phase zero */
     int8_t exit_pending;         /* 8018f0a4: ends the race loop */
     int16_t attract_idle_ticks;
     uint8_t four_reserved, type8; /* 80178364, 80176328 */
-    uint16_t weapon_scene_lifetimes[30];
-    SceneWallPlane weapon_scene_impacts[15];
     uint8_t targeted[16];         /* 801ea988 */
     int32_t collision_mode;       /* 80173300 */
     /* 8012268c's per-frame inputs. */
@@ -226,7 +344,6 @@ typedef struct {
     int8_t speed_class;           /* 801910cc: roster +8 */
     int32_t link_timeout;         /* 80174918 */
     uint32_t quit_claim;          /* 80175f90 */
-    ShipEffectBanks effect_banks; /* 8017f838/834/82c tile/dot/quad offsets */
     int32_t effect_aspect;        /* initialized 80173af0, not projection aspect */
     /* Live simulation owners; retained across frames, not PSX address views. */
     int32_t physics_shift, start_timer, collision_probes;
@@ -235,15 +352,15 @@ typedef struct {
     int16_t controls[15];
     uint8_t elimination_active, round;
     int16_t droid_clock;
-    uint32_t text_index;
     int32_t hud_mode;            /* 80173f98 */
-    ShipModelQueue model_queue;  /* 801762d0 count; 801e2624 nodes */
     ShipWallImpact wall_impacts[15];
     ShipTrackMotion track_motion[15];
     double pitch_fractions[15]; /* Reduced input at 2×–8×: residual above the retail pitch field */
     uint16_t precise_pitch_players;
+#ifndef SHIP_PSX
     ShipAiMotion ai_motion[15]; /* the PAL update's AI decisions, for its substeps */
     ShipContactTimes contacts;
+#endif
     uint16_t contact_pushed[15];    /* dev: the same since the last trace sample */
     /* PAL 2X-8X lap crossings: each ship's section and position after its
      * latest step; its latest forward crossing of the lap line, in PAL
@@ -259,38 +376,27 @@ typedef struct {
     VECTOR ship_tips[2][16];     /* 801e12ac; XYZ only */
     int32_t cockpit_offsets[6];  /* 8017628c..801762a0 */
     uint8_t cockpit_color[3];    /* 801e1b0c */
-    SVECTOR hull_workspace[171]; /* 801e1f28, separate from model scratch */
     int32_t wander[15], timers5[15], timers11[15], durations[13];
     uint8_t steering_divisor, energy_cheat, burst_alternation, wave_distance;
     Position gate;
-    ShipEffects effects;
     ShipEffectUpdate effects_update;
-    ShipFullEffects full_storage, *full_effects;
-    ShipRaceStepView step_views[2];
-    uint8_t step_view_count;
     ObjectHeader *debris_models[15];
     int32_t glow_level, glow_step;
     int32_t frames_left, dim_step;
     uint8_t pause_initial;
     int32_t pause_frames;
-    /* The playing track's banner: 0 before the fly-by, 1 showing, 2 done.
-     * music_banner_ns counts the wall clock it has shown, not under the
-     * pause menu, from music_banner_at (0 until it first draws). */
-    uint8_t music_banner;
-    uint64_t music_banner_ns, music_banner_at;
     uint16_t pause_fields; /* pause updates, scrolling its playing track */
     ShipGameRaceMenu results;
-    ShipClipInput clip;
-    ShipTrackVertex *track_workspace; /* sections too long for the shared words */
-    CircuitEntry camera_entries[128];
+    uint16_t event_page; /* alternating script bank, seeded on entry */
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
+    CircuitEntry camera_entries[CIRCUIT_ENTRY_COUNT];
+#endif
     CircuitView camera_views[CIRCUIT_VIEW_COUNT];
     int16_t camera_modes[CIRCUIT_ROUTE_MODE_COUNT];
     ShipCameraRoute camera_route;
     ShipCameraBlend camera_blend;
     uint16_t trackside_cameras;
     float trackside_rotation[SCENE_RACE_PLAYERS][9];
-    ShipWatchCamera watch[SCENE_RACE_PLAYERS];
-    bool director;
-    struct { uint32_t flags, effects; int32_t distance; uint8_t mask; } watch_cull[15];
+    ShipRaceSignals *signals;
 } ShipGameRace;
 #endif

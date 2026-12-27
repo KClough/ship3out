@@ -63,7 +63,9 @@ bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                          const uint8_t targeted[15], int32_t index);
 
 /* 8014f378, including its 8014f01c path when ship flags bit 3 is clear:
- * refresh both target bytes and their lock-on weights. Stale targets clear on
+ * refresh both target bytes. Report only new assignments; a later
+ * substep with no acquisition leaves the previous signal intact.
+ * Stale targets clear on
  * a track-side change, flags_ec 0x10000, or the path's lap-distance limit.
  * Empty slots search forward with 800e5358 when bit 3 is set and backward with
  * 800e5144 otherwise, then reuse the last found target when necessary. Every
@@ -72,7 +74,12 @@ bool ship_target_acquire(ShipSoundState *sound, const ShipSoundSpatial *spatial,
 bool ship_missile_lock_on_refresh(ShipSoundState *sound, const ShipSoundSpatial *spatial,
                                   Ship ships[15], const ShipListEntry *order, int16_t count,
                                   const Racer *racers, const LapSlot *lap_slots, int16_t lap_length,
-                                  ShipLockOn locks[15], int32_t index);
+                                  uint8_t acquired[2], int32_t index);
+
+typedef struct {
+    unsigned face;
+    uint16_t value;
+} ShipPickupPulse;
 
 /* 80153c1c state: faces of the circuit (DAT_801985d4), racers DAT_801910e0,
  * roll the 80154660 state (its random also drives 801548dc), phase
@@ -94,6 +101,7 @@ typedef struct {
      * while the block keeps it dark. */
     ShipMotionStep step;
     uint8_t *collected;
+    ShipPickupPulse *pulses; /* Optional per-pad output in authored order. */
 } ShipPickupPads;
 enum { SHIP_PICKUP_PAD_HELD = 0x80 };
 /* 80153c1c: nothing in phase 8 with challenge kind 2. Otherwise the GTE far
@@ -116,8 +124,8 @@ enum { SHIP_PICKUP_PAD_HELD = 0x80 };
  * once per update, in the phase it was collected in, and the pad stays
  * dark until that phase after the count reaches 0, twelve updates after
  * the collection; phases after 0 leave the face colours and angle to the
- * next update. */
-void ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
+ * next update. Returns the number of emitted pulse samples. */
+unsigned ship_pickup_pads(const ShipPickupPads *pads, Ship ships[12], SectionMarker *records,
                       int32_t count);
 /* The timed-status countdown shared by 8015bb58, 801531b4 and 80153780. Life
  * drops by the low halfword of speed_scale (halfword wrap). Dropping below

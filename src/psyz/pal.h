@@ -22,10 +22,17 @@ void ship_psyz_field_boundary(void (*boundary)(void));
 void ship_psyz_advance_to(uint64_t ticks);
 /* Retire native game/SDK work from the current clock. The platform services
  * the same deadlines as AdvanceTo; no guest image or host timer is involved. */
+#ifdef SHIP_PSX
+/* Hardware advances while the CPU works. Keep shared stores on the
+ * correct side of boundaries visible to interrupt callbacks. */
+static inline void ship_psyz_advance_by(uint32_t ticks) { __asm__ volatile ("" ::: "memory"); }
+#define ship_psyz_advance_atomic ship_psyz_advance_by
+#else
 void ship_psyz_advance_by(uint32_t ticks);
 /* Indivisible work (for example a call/return with its delay slot). Devices
  * still advance; pending callbacks run only when the bounded span finishes. */
 void ship_psyz_advance_atomic(uint32_t ticks);
+#endif
 /* Bound a pair containing a bus operation in its delay slot. These scopes
  * defer dispatch only; devices and the caller's real work still advance. */
 void ship_psyz_atomic_begin(void);

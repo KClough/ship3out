@@ -1,9 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "game_renderer.h"
+#include "game_visibility.h"
 #include "ship_abort.h"
-s32 ship_game_camera_direction(const ShipCircuitResources *resources, const ViewCamera *camera)
+s32 ship_game_camera_direction(const Circuit *circuit, const ViewCamera *camera)
 {
-    const Circuit *circuit=&resources->circuit;
     s32 index=camera->section->face;
     while(index<circuit->face_count && !(circuit->faces[index].flags&1))++index;
     if(index<0 || index>=circuit->face_count)abort();

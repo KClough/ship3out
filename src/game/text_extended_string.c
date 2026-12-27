@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "text.h"
+#include "font_metrics.h"
 #include <stdbool.h>
 #include "ship_abort.h"
 static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *text, int32_t x, int32_t y,
@@ -17,6 +18,9 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
     const int32_t start = (int16_t)x;
     const bool side = (font == 8 || font == 9) &&
         ((color >= 6 && color <= 9) || (color >= SHIP_TEXT_SIDE_DISABLED && color <= SHIP_TEXT_SIDE_MUTED));
+#ifdef SHIP_PSX
+    const uint8_t *codes = !side ? psx_fonts.display : font == 9 ? psx_fonts.compact : psx_fonts.side;
+#endif
     int32_t code = 0; /* Unmapped characters repeat the previous code. */
     for (;;) {
         uint8_t c = *text++;
@@ -24,12 +28,28 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
          * '_' (a character with no glyph) and '='. */
         if (clip && (c == '_' || c == '=')) c = '.';
         if (c == ' ') {
-            x = (int32_t)((uint32_t)x + (side ? (*text >= 'A' && *text <= 'Z' ? 12 - font : 2) : 12));
+            int gap = color == SHIP_TEXT_TAB ? 4 : 12;
+            if (side) {
+                int letter = ship_russian_letter(*text);
+                if (letter >= SHIP_RU_LETTERS) gap = 5;
+                else gap = (letter >= 0 || (*text >= 'A' && *text <= 'Z')) ? 12 - font : 2;
+            }
+            x = (int32_t)((uint32_t)x + gap);
             continue;
         }
         if (c == 0)
             return (int32_t)((uint32_t)x - (uint32_t)start);
         int32_t mode = color;
+#ifdef SHIP_PSX
+        if (c >= 128 && codes[c-128] != 0xff) {
+            code = codes[c-128];
+#else
+        int letter = ship_russian_letter(c);
+        if (letter >= 0) {
+            code = side ? SHIP_RU_SIDE + letter : SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
+#endif
+            goto draw;
+        }
         if (c == '/')
             code = 38;
         else if (c == ':')
@@ -91,8 +111,18 @@ static int32_t extended_string(ShipExtendedTextRenderer *ctx, const uint8_t *tex
             else if (c == '_')
                 code = 48;
         }
+    draw:
         x = clip ? ship_text_side_clip(ctx, code, x, y, shade, mode, left, right)
                  : ship_text_extended(ctx, code, x, y, font, shade, mode);
+        if (c >= 128 && *text >= 128 && (side || color == SHIP_TEXT_TAB)) {
+            const ShipKern *pairs = side ? ship_font_metrics.side : ship_font_metrics.tab;
+            unsigned count = (side ? sizeof ship_font_metrics.side : sizeof ship_font_metrics.tab) / sizeof *pairs;
+            for (unsigned i = 0; i < count; ++i) {
+                if (pairs[i].first != c || pairs[i].second != *text) continue;
+                x = (int32_t)((uint32_t)x + pairs[i].adjustment);
+                break;
+            }
+        }
     }
 }
 

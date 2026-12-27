@@ -132,17 +132,15 @@ static void particle_step(ShipParticleStorage *storage, ShipEffectBirths *births
 static void event_step(ShipEventStorage *storage, uint32_t *random_state, ShipEffectBirths *births,
                        ShipMotionStep step)
 {
-    for (unsigned i = 0; i < storage->mask; ++i) {
+    for (unsigned i = 0; (i = ship_effect_event_next(storage, i)) < storage->mask; ++i) {
         EventRec48 *record = &storage->records[i];
-        if (record->active == 0)
-            continue;
         /* A sparkle shows for the sample after the step that drew it. */
         if (record->id == 3)
             record->pad_2c = 0;
         const bool counted = tick(&births->event_seen[i], &births->event[i], storage->lifetimes[i], step);
         record->word_24 += (uint32_t)ship_motion_delta(step, (int32_t)record->stack_arg1);
         if (expire(&record->word_24, &births->event[i], counted)) {
-            record->active = 0;
+            ship_effect_event_expire(storage, i);
         } else {
             const bool decays = record->id != 0 && (uint8_t)(record->id - 4) < 2;
             for (unsigned a = 0; a < 3; ++a) {
@@ -257,8 +255,7 @@ static void transform_direction(Gte *g, const VariableRecordList *model, const M
     const int32_t y = (uint16_t)(odd ? direction->component_2_or_clut : direction->component_1_or_tpage);
     const int32_t z = (uint16_t)(odd ? direction->component_0_or_depth : direction->component_2_or_clut);
     ship_gte_vector(g, 0, x, y, z);
-    for (unsigned i = 0; i < 5; ++i)
-        gte_write_ctrl(g, 8 + i, ship_matrix_rotation_word(matrix, i));
+    ship_gte_matrix(g, 8, matrix);
     gte_execute(g, 0x4a4a6012);
     for (unsigned i = 0; i < 3; ++i)
         out[i] = (int16_t)gte_read_data(g, 9 + i);
@@ -321,11 +318,10 @@ static void trail_step(Gte *g, ShipDebrisEffects *state, ShipEffectBirths *birth
         }
         if (counted && --record[1].lifecycle[1] == 0)
             record[1].lifecycle[0] = 0;
-        for (unsigned a = 0; a < 3; ++a)
-            gte_write_data(g, 9 + a,
-                           (uint32_t)record->position[a] - (uint32_t)record[1].velocity[a]);
-        gte_execute(g, 0x4aa80428);
-        int32_t distance = gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27);
+        int32_t distance = gte_square_sum(g,
+            (uint32_t)record->position[0] - (uint32_t)record[1].velocity[0],
+            (uint32_t)record->position[1] - (uint32_t)record[1].velocity[1],
+            (uint32_t)record->position[2] - (uint32_t)record[1].velocity[2], 12);
         if (distance >= 3)
             record->lifecycle[0] = record[1].lifecycle[0] = 0;
         for (unsigned pair = 0; pair < 2; ++pair)
@@ -490,9 +486,8 @@ void ship_effect_update_births(ShipEffectUpdate *state, unsigned phase, bool def
     const uint8_t value = (uint8_t)(phase | (deferred ? DEFERRED : 0));
     ShipEffectBirths *births = &state->births;
     const ShipEventStorage *events = state->events;
-    for (unsigned i = 0; i < events->mask; ++i)
-        if (events->records[i].active)
-            mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], value);
+    for (unsigned i = 0; (i = ship_effect_event_next(events, i)) < events->mask; ++i)
+        mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], value);
     const ShipParticleStorage *particles = state->particles;
     for (unsigned i = 0; i < 31; ++i)
         if (particles->records[i].body.active)
@@ -513,17 +508,16 @@ void ship_effect_update_births(ShipEffectUpdate *state, unsigned phase, bool def
     }
 }
 
-void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
+void ship_effect_update_step(Gte *gte, const ViewCamera *camera, ShipEffectUpdate *state)
 {
     const ShipMotionStep step = state->step;
     ShipEffectBirths *births = &state->births;
     uint32_t *random_state = state->debris->random_state;
     if (!state->suppressed) {
-        Gte *gte = effects->renderer->gte;
         gte_write_ctrl(gte, 21, 0);
         gte_write_ctrl(gte, 22, 0);
         gte_write_ctrl(gte, 23, 0);
-        const ViewObject *view = effects->camera->object;
+        const ViewObject *view = camera->object;
         if (state->mode == 4)
             weather_step(state->weather, random_state, view, step);
         else if (state->mode == 6)
@@ -532,7 +526,7 @@ void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
             debris_camera_step(state, view);
             if (!step.phase) {
                 ship_effect_section_debris(&state->debris->debris, random_state,
-                                           effects->camera->section, state->primary->flags,
+                                           camera->section, state->primary->flags,
                                            view->y, &state->progress);
                 if (state->mode == 7) {
                     bool forced = (uint32_t)(uint16_t)state->viewed->section->route - 216u < 2 &&
@@ -552,9 +546,9 @@ void ship_effect_update_step(ShipEffects *effects, ShipEffectUpdate *state)
             }
         }
     }
-    debris_step(effects->renderer->gte, state->debris, births, step);
+    debris_step(gte, state->debris, births, step);
     if (state->debris->trails_enabled)
-        trail_step(effects->renderer->gte, state->debris, births, step, false);
+        trail_step(gte, state->debris, births, step, false);
     event_step(state->events, random_state, births, step);
     particle_step(state->particles, births, step);
     spawn_step(state->spawns, random_state, births, step);
@@ -593,9 +587,9 @@ void ship_full_effects_update(ShipFullEffects *full, ShipMotionStep step)
     if (step.phase == 1) {
         /* Scenery births in the view tail belong to phase zero, even
          * though they first move in phase one. No private weapon spawns. */
-        for (unsigned i = 0; i < full->events.mask; ++i)
-            if (full->events.records[i].active)
-                mark(&births->event_seen[i], &births->event[i], full->events.lifetimes[i], 0);
+        const ShipEventStorage *events = &full->events;
+        for (unsigned i = 0; (i = ship_effect_event_next(events, i)) < events->mask; ++i)
+            mark(&births->event_seen[i], &births->event[i], events->lifetimes[i], 0);
         for (unsigned i = 0; i < SCENE_PARTICLE_COUNT; ++i)
             if (full->puffs[i].body.active)
                 mark(&births->particle_seen[i], &births->particle[i], full->particles.lifetimes[i], 0);

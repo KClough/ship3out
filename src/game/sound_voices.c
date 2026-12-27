@@ -2,11 +2,10 @@
  * 801217f4, 80121a58, 80121b3c, 801223c8, 801223ec, 80122450 and 801224b4.
  * ag3-decomp 8cbb764f69a57a520f19d758fb93ccba88a0ca74;
  * src/game/UPSTREAM_NOTICE, not the SDK license.
- * Real native ownership and SDK calls; no guest pointers or execution fallback.
+ * Native ownership with optional synchronous device playback.
  * Selection/commit helpers: 801225f8 and 8012257c. See sound_state.h for the
  * two fixed-phase inputs which the retail entry leaves in incoming t5/t6. */
 #include <stdint.h>
-#include <libspu.h>
 #include "sound_state.h"
 
 extern const uint8_t panning_gain_table[32];
@@ -277,42 +276,32 @@ void ship_sound_update(ShipSoundState *sound, ShipCountdown countdown)
     if (decremented) --sound->mute_ticks;
     if (countdown == SHIP_COUNTDOWN_MUTED) sound->mute_ticks = 4;
     uint32_t key_on = 0;
-    SpuSetKey(SPU_OFF, sound->release_mask);
+    const ShipSoundDriver *driver = sound->driver;
+    if (driver) driver->key(false, sound->release_mask);
     sound->release_mask = 0;
     for (unsigned i = 0; i < 24; ++i) {
         ShipSoundChannel *voice = &sound->channels[i];
         if (voice->key_on_delay == 1) key_on |= 1u << i;
         uint32_t dirty = voice->dirty;
-        SpuVoiceAttr attr;
         if (dirty) {
             const uint32_t window = (uint32_t)sound->mute_ticks - 1u < 3u;
-            attr.voice = 1u << i;
-            attr.mask = dirty & 0x7fffffffu;
-            attr.pitch = (uint16_t)voice->pitch;
-            attr.addr = voice->spu_addr;
-            attr.volume.left = (int16_t)voice->vol_left;
-            attr.volume.right = (int16_t)voice->vol_right;
-            if (window && !(dirty & 0x80000000u)) {
-                attr.volume.left = attr.volume.right = 0;
-                attr.mask |= 3u;
-                voice->dirty = 3;
-            } else voice->dirty = 0;
-            attr.volume.left = (int16_t)((int32_t)attr.volume.left * 75 >> 7);
-            attr.volume.right = (int16_t)((uint32_t)((int32_t)attr.volume.right * 75) >> 7);
+            bool muted = window && !(dirty & 0x80000000u);
+            voice->dirty = muted ? 3 : 0;
+            if (driver) driver->voice(i, voice, dirty, muted);
         }
-        if (dirty) SpuSetVoiceAttr(&attr);
         if ((voice->voice_flags & 1u) && voice->key_on_delay == 0) {
-            int32_t status = SpuGetKeyStatus(1u << i);
+            /* Only real device feedback or the authored lifetime can end a voice. */
+            bool ended = driver && driver->ended(1u << i);
             int32_t owner = voice->owner;
             ShipSoundSlot *slot = &sound->slots[owner];
             if (slot->lifetime) {
                 if (slot->lifetime == 1) {
-                    status = 0;
-                    SpuSetKey(SPU_OFF, 1u << i);
+                    ended = true;
+                    if (driver) driver->key(false, 1u << i);
                 }
                 --slot->lifetime;
             }
-            if (status == SPU_OFF || status == SPU_ON_ENV_OFF) {
+            if (ended) {
                 owner = voice->owner;
                 slot = &sound->slots[owner];
                 if (sound->voice_callbacks_enabled) {
@@ -338,5 +327,28 @@ void ship_sound_update(ShipSoundState *sound, ShipCountdown countdown)
             if (!(voice->voice_flags & 4u)) --voice->key_on_delay;
         }
     }
-    if (key_on) SpuSetKey(SPU_ON, key_on);
+    if (driver && key_on) driver->key(true, key_on);
 }
+
+void ship_frame_audio(ShipSoundState *sound, const CountdownState *countdown)
+{
+    const ShipSoundDriver *driver = sound->driver;
+    if (driver) {
+        driver->advance(2);
+        driver->atomic(2);
+    }
+    ship_sound_update(sound, ship_countdown(countdown->halt, countdown->countdown_phase));
+}
+
+#ifndef SHIP_PSX
+void ship_sound_dispatch(ShipSoundState *sound, ShipSoundEvent event)
+{
+    const ShipSoundDriver *driver = sound->driver;
+    if (driver) {
+        driver->until(event.at);
+        driver->advance(2);
+        driver->atomic(2);
+    }
+    ship_sound_update(sound, event.countdown);
+}
+#endif

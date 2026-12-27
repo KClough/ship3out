@@ -124,15 +124,19 @@ extern int (*GPU_printf)(); /* printf() object */
 #define setlen(p, _len) (((OT_TYPE*)(p))->len = (u_char)(_len))
 #define setaddr(p, _addr) (((OT_TYPE*)(p))->tag = (u_long)(_addr))
 #define getlen(p) (u_char)(((const OT_TYPE*)(p))->len)
-#define getaddr(p) (((const OT_TYPE*)(p))->tag)
-#undef nextPrim
-#define nextPrim(p) ((void*)getaddr(p))
+#define getaddr(p) ((u_long)((const OT_TYPE*)(p))->tag)
 #else
 #define setlen(p, _len) (((P_TAG*)(p))->len = (u_char)(_len))
 #define setaddr(p, _addr) (((P_TAG*)(p))->addr = (u_long)(_addr))
 #define getlen(p) (u_char)(((P_TAG*)(p))->len)
 #define getaddr(p) (u_long)(((P_TAG*)(p))->addr)
-#define nextPrim(p) (void*)((((P_TAG*)(p))->addr) | 0x80000000)
+#endif
+#undef nextPrim
+#if defined(__psyz) && !defined(SHIP_PSX)
+#define nextPrim(p) ((void*)getaddr(p))
+#else
+/* GPU DMA stores a physical address. Follow the link through KSEG0. */
+#define nextPrim(p) ((void*)(getaddr(p) | 0x80000000u))
 #endif
 #define setcode(p, _code) (((P_TAG*)(p))->code = (u_char)(_code))
 #define getcode(p) (u_char)(((P_TAG*)(p))->code)
@@ -217,9 +221,16 @@ typedef u_long PsyzGpuWord;
 #endif
 
 #ifdef __psyz
+#ifdef SHIP_PSX
+/* One little-endian DMA word. Relinking a packet must preserve its count. */
+#define O_TAG                                                                  \
+    unsigned tag : 24;                                                         \
+    unsigned len : 8
+#else
 #define O_TAG                                                                  \
     u_long tag;                                                                \
     u_long len
+#endif
 typedef struct {
     O_TAG;
 } OT_TYPE;
@@ -229,7 +240,7 @@ typedef struct {
 #endif
 
 typedef struct {
-#ifndef __psyz
+#if !defined(__psyz) || defined(SHIP_PSX)
     unsigned addr : 24;
     unsigned len : 8;
 #else
@@ -575,6 +586,15 @@ typedef struct {
     PsyzGpuWord code[1];
 } DR_TPAGE; /* Drawing TPage */
 
+#ifdef SHIP_PSX
+_Static_assert(sizeof(OT_TYPE) == 4 && _Alignof(OT_TYPE) == 4 &&
+               offsetof(P_TAG, code) == 7, "GPU DMA tag and GP0 opcode");
+_Static_assert(sizeof(DR_TPAGE) == 8 && sizeof(DR_ENV) == 64 &&
+               sizeof(POLY_FT3) == 32 && sizeof(POLY_FT4) == 40 &&
+               sizeof(POLY_G4) == 36 && sizeof(POLY_GT4) == 52,
+               "GPU packet strides");
+#endif
+
 /*
  *	Font Stream Parameters
  */
@@ -591,7 +611,7 @@ typedef struct {
     /* 0x18 */ u_char isbg;   /* enable to auto-clear */
     /* 0x19 */ u_char r0, g0, b0; /* initital background color */
     /* 0x1C */ DR_ENV dr_env;     /* reserved */
-} DRAWENV;                        /* size = 0x58 */
+} DRAWENV;                        /* size = 0x5C */
 
 typedef struct {
     /* 0x00 */ RECT disp;      /* display area */

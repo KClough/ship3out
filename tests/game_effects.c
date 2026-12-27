@@ -1,6 +1,7 @@
 /* Native effect packets, GTE state and scanout for the retail capture check. */
 #define _POSIX_C_SOURCE 200809L
 #include "effects.h"
+#include "effect_projection.h"
 #include "effect_simulation.h"
 #include "asset.h"
 #include "heap.h"
@@ -321,6 +322,11 @@ static void event_cases(FILE *out)
                 r->src_word = 0x7fe379a1;
                 r->word_24 = 1729;
                 ship_effect_events(&effects, NULL);
+                assert(r->pad_2c == line);
+                if (line) {
+                    Gte driving = *gte;
+                    ship_effect_consume_spark(&driving, effects.camera->object, r);
+                }
                 word(out, r->pad_2c);
                 snapshot(out);
             }
@@ -388,7 +394,7 @@ static void world_effects(void)
         ship_scene_enable(modes[m]);
         ship_scene_step_begin(1);
         ship_scene_step_view(0, &(const ShipSceneCamera){0});
-        ship_effect_debris(&effects, &debris);
+        ship_effect_debris(&effects, &debris, 0);
         ship_effect_events(&effects, NULL);
         ship_effect_particles(&effects);
         /* Same slots and lifetimes in the private pool, with no packet
@@ -581,13 +587,12 @@ static void debris_cases(FILE *out)
                                            .ships = ships,
                                            .lines = lines,
                                            .trail_lines = trail_lines,
-                                           .buffer = 0,
                                            .trails_enabled = trails,
                                            .random_state = &seed};
                 if (update)
-                    ship_effect_debris_update(&effects, &state);
+                    ship_effect_debris_update(gte, &state);
                 else
-                    ship_effect_debris(&effects, &state);
+                    ship_effect_debris(&effects, &state, 0);
                 word(out, seed);
                 for (unsigned i = 0; i < 12; ++i) {
                     const DebrisRecord *r = i < 4 ? &records[i] : &trail[i - 4];
@@ -719,7 +724,9 @@ static void marker_cases(FILE *out)
                 for (unsigned i = 0; i < 8; ++i)
                     table[i] = &textures[i];
                 ShipMarkerEffects marker = {table, &phase, &energies[energy], 0, 0, 0};
-                ship_effect_marker(&effects, &marker, ship, 0, mode);
+                ShipMarkerSample sample;
+                ship_marker_sample(&sample, &marker, ship, 0, mode);
+                ship_effect_marker(&effects, &sample);
                 snapshot(out);
             }
 }
@@ -816,9 +823,12 @@ static void shadow_cases(FILE *out, heap_blk *heap, unsigned alternate)
             }
             circuit->points = points;
             circuit->faces = face;
-            ShipShadowEffects state = {shadows, circuit, racers,      &racers[0], order,
-                                       phase,   3,       variant & 1, 0};
-            ship_effect_shadows(&effects, &state, ships);
+            circuit->sections = section;
+            ShipShadowEffects state = {.circuit = circuit, .racers = racers,
+                .active = &racers[0], .order = order, .phase = phase, .count = 3};
+            ShipShadowFrame frame;
+            ship_shadow_publish(&frame, &state, ships);
+            ship_effect_shadows(&effects, &frame, circuit, shadows, variant & 1);
             word(out, shadows[0].intensity);
             snapshot(out);
         }
@@ -901,7 +911,9 @@ static void screen_cases(FILE *out)
         viewport->clip.h = 240;
         uint32_t state = 0x9234abcd + seed * 1337;
         CVECTOR color = {177, 91, 217, 0};
-        ship_effect_screen_shade(&renderer, viewport, &state, color);
+        CVECTOR corners[4];
+        ship_effect_lightning(&state, color, corners);
+        ship_effect_screen_shade(&renderer, viewport, corners);
         word(out, state);
         snapshot(out);
     }
@@ -956,7 +968,6 @@ static void stepped_weather(void)
     TILE_1 dots[3] = {0};
     for (unsigned i = 0; i < 6; ++i) tiles[i].w = tiles[i].h = 2;
     uint32_t random = 0;
-    const ShipWeatherEffects weather = {&table, tiles, dots, 0, &random};
     ship_scene_on = ship_scene_classic = true;
     for (unsigned phase = 1; phase <= 3; ++phase) {
         memset(ot, 0, OT_COUNT * sizeof *ot);
@@ -965,6 +976,7 @@ static void stepped_weather(void)
         view->x = phase == 1 ? 17 : -15;
         ship_scene_step_begin(phase);
         ship_scene_step_view(0, &(const ShipSceneCamera){0});
+        const ShipWeatherEffects weather = {&table, tiles, dots, 0, ship_effect_random(&random) & 3};
         ship_effect_weather(&effects, &weather);
         ship_scene_classic_runs(ot, SCENE_CLASSIC_POOL);
         ship_scene_step_end();
@@ -1021,7 +1033,7 @@ static void weather_cases(FILE *out)
                         }
                     }
                 }
-                ShipWeatherEffects weather = {&table, tiles, dots, buffer, &state};
+                ShipWeatherEffects weather = {&table, tiles, dots, buffer, ship_effect_random(&state) & 3};
                 ship_effect_weather(&effects, &weather);
                 word(out, state);
                 snapshot(out);
@@ -1068,7 +1080,8 @@ static void glow_cases(FILE *out)
             VECTOR *position = (void *)(aux + 11000);
             *position = (VECTOR){137, -51, z_value(geometry), 0};
             word(out, ship_effect_near_section(&sections[3], *position) - sections);
-            ship_effect_surface_glow(&effects, circuit, &sections[3], position,
+            const TrackFace *face = ship_effect_surface_anchor(effects.renderer->gte, circuit, &sections[3], position);
+            ship_effect_surface_glow(&effects, circuit, face, position,
                                      (CVECTOR){231, 141, 79, 0}, true, 0);
             word(out, position->vx);
             word(out, position->vy);
@@ -1119,6 +1132,8 @@ static void hud_setup(int32_t mode)
             hud_fonts[font][code] =
                 (Glyph){(code * 3 + font) % 24, (code * 2 + font) % 24, 3 + code % 5};
     memset(&hud_resources, 0, sizeof hud_resources);
+    static ShipHudQuads packets;
+    hud_resources.quads = &packets;
     for (unsigned i = 0; i < 80; ++i)
         hud_textures[i] = &textures[i % 8];
     hud_text = (ShipTextRenderer){.fonts = {hud_fonts[0], hud_fonts[1], hud_fonts[2], hud_fonts[3]},
@@ -1143,6 +1158,64 @@ static void hud_setup(int32_t mode)
                            .shade = 193,
                            .speed_scale = 32};
 }
+/* A scene without a compatibility consumer has no packet storage. Make sure
+ * a four-digit speed, a zero-width bar, its moving cap and the static energy
+ * glyphs all survive that path, in the same order as on a feedback page. */
+static void hud_scene_only(void)
+{
+    uint8_t reference[2048];
+    size_t size = 0;
+    ship_scene_enable(SCENE_DRAW_ALL);
+    ship_scene_discard();
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        hud_setup(0);
+        ShipRenderer scratch = {.scratch_only = true};
+        if (pass) hud.renderer = &scratch;
+        hud.speed_scale = 2;
+        Ship ship = {.update_displacement = 2084, .base_max_thrust = 100};
+        HudBlink blink = {.timer = -1};
+        ship_scene_camera(&(ShipSceneCamera){.aspect = 256, .screen = 256});
+        ship_hud_energy(&hud, &ship, &(Racer){0}, 100, 0, &blink);
+        ship_hud_pulse(&hud, &ship, 0);
+        ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, true, false);
+        const uint32_t serial = ship_scene_close(&(DISPENV){0});
+        SceneField field;
+        const uint8_t *records;
+        size_t bytes;
+        bool skipped;
+        char detail[256];
+        assert(serial && ship_scene_take(serial, 0, &field, &records, &bytes, &skipped, detail, sizeof detail));
+        size_t used = 0;
+        unsigned gauges = 0, glyphs = 0, speeds = 0;
+        for (size_t at = 0; at < bytes;) {
+            const SceneHeader *head = (const void *)(records + at);
+            assert(head->bytes && head->bytes <= bytes - at);
+            at += head->bytes;
+            if (head->type == SCENE_HUD_DIGITS) {
+                const SceneHudDigits *digits = (const void *)head;
+                assert(digits->source == SCENE_HUD_SPEED && digits->value == 100032);
+                ++speeds;
+            } else if (head->type == SCENE_OVERLAY) {
+                const SceneOverlay *draw = (const void *)head;
+                if (draw->space & SCENE_OVERLAY_GAUGE) {
+                    if (draw->gauge.index == SCENE_GAUGE_ENERGY) assert(draw->xy[0][0] == draw->xy[1][0]);
+                    if (draw->gauge.index == SCENE_GAUGE_ENERGY + SCENE_GAUGES)
+                        assert(draw->xy[1][0] - draw->xy[0][0] == 16);
+                    gauges |= 1u << draw->gauge.index;
+                } else ++glyphs;
+            } else continue;
+            assert(used + head->bytes <= sizeof reference);
+            if (!pass) memcpy(reference + used, head, head->bytes);
+            else assert(used + head->bytes <= size && !memcmp(reference + used, head, head->bytes));
+            used += head->bytes;
+        }
+        assert(gauges == (1u << (2 * SCENE_GAUGES)) - 1 && speeds == 1 && glyphs);
+        if (!pass) size = used;
+        else assert(used == size);
+    }
+    ship_scene_enable(0);
+}
+
 static void hud_cases(FILE *out)
 {
     const int32_t thrust[] = {0, 29, 100, 173};
@@ -1375,7 +1448,7 @@ static void route_icon_case(FILE *out, unsigned n)
         memset(&quads[i], 0x5c, sizeof quads[i]);
         setPolyFT4(&quads[i]);
     }
-    memcpy(hud_resources.route_icon_quads, quads, sizeof quads);
+    memcpy(hud_resources.quads->route_icon_quads, quads, sizeof quads);
     for (unsigned i = 0; i < 5; ++i)
         hud_resources.direction_icon_textures[i] = &textures[3 + i];
     hud.buffer = buffer;
@@ -1385,7 +1458,7 @@ static void route_icon_case(FILE *out, unsigned n)
     ship->section = start;
     ShipHudRoute context = {circuit, &speed, challenge, mirror};
     ship_hud_route_icon(&hud, &context, ship, &racer, &blink);
-    memcpy(quads, hud_resources.route_icon_quads, sizeof quads);
+    memcpy(quads, hud_resources.quads->route_icon_quads, sizeof quads);
     word(out, racer.route_icon_running);
     word(out, racer.route_icon_closing);
     word(out, racer.route_icon_substep);
@@ -1496,14 +1569,14 @@ static void rival_arrow_case(FILE *out, unsigned n)
         ships[i].section = &sections[i];
     circuit->points = points;
     circuit->faces = faces;
-    memcpy(hud_resources.rival_arrow_quads, quads, sizeof quads);
+    memcpy(hud_resources.quads->rival_arrow_quads, quads, sizeof quads);
     for (unsigned i = 0; i < 4; ++i)
         hud_resources.direction_icon_textures[i] = &textures[3 + i];
     hud_resources.pickup_and_rival_textures[3] = &textures[7];
     hud.buffer = buffer;
     ShipHudRival rival = {circuit, order, count, lap_length, slots};
     ship_hud_rival_arrow(&hud, &rival, ships, self, &racer);
-    memcpy(quads, hud_resources.rival_arrow_quads, sizeof quads);
+    memcpy(quads, hud_resources.quads->rival_arrow_quads, sizeof quads);
     word(out, racer.rival_arrow_frame);
     word(out, racer.rival_arrow_target_frame);
     word(out, racer.rival_arrow_step_ticks);
@@ -1672,9 +1745,9 @@ static void pickup_cases(FILE *out)
         hud_resources.pickup_and_rival_textures[1] = &textures[4];
         hud_resources.pickup_and_rival_textures[4] = &textures[5];
         hud_resources.frame_textures[0] = &textures[6];
-        memcpy(hud_resources.pickup_narrow_quads, quads, sizeof quads);
+        memcpy(hud_resources.quads->pickup_narrow_quads, quads, sizeof quads);
         ship_hud_pickup(&hud, &ships[index], &racer);
-        memcpy(quads, hud_resources.pickup_narrow_quads, sizeof quads);
+        memcpy(quads, hud_resources.quads->pickup_narrow_quads, sizeof quads);
         for (unsigned i = 0; i < 3; ++i)
             assert(fwrite(&quads[i].r0, 36, 1, out) == 1);
         snapshot(out);
@@ -1931,9 +2004,9 @@ static void hud_draw_cases(FILE *out)
             res->pickup_icon_textures[i] = &textures[3 + (i + n) % 5];
         for (unsigned i = 0; i < 5; ++i)
             res->direction_icon_textures[i] = &textures[3 + i];
-        memcpy(res->pickup_narrow_quads, quads, 3 * sizeof *quads);
-        memcpy(res->rival_arrow_quads, quads + 3, 3 * sizeof *quads);
-        memcpy(res->route_icon_quads, quads + 6, 3 * sizeof *quads);
+        memcpy(res->quads->pickup_narrow_quads, quads, 3 * sizeof *quads);
+        memcpy(res->quads->rival_arrow_quads, quads + 3, 3 * sizeof *quads);
+        memcpy(res->quads->route_icon_quads, quads + 6, 3 * sizeof *quads);
         memcpy(res->standing_flash_timers, flashes, sizeof flashes);
         memcpy(res->route_icon_blinks, route_blinks, sizeof route_blinks);
         memcpy(res->energy_icon_blinks, energy_blinks, sizeof energy_blinks);
@@ -1980,9 +2053,9 @@ static void hud_draw_cases(FILE *out)
         mode = (uint32_t)hud.mode;
         final_shade = (uint32_t)hud.shade;
         used = (uint32_t)(extended.base.next - pool);
-        memcpy(quads, res->pickup_narrow_quads, 3 * sizeof *quads);
-        memcpy(quads + 3, res->rival_arrow_quads, 3 * sizeof *quads);
-        memcpy(quads + 6, res->route_icon_quads, 3 * sizeof *quads);
+        memcpy(quads, res->quads->pickup_narrow_quads, 3 * sizeof *quads);
+        memcpy(quads + 3, res->quads->rival_arrow_quads, 3 * sizeof *quads);
+        memcpy(quads + 6, res->quads->route_icon_quads, 3 * sizeof *quads);
         memcpy(route_blinks, res->route_icon_blinks, sizeof route_blinks);
         memcpy(energy_blinks, res->energy_icon_blinks, sizeof energy_blinks);
         (void)pool;
@@ -2226,8 +2299,10 @@ static void spawn_cases(FILE *out)
         const int32_t aspect = aspects[lock_random() % 8];
         SpawnRecord before[4];
         memcpy(before, records, sizeof before);
-        const ShipSpawnFrame frame = {frames, fades, &textures[5], ships, &state, aspect, buffer};
-        ship_effect_spawns(&effects, spawn, &frame);
+        const ShipSpawnFrame frame = {frames, fades, &textures[5], aspect, buffer};
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, ships, &state, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
         for (unsigned slot = 0; slot < 4; ++slot)
             spawn_drawn += before[slot].life > 0 &&
                            records[slot].x != (int32_t)((uint32_t)before[slot].x + (uint32_t)before[slot].a.vx);
@@ -2276,8 +2351,10 @@ static void spawn_cases(FILE *out)
         const int32_t aspect = 213;
         SpawnRecord before[4];
         memcpy(before, records, sizeof before);
-        const ShipSpawnFrame frame = {frames, fades, &textures[5], ships, &state, aspect, buffer};
-        ship_effect_spawns(&effects, spawn, &frame);
+        const ShipSpawnFrame frame = {frames, fades, &textures[5], aspect, buffer};
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, ships, &state, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
         for (unsigned slot = 0; slot < 4; ++slot)
             spawn_drawn += before[slot].life > 0 &&
                            records[slot].x != (int32_t)((uint32_t)before[slot].x + (uint32_t)before[slot].a.vx);
@@ -2289,6 +2366,23 @@ static void spawn_cases(FILE *out)
     assert(spawn_drawn);
     printf("spawn pool: %u emits (%u filled), %u steps, %u renders (%u records drawn)\n", spawn_emits,
            spawn_fills, spawn_steps, spawn_renders, spawn_drawn);
+    /* A moving substep eye must reproject the last frame without expiring
+     * it or applying either of the PAL position advances again. */
+    memset(records, 0, sizeof spawn->records);
+    records[0] = (SpawnRecord){.owner = -1, .life = 1, .state = 1, .initial_duration = 1,
+                               .size = 4096, .x = -17, .y = 15, .z = 2048, .a.vx = 128};
+    const ShipSpawnFrame frame = {frames, fades, &textures[5], 160, 0};
+    for (int step = 0; step < 2; ++step) {
+        reset(0);
+        view->x += step * 1024;
+        ShipSpawnView projected;
+        ship_effect_spawns_update(gte, view, records, NULL, NULL, &projected);
+        ship_effect_spawns(&effects, spawn, &frame, &projected);
+        const POLY_FT4 *quad = nextPrim(ot + 32);
+        assert(quad == &spawn->packets[0][0][0]);
+        assert(quad->x0 == 128 + step * 80 && quad->u0 == 1);
+        assert(records[0].x == -17 && records[0].life == 1);
+    }
     free(spawn);
 }
 /* Corner builders 80148780/80148974, appended after the spawn cases: random
@@ -2406,7 +2500,9 @@ static void glow_box_cases(FILE *out)
         const int16_t page = n % 3 == 0 ? 0 : n % 3 == 1 ? 1 : (int16_t)(corner_random() | 2);
         const uint32_t unused[3] = {corner_random(), corner_random(), corner_random()};
         (void)player; (void)unused;
-        ship_effect_glow_box(&effects, block, ship, state, clock, page);
+        const RacerResetEntry *head = &block->entries[block->value];
+        ship_effect_glow_fans(&effects, &head->center, ship);
+        ship_effect_glow_box(gte, camera, head, ship, state, clock, page);
         if (state->glow_box_clock == clock) ++glow_box_stamps;
         else if (!page) ++glow_box_shifts;
         assert(fwrite(state, sizeof *state, 1, out) == 1);
@@ -2432,7 +2528,9 @@ static void glow_box_cases(FILE *out)
         RacerTrailState *state = &trail[index];
         *state = (RacerTrailState){-7, 0, 0, 0, 0, 0};
         const int16_t page = (int16_t)(k / 12);
-        ship_effect_glow_box(&effects, block, ship, state, 1000 + (int32_t)k, page);
+        const RacerResetEntry *head = &block->entries[block->value];
+        ship_effect_glow_fans(&effects, &head->center, ship);
+        ship_effect_glow_box(gte, camera, head, ship, state, 1000 + (int32_t)k, page);
         assert(state->glow_box_width == 84 && state->glow_box_height == 64);
         if (state->glow_box_clock == 1000 + (int32_t)k) ++glow_box_stamps;
         else if (!page) ++glow_box_shifts;
@@ -2453,9 +2551,7 @@ static unsigned glow_sample_calls, glow_sample_counted, glow_sample_lit;
 static void glow_sample_cases(FILE *out)
 {
     static RacerTrailState trail[15];
-    static Racer racers[15], player_racer;
     static uint32_t pixels[0x1000];
-    Racer *player = &player_racer;
     for (unsigned n = 0; n < 1200; ++n) {
         const unsigned index = corner_random() % 15;
         RacerTrailState *state = &trail[index];
@@ -2503,9 +2599,15 @@ static void glow_sample_cases(FILE *out)
         }
         const RacerTrailState before = *state;
         int32_t result;
-        racers[index].control_type = type;
-        player->destroyed = destroyed;
-        result = ship_effect_glow_sample(state, racers, (int32_t)index, player, clock, pixels);
+        const uint16_t mask = type ? 0 : destroyed ? 0x4210 : 0x7fff;
+        RECT read;
+        result = ship_effect_glow_sample(state, mask, clock, pixels, &read);
+        if (stamp < 4 && !type && area && area <= 0x1000) {
+            assert(read.x == before.glow_box_x && read.y == before.glow_box_y);
+            assert(read.w == before.glow_box_width && read.h == before.glow_box_height);
+        } else {
+            assert(!read.w && !read.h && before.glow_brightness == state->glow_brightness);
+        }
         DrawSync(0);
         if (before.glow_brightness != state->glow_brightness) ++glow_sample_counted;
         if (result > 0) ++glow_sample_lit;
@@ -2602,9 +2704,21 @@ static void burst_cases(FILE *out)
         random_state = seed;
         scene = (ShipBillboards){.records = quads, .capacity = 96, .loaded = loaded, .count = count,
                                  .block_insertion = block == 1};
-        const ShipExpandingBurst inputs = {&effects, circuit, &scene, racers, entries,
-                                           &alternation, &random_state, start, length};
-        ship_effect_expanding_burst(record, &(const ShipWeapons){.burst = &inputs});
+        const ShipExpandingBurst inputs = {.gte = gte, .circuit = circuit, .racers = racers,
+            .alternation = &alternation, .random_state = &random_state, .start = start, .length = length};
+        ShipWeaponOutput output = {0};
+        const ShipWeapons weapons = {.burst = &inputs, .output = &output};
+        ship_effect_expanding_burst(record, &weapons);
+        assert(output.kind == (type ? SHIP_WEAPON_NONE : SHIP_WEAPON_BURST));
+        const ShipWeaponView view = {.effects = &effects, .billboards = &scene, .entries = entries};
+        ShipWeaponSample sample;
+        ship_weapon_sample(&sample, &weapons, record, NULL);
+        const int32_t saved_x = record->x;
+        record->x = 0;
+        alternation ^= 1;
+        ship_weapon_emit(&view, &sample);
+        alternation ^= 1;
+        record->x = saved_x;
         word(out, (uint32_t)record->x);
         word(out, (uint32_t)record->y);
         word(out, (uint32_t)record->z);
@@ -2657,9 +2771,15 @@ static void drain_marker_cases(FILE *out)
                 for (unsigned i = 0; i < 8; ++i)
                     table[i] = &textures[i];
                 const ShipMarkerEffects marker = {table, phases, energy_values, 0, 0, 0};
-                const ShipDrain drain = {.effects = &effects, .markers = &marker};
+                const ShipWeaponView view = {.effects = &effects};
                 CallbackRecord record = {.kind_data = {(uint8_t)target, 0x5a}};
-                ship_drain_draw(&record, &(const ShipWeapons){.ships = ships, .drain = &drain});
+                ShipWeaponOutput output = {0};
+                const ShipWeapons weapons = {.ships = ships, .output = &output};
+                ship_drain_draw(&record, &weapons);
+                assert(output.kind == SHIP_WEAPON_DRAIN && output.target == target);
+                ShipWeaponSample sample;
+                ship_weapon_sample(&sample, &weapons, &record, &marker);
+                ship_weapon_emit(&view, &sample);
                 snapshot(out);
             }
 }
@@ -2708,6 +2828,7 @@ int main(int argc, char **argv)
     burst_cases(out);
     drain_marker_cases(out);
     assert(fclose(out) == 0);
+    hud_scene_only();
     printf("effects: %u retail graphics/effect scenarios\n", cases);
     return 0;
 }

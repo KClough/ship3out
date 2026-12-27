@@ -36,6 +36,12 @@ static void card_icon(CardBlock *slot, ShipFrame *frame, const char *path,
 /* 800c19b0. A full-width PS1 filename has no terminator in DIRENTRY. */
 static void card_scan(ShipFrontendCards *cards, ShipFrame *frame, unsigned port)
 {
+    /* A boot-time presence poll has no display yet. Leave directory
+     * lookup to the caller rather than uploading every foreign icon. */
+    if (!frame) {
+        cards->scanned[port] = 1;
+        return;
+    }
     CardBlock *slots = cards->slots[port];
     ship_frontend_card_clear((uint8_t (*)[88])slots, "EMPTY");
     int16_t x = 0, y = port ? 0x180 : 0x100, clut_y = port ? 0x1c0 : 0x140;

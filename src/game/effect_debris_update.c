@@ -12,16 +12,14 @@ static void transform_direction(Gte *g, const VariableRecordList *model, const M
     const int32_t y = (uint16_t)(odd ? direction->component_2_or_clut : direction->component_1_or_tpage);
     const int32_t z = (uint16_t)(odd ? direction->component_0_or_depth : direction->component_2_or_clut);
     ship_gte_vector(g, 0, x, y, z);
-    for (unsigned i = 0; i < 5; ++i)
-        gte_write_ctrl(g, 8 + i, ship_matrix_rotation_word(matrix, i));
+    ship_gte_matrix(g, 8, matrix);
     gte_execute(g, 0x4a4a6012);
     for (unsigned i = 0; i < 3; ++i)
         out[i] = (int16_t)gte_read_data(g, 9 + i);
 }
 
-void ship_effect_debris_update(ShipEffects *ctx, ShipDebrisEffects *state)
+void ship_effect_debris_update(Gte *g, ShipDebrisEffects *state)
 {
-    Gte *g = ctx->renderer->gte;
     for (int32_t i = 0; i < state->debris.mask; ++i) {
         DebrisRecord *record = &state->debris.records[i];
         if (!record->lifecycle[0])
@@ -93,11 +91,10 @@ void ship_effect_debris_update(ShipEffects *ctx, ShipDebrisEffects *state)
         }
         if (--record[1].lifecycle[1] == 0)
             record[1].lifecycle[0] = 0;
-        for (unsigned a = 0; a < 3; ++a)
-            gte_write_data(g, 9 + a,
-                           (uint32_t)record->position[a] - (uint32_t)record[1].velocity[a]);
-        gte_execute(g, 0x4aa80428);
-        int32_t distance = gte_read_data(g, 25) + gte_read_data(g, 26) + gte_read_data(g, 27);
+        int32_t distance = gte_square_sum(g,
+            (uint32_t)record->position[0] - (uint32_t)record[1].velocity[0],
+            (uint32_t)record->position[1] - (uint32_t)record[1].velocity[1],
+            (uint32_t)record->position[2] - (uint32_t)record[1].velocity[2], 12);
         if (distance >= 3)
             record->lifecycle[0] = record[1].lifecycle[0] = 0;
         for (unsigned pair = 0; pair < 2; ++pair)

@@ -24,7 +24,11 @@ static uint8_t quant_luma[64], quant_chroma[64];
 static int16_t scale[64];
 
 /* Decoded pixels, waiting for the DMA out. */
+#ifdef SHIP_DS
+#define MDEC_FIFO (1u << 12) /* no movie streams on the DS */
+#else
 #define MDEC_FIFO (1u << 20)
+#endif
 static uint8_t  fifo[MDEC_FIFO];
 static size_t   fifo_len, fifo_read;
 

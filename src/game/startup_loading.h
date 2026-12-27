@@ -11,6 +11,7 @@ void ship_movie_clear(const RECT rectangles[2]);
 void ship_startup_clear(const RECT rectangles[2]);
 /* 800f4c40: four bit-plane CLUTs at (800,480..483). */
 void ship_startup_palettes(ShipFrame *frame);
+QuadTextureResource *ship_shadow_descriptor(heap_blk *heap, s16 blend);
 /* 80141d6c: pixels are the 32x224 halfwords at retail 8003484c.
  * Retained heap CLUT coordinates and padding are deliberately not reset. */
 QuadTextureResource *ship_shadow_texture(heap_blk *heap, ShipFrame *frame,

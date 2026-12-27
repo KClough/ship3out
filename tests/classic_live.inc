@@ -40,7 +40,10 @@ static void test_live_packets(void)
     ShipOrderingTag ot[SCENE_CLASSIC_BUCKETS]={0};
     ClassicGlow glow={0};
     ShipRenderer r={.gte=&gte,.ot=ot};
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    ClassicDrawPackets packets={0};
+    size_t retained_cap=0,step_cap=0;
+    assert(classic_bind_packets(&packets.retained,&retained_cap,&scene.classic.retained));
+    classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
     const TILE *tile=nextPrim(ot+7);
     assert(tile && tile->x0==64 && tile->y0==80 && tile->code==0x62);
     struct { SceneField field; SceneStepView step; struct Pool pool; SceneRaceMotion motion; } step={
@@ -50,9 +53,10 @@ static void test_live_packets(void)
     step.motion.player[0].camera[0]=8;
     step.motion.opponent[1].position[0]=24;
     assert(scene_read(&scene,(void *)&step,sizeof step,0,error,sizeof error));
+    assert(classic_bind_packets(&packets.step,&step_cap,&scene.classic.step[0]));
     for (unsigned repeat=0;repeat<2;++repeat) {
         memset(ot,0,sizeof ot);
-        classic_models_submit(&scene,0,1,false,glow.view,&r);
+        classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
         tile=nextPrim(ot+7);
         assert(tile && tile->x0==69 && tile->w==2 && tile->h==3 && !nextPrim(tile));
         const POLY_FT4 *marker=nextPrim(ot);
@@ -66,10 +70,12 @@ static void test_live_packets(void)
     empty.motion.opponent[1].position[2]=512;
     assert(scene_read(&scene,(void *)&empty,sizeof empty,0,error,sizeof error));
     memset(ot,0,sizeof ot);
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
     assert(!nextPrim(ot+7));
     const POLY_FT4 *marker=nextPrim(ot);
     const POLY_F3 *arrow=nextPrim(marker);
     assert(marker->x0==172 && arrow->x0==arrow->x1 && arrow->y0==arrow->y2);
+    free(packets.retained);
+    free(packets.step);
     scene_free(&scene);
 }

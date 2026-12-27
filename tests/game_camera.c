@@ -91,6 +91,7 @@ static void reset(unsigned pattern)
     camera->object=object; camera->section=sections; object->rotation=(MATRIX *)matrix;
     matrix->parent=NULL;
     memset(&route,byte,sizeof route); route.entries=entries; route.entry=entries; route.views=config->view; route.racers=racers;
+    route.lens_left=NULL; route.lens_right=NULL;
     route.class_width=512; route.class_height=256;
     gte_reset(gte);
     for(unsigned i=0;i<32;++i) {
@@ -276,6 +277,32 @@ static void blend_cases(void)
         }
 }
 
+static void spectator_lens(void)
+{
+    const CircuitEntry keys[] = {
+        {.duration = 4, .next_index = 1, .viewport_width.word = 400, .viewport_height.word = 200},
+        {.next_index = -1, .viewport_width.word = 600, .viewport_height.word = 300},
+        {.next_index = -1, .viewport_width.word = 700, .viewport_height.word = 350},
+    };
+    CircuitView view = {.mode = 1, .entry_b = 2};
+    Racer racer = {.camera_left = 123, .camera_right = 456};
+    Ship ship = {.timer = 330};
+    int16_t left = 0, right = 0;
+    ShipCameraRoute route = {.entries = keys, .views = &view, .racers = &racer,
+        .class_width = 512, .class_height = 256, .lens_left = &left, .lens_right = &right};
+    ShipCameraBlend blend = {.route = &route, .ships = &ship, .blend_mode = 1};
+    int32_t eye[3], a[3], b[3], roll;
+    /* Entry B must retain the interpolated lens from A. */
+    ship_camera_blend(&blend, eye, a, b, &roll, &ship, 0, gte);
+    assert(left == 500 && right == 250);
+    assert(racer.camera_left == 123 && racer.camera_right == 456);
+    /* The next shot starts at class defaults, so a terminal key can set its lens. */
+    view.entry_a = 2;
+    ship_camera_blend(&blend, eye, a, b, &roll, &ship, 0, gte);
+    assert(left == 700 && right == 350);
+    assert(racer.camera_left == 123 && racer.camera_right == 456);
+}
+
 static void timed_route_substeps(void)
 {
     const CircuitEntry keys[] = {
@@ -362,10 +389,11 @@ static ShipReplaySelection selection;
 static void replay_select(ViewCamera *cam,Racer *racer)
 {
     (void)cam; ship_camera_replay_select(&selection,racer);
+    racer->f39c(racer->camera,racer);
 }
 static void replay_moving(ViewCamera *cam,Racer *racer)
 {
-    ship_camera_replay_orbit(cam,racer,ships,replay_override,replay_select,gte);
+    ship_camera_replay_orbit(cam,racer,ships,replay_override,replay_select,gte,(ShipMotionStep){0});
 }
 static void replay_orbit(ViewCamera *cam,Racer *racer)
 {
@@ -377,7 +405,7 @@ static void replay_chase(ViewCamera *cam,Racer *racer)
 }
 static void replay_stationary(ViewCamera *cam,Racer *racer)
 {
-    ship_camera_replay_fixed(cam,racer,ships,stationary_position,replay_override,replay_select,gte);
+    ship_camera_replay_fixed(cam,racer,ships,stationary_position,replay_override,replay_select,gte,(ShipMotionStep){0});
 }
 static unsigned handler_id(const Racer *racer)
 {
@@ -426,7 +454,7 @@ static void replay_call(unsigned which)
     if(which==0) replay_moving(camera,&racers[2]);
     else if(which==1) replay_chase(camera,&racers[2]);
     else if(which==2) replay_stationary(camera,&racers[2]);
-    else ship_camera_replay_select(&selection,&racers[2]);
+    else replay_select(camera,&racers[2]);
     assert(!memcmp(&selection_before,&selection,sizeof selection));
     assert(!memcmp(sections_before,sections,sizeof sections_before));
     for(unsigned i=0;i<3;++i) {
@@ -482,6 +510,37 @@ static void replay_cases(void)
                 ships[racers[2].ship_index].flags=(uint32_t[]){0,4,0x10004,UINT32_MAX}[style%4];
                 replay_call(3);
             }
+}
+
+static void replay_substeps(void)
+{
+    for (unsigned fixed = 0; fixed < 2; ++fixed) {
+        replay_setup(1, 9, 0);
+        Racer *racer = &racers[2];
+        Ship *ship = &ships[racer->ship_index];
+        racer->f39c = fixed ? replay_stationary : replay_moving;
+        racer->replay_camera_timer = 0;
+        for (int tick = 0; tick < 150; ++tick) {
+            for (unsigned phase = 0; phase < 8; ++phase) {
+                const ShipMotionStep step = {8, phase};
+                ship->section = &sections[(1 + tick + phase) % 32];
+                ship->pos.vx = 1000 * tick + 100 * (int32_t)phase;
+                if (fixed) {
+                    ship_camera_replay_fixed(camera, racer, ships, stationary_position, 0, replay_select, gte, step);
+                    assert(camera->section == &sections[12]);
+                    assert(object->x == (int32_t)(0u - (uint32_t)sections[12].pos[0]));
+                } else {
+                    ship_camera_replay_orbit(camera, racer, ships, 0, replay_select, gte, step);
+                    assert(camera->section == ship->section);
+                }
+                assert(racer->replay_camera_timer == 149 - tick);
+                assert(racer->f39c == (tick == 149 ? replay_select : fixed ? replay_stationary : replay_moving));
+            }
+        }
+        replay_override = 1;
+        racer->f39c(camera, racer);
+        assert(!replay_override && racer->f39c == replay_orbit && camera->section == ships[selected_ship].section);
+    }
 }
 static void peek_cases(void)
 {
@@ -3615,6 +3674,7 @@ int main(int argc,char **argv)
     helper_cases();
     blend_cases();
     wall_slide_cases();
+    spectator_lens();
     timed_route_substeps();
     distance_route_substeps();
     mixed_route_substeps();
@@ -3679,6 +3739,7 @@ alternate_camera:
     printf("alternate camera: %u calls; retained history, transform and full GTE\n",
            alternate_camera_calls);
     assert(!fclose(output));
+    replay_substeps();
     printf("ship geometry: %u nearest, %u containment-aware, %u orientation batches, %u vector angles, %u race placements\n",nearest_calls,contact_calls,orientation_calls,angle_calls,place_calls);
     printf("camera: %u up vectors, %u attached, %u orbit, %u interpolated routes, %u fixed routes; owners/retained scalars/full GTE\n",up_calls,attached_calls,orbit_calls,route_calls,fixed_calls);
     printf("replay cameras: %u moving, %u chase, %u stationary, %u actual selections, %u non-mutating random queries\n",replay_calls,chase_calls,stationary_calls,selection_calls,peek_calls);

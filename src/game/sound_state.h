@@ -1,6 +1,8 @@
 #ifndef SHIP_GAME_SOUND_STATE_H
 #define SHIP_GAME_SOUND_STATE_H
+#include <stdbool.h>
 #include <stdint.h>
+#include "countdown_state.h"
 #include "sound_reverb.h"
 
 /* CountdownState bytes halt (phase) and countdown_phase (value) as
@@ -34,7 +36,33 @@ typedef struct {
     int8_t channel0, channel1;
     uint8_t volume, pan, pan_second;
 } ShipSoundSlot;
+
+/* SpuCommonAttr ext fields. Retail never writes them, so the SDK commits
+ * stack residue; G passes zero. Nonzero reverb/mix enable those inputs. */
+typedef struct { int16_t left, right; int32_t reverb, mix; } ShipSoundExternal;
+
+/* Synchronous: a device can service interrupts during any of these calls.
+ * No device means no clock, no DMA, and no observations of key status. */
 typedef struct {
+    void (*initialize)(uint8_t mode, void *allocation_records);
+    void (*common_volume)(uint32_t volume, ShipSoundExternal external);
+    void (*cd_mix)(uint8_t mode, uint32_t volume);
+    int32_t (*allocate)(uint32_t size);
+    void (*transfer)(uint32_t address, uint8_t *payload, uint32_t size);
+    void (*release)(uint32_t address);
+    void (*advance)(uint32_t ticks);
+    void (*atomic)(uint32_t ticks);
+    void (*key)(bool on, uint32_t mask);
+    void (*voice)(unsigned index, const ShipSoundChannel *channel, uint32_t dirty, bool muted);
+    bool (*ended)(uint32_t mask);
+    void (*reverb_depth)(uint8_t depth);
+#ifndef SHIP_PSX
+    void (*until)(uint64_t ticks);
+#endif
+} ShipSoundDriver;
+extern const ShipSoundDriver ship_sound_spu;
+
+typedef struct ShipSoundState {
     ShipSoundReverb reverb; /* The single enabled/reserved/active/depth owner. */
     uint32_t uploaded_bytes;
     ShipSoundSample samples[128];
@@ -46,6 +74,7 @@ typedef struct {
     int32_t mute_ticks;
     void (*voice_complete)(void *context, int32_t slot);
     void *voice_complete_context;
+    const ShipSoundDriver *driver;
 } ShipSoundState;
 
 /* Fixed-phase dual-voice paths preserve incoming secondary volumes (retail
@@ -53,18 +82,19 @@ typedef struct {
  * Carry those two values explicitly, never through a native CPU register file. */
 typedef struct { int32_t left, right; } ShipSoundPhase;
 
-/* Retail 80120ec0. Caller supplies resident VAG headers (48 bytes) followed
- * by readable transfer payload/padding: DMA rounds the SDK-clamped payload
- * to 64 bytes; PIO reads complete halfwords. Inputs may be unaligned. Like
+/* Retail 80120ec0. Without a device, register the same VAG metadata only.
+ * For playback, 48-byte headers must be followed by readable payload and
+ * padding: DMA rounds the SDK-clamped payload to 64 bytes; PIO reads
+ * complete halfwords. Inputs may be unaligned. Like
  * the original, returns -1 disabled, -2 allocation failure, -3 table full,
  * -4 unequal stereo rates. Earlier allocations/writes survive later failure;
  * a mono upload does not clear stale second-channel fields. */
 int32_t ship_sound_sample_upload(ShipSoundState *sound, uint8_t *left, uint8_t *right);
-/* Retail 801210a0. Index is an existing table index. Addresses are retained
- * after free, and a zero second address leaves its size untouched. */
+/* Retail 801210a0. Index is an existing table index. On a device addresses
+ * are retained after free, and a zero second address leaves its size untouched. */
 int32_t ship_sound_sample_release(ShipSoundState *sound, unsigned index);
-/* Retail 80120e04. Resets allocation/slot activity and issues 24 real SDK
- * key-offs; preserves samples, volumes, ownership and unrelated slot fields. */
+/* Retail 80120e04. Resets allocation/slot activity, interleaving 24 key-offs
+ * when attached; preserves samples, volumes, ownership and unrelated fields. */
 void ship_sound_voices_reset(ShipSoundState *sound);
 
 /* 80121f3c: round-robin channels 0..20, then first unprotected owner. */
@@ -89,6 +119,18 @@ void ship_sound_play(ShipSoundState *sound, unsigned sample, int32_t volume,
 /* 8012115c: dirty flags must be game-produced volume/pitch/address flags.
  * Enabled protected-slot completion requires a real native callback. */
 void ship_sound_update(ShipSoundState *sound, ShipCountdown countdown);
+/* Frame-end caller timing precedes the countdown read, even after a field wait. */
+void ship_frame_audio(ShipSoundState *sound, const CountdownState *countdown);
+
+#ifndef SHIP_PSX
+/* One ordered batch per update. Release masks and dirty voices already
+ * queue the commands; consume before the next update reuses those slots. */
+typedef struct {
+    uint64_t at;
+    ShipCountdown countdown;
+} ShipSoundEvent;
+void ship_sound_dispatch(ShipSoundState *sound, ShipSoundEvent event);
+#endif
 
 /* 801217f4: automatic protected slot, duration zero. Returns its index,
  * -1 on slot/primary exhaustion (leaving initialized fields intact), or the

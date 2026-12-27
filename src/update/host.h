@@ -26,7 +26,7 @@ static int SDLCALL update_worker(void *context)
 #endif
 }
 
-static void update_command(StartupUpdate *u, Config *cfg, unsigned op)
+static inline void update_command(StartupUpdate *u, Config *cfg, unsigned op)
 {
     if (u->page == UPDATE_CONSENT && op == LINK_UPDATE_DISABLE) {
         cfg->startup_updates = 0;
@@ -58,7 +58,7 @@ static bool update_android_install(void)
     return ok;
 }
 #endif
-static void update_poll(StartupUpdate *u)
+static inline void update_poll(StartupUpdate *u)
 {
     if (!u->worker || SDL_GetThreadState(u->worker) != SDL_THREAD_COMPLETE) return;
     int result;

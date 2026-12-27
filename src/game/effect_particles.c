@@ -51,6 +51,7 @@ static void draw_particles(ShipEffects *ctx, uint32_t pool)
         const ParticleRecord *record = &ctx->particles[i].body;
         if (!record->active || record->id > 4)
             continue;
+        if (ctx->pool_sample && !(ctx->pool_sample->particles & (1u << i))) continue;
         const POLY_FT4 *source = record->id < 3
                                      ? &templates[record->id == 1]
                                      : &ctx->particle_templates[record->id - 3][record->kind];
@@ -133,7 +134,7 @@ static void draw_particles(ShipEffects *ctx, uint32_t pool)
         setcode(poly, 0x2e);
         ship_renderer_link(renderer->ot + (depth >> 7), poly);
         if (observe) {
-            ship_scene_effect_ft4(&draw, poly);
+            ship_effect_sprite_material(&draw, source, color);
             scene_particle(ctx, record, i, &draw, ctx->scratch + 3, 0);
         } else if (verify) {
             ship_effect_sprite_check(ctx, draw.sprite.anchor, "particle");

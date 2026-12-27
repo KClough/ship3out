@@ -66,13 +66,12 @@ void ship_sound_engine_update(ShipSoundState *sound, ShipSoundSpatial *spatial,
             engine->reverb_level = (int32_t)((uint32_t)engine->reverb_level-10u);
             if (engine->reverb_level < 0) engine->reverb_level = 0;
         }
-        ship_sound_reverb_depth(&sound->reverb,(uint8_t)engine->reverb_level);
     } else {
         engine->reverb_level = (int32_t)((uint32_t)engine->reverb_level-10u);
         if (engine->reverb_level < 0) engine->reverb_level = 0;
-        ship_sound_reverb_depth(&sound->reverb,(uint8_t)engine->reverb_level);
         engine->reverb_gate = 1;
     }
+    ship_sound_reverb_depth(sound, (uint8_t)engine->reverb_level);
     int32_t speed = (int32_t)((uint32_t)ship->speed + ((uint32_t)(int32_t)ship->thrust_scalar << 6));
     int16_t level = (int16_t)((int32_t)((uint32_t)speed << 12) >> 23);
     if (level > 128) level = 128;

@@ -63,6 +63,9 @@
  * half. Menus and old recordings use `hold` with pad bits instead. Either run
  * can append both ports' packed stick samples, rumble capability mask and
  * proportional airbrakes.
+ * `# indexed-session 1` enables the race capture clock even if no race
+ * finishes. Each `# begin-race` … `# end-race` block contains a complete
+ * independent native race tape with each line prefixed by `#|`.
  *
  * Native auto-recordings carry one race. `race` names the mode, league,
  * class, track and teams; `seeds` preserves the grid/start RNGs and page.
@@ -79,6 +82,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 /* Legacy checks are scheduled by machine field, labelled by race frame. */
 #define DEMO_CHECK_EVERY 97
@@ -110,7 +114,7 @@ typedef struct {
     const LinkRaceResume *resume;  /* a race demo's pause exit on this request */
 } DemoCursor;
 
-/* dev: a place in a recording (demo_record_mark). */
+/* A place in a recording, including any input not yet written. */
 typedef struct {
     long     offset;
     DemoPart part;
@@ -120,9 +124,22 @@ typedef struct {
     LinkSettings settings;
     LinkControllers controllers;
     LinkInputMenu input_menu;
+    LinkRaceResume resume;
 } DemoMark;
 
 Demo *demo_load(const char *path, char *err, size_t len);
+bool demo_indexed(const Demo *d);
+/* Embedded races are numbered from 1, in finish order. Neither operation
+ * loads the session's controls, card or checks. */
+Demo *demo_load_race(const char *path, uint32_t number, char *err, size_t len);
+bool demo_list_races(const char *path, FILE *out, char *err, size_t len);
+/* Both leave the completed recording available for publication. */
+bool demo_index_race(Demo *session, Demo *race);
+Demo *demo_play_copy(Demo *race, char *err, size_t len);
+/* Input requests in a native tape or writer, including a pending hold. */
+uint32_t demo_words(const Demo *d);
+/* Apply the viewer's profile without changing recorded controls or boot state. */
+void demo_apply_profile(Demo *d, const LinkSettings *profile);
 /* The browser reads only the header for listing, and loads the full tape on play. */
 bool demo_race_preview(const char *path, LinkRaceSetup *race);
 bool demo_recording_path(char *path, size_t size, const char *directory, const char *name);
@@ -146,6 +163,8 @@ LinkOriginal demo_original(const Demo *d);
 /* The initial playlist state, or zero for recordings without one. */
 uint32_t demo_music_seed(const Demo *d);
 bool demo_restore_card(const Demo *d, const char *file);
+/* The same selection, timing and ghost size constraints as a race header. */
+bool demo_race_valid(const LinkRaceSetup *race);
 /* Writes the race header and any time-trial ghost before its input words. */
 bool demo_record_race(Demo *d, const LinkSettings *settings, const LinkRaceSetup *race, const uint8_t *ghost);
 /* Attach the pause exit to the next recorded request. */
@@ -196,14 +215,19 @@ void demo_record_begun(Demo *d);
 /* dev: harness bits (wipe/dev.h) for the input recorded after them, written
  * as a `dev` line when they change. */
 void demo_record_dev(Demo *d, uint32_t bits);
-/* dev: mark the recording's place, go back to a mark, or write the recording
- * so far to PATH as a demo of its own. */
+/* Mark the recording's place, go back to a mark, or write the recording so far to PATH.
+ * The fast mark leaves buffered writes pending until rewind or a normal flush. */
+bool demo_record_mark_fast(Demo *d, DemoMark *mark);
 bool demo_record_mark(Demo *d, DemoMark *mark);
 bool demo_record_rewind(Demo *d, const DemoMark *mark);
-bool demo_record_copy(Demo *d, const char *path);
+/* Lab builds also accept loaded races, before any viewer profile overrides. */
+bool demo_record_copy(const Demo *d, const char *path);
 
 /* Moves the cursor to the recording's next part of this kind. */
 void     demo_enter(const Demo *d, DemoCursor *c, DemoPart part);
+/* Whether the current part has no more recorded input, even if a menu follows. */
+bool demo_part_over(const Demo *d, const DemoCursor *c);
+bool demo_has_next_part(const Demo *d, const DemoCursor *c);
 /* The pad for a machine's next frame, given where its last one left it. */
 uint32_t demo_pad(const Demo *d, DemoCursor *c, LinkPhase phase, uint32_t screen);
 /* Drops the next race word unplayed; false if it differs from the pad just

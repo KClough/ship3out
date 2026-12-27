@@ -52,7 +52,6 @@ vec3 rgb555(uint word) {
 #ifdef TRACK_SHADOWS
 layout(location = 3) in vec3 shadow_position;
 layout(location = 4) flat in uint shadow_receivers;
-layout(location = 5) flat in uint glow_mask; // local patch: from r_track.vert
 struct Shadow { vec4 u, v, caster_plane; uvec4 material; };
 struct Glow { vec4 center, across, along; uvec4 receivers, previous_receivers; };
 layout(set = 3, binding = 1, std140) uniform RoadLighting {
@@ -80,9 +79,15 @@ vec3 road_shadows(vec3 color) {
     return color;
 }
 
+bool receives_glow(uint face, uvec4 ranges) {
+    return any(lessThan(uvec4(face) - (ranges & 65535u), ranges >> 16));
+}
+
 vec3 road_glows(vec3 color) {
-    for (uint mask = glow_mask; mask != 0u; mask &= mask - 1u) {
-        Glow glow = road.glows[findLSB(mask)];
+    uint face = (shadow_receivers >> 16) - 1u;
+    for (uint i = 0u; i < road.glow_count; ++i) {
+        Glow glow = road.glows[i];
+        if (!receives_glow(face, glow.receivers) && !receives_glow(face, glow.previous_receivers)) continue;
         vec3 delta = shadow_position - glow.center.xyz;
         // The four triangles fade linearly from their shared centre.
         float falloff = 1.0 - abs(dot(delta, glow.across.xyz)) - abs(dot(delta, glow.along.xyz));
@@ -141,8 +146,10 @@ layout(location = 8) flat in uint fade_shift;
 layout(location = 6) in vec4 volume;
 #ifdef WEBGPU
 layout(set = 2, binding = 2) uniform texture2D scene_depth; // fragment sampler slot 1
+layout(set = 2, binding = 4) uniform texture2D tile_depth;
 #else
 layout(set = 2, binding = 1) uniform sampler2D scene_depth;
+layout(set = 2, binding = 2) uniform sampler2D tile_depth;
 #endif
 
 // The volume's half depth along this sight line, over the centre's depth.
@@ -159,7 +166,24 @@ float volume_visible(float scene, float half_depth) {
 }
 
 layout(location = 12) flat in vec4 flare;
-layout(location = 7) flat in float flare_open; // local patch: from r_world.vert, once per flare
+
+// Standalone lights and stars without an emitting disc.
+float flare_visible() {
+    ivec2 size = textureSize(scene_depth, 0);
+    vec2 centre = (flare.xy * vec2(0.5, -0.5) + 0.5) * vec2(size);
+    float spacing = flare.w * 0.5 * float(size.y);
+    float open = 0.0, taps = 0.0;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            vec2 at = floor(centre + vec2(x, y) * (x * y != 0 ? 0.35355339 : 0.5) * spacing);
+            if (any(lessThan(at, vec2(0.0))) || any(greaterThanEqual(at, vec2(size)))) continue;
+            taps += 1.0;
+            open += float(texelFetch(scene_depth, ivec2(at), 0).r <= flare.z);
+        }
+    if (taps > 0.0) return open / taps;
+    ivec2 edge = ivec2(clamp(centre, vec2(0.0), vec2(size - 1)));
+    return float(texelFetch(scene_depth, edge, 0).r <= flare.z);
+}
 #endif
 #if !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)
 layout(location = 9) flat in uint contact_range;
@@ -178,7 +202,7 @@ layout(depth_greater) out float gl_FragDepth;
 // contacts that it lies past or within 1% of; 0 if none. Nothing outside that
 // plane may hide it. Crossings at the near end of the depth range are left alone.
 float wall_ratio() {
-    uint first = contact_range & 65535u, end = first + (contact_range >> 16);
+    uint first = contact_range & 65535u, end = first + ((contact_range >> 16) & 255u);
     float nearest = 0.0, limit = 0.97 / gl_FragCoord.z;
     for (uint t = first; t < end; t++) {
         vec4 wall = contacts.plane[t];
@@ -190,6 +214,13 @@ float wall_ratio() {
 }
 #endif
 
+// Reserve the low mantissa bit of D32_FLOAT for visible ship hulls. Track
+// rounds down so reverse-Z can still reject hidden fragments early; model
+// and effect depth already use depth_greater, so round those up instead.
+#if defined(TRACK_SHADOWS) && !defined(D3D12)
+layout(depth_less) out float gl_FragDepth;
+#endif
+
 #if defined(SKY_DRAW) && defined(DEKO3D) && !defined(SKY_EARLY_Z)
 // Keep the regular viewport for clipping on Maxwell. Place the late sky at
 // cleared depth explicitly; nearer opaque pixels still occlude it.
@@ -197,13 +228,9 @@ layout(depth_less) out float gl_FragDepth;
 #endif
 
 void main() {
-    // Local patch: whole-face rejections first, before any shading. Glyphs (bit 29) never took these tests.
-    if ((state & (1u << 29)) == 0u) {
-        if ((state & (1u << 26)) != 0u && !gl_FrontFacing) discard;
-#ifdef MODEL_BLEND
-        if (pass.blend == 0u && (state & (3u << 24)) == (2u << 24)) discard;
+#ifdef TRACK_SHADOWS
+    gl_FragDepth = uintBitsToFloat(floatBitsToUint(gl_FragCoord.z) & ~1u);
 #endif
-    }
 #if defined(SKY_DRAW) && defined(DEKO3D) && !defined(SKY_EARLY_Z)
     gl_FragDepth = 0.0;
 #endif
@@ -215,7 +242,12 @@ void main() {
     float wall_depth = wall_ratio() * gl_FragCoord.z;
     if (wall_depth > 0.0)
         gl_FragDepth = max(gl_FragCoord.z, 1.005 * wall_depth + 0.015 * gl_FragCoord.z);
+#ifdef MODEL_BLEND
+    uint hull = contact_range >> 31;
+    gl_FragDepth = uintBitsToFloat(((floatBitsToUint(gl_FragDepth) + (1u - hull)) & ~1u) | hull);
 #endif
+#endif
+    vec3 color = rgb;
 #if !defined(MODEL_BLEND) && !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)
     // Smoke and fire test depth at the front of their volume. Translucent
     // ones fade into geometry inside it. Particles fade out from 12 to 8
@@ -230,10 +262,17 @@ void main() {
         if (scene > 0.0) visible *= volume_visible(scene, half_depth);
     }
     if (flare.w > 0.0 && pass.blend != 0u) {
-        visible *= flare_open;
-        // Effects don't write depth, and the cockpit draws after them.
-        gl_FragDepth = 1.0;
+        if (texcoord.y > 0.5) visible *= flare_visible();
+        // Scenery occludes the source, not its rays. Against hulls the
+        // star gets the same 64 GTE units as its source (Classic's Z-64
+        // slot), so the nozzle face doesn't cut out the bright centre.
+        if (texcoord.x < 0.5 || (floatBitsToUint(texelFetch(tile_depth, ivec2(gl_FragCoord.xy), 0).r) & 1u) == 0u)
+            gl_FragDepth = 1.0;
+        else
+            gl_FragDepth = max(gl_FragDepth, min(flare.z, 1.0));
     }
+    if (pass.blend == 0u)
+        gl_FragDepth = uintBitsToFloat((floatBitsToUint(gl_FragDepth) + 1u) & ~1u);
 #endif
 #if defined(WEBGPU) && !defined(TRACK_SHADOWS)
     // WGSL requires derivatives before branching on per-primitive state.
@@ -274,7 +313,6 @@ void main() {
     const uint RAW = 1u << 28;
     if ((state & CULL) != 0u && !gl_FrontFacing) discard;
     bool semi = (state & SEMI) != 0u;
-    vec3 color = rgb;
     if ((state & TEXTURED) != 0u) {
         vec2 nearest = floor(sample_at + 0.5);
         ivec2 uv = ivec2(nearest) & 255;
@@ -349,7 +387,7 @@ void main() {
 #ifdef TRACK_SHADOWS
     color = clamp(color, 0.0, 1.0);
     if (gl_FrontFacing) color = road_shadows(color);
-    if (glow_mask != 0u && !semi) color = road_glows(color);
+    if (shadow_receivers >> 16 != 0u && !semi) color = road_glows(color);
 #endif
     float alpha = pass.blend == 1u ? 0.5 : pass.blend == 4u ? 0.25 : 1.0;
 #if !defined(MODEL_BLEND) && !defined(TRACK_SHADOWS) && !defined(SKY_DRAW)

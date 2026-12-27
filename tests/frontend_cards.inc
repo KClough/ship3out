@@ -78,6 +78,7 @@ static void frontend_game_save_check(const char *directory)
     }
 
     player_profile.records[0][0][0][0].time = 5000;
+    rewards[1] = 1;
     assert(ship_game_autosave(&game));
     CardImageFile file;
     assert(mc_read(path, raw) && mc_find(raw, CARD_GAME_FILE, &file) &&
@@ -87,6 +88,9 @@ static void frontend_game_save_check(const char *directory)
     assert(ship_asset_u16(first + 0x100) == 63 && ship_asset_u32(first + 0x130) == 5000);
     assert(!memcmp(second + 0x400, save + 0x2400, 38));
     assert(!memcmp(second + 0x42f, save + 0x242f, MC_BLOCK - 0x42f));
+    rewards[0] = rewards[1] = 0;
+    ship_game_autoload(&game);
+    assert(rewards[0] == 2 && rewards[1] == 1);
     assert(ship_psyz_card_insert(0, NULL));
 
     /* A logical file may stop at the end of the retail transfer while still
@@ -113,12 +117,12 @@ static void frontend_cards_check(void)
     frontend_card_file(directory, names[0], 2, 0x21);
     frontend_card_file(directory, names[1], 3, 0x65);
     frontend_card_file(directory, names[2], 1, 0x43);
-    ShipFrontendCards *cards = &game.frontend.cards;
+    ShipFrontendCards *cards = &game.host->frontend.cards;
     static uint16_t vram[1024 * 512];
     for (unsigned port = 0; port < 2; ++port) {
         cards->flags[port] = 1;
         assert(ship_psyz_card_insert(port, directory));
-        ship_frontend_card_poll(cards, &game.frame, port, 0);
+        ship_frontend_card_poll(cards, &game.host->frame, port, 0);
         const CardBlock *slots = cards->slots[port];
         assert(cards->flags[port] == 1 && cards->scanned[port] == 1 && cards->overflow[port] == 0);
         assert(slots[0].flag == 2 && slots[1].flag == 2 && !strcmp(slots[0].name, names[0]));
@@ -140,7 +144,7 @@ static void frontend_cards_check(void)
             assert(vram[(y + row) * 1024 + 519] == 0x4343);
         }
         assert(ship_psyz_card_insert(port, NULL));
-        ship_frontend_card_poll(cards, &game.frame, port, 0);
+        ship_frontend_card_poll(cards, &game.host->frame, port, 0);
         assert(cards->flags[port] == 0 && cards->previous[port] == 2 && cards->scanned[port] == 0);
         for (unsigned i = 0; i < 15; ++i) assert(slots[i].flag == 1 && !strcmp(slots[i].text, "EMPTY"));
     }
@@ -154,11 +158,11 @@ static void frontend_cards_check(void)
         frontend_card_file(directory, "INVALID", invalid_blocks[i], 0x21);
         cards->flags[0] = 1;
         assert(ship_psyz_card_insert(0, directory));
-        ship_frontend_card_poll(cards, &game.frame, 0, 0);
+        ship_frontend_card_poll(cards, &game.host->frame, 0, 0);
         assert(cards->overflow[0] == 1 && cards->flags[0] == 0);
         assert(cards->slots[1][0].flag == 1 && !strcmp(cards->slots[1][0].text, "EMPTY"));
         assert(ship_psyz_card_insert(0, NULL));
-        ship_frontend_card_poll(cards, &game.frame, 0, 0);
+        ship_frontend_card_poll(cards, &game.host->frame, 0, 0);
     }
     snprintf(path, sizeof path, "%s/INVALID", directory);
     assert(!unlink(path));
@@ -167,7 +171,7 @@ static void frontend_cards_check(void)
 
     /* Enter and leave retail Game Setup with distinct non-default card words.
      * Neither word is a volume control; both must survive the image transfer. */
-    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendRuntime *front = &game.host->frontend;
     ShipFrontendMenuPage *options = &front->pages[11];
     const int rows = ship_asset_u16(options->title + 0x42);
     int setup = 0;

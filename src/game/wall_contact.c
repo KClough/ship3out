@@ -37,6 +37,19 @@ static bool nose_crosses_wall(const Circuit *circuit, const TrackFace *face, VEC
     return ship_face_contains(circuit, face, crossing, 0, 1, gte) == 1;
 }
 
+/* A fast impact between PAL samples stops the ship before retail would
+ * measure its penetration. Estimate the nose depth at the next sample
+ * for shield damage only. Never predict a contact, kick or correction. */
+static int32_t charge_depth(int64_t now, int64_t inward, int32_t nose)
+{
+    const int phase = now % SHIP_MOTION_UNITS;
+    if (!phase || inward <= FAST_IMPACT) return 0;
+    const int scale = 64 * 4096 * SHIP_MOTION_UNITS;
+    const int64_t travel = (inward * (SHIP_MOTION_UNITS - phase) + scale / 2) / scale;
+    const int64_t depth = travel - nose;
+    return depth > 128 ? 128 : depth > 0 ? (int32_t)depth : 0;
+}
+
 /* Keep earlier faces on cooldown across a seam (A -> B -> A). Section
  * face offsets and counts are signed 16-bit, so their sum fits uint16_t. */
 static void record_impact(ShipWallImpact *last, const TrackFace *face, bool nose, const ShipWallContact *in)
@@ -81,11 +94,105 @@ static void separate(Ship *ship, VECTOR point, VECTOR probe, Normal normal, VECT
     }
 }
 
+#ifndef SHIP_PSX
+/* Split 40/80. Retail moves by the kicked velocity before applying drag.
+ * Spread that exact displacement along the wall over 40 ms, and across it
+ * over 80 ms so the next real probe can still register the rebound. */
+static void spread_drift(ShipWallDrift *drift, const int32_t d[3], Normal n, bool along_only)
+{
+    if (!(d[0] || d[1] || d[2])) return;
+    const double normal[] = {n.vx, n.vy, n.vz};
+    const double projection = (d[0] * normal[0] + d[1] * normal[1] + d[2] * normal[2]) /
+                              (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    const unsigned steps = drift->rate;
+    const unsigned duration = along_only ? steps : 2 * steps;
+    for (unsigned axis = 0; axis < 3; ++axis) {
+        const int32_t across = lround(projection * normal[axis]);
+        const int32_t along = d[axis] - across;
+        for (unsigned i = 0; i < duration; ++i) {
+            const unsigned slot = (drift->head + i) % SHIP_WALL_STEPS;
+            int32_t delta = along_only ? 0 : ship_motion_delta((ShipMotionStep){2 * steps, i}, across);
+            if (i < steps) delta += ship_motion_delta((ShipMotionStep){steps, i}, along);
+            drift->delta[slot][axis] += delta;
+        }
+    }
+    if (drift->count < duration) drift->count = duration;
+}
+
+/* A fast shallow side hit between PAL samples can become deep during
+ * cooldown. Count only penetration actually stopped on consecutive probes
+ * of this face. Restore the missing travel along it once; the normal was
+ * already handled by the kick and separation. Don't pull the ship back. */
+static void continue_slide(ShipWallImpact *last, int64_t age, int32_t distance, VECTOR velocity)
+{
+    if (!last->side_left || age != last->side_next || age >= SHIP_MOTION_UNITS) return;
+    if (distance <= -last->side_left) {
+        const int32_t travel[] = {velocity.vx >> 6, velocity.vy >> 6, velocity.vz >> 6};
+        spread_drift(&last->drift, travel, last->face->normal, true);
+        last->side_left = 0;
+    } else {
+        last->side_left += distance;
+        last->side_next += SHIP_MOTION_UNITS / last->drift.rate;
+    }
+}
+
+/* A rate switch changes the width of the remaining steps, not their total
+ * displacement. Split each old step by its overlap with the new time grid. */
+static void retime_drift(ShipWallDrift *drift, unsigned steps)
+{
+    const ShipWallDrift old = *drift;
+    *drift = (ShipWallDrift){0};
+    for (unsigned i = 0; i < old.count; ++i) {
+        const int32_t *d = old.delta[(old.head + i) % SHIP_WALL_STEPS];
+        for (unsigned j = 0; j < steps; ++j) {
+            const unsigned slot = (i * steps + j) / old.rate;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                drift->delta[slot][axis] += ship_motion_delta((ShipMotionStep){steps, j}, d[axis]);
+            drift->count = slot + 1;
+        }
+    }
+}
+
+void ship_wall_collision_step(Ship *ship, const int16_t point[2], const ShipWallContact *in, unsigned steps)
+{
+    if (!in->impacts) {
+        ship_wall_collision(ship, point, in);
+        return;
+    }
+    ShipWallDrift *drift = &in->impacts[ship->ship_index].drift;
+    if (drift->count && drift->next != in->now) *drift = (ShipWallDrift){0};
+    if (drift->count && drift->rate != steps) retime_drift(drift, steps);
+    drift->rate = steps;
+    ship_wall_collision(ship, point, in);
+    if (drift->count) {
+        int32_t *d = drift->delta[drift->head];
+        ship->pos.vx += d[0];
+        ship->pos.vy += d[1];
+        ship->pos.vz += d[2];
+        d[0] = d[1] = d[2] = 0;
+        drift->head = (drift->head + 1) % SHIP_WALL_STEPS;
+        --drift->count;
+        drift->next = in->now + SHIP_MOTION_UNITS / steps;
+    }
+}
+#endif
+
 int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *section, int32_t mode,
                           const ShipWallContact *in)
 {
     ShipWallImpact *last = in->impacts ? &in->impacts[ship->ship_index] : NULL;
     const bool subdivided = in->response.substepped && last;
+    const ShipWallResponse *response = &in->response;
+#ifndef SHIP_PSX
+    ShipWallResponse retail;
+    const bool distribute = subdivided && last->drift.rate;
+    const VECTOR before = ship->pos;
+    if (distribute) {
+        retail = *response;
+        retail.substepped = false;
+        response = &retail;
+    }
+#endif
     const bool carried = subdivided && (last->separation.vx || last->separation.vy || last->separation.vz);
     const VECTOR *real = probe;
     VECTOR projected[4];
@@ -167,12 +274,17 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
         const bool sampled = subdivided && (carried || inward <= FAST_IMPACT);
         if (sampled && in->now % SHIP_MOTION_UNITS) repeat = true;
         const int32_t real_nose = ship_effect_plane_distance(in->gte, point, real[1], n);
+        /* Mode 1 accepts the extended plane for the retail nose response.
+         * Only the finite panel may push the hull out. A shallower side
+         * probe can still supply the correction, even with carried travel. */
+        const bool overhang = in->response.substepped && mode == 1 && real_nose < 0 &&
+            ship_face_contains(circuit, face, real[1], real_nose, 1, in->gte) != 1;
         int32_t deepest = 0;
         unsigned deepest_probe = 1;
         if (carried) {
             /* No retained pressure across a gap. A projected probe alone
              * must never cause a response or a positional correction. */
-            int32_t nearest = real_nose;
+            int32_t nearest = overhang ? 1 : real_nose;
             if (mode != 1 && nearest <= 0 && ship_face_contains(circuit, face, real[1], nearest, 1, in->gte) != 1)
                 nearest = 1;
             for (unsigned i = 2; i < 4; ++i) {
@@ -182,7 +294,7 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                     deepest_probe = i;
                 }
             }
-            if (nearest > 0) {
+            if (nearest > 0 && !overhang) {
                 ++face;
                 count = (int16_t)(count - 1);
                 continue;
@@ -213,11 +325,12 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
                 int32_t distance = nose_distance;
                 if (!sampled && same && in->now - last->time == SHIP_MOTION_UNITS && distance > -SHIP_WALL_SCRAPE_LIMIT)
                     distance -= last->blocked;
-                ship_wall_scrape(ship, face, corner, (int32_t)along, distance, &in->response);
+                const int32_t charge = sampled ? 0 : charge_depth(in->now, inward, real_nose);
+                ship_wall_scrape(ship, face, corner, (int32_t)along, distance, charge, response);
             }
             scraped = true;
             result = 1;
-            if (!carried) deepest = nose_distance;
+            if (!carried && !overhang) deepest = nose_distance;
         }
         for (unsigned i = 2; i < 4; ++i) {
             const int32_t distance = ship_effect_plane_distance(in->gte, point, probe[i], face->normal);
@@ -233,24 +346,38 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
             if (!repeat) {
                 if (!sampled && in->response.substepped && !scraped && !(section->flags & 0xc) && nose_distance > 0 &&
                     nose_crosses_wall(circuit, face, point, probe[1], nose_distance, ship->vel, in->gte)) {
-                    /* Classify the impact, but use actual penetration for both
-                     * its response strength and positional correction. */
-                    ship_wall_scrape(ship, face, corner, (int32_t)along, distance, &in->response);
+                    /* The side sets the kick; only the incoming nose can
+                     * raise the shield charge above that actual overlap. */
+                    ship_wall_scrape(ship, face, corner, (int32_t)along, distance,
+                                     charge_depth(in->now, inward, real_nose), response);
                     scraped = true;
                 }
                 if (scraped && !(section->flags & 0xc))
-                    ship_wall_hit(ship, face, (int32_t)along, distance, probe[i], &in->response);
+                    ship_wall_hit(ship, face, (int32_t)along, distance, probe[i], response);
                 else {
-                    /* Use the retail side impulse, but not its extra
-                     * full-tick movement on deep contacts. */
+                    /* Without a drift schedule, sampled slides retain only the kick. */
                     const VECTOR at = ship->pos;
                     ship_wall_soft(ship, face, distance, racers, in->selected, in->levels,
-                                   in->response.substepped && !sampled);
-                    if (sampled) ship->pos = at;
+                                   response->substepped && !sampled);
+                    if (sampled && response->substepped) ship->pos = at;
                 }
             }
         }
         if (result == 1) {
+#ifndef SHIP_PSX
+            if (last && !repeat) last->side_left = 0;
+            if (distribute && !repeat) {
+                const int32_t travel[] = {ship->pos.vx - before.vx, ship->pos.vy - before.vy, ship->pos.vz - before.vz};
+                spread_drift(&last->drift, travel, n, false);
+                ship->pos = before;
+                if (!sampled && !scraped && in->now % SHIP_MOTION_UNITS && deepest > -SHIP_WALL_DEEP_SIDE) {
+                    last->side_left = SHIP_WALL_DEEP_SIDE + deepest;
+                    last->side_next = SHIP_MOTION_UNITS / last->drift.rate;
+                }
+            } else if (distribute && same && deepest_probe != 1) {
+                continue_slide(last, in->now - last->time, deepest, ship->vel);
+            }
+#endif
             VECTOR *travel = sampled && (repeat || !scraped) ? &last->separation : NULL;
             if (sampled) last->separation = travel ? offset : (VECTOR){0};
             if (in->response.substepped && deepest < 0)

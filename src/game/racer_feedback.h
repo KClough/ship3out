@@ -20,6 +20,6 @@ void ship_racer_feedback_configure(ShipRacerFeedback *, int32_t enabled);
 void ship_racer_feedback_request(ShipRacerFeedback *, int32_t value, int32_t priority);
 void ship_racer_feedback_effect(ShipRacerFeedback *, int32_t value, int32_t priority,
                                 int32_t payload);
-/* 80134d24: advance six-word rumble state and publish two device bytes. */
+/* 80134d24: advance six-word rumble state; publish two bytes if a device is bound. */
 void ship_rumble_state_step(ShipRacerFeedback *state, int32_t slot, uint8_t pairs[16]);
 #endif

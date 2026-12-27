@@ -1,6 +1,9 @@
 /* Game machine transport. No interpreter, guest RAM, or guest linker script. */
 #define _GNU_SOURCE
 #include "game_main.h"
+#include "sim_start.h"
+#include "race_schedule.h"
+#include "race_compat.h"
 #ifndef __EMSCRIPTEN__
 #include "../disc_import.h"
 #endif
@@ -11,6 +14,7 @@
 #include "startup_assets.h"
 #include "settings_game.h"
 #include "game_state.h"
+#include "gte_state.h"
 #include "pal.h"
 #include "pad_native.h"
 #include "card.h"
@@ -43,6 +47,9 @@
 #include "ship_abort.h"
 #include <string.h>
 #include <inttypes.h>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 #ifdef SHIP_PROCESSES
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -50,14 +57,21 @@
 #include <unistd.h>
 
 static ShipGame game;
+static ShipGameHost game_host;
+static bool send_menu_font;
 static const MachineLink *thread_link; /* NULL in a process of its own */
 static LinkPhase phase;
 static bool semantic_enabled;
+static bool sample_game;
+/* Samples go to E only when it asked for them, not for the sim hash. */
+static bool send_samples;
+static uint32_t race_view;
 static uint32_t boot_music_seed;
 static LinkRaceSetup race_to_play, race_to_record;
 static ShipTrial *race_ghost;
 static bool race_line_ready, race_line_rephase, capture_race;
 static bool race_browser_enter, race_browser_stop, race_browser_second_pad;
+static bool returning_results, replaying_grid;
 
 /* The race uses the recorded options and may run its normal results code,
  * but its progress and options belong to the tape, not the live session. */
@@ -86,17 +100,18 @@ static uint32_t race_starts, race_restarts, race_finishes;
 static bool race_late_next, race_begun_next;
 static uint32_t race_early_next, race_early_restart_next, race_early;
 static uint32_t race_second_next, race_second_restart_next, race_second;
-static bool skip_scene_draw;
+static bool skip_scene_draw, seek_only;
 static unsigned race_steps_requested;
 /* The deadline's steps per PAL update. A replay or attract demo replays
  * stock PAL updates (motion_step 0) and only publishes by substep. */
-static unsigned race_steps;
+static ShipRaceSchedule schedule;
 static bool immediate_race_input;
 static uint32_t race_sample, race_motion_serial;
 static SceneRaceMotion race_anchor, race_motion;
-static uint64_t race_deadline;
 static bool race_tick_busy;
-static uint32_t race_remainder;
+static bool clock_audit;
+static bool practice, practice_enter;
+#include "race_history.h"
 
 /* GP0 executes a whole list synchronously; queued SDK draws can dispatch
  * here from outside the game-side draw scope. */
@@ -148,12 +163,17 @@ static void field_boundary(void)
         ship_psyz_field_phase_set(race_to_play.pal_phase);
         race_line_rephase = false;
     }
-    if (game.frame.fast_menu) ship_frame_frontend_boundary(&game.frame);
+    if (game.host->frame.fast_menu) ship_frame_frontend_boundary(&game.host->frame);
     race_sample = 0;
     ship_cpu_yield();
+    /* VBlank can interrupt a simulation or view GTE scope. The host may
+     * close the tape or rewind instead of resuming this stack. */
+    Gte *suspended = ship_psyz_gte_bind(&game.gte);
     game_stack_yield();
+    ship_psyz_gte_bind(suspended);
 }
 
+#ifdef SHIP_LAB
 /* --- dev: harness autopilot and snapshots (wipe/dev.h) ------------------- */
 static uint32_t dev_bits;
 #ifdef SHIP_PROCESSES
@@ -250,7 +270,7 @@ static bool dev_save(pid_t *snapshot)
     }
 }
 #endif
-/* --- end dev ------------------------------------------------------------- */
+#endif
 
 static bool line_hold; /* the last ask's LinkAsk.hold */
 static bool at_line;   /* in line_park: the only place a hold is taken */
@@ -262,30 +282,28 @@ static bool at_line;   /* in line_park: the only place a hold is taken */
 static void line_park(void)
 {
     at_line = true;
-    do ship_psyz_advance_to(ship_psyz_clock()->next_field); while (line_hold);
+    do ship_race_compat_field(); while (line_hold);
     at_line = false;
 }
 
 static bool fixed_race_enabled(void)
 {
-    return race_steps_requested && (game.race.playback_mode == 1 || game.race.playback_mode == 2) &&
-           game.frontend_result == 0 && race_countdown_state.halt == 0 && !game.resources.loading;
+    return race_steps_requested && !game.host->resources.loading && ship_game_race_can_step(&game);
 }
 
-/* One step is exactly two PAL fields divided by the requested count.
- * Carry the residual in virtual CPU clocks; N steps always realign to 1×. */
-static void race_advance_deadline(void)
+/* The SDK is a sink for race time. Audio, pad I/O and display callbacks
+ * run up to the chosen instant; work in a callback cannot move a deadline. */
+static void race_advance_to(uint64_t deadline)
 {
-    const uint64_t numerator = 2 * PSX_FRAME_PAL_NUM + race_remainder;
-    const uint32_t denominator = race_steps * PSX_FRAME_PAL_DEN;
-    race_deadline += numerator / denominator;
-    race_remainder = numerator % denominator;
+    ShipRaceClock *clock = &game.race_clock;
+    if (clock->active || clock->shadow) ship_race_clock_advance(clock, deadline);
+    ship_race_compat_until(deadline);
 }
 
 static void race_wait_deadline(void)
 {
     race_tick_busy = false;
-    if (ship_psyz_clock()->ticks < race_deadline) ship_psyz_advance_to(race_deadline);
+    race_advance_to(schedule.deadline);
     race_tick_busy = true;
 }
 
@@ -333,7 +351,7 @@ static void race_trace_sample(unsigned sample)
     for (uint32_t i = 0; i < race_racer_count; ++i) {
         const Ship *s = &race_ships[i];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%d\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, i,
                 (int)(i == (uint32_t)race_primary_racer_index), s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
                 s->angle[0], s->angle[1], s->angle[2], s->speed, s->flags, i < 15 ? game.race.contact_pushed[i] : 0u,
                 (int)(s->handler == ship_ai_control));
@@ -346,7 +364,7 @@ static void race_trace_sample(unsigned sample)
         if (!live && !(weapons_live >> i & 1)) continue;
         weapons_live = live ? weapons_live | 1u << i : weapons_live & ~(1u << i);
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 100 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 100 + i,
                 r->x, r->y, r->z, r->vel_x, r->vel_y, r->vel_z, r->angle_x, r->angle_y, r->angle_z,
                 r->active, r->kind, r->target_ship);
     }
@@ -359,7 +377,7 @@ static void race_trace_sample(unsigned sample)
         const bool timed = ship_racer_type_zero(race_racers, (int32_t)i) && done >= 0 && done < 5;
         const double credited = game.motion_step.count > 1 ? game.race.crossings[i] - 0.5 : game.race.frame_clock;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%ld,0,0,0,0,0,0,0,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 200 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 200 + i,
                 s->lap_number, timed ? s->lap_times[done] : -1, s->race_time, lround(credited * 1000));
     }
     const Racer *viewed = race_active_racer;
@@ -373,36 +391,37 @@ static void race_trace_sample(unsigned sample)
         const CameraTracking *h = &race_camera_tracking;
         const int16_t *lag = viewed->camera->lag;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,300,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 h->lag_offset[0], h->lag_offset[1], h->lag_offset[2], lag[0], lag[1], lag[2],
                 h->velocity_accumulator[0], h->velocity_accumulator[1], h->velocity_accumulator[2], viewed->camera_sink, kind);
     }
-    const ShipEffects *effects = &game.race.effects;
-    for (unsigned i = 0; effects->particles && i < 31; ++i) {
-        const ParticleRecord *p = &effects->particles[i].body;
+    const ShipParticleStorage *particles = &game.race.particles;
+    for (unsigned i = 0; particles->records && i < SCENE_PARTICLE_COUNT; ++i) {
+        const ParticleRecord *p = &particles->records[i].body;
         if (!p->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 400 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 400 + i,
                 (int32_t)p->data0, (int32_t)p->data1, (int32_t)p->data2, (int16_t)p->velocity_x, (int16_t)p->velocity_y,
                 (int16_t)p->velocity_z, (int32_t)p->progress, (int32_t)p->stack_arg0, (int32_t)p->kind,
-                effects->particle_lifetimes ? effects->particle_lifetimes[i] : 0u, p->id);
+                (unsigned)particles->lifetimes[i], p->id);
     }
-    for (unsigned i = 0; effects->events && i < *effects->event_mask; ++i) {
-        const EventRec48 *e = &effects->events[i];
+    const ShipEventStorage *events = game.race.event_records;
+    for (unsigned i = 0; events && i < events->mask; ++i) {
+        const EventRec48 *e = &events->records[i];
         if (!e->active) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,0,%u,%u,%u,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 i < 255 ? 500 + i : 5000 + i,
                 (int32_t)e->data[0], (int32_t)e->data[1], (int32_t)e->data[2], (int16_t)e->h_a[0], (int16_t)e->h_a[1],
                 (int16_t)e->h_a[2], (int32_t)e->word_24, (int16_t)e->h_b[0],
-                effects->event_lifetimes ? effects->event_lifetimes[i] : 0u, e->id, (unsigned)e->pad_2c);
+                (unsigned)events->lifetimes[i], e->id, (unsigned)e->pad_2c);
     }
     const DebrisRing *debris = &game.race.debris.debris;
     for (int32_t i = 0; debris->records && i < debris->mask; ++i) {
         const DebrisRecord *d = &debris->records[i];
         if (!d->lifecycle[0]) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 800 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 800 + i,
                 d->position[0], d->position[1], d->position[2], d->velocity[0], d->velocity[1], d->velocity[2],
                 d->lifecycle[1], d->fade_span_or_direction, d->lifecycle[2], debris->lifetimes[i], d->tail_rgb[0]);
     }
@@ -410,7 +429,7 @@ static void race_trace_sample(unsigned sample)
         const SpawnRecord *s = &game.race.spawn.records[i];
         if (s->life <= 0) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 950 + i,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count, 950 + i,
                 s->x, s->y, s->z, s->a.vx, s->a.vy, s->a.vz, s->life, s->scale, s->size,
                 (unsigned)s->kind, (unsigned)s->state);
     }
@@ -434,13 +453,13 @@ static void race_trace_sample(unsigned sample)
                 gradient += 4 * w * w * ((double)in->pos[k] - from->pos[k]) * ((double)in->pos[k] - from->pos[k]);
             }
             fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,%u,%d,%d,%d,%d,%d,%d,0,%ld,0,0,0,0,0\n", ticks,
-                    race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                    schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                     1100 + i, j, s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
                     gradient > 0 ? lround(value / sqrt(gradient)) : 0L);
         }
         if (pad->respawn_timer < 0 || (game.motion_step.count > 1 && (game.race.pad_phases[i] & SHIP_PICKUP_PAD_HELD)))
             fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%d,15,%d,%d,%d,0,0,0,%d,0,0,0,%u,0,0\n", ticks,
-                    race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                    schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                     1100 + i, in->pos[0], in->pos[1], in->pos[2], pad->respawn_timer, mask);
     }
     for (uint32_t i = 0; i < race_racer_count && i < 15; ++i) {
@@ -448,7 +467,7 @@ static void race_trace_sample(unsigned sample)
         if (s->handler != ship_track_return) continue;
         const Racer *racer = &race_racers[i];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,%d,%d,%d,%d,0,%d,0,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1200 + i, racer->target[0], racer->target[1], racer->target[2],
                 racer->droid.pos.vx, racer->droid.pos.vy, racer->droid.pos.vz, s->rate[0], s->thrust_scalar,
                 (unsigned)racer->droid.state);
@@ -457,7 +476,7 @@ static void race_trace_sample(unsigned sample)
         const Ship *s = &race_ships[i];
         if (s->handler != ship_start_control) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,0,0,0,%d,%d,0,0,%u,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1300 + i, s->timer, s->thrust_scalar, s->pos.vy, s->angle[1], s->left_airbrake,
                 (unsigned)race_racers[i].flags_0c);
     }
@@ -465,16 +484,16 @@ static void race_trace_sample(unsigned sample)
         const Ship *s = &race_ships[i];
         if (s->handler != ship_ai_control) continue;
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%u,%u,%d,%d,%d,0,0,0,%u,0,0,1\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1400 + i, game.race.wander[i], (unsigned)(s->flags >> 13 & 1), (unsigned)s->pickup, s->boost,
                 s->rate[0], s->rate[1], (unsigned)s->speed);
     }
     for (uint32_t i = 0; i < race_racer_count && i < 15; ++i) {
-        const ShipTrailHistory *history = &game.race.scene_trail_samples[i];
+        const ShipTrailHistory *history = &game.race.visual->scene_trail_samples[i];
         if (!history->count) continue;
         const ShipTrailSample *at = &history->samples[history->head];
         fprintf(race_trace, "%" PRIu64 ",%" PRIu64 ",%d,%u,%u,%u,0,%d,%d,%d,0,0,0,%u,%u,0,0,0,0,0\n", ticks,
-                race_deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
+                schedule.deadline, game.race.frame_clock, sample - LINK_RACE_CHECKPOINT, game.motion_step.count,
                 1500 + i, at->center[0], at->center[1], at->center[2], at->time, (unsigned)history->count);
     }
     memset(game.race.contact_pushed, 0, sizeof game.race.contact_pushed);
@@ -499,36 +518,46 @@ static unsigned race_steps_wanted(void)
 
 static void race_wait_tick(void)
 {
-    if (fixed_race_enabled() && race_steps == race_steps_wanted() && race_deadline)
+    ShipRaceClock *clock = &game.race_clock;
+    if (schedule.deadline && (clock->active || (fixed_race_enabled() && schedule.steps == race_steps_wanted())))
         race_wait_deadline();
     /* Waiting can cross an SDK field and take a new host request. Latch
      * the next tick's multiplier only after that yield. */
-    if (!fixed_race_enabled()) {
-        race_deadline = 0;
+    const LinkSettings *settings = &game.port_settings.values;
+    const bool running = ship_game_race_can_step(&game) && !game.host->resources.loading;
+    const bool native = running && settings->race_timing == LINK_TIMING_SIMULATION;
+    const bool shadow = running && clock_audit;
+    if (!native && !shadow) {
+        *clock = (ShipRaceClock){0};
+    } else if (!clock->active && !clock->shadow) {
+        *clock = ship_race_compat_epoch(&game.poll);
+        clock->early = ship_race_early_flip(settings->flags) || race_early != LINK_EARLY_NONE ||
+                       race_second != LINK_SECOND_NONE;
+    }
+    clock->active = native;
+    clock->shadow = shadow;
+    if (!running || !race_steps_requested) {
+        schedule = (ShipRaceSchedule){0};
         race_tick_busy = false;
         race_motion_serial = 0;
-        race_steps = 0;
         game.motion_step = (ShipMotionStep){0};
         game.presentation_steps = 0;
-        game.immediate_race_input = false;
-        game.frame.fixed_race = false;
+        /* Keep PAL poll counts and frame timing, but sample controls like fixed 1×. */
+        game.immediate_race_input = game.race.playback_mode == 1 && immediate_race_input &&
+                                    settings->race_timing >= LINK_TIMING_SNAPSHOT;
+        game.fixed_race = false;
         return;
     }
     const unsigned replay_steps = ship_game_race_replay_steps(&game);
     const unsigned wanted = replay_steps ? replay_steps : race_steps_requested;
-    if (!race_deadline || race_steps != wanted) {
-        race_deadline = ship_psyz_clock()->ticks;
-        race_remainder = 0;
-    }
-    race_steps = wanted;
+    ship_race_schedule_begin(&schedule, ship_race_compat_step_epoch(clock), wanted);
     const bool live = game.race.playback_mode == 1;
-    game.motion_step = (ShipMotionStep){live || replay_steps ? race_steps : 0, 0};
-    game.presentation_steps = race_steps;
-    race_advance_deadline();
+    game.motion_step = (ShipMotionStep){live || replay_steps ? schedule.steps : 0, 0};
+    game.presentation_steps = schedule.steps;
     game.immediate_race_input = live && immediate_race_input;
     race_tick_busy = true;
-    game.frame.defer_race_flip = race_steps == 1 && !game.immediate_race_input;
-    game.frame.fixed_race = true;
+    game.host->frame.defer_race_flip = schedule.steps == 1 && !game.immediate_race_input;
+    game.fixed_race = true;
 }
 
 static void live_race_projection(void)
@@ -554,6 +583,197 @@ static void live_race_projection(void)
     }
 }
 
+/* Unlike replay comparison this checks raw native owners, including padding,
+ * pointers, inactive slots and inputs that don't have retail observations.
+ * Renderer-owned histories, SDK scratch and packet banks are not game state. */
+static unsigned draw_checks;
+
+static uint64_t draw_hash(uint64_t hash, const void *data, size_t bytes)
+{
+    const uint8_t *p = data;
+    while (bytes >= sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, p, sizeof word);
+        hash = (hash ^ word) * UINT64_C(1099511628211);
+        p += sizeof word;
+        bytes -= sizeof word;
+    }
+    while (bytes--) hash = (hash ^ *p++) * UINT64_C(1099511628211);
+    return hash;
+}
+
+/* No pointers, presentation state or host time. Compare the whole field,
+ * not just the player's camera or the frame number. */
+static uint32_t race_witness(void)
+{
+    const uint32_t seeds[] = {game.random_master, game.random_pickup, game.random_query,
+                              game.race.frame_clock, race_racer_count};
+    uint64_t hash = draw_hash(0, seeds, sizeof seeds);
+    for (unsigned i = 0; i < race_racer_count; ++i) {
+        const Ship *s = &race_ships[i];
+        const int32_t fields[] = {s->pos.vx, s->pos.vy, s->pos.vz, s->vel.vx, s->vel.vy, s->vel.vz,
+            s->angle[0], s->angle[1], s->angle[2], s->speed, s->flags, s->pickup, s->boost,
+            s->lap_number, s->race_time, game.race.wander[i]};
+        hash = draw_hash(hash, fields, sizeof fields);
+    }
+    for (unsigned i = 0; game.assets.weapons && i < 30; ++i) {
+        const CallbackRecord *r = &game.assets.weapons[i];
+        if (r->active <= 0) continue;
+        const int32_t fields[] = {i, r->kind, r->target_ship, r->active, r->x, r->y, r->z,
+                                  r->vel_x, r->vel_y, r->vel_z};
+        hash = draw_hash(hash, fields, sizeof fields);
+    }
+    return (uint32_t)(hash ^ (hash >> 32));
+}
+
+#ifdef __linux__
+/* Protect only complete pages inside each owner. Shared end pages, small
+ * owners and platforms without mprotect still get the before/after check. */
+static void draw_protect(const void *data, size_t bytes, bool entering)
+{
+    static uintptr_t page;
+    if (!page) {
+        const long size = sysconf(_SC_PAGESIZE);
+        if (size <= 0) abort();
+        page = (uintptr_t)size;
+    }
+    const uintptr_t lo = ((uintptr_t)data + page - 1) / page * page;
+    const uintptr_t hi = ((uintptr_t)data + bytes) / page * page;
+    if (lo < hi && mprotect((void *)lo, hi - lo, entering ? PROT_READ : PROT_READ | PROT_WRITE)) {
+        perror("draw-audit: mprotect");
+        abort();
+    }
+}
+#endif
+
+static void audit_draw(const ShipGame *g, const char *stage, bool entering)
+{
+    const ShipGameRace *r = &g->race;
+    if (!strcmp(stage, "simulation visit")) {
+        /* The inverse barrier: updates may write observation buffers but
+         * cannot advance renderer history or depend on its scratch GTE. */
+        static uint64_t prior;
+#ifdef __linux__
+        draw_protect(r->visual, sizeof *r->visual, entering);
+#endif
+        uint64_t hash = draw_hash(0, r->visual, sizeof *r->visual);
+        hash = draw_hash(hash, &g->gte, sizeof g->gte);
+        hash = draw_hash(hash, &g->host->renderer, sizeof g->host->renderer);
+        if (entering) prior = hash;
+        else if (prior != hash) {
+            fprintf(stderr, "draw-audit: frame %d: update changed presentation\n", r->frame_clock);
+            abort();
+        }
+        return;
+    }
+    static struct {
+        const char *stage;
+        uint64_t hash[8];
+        int queued;
+        unsigned lights;
+    } checks[2];
+    static unsigned depth;
+    if (entering ? depth == 2 : !depth) abort();
+    const unsigned level = entering ? depth++ : --depth;
+    if (entering) checks[level].stage = stage;
+    else if (strcmp(checks[level].stage, stage)) abort();
+    uint64_t *before = checks[level].hash;
+    const size_t timeline = sizeof *r - offsetof(ShipGameRace, timing);
+#ifdef __linux__
+    if (!level) {
+        draw_protect(&r->timing, timeline, entering);
+        draw_protect(race_racers, sizeof race_racers, entering);
+        draw_protect(race_ships, 15 * sizeof *race_ships, entering);
+        draw_protect(r->event_records, sizeof *r->event_records, entering);
+    }
+#endif
+    unsigned group = 0;
+    uint64_t hash = 0;
+#define BYTES(p, n) (hash = draw_hash(hash, (p), (n)))
+#define OWNER(x) BYTES(&(x), sizeof(x))
+#define ROWS(p, n) BYTES((p), (n) * sizeof *(p))
+#define CHECK(name) do { \
+        if (entering) before[group] = hash; \
+        else if (before[group] != hash) { \
+            fprintf(stderr, "draw-audit: frame %d: %s changed " name "\n", r->frame_clock, stage); \
+            abort(); \
+        } \
+        hash = 0; \
+        ++group; \
+    } while (0)
+    OWNER(race_countdown_state); OWNER(countdown_seconds); OWNER(countdown_frames);
+    OWNER(race_phase); OWNER(race_split_screen); OWNER(race_link_mode); OWNER(race_link_enabled);
+    OWNER(race_primary_racer_index); OWNER(race_secondary_racer_index); OWNER(race_replay_target_index);
+    OWNER(race_racer_count); OWNER(race_active_racer); OWNER(race_primary_racer); OWNER(race_secondary_racer);
+    OWNER(race_ships); OWNER(race_roster_entry); OWNER(racer_class_index); OWNER(racer_ship_by_slot);
+    OWNER(racer_class_projection_width); OWNER(racer_class_projection_height);
+    OWNER(racer_class_projection_scale_x); OWNER(racer_class_projection_scale_y);
+    OWNER(racer_class_camera_left); OWNER(racer_class_camera_right); OWNER(race_camera_tracking);
+    OWNER(event_script_flags); OWNER(cosmetic_random); OWNER(player_profile); OWNER(race_cheat_flags);
+    OWNER(frontend_code_state);
+    CHECK("shared globals");
+    OWNER(g->session); OWNER(g->poll); OWNER(g->controls); OWNER(g->motion_step);
+    OWNER(g->entry); OWNER(g->challenge); OWNER(g->challenge_scores); OWNER(g->challenge_tallies);
+    OWNER(g->bios_random); OWNER(g->random_master); OWNER(g->random_pickup); OWNER(g->random_query);
+    OWNER(g->sim_gte); OWNER(g->view_gte); OWNER(g->hud_flash); OWNER(g->racers);
+    ROWS(g->hud.energy_icon_blinks, 15); ROWS(g->hud.route_icon_blinks, 15);
+    CHECK("controls, setup or arithmetic");
+    OWNER(race_racers); ROWS(race_ships, 15);
+    OWNER(r->grid); OWNER(r->grid_order); OWNER(r->active); OWNER(r->tuning);
+    ROWS(r->laps, (unsigned)r->circuit.route_count);
+    CHECK("ships, racers or laps");
+    for (unsigned i = 0; i < race_racer_count; ++i) {
+        const ViewCamera *camera = race_racers[i].camera;
+        if (!camera) continue;
+        OWNER(*camera);
+        for (const TransformObject *o = (const TransformObject *)camera->object; o; o = o->parent)
+            OWNER(*o);
+    }
+    CHECK("driving cameras");
+    BYTES(&r->timing, timeline);
+    OWNER(r->playback_mode); OWNER(r->recording); OWNER(r->replay); OWNER(r->pad_phases);
+    OWNER(r->pickup_profile); OWNER(r->pickup_thresholds); OWNER(r->trail_pairs);
+    OWNER(r->trail_count); OWNER(r->trail_shade); OWNER(r->trails_first);
+    CHECK("race state");
+    OWNER(g->droid); ROWS(g->assets.weapons, 30); OWNER(r->spawn.records);
+    OWNER(*r->event_records); ROWS(r->particles.records, 31);
+    /* Marker and burst producers append to the view's output queue.
+     * They cannot consume, overwrite or reorder any prior submission. */
+    const ShipBillboards *b = &r->billboards;
+    if (entering) {
+        /* Only the full visit includes retirement of transient packets. */
+        const bool flush = !strcmp(stage, "completed view");
+        checks[level].queued = flush ? b->loaded : b->count;
+        checks[level].lights = flush ? 0 : b->light_count;
+    }
+    const int queued = checks[level].queued;
+    const unsigned lights = checks[level].lights;
+    if (queued < b->loaded || b->count < queued || (size_t)b->count > b->capacity ||
+        b->light_count < lights || b->light_count > 6) abort();
+    OWNER(b->loaded); ROWS(b->records, queued);
+    ROWS(b->transient_keys, queued - b->loaded);
+    ROWS(b->extra_lights, lights); ROWS(b->light_keys, lights);
+    ROWS(r->debris.debris.records, 128);
+    if (r->debris.trails_enabled) ROWS(r->debris.trails.records, 64);
+    OWNER(r->debris); OWNER(r->weather.state); OWNER(r->backdrop.state);
+    CHECK("weapons or particles");
+    OWNER(r->birds);
+    for (int i = 0; i < r->birds.count; ++i) {
+        const BirdEntry *b = &r->birds.entries[i];
+        OWNER(*b);
+        if (b->state) BYTES(b->state, sizeof(ShipBirdRecord));
+    }
+    CHECK("birds");
+    OWNER(g->sound); OWNER(g->spatial); OWNER(g->sound_geometry); OWNER(g->sound_engine); OWNER(g->sound_random);
+    CHECK("sound");
+#undef CHECK
+#undef ROWS
+#undef OWNER
+#undef BYTES
+    if (!entering && ++draw_checks == 1)
+        fprintf(stderr, "draw-audit: read-only stages enabled; first verified: %s\n", stage);
+}
+
 /* `park`: the line park comes after the first update's sample (`begun`).
  * `late`: a recorded `late` start, where retail's first update (80123250 runs
  * 5 ticks after its start, 8012324c) crossed the line's field before its
@@ -564,15 +784,28 @@ static void live_race_projection(void)
 /* True when an auto-recorded attempt needs a fresh load of the same race. */
 static bool race_main(bool park, bool late)
 {
-    bool finished = false;
+    game.host->audit = getenv("SHIP3OUT_DRAW_AUDIT") ? audit_draw : NULL;
+    draw_checks = 0;
+    bool finished = returning_results;
+    returning_results = false;
     bool reload = false;
-    for (uint32_t update = 0;; ++update) {
+    for (uint32_t update = history.entering ? history.update : 0;; ++update) {
+        if (history.entering) {
+            history.entering = false;
+            goto resume_update;
+        }
         const uint32_t second = update == 1 ? race_second : LINK_SECOND_NONE;
-        if (second == LINK_SECOND_SAMPLE) ship_psyz_advance_to(ship_psyz_clock()->next_field);
-        if (semantic_enabled) semantic_native_sample(&game, SEM_AT_UPDATE);
-        if (second == LINK_SECOND_CLOCK) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+        if (second == LINK_SECOND_SAMPLE) ship_race_compat_field();
+        if (sample_game) semantic_native_sample(&game, SEM_AT_UPDATE);
+        /* Latch presentation for the entire update, even across a VBlank. */
+        game.race_menu.director = (race_view & LINK_RACE_DIRECTOR) != 0;
+        game.race_menu.hide_hud = (race_view & LINK_RACE_HIDE_HUD) != 0;
+        game.race_menu.hide_music_title = (race_view & LINK_RACE_HIDE_MUSIC_TITLE) != 0;
+        if (second == LINK_SECOND_CLOCK) ship_race_compat_field();
+#ifdef SHIP_LAB
         if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && !fixed_race_enabled()) dev_autopilot(); /* dev: */
         if (dev_bits & DEV_RESCUE && !fixed_race_enabled()) dev_rescue(); /* dev: */
+#endif
         if (park) {
             park = false;
             line_park();
@@ -580,170 +813,106 @@ static bool race_main(bool park, bool late)
         }
         if (late) {
             late = false;
-            ship_psyz_advance_to(ship_psyz_clock()->next_field);
+            ship_race_compat_field();
         }
         race_wait_tick();
         if (race_browser_stop) {
-            game.frame.fixed_race = false;
             ship_game_race_exit(&game, false);
             break;
         }
+        if (game.race_menu.replay_requested) {
+            game.race_menu.replay_requested = false;
+            ImageVisit save = {.image = &results_image, .previous = &grid_image};
+            if (history_visit(&save)) {
+                results_image.update = update;
+                ship_cpu_yield();
+                game_stack_yield();
+                /* Only a rejected request resumes this stack. */
+            }
+            image_release(&results_image);
+        }
+        if (!finished && !game.frontend_result && game.race.playback_mode == 1)
+            history_checkpoint(update);
+    resume_update:
         live_race_projection();
-        if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && game.frame.fixed_race) dev_autopilot(); /* dev: */
-        if (dev_bits & DEV_RESCUE && game.frame.fixed_race) dev_rescue(); /* dev: */
+#ifdef SHIP_LAB
+        if ((dev_bits & DEV_AUTOPILOT || DEV_PICKUP(dev_bits)) && game.fixed_race) dev_autopilot(); /* dev: */
+        if (dev_bits & DEV_RESCUE && game.fixed_race) dev_rescue(); /* dev: */
+#endif
         const ShipCpuPhase before_physics = ship_cpu_enter(SHIP_CPU_PHYSICS);
-        if (!ship_game_race_frame_input(&game)) {
+        ShipRaceTick tick;
+        if (!ship_game_race_frame(&game, &tick)) {
             ship_cpu_enter(before_physics);
             break;
         }
-        const bool substep_actions = ship_game_race_substep_actions(&game);
-        const bool running = !race_countdown_state.halt || race_countdown_state.run_on;
-        ship_game_race_frame_ships(&game);
-        ship_game_race_frame_progress(&game);
-        ship_game_race_frame_finish(&game);
-        if (!finished && !game.frontend_result && game.race.playback_mode == 1 &&
-            race_countdown_state.started == 2) {
-            bool any = false, active = false;
-            for (unsigned i = 0; i < game.racers.count; ++i) {
-                if (!ship_racer_type_zero(race_racers, i)) continue;
-                const uint8_t status = race_racers[i].destroyed;
-                active |= status == 0;
-                any |= status == 1 || status == 2 || status == 5;
-            }
-            if (!active) {
-                finished = true;
-                race_finishes += any;
-            }
+        if (!finished && tick.finished) {
+            finished = true;
+            history_clear();
+            if (!results_image.count) race_finishes += tick.classified;
         }
-        ship_game_race_frame_post(&game);
-        ship_game_race_frame_effects(&game);
-        ship_game_race_frame_world(&game);
         ship_cpu_enter(before_physics);
+        ShipRaceClock *clock = &game.race_clock;
+        const ShipRaceCommit timing = ship_game_race_plan(&game, update, race_early, ship_race_compat_commit);
         const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
-        if (!ship_game_race_frame_presentation(&game)) {
-            ship_cpu_enter(before_draw);
-            break;
+        /* A view can straddle another request. Latch the decision through
+         * submission, including the matching detached motion samples. */
+        const bool skip_view = seek_only && !timing.pause_menu && !finished && !game.frontend_result;
+        game.host->frame.seek_only = skip_view;
+        const bool restart = ship_game_race_present(&game, skip_scene_draw, timing);
+        game.host->frame.seek_only = false;
+        if (timing.pal_end && !restart && ship_game_race_can_step(&game)) {
+            if (clock->active) race_advance_to(timing.pal_end);
+            else ship_race_clock_advance(clock, timing.pal_end);
         }
-        /* Mark the picture, not the current halt value observed a field
-         * later. A pause action can change halt while building its menu. */
-        game.frame.pause_menu = race_countdown_state.halt == 1 && race_countdown_state.run_on == 0 &&
-                                race_countdown_state.countdown_phase == 0;
-        game.frame.fast_menu = game.frame.pause_menu &&
-                               (game.port_settings.values.flags & LINK_SETTINGS_FAST_MENU);
-        bool drawn = false;
-        game.race.director = game.race_menu.director;
-        if (game.race.director) ship_game_watch_draw(&game, true);
-        for (int32_t i = 0; i < race_racer_count; ++i) {
-            if (race_racers[i].local_view_slot == 0) continue;
-            ship_game_race_view_begin(&game);
-            ship_game_race_view_prepare(&game, i);
-            /* A retained Legacy picture needs the previous pages for glow
-             * sampling. Replaying its commands later cannot recover a missing
-             * flare. Classic without a Legacy consumer samples its own pages. */
-            const bool glow_view = game.race.playback_mode == 2 || game.race.director ||
-                                   (race_active_racer->destroyed && !race_split_screen);
-            game.frame.skip_scene_draw = skip_scene_draw &&
-                (!glow_view || (ship_scene_classic && !game.frame.retain_picture));
-            ship_scene_classic_live = ship_scene_classic && !game.frame.classic_pal &&
-                                      game.race.effects_update.step.count > 1;
-            ship_game_render_world(&game.game_renderer, race_racers[i].camera);
-            if (!game.race_menu.hide_hud) ship_game_race_view_hud(&game, i);
-            ship_game_race_view_ships(&game, i);
-            ship_game_race_view_shadows(&game);
-            ship_game_race_view_trails_update(&game, i, !drawn);
-            ship_game_race_view_controller(&game, i);
-            ship_bird_project(&game.race.birds, race_split_screen, game.race.active_camera->object,
-                               &game.hud_packets, &game.game_renderer, &game.race.model_queue);
-            ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
-                               race_active_racer, game.game_renderer.frame);
-            ship_game_race_view_droid(&game);
-            ship_game_race_view_notifies(&game);
-            ship_game_race_view_effects(&game);
-            ship_game_race_view_trails_draw(&game);
-            ship_game_race_view_tail(&game, i);
-            ship_game_race_view_flush(&game);
-            ship_scene_classic_live = false;
-            /* Retail's frame work before its first draw (800eea44) usually
-             * spans a PAL field: E's poll callback lands between 8010d808 and
-             * that draw on all but 22/208/115/141 updates of race1/race2/
-             * race3/minimar. G always takes it, except in the second update
-             * of a recorded `early` race or restart: there E drew the first
-             * update's picture and ran the second update within one field,
-             * so the next VSync flips that picture, with the fields loading
-             * left, and the third update starts a field early. With `early
-             * next` E's second update still took the field, but its picture
-             * was done before the field ended, so the third starts as early.
-             * G's GPU work otherwise completes at the next field, after its
-             * VSync. Sound commits after it. */
-            if (!drawn && !game.frame.fast_menu && !game.frame.fixed_race) {
-                const uint32_t flags = game.port_settings.values.flags;
-                const bool live_original = (flags & LINK_SETTINGS_GAME_MENU) &&
-                    (!(flags & LINK_SETTINGS_PRESENTATION) || (flags & LINK_SETTINGS_PRESENTATION_ORIGINAL));
-                const uint32_t early = update == 1 ? race_early : LINK_EARLY_NONE;
-                if (early != LINK_EARLY_NONE) ship_psyz_gpu_finish_in_field();
-                if (early != LINK_EARLY_SAME) {
-                    ship_psyz_advance_to(ship_psyz_clock()->next_field);
-                    /* In live Original presentation, retire this draw before the next
-                     * VBlank checks the flip barrier. If DMA goes second,
-                     * a two-field flip can slip to three on every frame. */
-                    if (live_original) ship_psyz_gpu_finish_in_field();
-                }
-            }
-            drawn = true;
-            ship_game_race_view_submit(&game, i);
-        }
-        if (game.race.director) ship_game_watch_draw(&game, false);
-        const bool restart = ship_game_race_frame_end(&game);
         ship_cpu_enter(before_draw);
-        game.frame.pause_menu = false;
-        game.frame.fast_menu = false;
-        if (game.frame.fixed_race) {
-            if (restart || !fixed_race_enabled()) race_deadline = 0;
+        if (game.fixed_race) {
+            if (restart || !fixed_race_enabled()) schedule.deadline = 0;
             race_motion_serial = 0;
-            const unsigned steps = race_steps;
+            const unsigned steps = schedule.steps;
             /* Every substep publishes, moving or not: R carries what the PAL
              * update captured from the previous scene to this one by phase. */
-            if (race_deadline && (steps > 1 || (game.motion_players | game.motion_ai | game.motion_weapons))) {
+            if (!skip_view && schedule.deadline && (steps > 1 || (game.motion_players | game.motion_ai | game.motion_weapons))) {
                 const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
-                ship_game_race_motion(&game, &race_motion, &race_anchor, 0, steps);
+                SHIP_EMIT(&game, "motion", ship_game_race_motion(&game, &race_motion, &race_anchor, 0, steps));
                 ship_cpu_enter(before_motion);
-                race_motion_serial = game.frame.shown_scene;
+                race_motion_serial = game.host->frame.shown_scene;
             }
             race_publish(LINK_RACE_CHECKPOINT);
-            for (unsigned substep = 1; substep < steps && race_deadline; ++substep) {
+            for (unsigned substep = 1; substep < steps && schedule.deadline; ++substep) {
                 race_wait_deadline();
-                race_advance_deadline();
-                if (race_countdown_state.countdown_phase) continue;
-                if (substep_actions && (!running || race_countdown_state.halt == 1)) continue;
-                const bool effects = game.motion_step.count > 1 &&
-                    (game.race.replay.capture || game.race.trackside_cameras ||
-                     (game.motion_players | game.motion_ai | game.motion_weapons));
-                if (effects) {
+                ship_race_schedule_advance(&schedule);
+                const ShipRacePhase phase = ship_game_race_phase(&game, &tick);
+                if (phase == SHIP_STEP_SKIP) continue;
+                if (phase == SHIP_STEP_MOTION || phase == SHIP_STEP_CAMERA) {
                     const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
                     ship_game_race_substep(&game, substep);
                     ship_cpu_enter(before_step);
-                    ship_game_race_step_trails(&game, substep);
-                } else if (game.race.trackside_cameras) {
-                    const ShipCpuPhase before_step = ship_cpu_enter(SHIP_CPU_PHYSICS);
-                    ship_game_race_substep(&game, substep);
-                    ship_cpu_enter(before_step);
+                    if (phase == SHIP_STEP_MOTION)
+                        SHIP_EMIT(&game, "substep trails", ship_game_race_step_trails(&game, substep));
                 }
-                const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
-                ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps);
-                ship_cpu_enter(before_motion);
-                if (effects && !game.frame.classic_pal) ship_game_race_step_effects(&game, &race_motion);
+                if (!skip_view) {
+                    const ShipCpuPhase before_motion = ship_cpu_enter(SHIP_CPU_SCENE);
+                    SHIP_EMIT(&game, "substep motion",
+                        ship_game_race_motion(&game, &race_motion, &race_anchor, substep, steps));
+                    ship_cpu_enter(before_motion);
+                    if (phase == SHIP_STEP_MOTION && !game.host->frame.classic_pal)
+                        SHIP_EMIT(&game, "substep effects",
+                            ship_game_race_step_effects(&game, &race_motion));
+                }
                 race_publish(LINK_RACE_CHECKPOINT + substep);
             }
         } else if (race_trace) {
             race_trace_sample(LINK_RACE_CHECKPOINT); /* dev: */
         }
         if (restart) {
-            game.frame.fixed_race = false;
+            history_clear();
+            game.fixed_race = false;
+            game.race_clock = (ShipRaceClock){0};
             if (capture_race && race_to_record.mode && game.race.playback_mode == 1) {
                 reload = true;
                 break;
             }
-            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0);
+            ship_game_race_restart(&game, game.race.playback_mode == 2 ? 2 : 0, ship_game_race_clock(&game));
             finished = false;
             race_early = race_early_restart_next;
             race_second = race_second_restart_next;
@@ -754,22 +923,28 @@ static bool race_main(bool park, bool late)
              * until its queue is idle, then holds at its line until E's
              * restart turn. */
             phase = PHASE_ELSEWHERE;
-            while (game.frame.busy) ship_psyz_advance_to(ship_psyz_clock()->next_field);
+            while (game.host->frame.busy) ship_race_compat_field();
             phase = PHASE_LINE;
             line_park();
             phase = PHASE_RACE;
             ++race_restarts;
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_START);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_START);
         }
     }
-    race_deadline = 0;
+    if (game.host->audit) {
+        fprintf(stderr, "draw-audit: %u read-only stages; game=%zu race=%zu bytes\n",
+                draw_checks, sizeof game, sizeof game.race);
+        game.host->audit = NULL;
+    }
+    schedule.deadline = 0;
     race_tick_busy = false;
     race_motion_serial = 0;
-    game.frame.fixed_race = false;
+    game.fixed_race = false;
+    game.race_clock = (ShipRaceClock){0};
     return reload;
 }
 
-static void watch_begin(void)
+static void keep_progress(void)
 {
     watch_live.profile = player_profile;
     watch_live.code = frontend_code_state;
@@ -777,17 +952,24 @@ static void watch_begin(void)
     watch_live.entry = game.entry;
     watch_live.controls = game.controls;
     watch_live.challenge = game.challenge;
-    watch_live.notes = game.frontend.notes;
+    watch_live.notes = game.session.notes;
     watch_live.event_flags = event_script_flags;
-    watch_live.result_pending = game.frontend.result_pending;
-    watch_live.special_reward = game.frontend.special_reward;
+    watch_live.result_pending = game.session.result_pending;
+    watch_live.special_reward = game.session.special_reward;
     memcpy(watch_live.scores, game.challenge_scores, sizeof game.challenge_scores);
     memcpy(watch_live.tallies, game.challenge_tallies, sizeof game.challenge_tallies);
     memcpy(watch_live.league, game.league, sizeof game.league);
     memcpy(watch_live.rewards, ship_executable_at(&game.executable, 0x80175eec, 2), 2);
+}
+
+static void watch_begin(void)
+{
+    keep_progress();
     race_cheat_flags = (RaceFlags){0};
     ship_settings_original_apply(&game, &race_to_play.original);
-    game.race_menu.watching = true;
+    game.race_menu.practice = practice = practice_enter;
+    practice_enter = false;
+    game.race_menu.watching = !practice;
 }
 
 static void watch_end(void)
@@ -798,23 +980,24 @@ static void watch_end(void)
     game.entry = watch_live.entry;
     game.controls = watch_live.controls;
     game.challenge = watch_live.challenge;
-    game.frontend.notes = watch_live.notes;
+    game.session.notes = watch_live.notes;
     event_script_flags = watch_live.event_flags;
-    game.frontend.result_pending = watch_live.result_pending;
-    game.frontend.special_reward = watch_live.special_reward;
+    game.session.result_pending = watch_live.result_pending;
+    game.session.special_reward = watch_live.special_reward;
     memcpy(game.challenge_scores, watch_live.scores, sizeof game.challenge_scores);
     memcpy(game.challenge_tallies, watch_live.tallies, sizeof game.challenge_tallies);
     memcpy(game.league, watch_live.league, sizeof game.league);
     memcpy(ship_executable_at(&game.executable, 0x80175eec, 2), watch_live.rewards, 2);
     game.race_menu.watching = false;
     race_browser_stop = false;
+    game.race_menu.practice = practice = false;
 }
 
 static void race_demo_select(void)
 {
     ship_race_demo_select(&game, &race_to_play);
     if (race_ghost) {
-        game.frontend.trial = *race_ghost;
+        game.session.trial = *race_ghost;
         free(race_ghost);
         race_ghost = NULL;
     }
@@ -823,6 +1006,18 @@ static void race_demo_select(void)
 static void game_main(void)
 {
     bool enter = race_to_play.mode != 0;
+    bool late = false, begun = false;
+    if (history.entering) {
+        enter = false;
+        goto restored_race;
+    }
+    if (replaying_grid) {
+        replaying_grid = false;
+        enter = false;
+        phase = PHASE_LINE;
+        race_line_rephase = practice && race_to_play.mode;
+        goto replay_line;
+    }
     ship_game_boot(&game, boot_music_seed);
     if (!enter) {
         ship_game_movie(&game, 2);
@@ -830,6 +1025,8 @@ static void game_main(void)
         ship_game_movie(&game, 1);
     }
     ship_game_startup(&game);
+    ship_text_menu_alphabet(&game.host->fonts.renderer.base);
+    send_menu_font = true;
     for (;;) {
         ship_game_frontend_open(&game);
         ship_game_frontend_begin(&game);
@@ -837,14 +1034,14 @@ static void game_main(void)
         ship_game_frontend_finish(&game);
         if (enter) race_demo_select();
         else {
-            if (game.frontend.recordings.open) {
-                game.frontend.screen = 3;
-                ShipFrontendMenuPage *root = &game.frontend.pages[3];
+            if (game.host->frontend.recordings.open) {
+                game.host->frontend.screen = 3;
+                ShipFrontendMenuPage *root = &game.host->frontend.pages[3];
                 root->selected = (int16_t)ship_asset_u16(root->title + 0x42) - 3;
             }
             phase = PHASE_MENU;
         }
-        while (!enter && !game.frontend.quit) {
+        while (!enter && !game.session.quit) {
             if (race_browser_enter) {
                 race_browser_enter = false;
                 enter = true;
@@ -857,15 +1054,15 @@ static void game_main(void)
                 ship_game_frontend_poll(&game);
                 ship_game_frontend_prepare_input(&game);
                 ship_game_frontend_input(&game);
-                if (game.frontend.quit) break;
-                if (!game.frontend.skip_present) {
+                if (game.session.quit) break;
+                if (!game.host->frontend.skip_present) {
                     const ShipCpuPhase before_draw = ship_cpu_enter(SHIP_CPU_GRAPHICS);
                     ship_game_frontend_draw(&game);
                     ship_cpu_enter(before_draw);
                     /* A reset may have left the old readiness latch set.
                      * This turn must wait for its own submitted picture. */
-                    game.frame.enabled = 0;
-                    game.frame.fast_menu = true;
+                    game.host->frame.enabled = 0;
+                    game.host->frame.fast_menu = true;
                 }
             } else {
                 ship_game_frontend_poll(&game);
@@ -873,23 +1070,24 @@ static void game_main(void)
                 ship_game_frontend_draw(&game);
                 ship_cpu_enter(before_draw);
                 ship_game_frontend_input(&game);
-                if (game.frontend.quit == SHIP_FRONTEND_EXIT) break;
+                if (game.session.quit == SHIP_FRONTEND_EXIT) break;
             }
             const ShipCpuPhase before_present = ship_cpu_enter(SHIP_CPU_GRAPHICS);
             ship_game_frontend_present(&game);
             ship_cpu_enter(before_present);
-            game.frame.fast_menu = false;
+            game.host->frame.fast_menu = false;
         }
-        while (game.frontend.quit == SHIP_FRONTEND_EXIT) VSync(0);
+        while (game.session.quit == SHIP_FRONTEND_EXIT) VSync(0);
         phase = PHASE_ELSEWHERE;
         ship_game_frontend_end(&game);
         ship_game_race_session(&game);
         bool restart = false;
+        if (!game.race_menu.watching && !practice) keep_progress();
         for (;;) {
             const LinkSettings *settings = &game.port_settings.values;
             if (link_video_v3(settings->input_devices))
                 racer_class_index = ship_race_projection_class(settings, race_split_screen, false);
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_SESSION_ENTER);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_SESSION_ENTER);
             if (enter) ship_race_demo_progress(&game, &race_to_play);
             if (!restart && !enter) ship_race_demo_capture(&game, &race_to_record);
             if (game.race_menu.watching) race_to_record = (LinkRaceSetup){0};
@@ -901,24 +1099,25 @@ static void game_main(void)
             ship_game_race_begin(&game);
             ship_game_race_scene(&game);
             ship_game_race_setup(&game);
-            ship_race_demo_seeds(&game, &race_to_record, enter ? &race_to_play : NULL);
-            const bool independent = enter || (capture_race && race_to_record.mode);
-            if (independent) ship_race_demo_reset_pulses(&game);
-            ship_game_race_restart(&game, game.frontend_result);
+            ship_race_demo_prepare(&game, &race_to_record, enter ? &race_to_play : NULL, capture_race);
+            if (enter) game.poll.clock = SHIP_DIRECT_RACE_CLOCK_MS;
+            ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
             /* Retail enters with whatever page its loading-screen flips left; G's
              * loading presents a different number of frames. A recorded start
              * carries that parity; every later flip is G's own. */
             if (race_start.instructions_lo || race_start.instructions_hi)
-                game.presentation.page = (uint16_t)(race_start.word[LINK_START_PAGE] >> 16 & 1);
+                game.host->presentation.page = (uint16_t)(race_start.word[LINK_START_PAGE] >> 16 & 1);
             if (enter) {
-                game.presentation.page = (uint16_t)race_to_play.page;
+                game.host->presentation.page = (uint16_t)race_to_play.page;
                 race_line_rephase = true;
             }
+            game.race.event_page = game.host->presentation.page;
             enter = false;
             if (!restart) ++race_starts;
             race_early = race_early_next;
             race_second = race_second_next;
-            const bool late = race_late_next, begun = race_begun_next;
+            late = race_late_next;
+            begun = race_begun_next;
             /* Retail spends fields between restart and start; G holds at its
              * line so the host can run its start and first update in E's line
              * turn. A recorded `begun` start: retail's start (8012324c) and the
@@ -928,11 +1127,23 @@ static void game_main(void)
              * them, until the line. */
             phase = PHASE_LINE;
             race_line_ready = race_to_record.mode != 0;
+#ifdef SHIP_LAB
+            if (race_view & LINK_RACE_LAB) game.race.replay.capture = false;
+#endif
+            if ((race_view & LINK_RACE_KEEP_GRID) && (race_line_ready || practice)) {
+                ImageVisit save = {.image = &grid_image};
+                if (!history_visit(&save)) results_clear();
+                else if (race_phase != 1) game.race.replay.capture = false;
+            }
+        replay_line:
             line_park();
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_START);
+            if (sample_game) semantic_native_sample(&game, SEM_AT_START);
             if (!begun) phase = PHASE_RACE;
-            restart = race_main(begun, late);
-            if (semantic_enabled) semantic_native_sample(&game, SEM_AT_SESSION_EXIT);
+        restored_race:
+            restart = history.entering ? race_main(false, false) : race_main(begun, late);
+            results_clear();
+            history_clear();
+            if (sample_game) semantic_native_sample(&game, SEM_AT_SESSION_EXIT);
             phase = PHASE_ELSEWHERE;
             if (restart) {
                 /* The usual in-place restart keeps old trails, weather and
@@ -941,8 +1152,12 @@ static void game_main(void)
                 ship_game_race_exit(&game, false);
             }
             ship_game_race_unload(&game);
-            if (game.race_menu.watching) {
+            if (game.race_menu.watching || practice) {
                 watch_end();
+                break;
+            }
+            if (race_browser_enter) {
+                race_browser_stop = false;
                 break;
             }
             if (restart) {
@@ -974,13 +1189,13 @@ static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame
 {
     /* Reduced input lag still controls sampling. Classic PAL follows the
      * display flip, not queued draws or the detached player's live pose. */
-    if (game.frame.classic_pal) {
+    if (game.host->frame.classic_pal) {
         flags &= ~(LINK_SCENE_EARLY_RACE | LINK_SCENE_EARLY_PAUSE);
         motion = false;
     }
     /* The scene on display is the one the frame queue last flipped to,
      * unless something put another display since. */
-    const ShipFrame *queue = &game.frame;
+    const ShipFrame *queue = &game.host->frame;
     const uint32_t shown = ship_psyz_display_puts() == queue->shown_puts ? queue->shown_scene : 0;
     if (flags & LINK_SCENE_DEFER) {
         const char *error = ship_scene_defer(shown);
@@ -1005,9 +1220,9 @@ static void scene_reply(SceneStream *stream, SceneReply *reply, LinkFrame *frame
             const SceneRacePlayer *player = &race_motion.player[view++];
             if (!player->view) continue;
             const unsigned port = i != race_primary_racer_index;
-            const ViewCamera *camera = game.race.director ? &game.race.watch[port].camera : racer->camera;
-            ship_game_sample_world(&game.game_renderer, shown, player->view - 1, camera,
-                                   !game.race.director && racer->visibility_override, player->camera);
+            const ViewCamera *camera = game.host->race_visual.director ? &game.host->race_visual.watch[port].camera : racer->camera;
+            ship_game_sample_world(&game.host->game_renderer, shown, player->view - 1, camera,
+                                   !game.host->race_visual.director && racer->visibility_override, player->camera);
         }
         ship_cpu_enter(before);
     }
@@ -1082,20 +1297,41 @@ static bool transfer_scene(const SceneReply *reply, const LinkFrame *frame, cons
            transfer((void *)video, (size_t)frame->video_pitch * frame->height, true);
 }
 
+#include "frozen_scene.h"
+#ifdef SHIP_LAB
+#include "../lab/telemetry.h"
+#endif
+
 int machine_g_main(int argc, char **argv, const MachineLink *link)
 {
     if (argc != 6 || strcmp(argv[3], "g") ||
-        (strcmp(argv[4], "none") && strcmp(argv[4], "semantic")) ||
+        (strcmp(argv[4], "none") && strcmp(argv[4], "semantic") && strcmp(argv[4], "mirror")) ||
         (strcmp(argv[5], "on") && strcmp(argv[5], "off"))) {
-        fprintf(stderr, "usage: ship3out-machine-g ASSETS DITHER g none|semantic MUSIC (started by ship3out)\n");
+        fprintf(stderr, "usage: ship3out-machine-g ASSETS DITHER g none|semantic|mirror MUSIC (started by ship3out)\n");
         return 2;
     }
     log_name("g");
     thread_link = link;
-#ifdef SHIP_PROCESSES
+#if defined(SHIP_LAB) && defined(SHIP_PROCESSES)
     if (!link) dev_host = getppid(); /* dev: */
 #endif
     semantic_enabled = strcmp(argv[4], "semantic") == 0;
+    /* Comparing two G views must not select E's director or SPU capture. */
+    sample_game = semantic_enabled || strcmp(argv[4], "mirror") == 0;
+    send_samples = sample_game;
+    /* dev: tools/sim_invariance.sh compares these across views. */
+    const char *sim_hash = getenv("SHIP3OUT_SIM_HASH");
+    if (sim_hash && *sim_hash) {
+        FILE *out = fopen(sim_hash, "w");
+        if (!out) {
+            fprintf(stderr, "[G] cannot write %s\n", sim_hash);
+            return 1;
+        }
+        setvbuf(out, NULL, _IOLBF, 0); /* complete lines even if the window stops G */
+        const char *detail = getenv("SHIP3OUT_SIM_HASH_DETAIL");
+        semantic_native_hash_to(out, detail && *detail && strcmp(detail, "0"));
+        sample_game = true;
+    }
     spu_write_reg_hook = capture_spu_reg;
     spu_write_ram_hook = capture_spu_ram;
     log_install();
@@ -1108,10 +1344,10 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             fprintf(stderr, "[G] cannot open %s: %s\n", image_path, job.error);
             return 1;
         }
-        if (!ship_game_open_source(&game, argv[1], &disc)) return 1;
+        if (!ship_game_open_source(&game, &game_host, argv[1], &disc)) return 1;
     } else
 #endif
-    if (!ship_game_open(&game, argv[1])) return 1;
+    if (!ship_game_open(&game, &game_host, argv[1])) return 1;
     uint8_t *spu_state = semantic_enabled ? malloc(spu_state_size()) : NULL;
     if (semantic_enabled && !spu_state) { fprintf(stderr, "[G] out of memory\n"); return 1; }
     bool cd_muted = strcmp(argv[5], "off") == 0;
@@ -1133,7 +1369,12 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             return 1;
         }
     }
-    game.frontend.card_auto = getenv("SHIP3OUT_CARD_AUTO") != NULL;
+    game.host->frontend.card_auto = getenv("SHIP3OUT_CARD_AUTO") != NULL;
+    clock_audit = getenv("SHIP3OUT_CLOCK_AUDIT") != NULL;
+#ifdef SHIP_LAB
+    LabTelemetry telemetry = {0};
+    if (!lab_telemetry_open(&telemetry)) return 1;
+#endif
     const char *trace = getenv("SHIP3OUT_TRACE"); /* dev: */
     if (trace) {
         race_trace = fopen(trace, "w");
@@ -1143,8 +1384,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     }
     if (!game_stack_start(game_main)) return 1;
     ship_psyz_field_boundary(field_boundary);
-    char hello = LINK_GAME_HELLO;
-    if (!transfer(&hello, 1, true)) return 1;
+    LinkHello hello = { .kind = LINK_GAME_HELLO, .protocol = LINK_PROTOCOL };
+    if (!transfer(&hello, sizeof hello, true)) return 1;
     raster_worker_start();
 
     LinkAsk ask;
@@ -1160,12 +1401,27 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
     const uint8_t *rgb = NULL;
     size_t rgb_bytes = 0;
     bool skipped_display = false;
-    while (transfer(&ask, sizeof ask, false)) {
+    uint32_t input_words = 0;
+    for (;;) {
+        const uint64_t waiting = (scene_flags & LINK_SCENE_PROFILE) ? ship_cpu_now() : 0;
+        if (!transfer(&ask, sizeof ask, false)) break;
+        const uint64_t wait_ns = waiting ? ship_cpu_now() - waiting : 0;
+        if (ask.scene_picture == LINK_PICTURE_FROZEN) {
+            SceneReply preview = {0};
+            uint32_t bytes = 0;
+            if (ship_scene_frozen(stream.serial, ask.scene_distance, frozen_view,
+                                  &preview.field, &preview.records, &preview.bytes))
+                bytes = sizeof preview.field + preview.bytes;
+            if (!transfer(&bytes, sizeof bytes, true) ||
+                (bytes && (!transfer(&preview.field, sizeof preview.field, true) ||
+                           !transfer((void *)preview.records, preview.bytes, true)))) break;
+            continue;
+        }
         if (ask.scene_picture == LINK_PICTURE_CHECKPOINT) {
             /* Check the Legacy scanout, not the possibly newer R scene. */
             if (skipped_display) {
                 int origin[2];
-                if (!ship_frame_redraw(game.frame.shown_scene, origin)) break;
+                if (!ship_frame_redraw(game.host->frame.shown_scene, origin)) break;
                 skipped_display = false;
             }
             const uint8_t *pixels = gpu_scanout();
@@ -1174,35 +1430,63 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             if (!transfer(&hash, sizeof hash, true)) break;
             continue;
         }
-        if (ask.scene_picture == LINK_PICTURE_FROZEN_RGB) {
-            /* The game stack is still suspended at the last reported field.
-             * Show the picture R shows; draw it if its draws were skipped. */
-            int origin[2];
-            if (!rgb) {
-                const ShipFrame *queue = &game.frame;
-                const uint32_t shown = ship_psyz_display_puts() == queue->shown_puts ? queue->shown_scene : 0;
-                if (ship_scene_on && (ship_frame_redraw(stream.serial, origin) || ship_frame_redraw(shown, origin)))
-                    rgb = gpu_scanout_at(origin[0], origin[1]);
-                else rgb = gpu_scanout();
+        const bool from_grid = (ask.race_demo & LINK_RACE_FROM_GRID) != 0;
+        const bool to_results = results_image.count && (ask.race_demo & LINK_RACE_STOP);
+        if (ask.rewind || from_grid || to_results) {
+            if (from_grid || to_results) {
+                history_clear();
+                if (!image_restore(to_results ? &results_image : &grid_image)) break;
+                if (to_results) {
+                    history.update = results_image.update;
+                    history.entering = returning_results = true;
+                    image_release(&results_image);
+                } else {
+                    replaying_grid = true;
+                    game.race_menu.watching = true;
+                    game.race.replay.capture = false;
+                    race_browser_second_pad = boot_second_pad;
+                }
+            } else if (!history_seek(ask.rewind, ask.race_demo)) {
+                LinkFrame error = {.detail = "Race rewind point unavailable"};
+                transfer(&error, sizeof error, true);
+                break;
             }
-            if (!rgb || !transfer((void *)rgb, rgb_bytes, true)) break;
-            continue;
+            /* A spectator restores the tape cursor, never takes control. */
+            if (ask.rewind && !(ask.race_demo & LINK_RACE_BLIND)) game.race_menu.practice = practice = true;
+            at_line = false;
+            phase = PHASE_RACE;
+            game_stack_stop();
+            if (!game_stack_start(game_main)) break;
+            ship_scene_rewind();
+            race_motion_serial = 0;
+            stream = (SceneStream){0};
+            xa_tick = ship_psyz_clock()->ticks;
+            xa_remainder = 0;
+        } else if ((ask.race_demo & LINK_RACE_HISTORY) && !history.disabled &&
+                   (phase == PHASE_RACE || at_line) && !game.frontend_result) {
+            if (!history.words) history.words = calloc(LINK_HISTORY_WORDS, sizeof *history.words);
+            if (history.words) {
+                ++history.word;
+                if (history.word > history.latest) history.latest = history.word;
+                while (history.count && history.word - history_at(0)->word >= LINK_HISTORY_WORDS) {
+                    image_release(history_at(0));
+                    history.first = (history.first + 1) % HISTORY_COUNT;
+                    --history.count;
+                }
+            }
         }
-        if (ask.scene_picture == LINK_PICTURE_FROZEN_SCENE) {
-            LinkFrame frozen = {
-                .ok = 1, .frame = frame.frame, .phase = frame.phase, .loading = frame.loading,
-                .width = frame.width, .height = frame.height, .rgb24 = frame.rgb24,
-                .picture = LINK_PICTURE_NONE,
-            };
-            SceneReply reply = {0};
-            if (ship_scene_on)
-                scene_reply(&stream, &reply, &frozen, scene_flags & ~LINK_SCENE_DEFER, frame.next_event_ticks != 0);
-            const uint8_t *video = scene_video(&stream, &reply, &frozen);
-            if (!transfer(&frozen, sizeof frozen, true) || !transfer_scene(&reply, &frozen, video)) break;
-            continue;
+    replay_word:
+        if (history.word) history_input(&ask);
+        if ((ask.race_demo & LINK_RACE_PRACTICE) && !(ask.race_demo & LINK_RACE_ENTER) &&
+            phase == PHASE_RACE) {
+            game.race_menu.practice = practice = true;
+#ifdef SHIP_LAB
+            if (ask.race_demo & LINK_RACE_LAB) game.race_menu.watching = false;
+#endif
         }
-        ShipRecordingBrowser *browser = &game.frontend.recordings;
-        if (ask.race_demo & LINK_RACE_REJECT) browser->notice = "INVALID RECORDING";
+        ++input_words;
+        ShipRecordingBrowser *browser = &game.host->frontend.recordings;
+        if (ask.race_demo & LINK_RACE_REJECT) browser->notice = PORT_FE_INVALID_RECORDING;
         if (ask.race_demo & LINK_RACE_ENTER) {
             if (!transfer(&race_to_play, sizeof race_to_play, false)) break;
             const bool from_browser = (ask.race_demo & LINK_RACE_BROWSER) != 0;
@@ -1229,17 +1513,20 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                 ship_trial_close(race_ghost);
                 free(race_ghost);
                 race_ghost = NULL;
-                browser->notice = "INVALID TIME TRIAL GHOST";
+                browser->notice = PORT_FE_INVALID_GHOST;
             } else if (from_browser) {
+                practice_enter = (ask.race_demo & LINK_RACE_PRACTICE) != 0;
+                if (phase == PHASE_RACE) race_browser_stop = true;
                 race_browser_enter = true;
                 race_browser_second_pad = (ask.race_demo & LINK_RACE_SECOND_PAD) != 0;
             }
         }
-        if ((ask.race_demo & LINK_RACE_STOP) && (game.race_menu.watching || race_browser_enter))
+        if (!to_results && (ask.race_demo & LINK_RACE_STOP) && (practice || game.race_menu.watching || race_browser_enter))
             race_browser_stop = true;
         ship_cpu_begin((ask.scene_flags & LINK_SCENE_PROFILE) != 0);
         gpu_list_profile = ship_cpu_profile.enabled ? profile_raster : NULL;
         scene_flags = ask.scene_flags;
+#ifdef SHIP_LAB
         /* dev: snapshots; a restored machine takes the next ask */
         if (ask.dev & (DEV_SAVE | DEV_LOAD) && DEV_SLOT(ask.dev) >= DEV_SLOTS) abort();
         pid_t snapshot = 0;
@@ -1263,28 +1550,35 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             continue;
         }
 #endif
-        if (ask.scene_distance != scene_distance) {
+#endif
+        /* A VBlank can intervene between recording a view and submitting
+         * it. A new bank invalidates the recorder's open camera; wait for
+         * the next field rather than request an OT we did not build. */
+        if (ask.scene_distance != scene_distance && !game.host->renderer.scratch_only) {
             const bool was_on = ship_scene_on;
             scene_distance = ask.scene_distance;
             ship_scene_enable(scene_distance);
             /* A field boundary can fall between two race substeps. Never
              * carry supplemental births into an Original scene. */
-            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.full_effects = NULL;
+            if (!ship_scene_classic_full && !ship_scene_full_world()) game.race.signals->full_effects = NULL;
             if (ship_scene_on != was_on) {
                 gpu_texture_hook = ship_scene_on ? ship_scene_texture : NULL;
                 if (ship_scene_on) {
                     gpu_observe_vram();
                     /* Capture was off. Clear old trail samples so a strip
                      * can't connect positions from before the gap. */
-                    memset(game.race.scene_trails, 0, sizeof game.race.scene_trails);
-                    memset(game.race.scene_trail_samples, 0, sizeof game.race.scene_trail_samples);
+                    memset(game.race.visual->scene_trails, 0, sizeof game.race.visual->scene_trails);
+                    memset(game.race.visual->scene_trail_samples, 0, sizeof game.race.visual->scene_trail_samples);
                 }
             }
         }
         skip_scene_draw = ask.scene_picture == LINK_PICTURE_NONE;
-        game.frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
-        game.frame.retain_picture = (ask.scene_flags & LINK_SCENE_RETAIN_PICTURE) != 0;
-        game.frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
+        seek_only = (scene_flags & LINK_SCENE_SEEK) != 0;
+        game.host->frame.skip_scene_ui = skip_scene_draw && !ship_scene_classic;
+        if (!game.host->renderer.scratch_only)
+            game.host->frame.legacy_checkpoints = (ask.scene_flags & LINK_SCENE_CHECKPOINTS) != 0;
+        game.host->frame.classic_pal = (ask.scene_flags & LINK_SCENE_CLASSIC_PAL) != 0;
+        game.host->race_visual.director_clearance = (ask.race_demo & LINK_RACE_DIRECTOR_CLEARANCE) != 0;
         race_steps_requested = ask.race_steps;
         if (race_steps_requested > LINK_RACE_MAX_STEPS) abort();
         immediate_race_input = (ask.scene_flags & LINK_SCENE_EARLY_RACE) != 0;
@@ -1311,7 +1605,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         /* A request may not reach the menu's input handler this field. */
         const bool accepts_tap = phase == PHASE_MENU ||
             (phase == PHASE_RACE && race_countdown_state.halt == 1 && !race_countdown_state.run_on);
-        if (!accepts_tap || ask.menu_tap) game.frontend.menu_tap = accepts_tap ? ask.menu_tap : 0;
+        if (!accepts_tap || ask.menu_tap) game.session.menu_tap = accepts_tap ? ask.menu_tap : 0;
         if (ask.settings.flags & LINK_SETTINGS_ENABLED) {
             const bool mute = !(ask.settings.flags & LINK_SETTINGS_MUSIC);
             if (mute != cd_muted) spu_set_cd_muted(cd_muted = mute);
@@ -1348,6 +1642,16 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
                            controllers->axes[0], (uint16_t)controllers->airbrakes, (controllers->rumble & 1) != 0);
         ship_psyz_pad_input(1, second_pad && !(ask.dev & DEV_UNPLUG(1)), (uint16_t)(ask.pad >> 16),
                            controllers->axes[1], (uint16_t)(controllers->airbrakes >> 16), (controllers->rumble & 2) != 0);
+        if (ask.settings.race_timing == LINK_TIMING_SIMULATION) {
+            /* A field resumes before its SDK poll. A substep resumes at its
+             * simulation timestamp, not the next VBlank. */
+            ship_race_offer(&game.reports, (ShipRaceReport){
+                .at = ship_race_compat_stamp(&game.race_clock, race_sample != 0),
+                .held = ask.pad, .axes = {controllers->axes[0], controllers->axes[1]},
+                .brakes = controllers->airbrakes,
+                .connected = {!(ask.dev & DEV_UNPLUG(0)), second_pad && !(ask.dev & DEV_UNPLUG(1))},
+            }, !race_sample);
+        }
         spu_write_count = spu_uploads = 0;
         spu_writes_lost = false;
         ShipCpuPhase before_audio = ship_cpu_enter(SHIP_CPU_AUDIO);
@@ -1356,39 +1660,33 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         ship_cpu_enter(ship_cpu_profile.game_phase);
         capture_race = (ask.race_demo & LINK_RACE_CAPTURE) != 0;
         game.race_menu.save_status = ask.race_demo & (LINK_RACE_SAVE_READY | LINK_RACE_SAVED | LINK_RACE_SAVE_ERROR);
+        game.race_menu.native_replay = grid_image.count && !results_image.count &&
+                                       (ask.race_demo & LINK_RACE_KEEP_GRID);
         if (!game.race_menu.save_status) game.race_menu.save_offered = false;
-        game.race_menu.director = (ask.race_demo & LINK_RACE_DIRECTOR) != 0;
-        game.race_menu.hide_hud = (ask.race_demo & LINK_RACE_HIDE_HUD) != 0;
+        race_view = ask.race_demo;
         game.race_menu.blind = (ask.race_demo & LINK_RACE_BLIND) != 0;
         game.race_menu.resume = ask.resume;
         game.race_menu.updates = 0;
         game.physics_steps = 0;
         game.race_menu.resumed = (LinkRaceResume){0};
+#ifdef SHIP_LAB
+        lab_telemetry_begin(&telemetry);
+#endif
         game_stack_resume();
         const ShipPsyzClock *clock = ship_psyz_clock();
         /* E's phase reads 80194b90: race exit (8012bffc) setting it to 0x63
          * ends E's race part before the exit's mute and music fade. Menu
          * input waits for G's front end to name a screen. */
         const LinkPhase shown = phase == PHASE_RACE && race_phase == 99 ? PHASE_MENU : phase;
-        uint32_t until = 0;
-        if (race_tick_busy) {
-            /* SDK work in this tick crossed VBlank. Finish the tick before
-             * waiting for the next field or simulation deadline. */
-            until = 1;
-        } else if (race_deadline || race_sample) {
-            uint64_t next = clock->next_field;
-            if (race_deadline && race_deadline < next) next = race_deadline;
-            /* Resume immediately if SDK work crossed the deadline. Zero
-             * is reserved for legacy field-only pacing. */
-            until = next > clock->ticks ? (uint32_t)(next - clock->ticks) : 1;
-        }
+        const uint32_t until = ship_race_wake_delay(&schedule, race_tick_busy, race_sample != 0,
+                                                    clock->ticks, clock->next_field);
         before_audio = ship_cpu_enter(SHIP_CPU_AUDIO);
         const uint32_t spu_frames = (uint32_t)spu_take(spu_pcm, LINK_MAX_AUDIO);
         ship_cpu_enter(before_audio);
         frame = (LinkFrame){
             .ok = 1, .frame = (uint32_t)clock->fields,
             .phase = shown,
-            .screen = phase == PHASE_MENU ? browser->open ? LINK_SCREEN_RECORDINGS : (uint32_t)game.frontend.screen
+            .screen = phase == PHASE_MENU ? browser->open ? LINK_SCREEN_RECORDINGS : (uint32_t)game.host->frontend.screen
                                          : UINT32_MAX,
             .race_clock = (uint32_t)game.race.timing.ticks,
             .instructions_lo = (uint32_t)clock->ticks,
@@ -1397,32 +1695,58 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             .spu_writes = spu_write_count, .spu_uploads = spu_uploads,
             .spu_state_bytes = semantic_enabled && ask.spu_state ? (uint32_t)spu_state_size() : 0,
             .race_tick = race_sample, .next_event_ticks = until,
+            .history_word = history.word, .history_first = history_first(),
+            .history_witness = history.word && shown == PHASE_RACE ? race_witness() : 0,
             .physics_steps = game.physics_steps,
             .display_serial = ship_psyz_display_puts(),
             .starts = race_starts, .restarts = race_restarts, .halt = race_countdown_state.halt,
             /* The scanout can still show the menu after halt clears. R's
              * scene reply replaces this with its own (possibly earlier) flip. */
-            .pause_picture = ship_psyz_display_puts() == game.frame.shown_puts && game.frame.shown_pause,
+            .pause_picture = ship_psyz_display_puts() == game.host->frame.shown_puts && game.host->frame.shown_pause,
             .finishes = race_finishes,
-            .loading = game.frame.shown_loading,
-            .game_flags = game.frontend.quit == SHIP_FRONTEND_EXIT ? LINK_GAME_EXIT : 0,
+            .loading = game.host->frame.shown_loading,
+            .game_flags = game.session.quit == SHIP_FRONTEND_EXIT ? LINK_GAME_EXIT : 0,
             .settings = settings->changed ? settings->values : (LinkSettings){0},
             .adapter_edit = settings->adapter_edit,
             .input_command = settings->input_command,
+#ifdef SHIP_LAB
             .pid = (uint32_t)getpid(), .snapshot = (uint32_t)snapshot, /* dev: */
+#endif
             .resumed = game.race_menu.resumed,
         };
+#ifdef SHIP_LAB
+        if (telemetry.file && (ask.race_demo & LINK_RACE_BLIND) &&
+            !lab_telemetry_sample(&telemetry, &frame, clock)) {
+            lab_telemetry_close(&telemetry);
+            return 1;
+        }
+#endif
         if (phase == PHASE_MENU && browser->open && !race_browser_enter) {
             frame.game_flags |= LINK_GAME_RECORDING_BROWSER;
             if (browser->request) frame.game_flags |= LINK_GAME_PLAY_RECORDING;
         }
         if (game.race_menu.watching) frame.game_flags |= LINK_GAME_WATCHING_RECORDING;
+        else if (results_image.count) frame.game_flags |= LINK_GAME_REPLAY_RESULT;
         if (game.race_menu.save_requested) {
             frame.game_flags |= LINK_GAME_SAVE_RECORDING;
             game.race_menu.save_requested = false;
         }
         if (race_line_ready) {
             race_line_ready = false;
+            /* A session tape has no race header. Export the initial selection,
+             * seeds and tape offset at the line, without enabling recording. */
+            const char *setup_path = getenv("SHIP3OUT_RACE_SETUP");
+            if (setup_path && *setup_path && race_starts == 1 && !race_restarts) {
+                ShipSimStart setup = {.setup = race_to_record, .clock = game.poll.clock,
+                                      .bios_seed = game.bios_random.state, .input_words = input_words};
+                ship_race_demo_line(&game, &setup.setup);
+                setup.setup.pal_phase = ship_psyz_field_phase();
+                FILE *out = fopen(setup_path, "wb");
+                if (!out || fwrite(&setup, sizeof setup, 1, out) != 1 || fclose(out)) {
+                    perror(setup_path);
+                    abort();
+                }
+            }
             if (capture_race) {
                 ship_race_demo_line(&game, &race_to_record);
                 race_to_record.pal_phase = ship_psyz_field_phase();
@@ -1430,14 +1754,14 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             }
         }
         /* `kept` is set at startup; only changes after it are the player's. */
-        if ((ask.original.present & LINK_ORIGINAL_KEEP) && settings->kept.present) {
+        if (!practice && (ask.original.present & LINK_ORIGINAL_KEEP) && settings->kept.present) {
             LinkOriginal now;
             ship_settings_original_read(&game, &now);
             if (memcmp(&now, &settings->kept, sizeof now)) settings->kept = frame.original = now;
         }
-        if (!game.race_menu.watching && !ship_game_autosave(&game))
+        if (!practice && !game.race_menu.watching && !ship_game_autosave(&game))
             log_printf(stderr, LOG_WARNING, "[G] cannot save the game on the card\n");
-        const ShipFrontendRuntime *front = &game.frontend;
+        const ShipFrontendRuntime *front = &game.host->frontend;
         const bool paused = phase == PHASE_RACE && frame.halt == 1 && !race_countdown_state.run_on;
         if (second_pad &&
             ((phase == PHASE_MENU && ship_frontend_return(2, front->screen, front->pages[13].selected,
@@ -1501,14 +1825,24 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             xa_pcm[i] = (int16_t)(xa_pcm[i] * volume / 0x4000);
         ship_cpu_enter(before_audio);
         const uint8_t *semantic = NULL;
-        if (semantic_enabled)
-            frame.semantic_bytes = (uint32_t)semantic_native_take(&semantic);
+        const size_t sampled = sample_game ? semantic_native_take(&semantic) : 0;
+        if (send_samples) frame.semantic_bytes = (uint32_t)sampled;
         SceneReply reply = {0};
         if (ship_scene_on) scene_reply(&stream, &reply, &frame, scene_flags, frame.race_tick != 0);
         skipped_display = reply.skipped_draw;
+        if (history.target) {
+            if (history.word < history.target && frame.ok) {
+                ++history.word;
+                gpu_discard_scanout();
+                ship_cpu_finish(&frame.cpu_profile);
+                goto replay_word;
+            }
+            history.target = 0;
+            frame.spu_frames = frame.xa_frames = 0;
+        }
         /* Still here before this field's pad, DMA and VBlank callbacks. */
         rgb = NULL;
-        frame.picture = !ship_scene_on ? LINK_PICTURE_RGB :
+        frame.picture = seek_only ? LINK_PICTURE_NONE : !ship_scene_on ? LINK_PICTURE_RGB :
                         reply.skipped_draw || ((reply.field.head.flags & SCENE_FIELD_CLASSIC) &&
                                                ask.scene_picture != LINK_PICTURE_RGB) ? LINK_PICTURE_NONE :
                         ship_scene_classic ? LINK_PICTURE_RGB : ask.scene_picture;
@@ -1525,7 +1859,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
         frame.height = (uint32_t)height;
         frame.rgb24 = gpu_display_rgb24();
         const uint8_t *video = scene_video(&stream, &reply, &frame);
-        const ShipFrame *queue = &game.frame;
+        const ShipFrame *queue = &game.host->frame;
         const LinkMenu *menu = &queue->menu_shown.menu;
         if (ship_psyz_display_puts() == queue->shown_puts) {
             frame.menu_glyphs = queue->menu_shown.count;
@@ -1545,6 +1879,7 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             }
         }
         const size_t menu_bytes = link_menu_bytes(frame.menu_glyphs, frame.menu_view);
+        if (send_menu_font) frame.game_flags |= LINK_GAME_MENU_FONT;
         rgb_bytes = (size_t)width * height * 3;
         if (frame.picture == LINK_PICTURE_HASH) {
             const uint64_t hash = link_picture_hash(rgb, rgb_bytes);
@@ -1552,6 +1887,8 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             frame.hash_hi = (uint32_t)(hash >> 32);
         }
         ship_cpu_finish(&frame.cpu_profile);
+        if (frame.cpu_profile.samples)
+            frame.cpu_profile.wait_ns = wait_ns > UINT32_MAX ? UINT32_MAX : (uint32_t)wait_ns;
         gpu_list_profile = NULL;
         if (!transfer(&frame, sizeof frame, true) ||
             !transfer((void *)rgb, frame.picture == LINK_PICTURE_RGB ? rgb_bytes : 0, true) ||
@@ -1562,19 +1899,29 @@ int machine_g_main(int argc, char **argv, const MachineLink *link)
             !transfer(spu_state, frame.spu_state_bytes, true) ||
             !transfer_scene(&reply, &frame, video) ||
             !transfer((void *)menu, menu_bytes, true)) break;
+        if (send_menu_font) {
+            if (!transfer(game.host->frame.menu_pending.menu.shapes, LINK_MENU_LETTERS * sizeof(LinkMenuShape), true)) break;
+            send_menu_font = false;
+        }
         if (frame.game_flags & LINK_GAME_PLAY_RECORDING) {
             browser->request = false;
             if (!transfer(browser->files[browser->selected].name, LINK_RECORDING_NAME, true)) break;
         }
         if (frame.race_setup) {
-            ShipTrial *trial = &game.frontend.trial;
+            ShipTrial *trial = &game.session.trial;
             if (!transfer(&race_to_record, sizeof race_to_record, true) ||
                 (race_to_record.ghost_bytes && (!transfer(trial->image, sizeof trial->image, true) ||
                  !transfer(trial->poses, trial->pose_count * sizeof *trial->poses, true)))) break;
         }
     }
     raster_worker_stop();
-    if (!game.race_menu.watching && !ship_game_autosave(&game))
+#ifdef SHIP_LAB
+    if (!lab_telemetry_close(&telemetry)) return 1;
+#endif
+    history_clear();
+    if (results_image.count) image_restore(&results_image);
+    results_clear();
+    if (!practice && !game.race_menu.watching && !ship_game_autosave(&game))
         log_printf(stderr, LOG_WARNING, "[G] cannot save the game on the card\n");
     ship_psyz_field_boundary(NULL);
     ship_video_close();

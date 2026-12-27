@@ -1,16 +1,19 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effect_scene_sprite.h"
 #include "effect_simulation.h"
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+#endif
 
-static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor[3], const POLY_FT4 *texture,
-                        uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
+static void scene_event(const ShipEffects *ctx, unsigned i, unsigned id, uint16_t lifetime, const int32_t anchor[3],
+                        const POLY_FT4 *texture, uint32_t color, int32_t size, const uint32_t *xy, uint32_t pool)
 {
-    const unsigned id = ctx->events[i].id;
     const Gte *g = ctx->renderer->gte;
     SceneEffect draw;
     if (!xy && id == 4) {
         draw = (SceneEffect){.kind = SCENE_EFFECT_SIZED, .corners = 4,
-            .sprite.scale = {.mode = SCENE_SIZE_SMOKE, .size = size, .dqa = g->dqa, .dqb = g->dqb}};
+            .sprite.scale = {.mode = SCENE_SIZE_SMOKE, .size = size,
+                             .dqa = (int16_t)gte_read_ctrl(g, 27), .dqb = (int32_t)gte_read_ctrl(g, 28)}};
         memcpy(draw.sprite.anchor, anchor, sizeof draw.sprite.anchor);
     } else {
         const int32_t offset = -(size >> 1);
@@ -18,8 +21,7 @@ static void scene_event(const ShipEffects *ctx, unsigned i, const int32_t anchor
     }
     if (id == 3 || id == 4) draw.space |= SCENE_EFFECT_VOLUME;
     if (ctx->event_lifetimes || !xy)
-        draw.motion_key = SCENE_EFFECT_KEY_EVENT | pool | (i << 16) |
-                          (ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0);
+        draw.motion_key = SCENE_EFFECT_KEY_EVENT | pool | (i << 16) | lifetime;
     if (texture) {
         ship_effect_sprite_material(&draw, texture, color);
     } else {
@@ -57,17 +59,41 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
     if (!pool) ship_effect_camera(ctx);
     ship_effect_texture(&templates[0], ctx->event_texture, 1);
     ship_effect_texture(&templates[1], ctx->event_texture_two, 1);
-    for (unsigned i = 0; i < *ctx->event_mask; ++i) {
-        EventRec48 *record = &ctx->events[i];
-        if (!record->active)
-            continue;
+    const unsigned mask = *ctx->event_mask;
+    unsigned count = mask;
+    const ShipPoolSample *sample = ctx->pool_sample;
+#ifdef SHIP_PSX
+    if (sample) count = sample->used;
+#endif
+    for (unsigned n = 0; n < count; ++n) {
+#ifdef SHIP_PSX
+        const unsigned entry = sample ? sample->active[n] : n;
+        const unsigned i = (uint8_t)entry;
+#else
+        const unsigned i = n;
+#endif
+        const EventRec48 *record = &ctx->events[i];
+        const unsigned offset = sample ? (i - sample->first) & mask : 0;
+        const bool replaced = sample && offset < sample->count;
+        if (replaced) record = &sample->previous[offset];
+        if (!record->active) continue;
+        uint16_t lifetime = ctx->event_lifetimes ? ctx->event_lifetimes[i] : 0;
+#ifndef SHIP_PSX
+        if (replaced) lifetime = sample->lifetimes[offset];
+#endif
         unsigned id = record->id;
+        bool spark = record->pad_2c;
+#ifdef SHIP_PSX
+        if (sample) spark = entry & 0x100;
+#else
+        if (sample && !pool) spark = sample->sparks[i / 32] & (1u << (i % 32));
+#endif
         /* GP0 quantizes each puff before additive blending. At 8x the
          * divided tint is nearly black even on a white texel. Draw one
          * retail-strength sample per PAL update, keeping all samples in R.
          * A new slot not yet counted by the first substep was born at PAL. */
         const bool smoke = id == 4 && births;
-        const bool extra = smoke && births->event_seen[i] == ctx->event_lifetimes[i] &&
+        const bool extra = smoke && births->event_seen[i] == lifetime &&
                            (births->event[i] & SHIP_EFFECT_PHASE);
         const bool remastered = ship_scene_on && !ship_scene_classic;
         if (extra && !remastered)
@@ -80,9 +106,10 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
             if (id < 6) {
                 const uint32_t color = ship_effect_fade(&fade_gte, remastered ? record->src_word : tint,
                                                         record->word_24);
-                scene_event(ctx, i, anchor, id < 2 ? NULL : &templates[id == 4], color, record->stack_arg2, NULL, pool);
+                scene_event(ctx, i, id, lifetime, anchor, id < 2 ? NULL : &templates[id == 4], color,
+                            record->stack_arg2, NULL, pool);
             }
-            if (record->pad_2c) scene_spark(ctx, i, anchor, NULL, pool);
+            if (spark) scene_spark(ctx, i, anchor, NULL, pool);
         }
         if (pool) continue;
         /* Retail outcomes: 0-2 axis out of range, 3 culled, 4 drawn. */
@@ -91,9 +118,20 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
             bool textured = id >= 2;
             void *packet = renderer->packets;
             renderer->packets += textured ? sizeof(POLY_FT4) : sizeof(POLY_F4);
+#ifndef SHIP_PSX
             if (textured)
                 ship_effect_uv(packet, &templates[id == 4]);
+#endif
             outcome = ship_effect_project_axis(ctx, record->data);
+#ifdef SHIP_PSX
+            /* An out-of-range axis leaves COP2 and scratch untouched.
+             * The spark at this same position would fail identically.
+             * Preserve both packet slots, but don't fill unlinked UVs. */
+            if (outcome != 3) {
+                if (spark) renderer->packets += sizeof(LINE_F2);
+                continue;
+            }
+#endif
             if (outcome == 3) {
                 ctx->scratch[5] = id == 4 ? gte_read_data(g, 8) : gte_read_ctrl(g, 31);
                 bool visible =
@@ -114,6 +152,9 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     ShipOrderingTag *bucket = renderer->ot + (ctx->scratch[4] >> 6);
                     if (textured) {
                         POLY_FT4 *p = packet;
+#ifdef SHIP_PSX
+                        ship_effect_uv(p, &templates[id == 4]);
+#endif
                         setlen(p, 9);
                         setcode(p, 0x2e);
                         setRGB0(p, color, color >> 8, color >> 16);
@@ -123,7 +164,12 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     } else {
                         POLY_F4 *p = packet;
                         setlen(p, 5);
+#ifdef SHIP_DS3D
+                        /* Only id 1 carries explicit subtractive draw-mode packets. */
+                        setcode(p, id == 1 ? 0x2a : DS3D_ADD_F4);
+#else
                         setcode(p, 0x2a);
+#endif
                         setRGB0(p, color, color >> 8, color >> 16);
                         setXY4(p, sx - half, sy - half, sx - half + size, sy - half, sx - half,
                                sy - half + size, sx - half + size, sy - half + size);
@@ -143,13 +189,14 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     if (smoke && !extra && remastered)
                         color = ship_effect_fade(g, record->src_word, record->word_24);
                     if (observe && !full)
-                        scene_event(ctx, i, anchor, textured ? packet : NULL, color, size, ctx->scratch + 3, 0);
+                        scene_event(ctx, i, id, lifetime, anchor, textured ? &templates[id == 4] : NULL,
+                                    color, size, ctx->scratch + 3, 0);
                     else if (verify)
                         ship_effect_sprite_check(ctx, anchor, "event sprite");
                 }
             }
         }
-        if (record->pad_2c) {
+        if (spark) {
             LINE_F2 *line = (void *)renderer->packets;
             renderer->packets += sizeof *line;
             line_outcome = 1 + ship_effect_project_axis(ctx, record->data);
@@ -165,7 +212,6 @@ static void draw_events(ShipEffects *ctx, const ShipEffectBirths *births, uint32
                     ship_renderer_link(renderer->ot + (ctx->scratch[4] >> 6), line);
                     if (observe && !full) scene_spark(ctx, i, anchor, ctx->scratch + 3, 0);
                     else if (verify) ship_effect_sprite_check(ctx, anchor, "event spark");
-                    record->pad_2c = 0;
                 }
             }
         }

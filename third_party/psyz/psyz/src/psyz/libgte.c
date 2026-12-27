@@ -29,6 +29,7 @@
 
 /* One physical register file shared with the native game renderer. */
 #include "gte_state.h"
+#include "psyz_memory.h"
 static Gte sdk_gte;
 static Gte *psyz_gte = &sdk_gte;
 
@@ -1214,6 +1215,15 @@ long ReadGeomScreen(void) { return (short)H; }
 
 static MATRIX s_matrixStack[20];
 static int s_matrixStackDepth = 0;
+
+bool ship_psyz_gte_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* The game visits its own bound register file. Keep the SDK's fallback
+     * registers and PushMatrix stack, never the current binding. */
+    return visit(ctx, &sdk_gte, sizeof sdk_gte) &&
+           visit(ctx, s_matrixStack, sizeof s_matrixStack) &&
+           visit(ctx, &s_matrixStackDepth, sizeof s_matrixStackDepth);
+}
 
 void PushMatrix(void) {
     if (s_matrixStackDepth >= LEN(s_matrixStack)) {

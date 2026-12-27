@@ -1,6 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "texture_store.h"
+#ifndef SHIP_NO_DISPLAY
 #include "frame.h"
+#endif
 #include "asset.h"
 #include "ship_abort.h"
 #include <stdio.h>
@@ -16,7 +18,11 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
         palette[i] = ship_asset_u16(bytes + 12 + i * 2);
         pixels[i] = ship_asset_u16(bytes + pixel_offset + i * 2);
     }
+#ifdef SHIP_PSX
+    QuadTextureResource *texture = psx_alloc_texture();
+#else
     QuadTextureResource *texture = ship_heap_alloc_rear(ship_active_heap, sizeof *texture);
+#endif
     if (!texture) abort();
     texture->header.component_0_or_depth = type;
     if (!type && (u32)(pixels[0] - 1) < 2) {
@@ -53,11 +59,13 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
                 pixels[0] = (u16)(pixels[0] + pixel_shift[0]); pixels[1] = (u16)(pixels[1] + pixel_shift[1]);
             }
         }
+#ifndef SHIP_NO_DISPLAY
         for (unsigned i = 0; i < 16; ++i) {
             u16 color = ship_asset_u16(bytes + 20 + i * 2);
             if ((color & 0x7c00) >= 0x7b81 && !(color & 0x3e0) && ((color & 31) << 3) >= 248)
                 ship_asset_put16(bytes + 20 + i * 2, 0);
         }
+#endif
     } else if (!pixels[0] && !pixels[1]) {
         fputs("texture: cannot auto-place an 8bpp image\n", stderr); abort();
     }
@@ -69,19 +77,30 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
     texture->header.component_1_or_tpage = (u16)(page | (type ? 0x80 : 0) | ((u32)(s32)blend << 5));
     texture->header.component_2_or_clut = (u16)(((u32)palette[1] << 6) | ((s16)palette[0] >> 4));
     ship_texture_geometry(texture, palette, pixels, type ? 2 : 4);
+#ifndef SHIP_NO_DISPLAY
     RECT rect = {(s16)palette[0], (s16)palette[1], (s16)palette[2], (s16)palette[3]};
-    ship_frame_upload(ship_frame_current, &rect, bytes + 20);
+    if (ship_texture_transfer) ship_texture_transfer(&rect, bytes + 20);
+#endif
     if (!type && alternate == 1) {
         if (store->alternate_count < 0 || (size_t)store->alternate_count >= store->alternate_capacity) abort();
+#ifndef SHIP_NO_DISPLAY
         for (unsigned i = 0; i < 16; ++i)
             ship_asset_put16(bytes + 20 + i * 2, ship_asset_u16(bytes + 20 + i * 2) | 0x8000);
+#endif
         TexturePositionPair *position = &store->alternate_palettes[store->alternate_count];
         position->palette_x = texture_palette_cursor_x; position->palette_y = texture_palette_cursor_y;
+#ifndef SHIP_NO_DISPLAY
         rect.x = texture_palette_cursor_x; rect.y = texture_palette_cursor_y;
+#endif
         texture_palette_cursor_x = (u16)(texture_palette_cursor_x + 16);
         if ((s16)texture_palette_cursor_x >= 1024) { texture_palette_cursor_x = 960; texture_palette_cursor_y = position->palette_y + 1; }
-        ship_frame_upload(ship_frame_current, &rect, bytes + 20); ++store->alternate_count;
+#ifndef SHIP_NO_DISPLAY
+        if (ship_texture_transfer) ship_texture_transfer(&rect, bytes + 20);
+#endif
+        ++store->alternate_count;
     }
+#ifndef SHIP_NO_DISPLAY
+    if (!ship_texture_transfer) return texture;
     u8 *image = bytes + pixel_offset + 8;
     if ((flags >> 31) && store->mirror) {
         for (s32 y = 0; y < (s16)pixels[3]; ++y) {
@@ -95,6 +114,7 @@ QuadTextureResource *ship_texture_load(ShipTextureStore *store, void *data, s16 
         }
     }
     rect = (RECT){(s16)pixels[0], (s16)pixels[1], (s16)pixels[2], (s16)pixels[3]};
-    ship_frame_upload(ship_frame_current, &rect, image);
+    ship_texture_transfer(&rect, image);
+#endif
     return texture;
 }

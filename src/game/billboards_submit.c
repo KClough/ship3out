@@ -1,5 +1,6 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "billboards.h"
+#ifndef SHIP_NO_DISPLAY
 #include "scene_effect.h"
 #include <stddef.h>
 #include <string.h>
@@ -62,11 +63,23 @@ void ship_billboards_prepare(ShipBillboards *scene)
     if (scene->loaded && ship_scene_eager_world()) prepare_loaded(scene);
 }
 
+void ship_billboards_sample(ShipBillboards *scene, unsigned slot)
+{
+    const ShipWatchVisibility *watch = scene->watch;
+    const u32 *seen = watch ? watch->seen[slot] : NULL;
+    for (s32 i = 0; i < scene->loaded; ++i) {
+        QuadRecord *record = &scene->records[i];
+        const bool visible = seen ? ship_circuit_object_seen(seen, scene->owner_indices[i])
+                                  : ship_track_object_stamp(record->owner) == (u32)scene->stamp;
+        if (visible) record->flags |= 0x8000;
+        else record->flags &= 0x7fff;
+    }
+}
+
 void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
                            const ViewCamera *camera)
 {
-    const int lights = scene->light_count;
-    scene->light_count = 0;
+    const unsigned lights = scene->light_count;
     if (scene->count <= 0 && !lights) {
         return;
     }
@@ -79,11 +92,6 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
         copy = *renderer;
         copy.gte = &scratch;
         renderer = &copy;
-    }
-    for (s32 i = 0; i < scene->loaded; ++i) {
-        QuadRecord *record = &scene->records[i];
-        if (ship_track_object_stamp(record->owner) == (u32)scene->stamp) record->flags |= 0x8000;
-        else record->flags &= 0x7fff;
     }
     const TransformObject *root = (const TransformObject *)camera->object->rotation;
     while (root->parent) root = root->parent;
@@ -98,7 +106,7 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
         const bool original_distance = ship_scene_original_distance();
         const SceneEffect *loaded = scene->loaded && ship_scene_full_world() ? prepare_loaded(scene) : NULL;
         view = ship_scene_effect_camera(renderer->gte);
-        for (int32_t i = 0; i < scene->count + lights; i++) {
+        for (int32_t i = 0; i < scene->count + (int)lights; i++) {
             const QuadRecord *record = i < scene->count ? &scene->records[i] : &scene->extra_lights[i - scene->count];
             if ((original_distance || i >= scene->loaded) && !(record->flags & 0x8000)) continue;
             if (!ship_scene_classic_live && !ship_scene_in_range(record->pos[0], record->pos[1], record->pos[2])) continue;
@@ -146,5 +154,5 @@ void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
         }
     }
     if (ship_scene_classic_live || ship_scene_classic_full) ship_scene_classic_replace(first, renderer->packets);
-    if (!scene->hold_effects) ship_billboards_advance(renderer->gte, scene);
 }
+#endif

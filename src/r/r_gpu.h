@@ -1,6 +1,4 @@
-/* R's drawing in the window (docs/r-design.md): SDL GPU on the device the
- * window's GPU renderer draws with, into R's own target, which the R cell
- * shows through the renderer. */
+/* Remastered renders into a texture shared with the window's SDL renderer. */
 #ifndef WIPE_R_GPU_H
 #define WIPE_R_GPU_H
 
@@ -14,15 +12,16 @@
 
 typedef struct RGpu RGpu;
 
-/* `renderer` came from SDL_CreateGPURenderer. */
-RGpu *r_gpu_create(SDL_Renderer *renderer);
+/* SDL GPU or GL renderer. Reports the available render target limit. */
+RGpu *r_gpu_create(SDL_Renderer *renderer, int *texture_limit);
 void r_gpu_destroy(RGpu *r);
-SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, double blend, int w, int h, int factor, int texture_limit,
+SDL_Texture *r_gpu_draw(RGpu *r, const DecodedScene *scene, RSample sample, int w, int h, int factor, int texture_limit,
                         ColourMode color, int width, int height, float horizontal);
 /* Upload a decoded video frame or reuse the last upload of that frame. */
 SDL_Texture *r_gpu_video(RGpu *r, uint64_t version, const uint8_t *rgb, int width, int height, int pitch);
-/* Writes the last target drawn as a binary PPM. */
+/* Read back the last target as a PNG or checksum it and force a fresh draw. */
 bool r_gpu_shot(RGpu *r, const char *path);
+bool r_gpu_check_redraw(RGpu *r, uint32_t *crc);
 /* Enable only for detailed diagnostics; the snapshot remains readable while
  * disabled. GPU timings describe a delayed submitted frame, never Present. */
 void r_gpu_profile_enable(RGpu *r, bool enabled);

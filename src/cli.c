@@ -1,11 +1,18 @@
 #include "cli.h"
 #include "wipe/platform.h"
+#include "wipe/scene.h"
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_version.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const char language_options[] = "ask"
+#define SHIP_LANGUAGE(tag, file, id, script, name) "|" #file
+#include "game/languages/catalog.inc"
+#undef SHIP_LANGUAGE
+;
 
 #if !defined(__EMSCRIPTEN__) && !defined(__ANDROID__) && !defined(__SWITCH__)
 #define DESKTOP_CLI
@@ -17,9 +24,12 @@ static const char *const topics[] = {"general", "graphics", "game", "input", "re
 typedef enum {
     SETTING, VIDEO, REMASTERED, BINDING, HELP, ALL, VERSION, CONFIG, NO_CONFIG, NO_SAVE,
     DATA, ISOLATED, PRINT, VERBOSE, ASSETS, IMPORT, IMAGE, PICKER,
-    RENDERER, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
-    REPLAY, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
-    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, DEV, VIDEO_SIZE
+    RENDERER, BACKEND, PRESET, FULLSCREEN, WINDOWED, ADAPTERS, LANGUAGE, SKIP, RECORD, LEGACY,
+    REPLAY, REPLAY_RACE, LIST_RACES, REPLAY_SETTINGS, VERIFY_OFF, POLICY, RECORDINGS, CAMERA, HUD, TURBO, HEADLESS, FRAMES,
+    SHOT, RANGES, SHOTS, CSV, VIEW, COMPARE, DESYNC, PROCESS, PSX_DISC, VIDEO_SIZE,
+#ifdef SHIP_LAB
+    DEV, LAB, LAB_TRACE,
+#endif
 } Kind;
 
 typedef struct {
@@ -58,9 +68,13 @@ static const Option options[] = {
 #endif
     {GRAPHICS, PRESET, "preset", "NAME", "classic, improved, modern, remastered, ridiculous", 0, true},
     {GRAPHICS, RENDERER, "renderer", "classic|remastered", "Keep the renderer's saved settings", 0, true},
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+    OPT(GRAPHICS, BACKEND, "r-backend", "auto|gpu|opengl|opengles2", "Remastered graphics API (auto prefers SDL GPU)"),
+#endif
     {GRAPHICS, FULLSCREEN, "fullscreen", NULL, "Start fullscreen", 'f', true},
     {GRAPHICS, WINDOWED, "windowed", NULL, "Start windowed", 'w', true},
     SET(GRAPHICS, "window-scale", "1..4", "Window size in multiples of 512x384"),
+    SET(GRAPHICS, "c-resolution", "1x..16x", "Classic internal resolution (1x is native)"),
     OPT(GRAPHICS, REMASTERED, "resolution", "auto|1x..32x", "Remastered internal resolution"),
     OPT(GRAPHICS, REMASTERED, "downsample", "off|1x..32x", "Remastered output scale after box filtering"),
     OPT(GRAPHICS, VIDEO, "draw-distance", "original|full", "Classic and Remastered track visibility"),
@@ -70,13 +84,14 @@ static const Option options[] = {
 #if !defined(__EMSCRIPTEN__)
     OPT(GRAPHICS, VIDEO, "vsync", BOOL, "Synchronize with display refresh"),
 #endif
-    OPT(GRAPHICS, VIDEO, "sim-rate", "stock|1x..8x", "Stock PAL or detached updates per PAL tick"),
+    OPT(GRAPHICS, VIDEO, "sim-rate", "stock|2x..8x", "Stock PAL (1x) or physics steps per PAL update"),
     OPT(GRAPHICS, VIDEO, "input-lag", "original|reduced", "Live solo input timing"),
     SET(GRAPHICS, "gpu-adapter", "INDEX", "GPU index from --list-gpu-adapters"),
     OPT(GRAPHICS, ADAPTERS, "list-gpu-adapters", NULL, "List GPUs and exit"),
     SET(GRAPHICS, "overlay", "off|fps|graph|detailed", "Performance overlay (F1)"),
-    OPT(GAME, LANGUAGE, "language", "ask|de|fr|en|it|es", "Startup language"),
+    OPT(GAME, LANGUAGE, "language", language_options, "Startup language"),
     OPT(GAME, SKIP, "skip-movies", "[on|off]", "Skip startup movies and logo"),
+    SET(GAME, "rewind", BOOL, "Live race rewind and practice controls (default off)"),
     SET(GAME, "music", BOOL, "CD music and movie sound"),
     SET(GAME, "music-volume", "0..100", "Soundtrack volume"),
     SET(GAME, "sfx-volume", "0..100", "Effects volume"),
@@ -107,9 +122,12 @@ static const Option options[] = {
     {RECORDING, RECORD, "record", "FILE", "Record a solo session or refresh a native replay's pictures", 0, true},
     OPT(RECORDING, LEGACY, "record-legacy", "FILE", "Record Stock PAL inputs for any view"),
     {RECORDING, REPLAY, "replay", "FILE", "Play recorded input, verify pictures and exit", 0, true},
+    OPT(RECORDING, LIST_RACES, "list-races", NULL, "List completed races in --replay FILE and exit"),
+    OPT(RECORDING, REPLAY_RACE, "replay-race", "N", "Play only race N from --replay FILE (starting at 1)"),
 #ifdef SHIP_VIDEO
     {RECORDING, VIDEO_SIZE, "video-resolution", "WIDTHxHEIGHT", "Render and record at an even size from 256x144 to 3840x2160", 0, true},
 #endif
+    OPT(RECORDING, REPLAY_SETTINGS, "replay-settings", NULL, "Use recorded game timing and initial video profile"),
     OPT(RECORDING, VERIFY_OFF, "no-verify", NULL, "Skip replay picture checks, not input completion"),
     OPT(RECORDING, POLICY, "recording", "ask|auto|off", "Prompt, autosave or disable race captures"),
     OPT(RECORDING, RECORDINGS, "recordings-dir", "DIR", "Override the race recording directory"),
@@ -125,9 +143,10 @@ static const Option options[] = {
     OPT(DEBUG, HEADLESS, "headless", NULL, "Run without a visible window or audio output"),
 #endif
 #ifdef SHIP_PROCESSES
-    OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, legacy, classic, remastered (e,l,c,r)"),
-    OPT(DEBUG, PROCESS, "g-process", NULL, "Run G separately for harness save/load"),
-    SET(DEBUG, "disc", "FILE", "Emulator disc image"),
+    OPT(DEBUG, VIEW, "view", "LIST", "Comma-separated emulator, psx, legacy, classic, remastered (e,p,l,c,r); p with l/c/r requires e"),
+    OPT(DEBUG, PROCESS, "g-process", NULL, "Run G in a separate process"),
+    SET(DEBUG, "disc", "FILE", "Retail disc image for e"),
+    OPT(DEBUG, PSX_DISC, "psx-disc", "PATH", "Disc for p (default: psx/ship3out.cue or .chd beside launcher)"),
     SET(DEBUG, "bios", "PATH", "Emulator BIOS file or directory"),
     SET(DEBUG, "core", "FILE", "GooseStation debug core"),
     SET(DEBUG, "exe", "FILE", "Emulator boot executable"),
@@ -140,7 +159,11 @@ static const Option options[] = {
     SET(DEBUG, "c-aspect", ASPECT, "Classic aspect override"),
     SET(DEBUG, "r-aspect", ASPECT, "Remastered aspect override"),
     OPT(DEBUG, DESYNC, "desync-dir", "DIR", "Comparison captures (default: screenshots/desync)"),
+#ifdef SHIP_LAB
+    OPT(DEBUG, LAB, "lab", "DIR", "Review a Director Lab case pack"),
+    OPT(DEBUG, LAB_TRACE, "lab-trace", "FILE", "Write race telemetry for case generation"),
     OPT(DEBUG, DEV, "dev", "FIFO", "Developer control channel"),
+#endif
     SET(DEBUG, "video-driver", "NAME", "SDL video backend"),
     SET(DEBUG, "audio-driver", "NAME", "SDL audio backend"),
 #ifndef __EMSCRIPTEN__
@@ -294,11 +317,13 @@ static bool valid_operand(const Option *o, const char *v)
 {
     const char *spec = o->value;
     if (o->kind == TURBO || o->kind == SKIP) spec = BOOL;
-    if (!strcmp(o->name, "resolution") || !strcmp(o->name, "downsample")) {
+    const bool classic = !strcmp(o->name, "c-resolution");
+    if (classic || !strcmp(o->name, "resolution") || !strcmp(o->name, "downsample")) {
         const bool box = !strcmp(o->name, "downsample");
-        if (!strcmp(v, box ? "off" : "auto")) return true;
+        if (!classic && !strcmp(v, box ? "off" : "auto")) return true;
         unsigned long scale;
-        return *v != '0' && decimal(&v, &scale) && !strcmp(v, "x") && scale <= R_SCALE_MAX;
+        return *v != '0' && decimal(&v, &scale) && !strcmp(v, "x") &&
+               scale <= (classic ? CLASSIC_SCALE_MAX : R_SCALE_MAX);
     }
     if (!strcmp(o->name, "window-scale")) return v[0] >= '1' && v[0] <= '0' + SCALE_MAX && !v[1];
     if (!strcmp(o->name, "sim-rate")) return true; /* Parsed as stock|Nx below. */
@@ -333,6 +358,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     bool positional = false, no_config = false, have_assets = false, launch = false;
     bool video_driver = false;
     const char *renderer = NULL;
+    bool replay_settings = false, list_races = false;
     VideoPreset preset = 0;
     ViewList view = {0};
     size_t count = 0;
@@ -407,6 +433,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         case RENDERER:
             renderer = v;
             break;
+        case BACKEND: cli->r_backend = strcmp(v, "auto") ? v : NULL; break;
         case PRESET:
             preset = 0;
             for (size_t p = 1; p < COUNT(presets); p++) if (!strcmp(v, presets[p])) preset = (VideoPreset)p;
@@ -420,6 +447,13 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             cli->legacy = o->kind == LEGACY;
             break;
         case REPLAY: cli->replay = v; break;
+        case LIST_RACES: list_races = true; break;
+        case REPLAY_RACE: {
+            unsigned long number;
+            if (!decimal(&v, &number) || *v || !number || number > UINT32_MAX) return invalid(a);
+            cli->replay_race = (uint32_t)number;
+            break;
+        }
 #ifdef SHIP_VIDEO
         case VIDEO_SIZE: {
             unsigned long w, h;
@@ -431,6 +465,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             break;
         }
 #endif
+        case REPLAY_SETTINGS: replay_settings = true; break;
         case VERIFY_OFF: cli->no_verify = true; break;
         case RECORDINGS: cli->recordings_dir = v; break;
         case CAMERA: case HUD: {
@@ -452,16 +487,45 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             break;
         case DESYNC: cli->desync_dir = v; break;
         case PROCESS: cli->g_process = true; break;
+        case PSX_DISC: cli->psx_disc = v; break;
+#ifdef SHIP_LAB
+        case LAB: cli->lab = v; break;
+        case LAB_TRACE: cli->lab_trace = v; break;
         case DEV: cli->dev_fifo = v; break;
+#endif
         default: count++; break;
         }
     }
+#ifdef SHIP_LAB
+    if (cli->lab) {
+        if (cli->record || cli->replay || cli->import_image || cli->lab_trace || cli->frames ||
+            cli->dev_fifo || cli->print_config || cli->list_adapters)
+            return error("--lab opens a case pack instead of a regular session");
+        cli->no_save = true;
+    }
+    if (cli->lab_trace && (!cli->replay || cli->record || cli->dev_fifo || cli->frames || !cli->headless ||
+                           cli->shot || cli->range_count || list_races))
+        return error("--lab-trace requires an uninterrupted --headless --replay without screenshots");
+#endif
+    if (cli->replay_race && !cli->replay) return error("--replay-race requires --replay");
+    if (cli->replay_race && cli->record && !strcmp(cli->record, cli->replay))
+        return error("--replay-race requires a different --record file to preserve the session");
+    if (list_races && !cli->replay) return error("--list-races requires --replay");
+    if (replay_settings && !cli->replay) return error("--replay-settings requires --replay");
     if (cli->no_verify && !cli->replay) return error("--no-verify requires --replay");
     if (cli->config && (no_config || cli->isolated)) return error("--config conflicts with --no-config or --isolated");
     if (cli->isolated && cli->import_image) return error("--isolated cannot import assets");
     if ((cli->import_image && (launch || video_driver || cli->list_adapters || cli->print_config)) ||
         (cli->list_adapters && (launch || have_assets || cli->print_config)))
         return error("--import and --list-gpu-adapters are separate actions; do not combine with game launch or --print-config");
+    if (list_races) {
+        if (cli->replay_race || cli->record || cli->print_config)
+            return error("--list-races conflicts with --replay-race, --record and --print-config");
+        char message[256];
+        if (demo_list_races(cli->replay, stdout, message, sizeof message)) return 0;
+        fprintf(stderr, "%s\n", message);
+        return 1;
+    }
     if (cli->recordings_dir && strlen(cli->recordings_dir) >= 1024) return error("--recordings-dir path too long");
     const bool temporary = cli->isolated && !cli->data_dir;
     no_config |= cli->isolated;
@@ -480,6 +544,32 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     config_remember_custom(cfg, TIMING_C);
     config_remember_custom(cfg, TIMING_R);
     const Config saved = *cfg;
+    if (replay_settings) {
+        char message[256];
+        cli->recorded = cli->replay_race ? demo_load_race(cli->replay, cli->replay_race, message, sizeof message)
+                                         : demo_load(cli->replay, message, sizeof message);
+        if (!cli->recorded) {
+            fprintf(stderr, "%s\n", message);
+            return 1;
+        }
+        /* Legacy field tapes have no session. Native timing stays on the
+         * input stream; explicit viewer options can still change the picture. */
+        if (demo_session(cli->recorded) >= 0) {
+            const LinkSettings s = demo_settings(cli->recorded);
+            const bool r = (s.flags & LINK_SETTINGS_R_PROJECTION) != 0;
+            if (!view.cell_count && !renderer && !preset) view_from_text(r ? "r" : "c", &view);
+            cfg->video[r ? TIMING_R : TIMING_C] = (VideoProfile){
+                .fps = s.r_fps, .steps = (s.flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT,
+                .color = s.dither, .aspect = s.aspect,
+                .vsync = R_VSYNC_REQUIRED || !(s.flags & LINK_SETTINGS_R_VSYNC_OFF),
+                .input_lag_original = !(s.flags & LINK_SETTINGS_INPUT_LAG) ||
+                                      (s.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL),
+                .draw_distance = s.draw_distance == SCENE_DRAW_ALL ? SCENE_DRAW_ALL : SCENE_DRAW_ORIGINAL,
+                .resolution = !r && s.r_resolution > CLASSIC_SCALE_MAX ? CLASSIC_SCALE_MAX : s.r_resolution,
+                .box = r ? s.r_box : 0,
+            };
+        }
+    }
     if (preset) {
         const bool classic = preset == VIDEO_CLASSIC || preset == VIDEO_IMPROVED;
         const char *target = classic ? "classic" : "remastered";
@@ -494,6 +584,9 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         view_from_text(renderer, &view);
     }
     if (view.cell_count) cfg->view = view;
+    bool machines[MACHINE_COUNT] = {false};
+    for (unsigned i = 0; i < cfg->view.count; i++) machines[cfg->view.machines[i]] = true;
+    if (cli->psx_disc && !machines[MACHINE_P]) return error("--psx-disc requires p in --view");
     bool shown[2] = {false};
     bool classic_shown = false;
     for (unsigned i = 0; i < cfg->view.cell_count; i++) {
@@ -501,9 +594,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
         classic_shown |= cfg->view.cells[i].classic;
     }
     if (cli->decoupled && cfg->view.cell_count < 2) return error("--compare off requires multiple views");
-    const bool solo_game = cfg->view.cell_count == 1 && cfg->view.machines[0] == MACHINE_G;
-    if (cli->race_view && !solo_game)
-        return error("--director-camera on and --hud off require a solo game view (--view l, c or r)");
+    const bool solo_game = cfg->view.cell_count == 1 && machines[MACHINE_G];
     bool detached_request = false;
     for (size_t i = 0; i < count; ++i) {
         const Argument *a = &settings[i];
@@ -514,7 +605,11 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             continue;
         }
         if (o->kind == LANGUAGE) {
-            static const char *const codes[] = {"ask", "de", "fr", "en", "it", "es"};
+            static const char *const codes[] = {"ask",
+#define SHIP_LANGUAGE(tag, file, id, script, name) #file,
+#include "game/languages/catalog.inc"
+#undef SHIP_LANGUAGE
+            };
             unsigned lang = 0;
             while (lang < COUNT(codes) && strcmp(v, codes[lang])) lang++;
             if (lang == COUNT(codes)) return invalid(a);
@@ -539,8 +634,8 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
             }
             char steps[2] = {0};
             if (!strcmp(key, "sim-rate")) {
-                if (!strcmp(v, "stock")) steps[0] = '0';
-                else if (v[0] >= '1' && v[0] <= '8' && v[1] == 'x' && !v[2]) steps[0] = v[0];
+                if (!strcmp(v, "stock") || !strcmp(v, "1x")) steps[0] = '0';
+                else if (v[0] >= '2' && v[0] <= '8' && v[1] == 'x' && !v[2]) steps[0] = v[0];
                 else return invalid(a);
                 key = "sim-steps";
                 v = steps;
@@ -560,8 +655,7 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
     if (detached_request && !cli->legacy) {
         if (cli->record && !solo_game)
             return error("--sim-rate with --record needs a solo game view (--view l, c or r)");
-        /* Every valid multi-view list includes G: only E is not a game view. */
-        if (!solo_game && !cli->decoupled)
+        if (!solo_game && !(cli->decoupled && machines[MACHINE_G]))
             return error("--sim-rate needs a solo game view (--view l, c or r), or --compare off with G");
     }
 #ifdef __EMSCRIPTEN__
@@ -592,14 +686,16 @@ static int parse(Cli *cli, Config *cfg, int argc, char **argv, Argument *setting
                temporary ? "(temporary)" : data, cfg->assets, cli->no_save ? "off" : "on");
         for (unsigned i = 0; i < cfg->view.cell_count; i++) {
             const ViewCell *cell = &cfg->view.cells[i];
+            const MachineKind kind = cfg->view.machines[cell->machine];
             printf("%s%s", i ? "," : "", cell->classic ? "classic" : cell->r ? "remastered" :
-                   cfg->view.machines[cell->machine] == MACHINE_E ? "emulator" : "legacy");
+                   kind == MACHINE_E ? "emulator" : kind == MACHINE_P ? "psx" : "legacy");
         }
         printf("\nscreenshot-dir = %s\nrecordings-dir = %s\ncompare = %s\nhud = %s\ndirector-camera = %s\n",
                cli->shot_dir ? cli->shot_dir : temporary ? "(temporary)/screenshots" : shots,
                cli->recordings_dir ? cli->recordings_dir : temporary ? "(temporary)/recordings" : recordings,
                cli->decoupled ? "off" : "auto", cli->race_view & LINK_RACE_HIDE_HUD ? "off" : "on",
                cli->race_view & LINK_RACE_DIRECTOR ? "on" : "off");
+        if (cli->psx_disc) printf("psx-disc = %s\n", cli->psx_disc);
         config_print(cfg, stdout);
         return 0;
     }
@@ -613,6 +709,9 @@ int cli_parse(Cli *cli, Config *cfg, int argc, char **argv)
     if (!settings) return 1;
     const int status = parse(cli, cfg, argc, argv, settings);
     free(settings);
-    if (status >= 0) free(cli->ranges);
+    if (status >= 0) {
+        free(cli->ranges);
+        if (cli->recorded) demo_close(cli->recorded);
+    }
     return status;
 }

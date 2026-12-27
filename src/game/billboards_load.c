@@ -46,5 +46,8 @@ void ship_billboards_bind(ShipBillboards *scene, ShipCircuitResources *circuit, 
         Section *section = ship_circuit_nearest_section(circuit, gte, record->pos);
         if (!section) abort();
         record->owner = ship_circuit_nearest_object(circuit, record->pos, section);
+#ifndef SHIP_NO_DISPLAY
+        scene->owner_indices[i] = ship_circuit_object_index(circuit, record->owner);
+#endif
     }
 }

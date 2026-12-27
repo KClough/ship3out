@@ -8,6 +8,8 @@
 enum {
     CIRCUIT_ROUTE_COUNT = 32,
     CIRCUIT_ROUTE_MODE_COUNT = (0xcb0 - 0x66e) / 2,
+    CIRCUIT_ENTRY_COUNT = 128,
+    CIRCUIT_ENTRY_WIRE_BYTES = 0xe8,
 };
 
 /* Routes and camera data start together at +0x60. All values are little-endian. */

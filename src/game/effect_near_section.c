@@ -1,13 +1,13 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects.h"
-Section *ship_effect_near_section(Section *section, VECTOR position)
+const Section *ship_effect_near_section(const Section *section, VECTOR position)
 {
-    TrackPoint delta;
-    Section *best;
-    Section *branch = NULL;
-    Section *start;
-    Section *forward_invalid;
-    Section *back_invalid;
+    TrackVector delta;
+    const Section *best;
+    const Section *branch = NULL;
+    const Section *start;
+    const Section *forward_invalid;
+    const Section *back_invalid;
     s32 found = 0;
     s32 i;
     s32 distance;

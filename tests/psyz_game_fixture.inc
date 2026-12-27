@@ -97,6 +97,7 @@ static void slot_words(unsigned i, uint32_t words[8])
 static void prepare(void)
 {
     memset(sound, 0, sizeof *sound);
+    sound->driver = &ship_sound_spu;
     sound->reverb = (ShipSoundReverb){1,1,1,77};
     sound->ready = 1; sound->output_mode = 2;
     sound->master_volume[0] = 101; sound->master_volume[1] = 97;

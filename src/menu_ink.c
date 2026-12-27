@@ -97,6 +97,63 @@ static void rasterize(uint8_t *pixels, int pitch, int w, int h, const MenuInk *i
     }
 }
 
+void menu_ink_renderer_label(MenuInk *ink, SDL_Renderer *renderer, SDL_FRect area,
+                             bool remastered, bool pending, Uint8 alpha)
+{
+    LinkMenu *menu = &ink->cached;
+    const char *name = remastered ? "REMASTERED" : "CLASSIC";
+    /* Intro movies precede the game's font upload. Use a single mode initial
+     * until the window receives the menu alphabet. */
+    if (!menu->shapes[0].width) {
+        const unsigned initial = *name - 'A';
+        menu->shapes[initial] = remastered
+            ? (LinkMenuShape){.width = 7, .row = {31,63,99,99,99,99,63,31,27,51,51,99,99,99}}
+            : (LinkMenuShape){.width = 7, .row = {62,127,99,3,3,3,3,3,3,3,3,99,127,62}};
+        name = remastered ? "R" : "C";
+    }
+    if (!ink->texture || menu->glyphs[0].shape != *name - 'A') {
+        unsigned count = 0, width = 0;
+        for (; *name; ++name) {
+            const unsigned code = *name - 'A', advance = menu->shapes[code].width * 2;
+            menu->glyphs[count++] = (LinkMenuGlyph){width, 0, advance - 1, LINK_MENU_ROWS, code, LINK_MENU_NORMAL};
+            width += advance;
+        }
+        menu_ink_clear(ink);
+        ink->ink = (SDL_FRect){0, 0, width, LINK_MENU_ROWS};
+        ink->texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, width, LINK_MENU_ROWS);
+        if (!ink->texture) return;
+        uint8_t *pixels;
+        int pitch;
+        if (!SDL_LockTexture(ink->texture, NULL, (void **)&pixels, &pitch)) {
+            menu_ink_clear(ink);
+            return;
+        }
+        rasterize(pixels, pitch, width, LINK_MENU_ROWS, ink, menu, count, 1, 1);
+        SDL_UnlockTexture(ink->texture);
+        SDL_SetTextureBlendMode(ink->texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(ink->texture, SDL_SCALEMODE_NEAREST);
+    }
+    const float scale = SDL_max(1, SDL_roundf(area.h / 540));
+    const float width = ink->ink.w * scale;
+    const SDL_FRect label = {area.x + area.w - width - 8 * scale, area.y + 5 * scale, width, LINK_MENU_ROWS * scale};
+    const float inset = (pending ? 24 : 8) * scale;
+    const SDL_FRect bar = {label.x - inset, area.y, width + inset + 8 * scale, 24 * scale};
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer, 16, 16, 16, alpha * 4 / 5);
+    SDL_RenderFillRect(renderer, &bar);
+    if (pending) {
+        const SDL_FColor amber = {1, 180 / 255.f, 32 / 255.f, alpha / 255.f};
+        const SDL_Vertex arrow[] = {
+            {{bar.x + 8 * scale, bar.y + 6 * scale}, amber, {0, 0}},
+            {{bar.x + 16 * scale, bar.y + 12 * scale}, amber, {0, 0}},
+            {{bar.x + 8 * scale, bar.y + 18 * scale}, amber, {0, 0}},
+        };
+        SDL_RenderGeometry(renderer, NULL, arrow, 3, NULL, 0);
+    }
+    SDL_SetTextureAlphaMod(ink->texture, alpha);
+    SDL_RenderTexture(renderer, ink->texture, NULL, &label);
+}
+
 static void composite(const MenuInk *ink, SDL_Renderer *renderer, float ox, float oy)
 {
     const float sx = ink->layout.w / MENU_INK_W, sy = ink->layout.h / MENU_INK_H;

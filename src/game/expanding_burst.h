@@ -1,24 +1,44 @@
 /* Game-code notice: src/game/UPSTREAM_NOTICE. */
 #ifndef SHIP_GAME_EXPANDING_BURST_H
 #define SHIP_GAME_EXPANDING_BURST_H
-#include "effects.h"
-#include "billboards.h"
 #include "callback.h"
-#include "rand_record.h"
+#include "racer.h"
+#include "track.h"
+#include "wipe/gte.h"
+#include <stdbool.h>
+
+/* The face is chosen before the anchor moves the record. Retain it and
+ * the two scalar results, not the 32 particle positions or billboards. */
+typedef struct {
+    const TrackFace *face;
+    uint16_t depth;
+    uint8_t alternation;
+    bool active;
+} ShipBurstStep;
 
 /* Retail inputs of 80155e40 besides the record, reached through
  * `ShipWeapons.burst` (weapon_dispatch.h). */
 typedef struct {
-    ShipEffects *effects;         /* GTE, and the 800f7024 surface glow */
+    Gte *gte;                     /* surface anchor, independent of the view */
     const Circuit *circuit;       /* DAT_801985d4, for 800f7024 */
-    ShipBillboards *billboards;   /* 80141458 */
     const Racer *racers;          /* DAT_801910e0, for 8013491c */
-    const RandomEntry *entries;   /* DAT_801ea880, 32 entries */
     uint8_t *alternation;         /* particle_render_alternation 801785c4 */
     uint32_t *random_state;       /* 80104aa0 */
     int32_t start;                /* DAT_801783c4 (DAT_8017839c[10]), retail 10 */
     int32_t length;               /* DAT_801783b8 (DAT_8017839c[7]), retail 15 */
+    const ShipBurstStep *completed; /* draw only, indexed by callback slot */
 } ShipExpandingBurst;
+
+typedef struct {
+    const TrackFace *face;
+    int32_t multiplier, depth, size;
+    const Circuit *circuit;
+    const Section *released_section;
+    uint32_t owner;
+    int32_t origin[3];
+    int16_t angle;
+    uint8_t alternation;
+} ShipBurstSample;
 
 /* 80155e40: the notify hook 801549f8 installs. Nothing happens unless the
  * record's ship is a type-zero racer (8013491c). With n = active - start * 5

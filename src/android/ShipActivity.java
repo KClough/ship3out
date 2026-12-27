@@ -1,8 +1,16 @@
 package org.ship3out.game;
 
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.Color;
+import android.util.Log;
+import android.view.MotionEvent;
+import android.view.View;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -33,6 +41,218 @@ public class ShipActivity extends SDLActivity {
     private static native void imagePicked(int event, String path, String error, boolean zip);
     private static native void systemBack();
     private static native void displayFrame(long ageNs);
+    private static native void rearButtons(int buttons);
+    private static native void flexFold(int top, int bottom);
+    private static native void foldable(boolean hinge);
+    private boolean flexListening;
+
+    /* Flex mode: listen to the fold posture; half-opened with a horizontal hinge
+     * puts the game above the hinge and the touch controls below it. */
+    private void startFlex() {
+        if (flexListening) return;
+        try {
+            Class<?> provider = Class.forName("androidx.window.extensions.WindowExtensionsProvider");
+            Object ext = provider.getMethod("getWindowExtensions").invoke(null);
+            Class<?> extClass = Class.forName("androidx.window.extensions.WindowExtensions");
+            Object layout = extClass.getMethod("getWindowLayoutComponent").invoke(ext);
+            if (layout == null) return;
+            Class<?> layoutClass = Class.forName("androidx.window.extensions.layout.WindowLayoutComponent");
+            Class<?> consumerClass = Class.forName("androidx.window.extensions.core.util.function.Consumer");
+            Object consumer = Proxy.newProxyInstance(consumerClass.getClassLoader(), new Class<?>[]{consumerClass},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "accept": flexLayout(args[0]); return null;
+                        case "hashCode": return System.identityHashCode(proxy);
+                        case "equals": return proxy == args[0];
+                        case "toString": return "ship3out flex";
+                    }
+                    return null;
+                });
+            layoutClass.getMethod("addWindowLayoutInfoListener", Context.class, consumerClass).invoke(layout, this, consumer);
+            flexListening = true;
+        } catch (Throwable e) {
+            Log.i("ship3out", "flex: unavailable " + e);
+        }
+    }
+
+    private void flexLayout(Object info) {
+        int top = 0, bottom = 0;
+        try {
+            java.util.List<?> features = (java.util.List<?>)info.getClass().getMethod("getDisplayFeatures").invoke(info);
+            Class<?> folding = Class.forName("androidx.window.extensions.layout.FoldingFeature");
+            for (Object f : features) {
+                if (!folding.isInstance(f)) continue;
+                int state = (Integer)folding.getMethod("getState").invoke(f);
+                android.graphics.Rect b = (android.graphics.Rect)folding.getMethod("getBounds").invoke(f);
+                Log.i("ship3out", "flex: fold state " + state + " bounds " + b);
+                if (state == 2 && b.width() > b.height()) {
+                    top = b.top;
+                    bottom = b.bottom;
+                }
+            }
+        } catch (Throwable e) {
+            Log.i("ship3out", "flex: layout failed " + e);
+        }
+        flexFold(top, bottom);
+    }
+
+    /* Fold: dual-screen session (as the camera's dual preview) so the cover screen's
+     * touch panel stays live while the game runs on the inner screen. The cover screen
+     * shows black; touching either half of it holds L2 or R2. */
+    private static final int REAR_L2 = 1, REAR_R2 = 2, REAR_ON = 4; /* REAR_ON: cover screen live, inner brake zones off. */
+    private Object rearArea;
+    private Class<?> rearAreaClass;
+    private boolean rearActive, rearStarting, rearSetup;
+    private int rearSession, rearFailures; /* Callbacks from an ended session are ignored. */
+    private int rearHeld;
+    private static final float REAR_MARGIN = 0.12f; /* Touches this close to an edge are ignored (grip). */
+
+    private boolean hasHinge() {
+        return Build.VERSION.SDK_INT >= 30 &&
+            getPackageManager().hasSystemFeature(PackageManager.FEATURE_SENSOR_HINGE_ANGLE);
+    }
+
+    private boolean innerScreen() {
+        if (Build.VERSION.SDK_INT < 30) return false; /* getCurrentWindowMetrics */
+        android.graphics.Rect b = getWindowManager().getCurrentWindowMetrics().getBounds();
+        float ratio = (float)b.width() / Math.max(1, b.height());
+        return ratio > 0.67f && ratio < 1.5f;
+    }
+
+    private void startRear() {
+        if (rearActive || rearStarting || Build.VERSION.SDK_INT < 31 || rearFailures >= 3 ||
+            !hasHinge() || !innerScreen()) return;
+        try {
+            if (rearArea == null) {
+                Class<?> provider = Class.forName("androidx.window.extensions.WindowExtensionsProvider");
+                Object ext = provider.getMethod("getWindowExtensions").invoke(null);
+                Class<?> extClass = Class.forName("androidx.window.extensions.WindowExtensions");
+                int level = (Integer)extClass.getMethod("getVendorApiLevel").invoke(ext);
+                if (level < 3) { Log.i("ship3out", "rear: extensions level " + level); return; }
+                rearAreaClass = Class.forName("androidx.window.extensions.area.WindowAreaComponent");
+                rearArea = extClass.getMethod("getWindowAreaComponent").invoke(ext);
+                if (rearArea == null) return;
+            }
+            Class<?> consumerClass = Class.forName("androidx.window.extensions.core.util.function.Consumer");
+            final int session = ++rearSession;
+            Object consumer = Proxy.newProxyInstance(consumerClass.getClassLoader(), new Class<?>[]{consumerClass},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "accept": runOnUiThread(() -> rearState(session, (Integer)args[0])); return null;
+                        case "hashCode": return System.identityHashCode(proxy);
+                        case "equals": return proxy == args[0];
+                        case "toString": return "ship3out rear";
+                    }
+                    return null;
+                });
+            rearStarting = true;
+            rearAreaClass.getMethod("startRearDisplayPresentationSession", Activity.class, consumerClass)
+                .invoke(rearArea, this, consumer);
+        } catch (Throwable e) {
+            rearStarting = false;
+            Log.i("ship3out", "rear: unavailable " + e);
+        }
+    }
+
+    private void rearState(int session, int state) {
+        Log.i("ship3out", "rear: session " + session + " state " + state);
+        if (session != rearSession) return;
+        if (state == 0) {
+            rearActive = rearStarting = false;
+            rearHeld = 0;
+            rearButtons(0);
+            return;
+        }
+        /* Setting the view reports the next state from inside the call. */
+        if (rearActive || rearSetup) return;
+        rearSetup = true;
+        try {
+            Object presentation = rearAreaClass.getMethod("getRearDisplayPresentation").invoke(rearArea);
+            Class<?> pc = Class.forName("androidx.window.extensions.area.ExtensionWindowAreaPresentation");
+            Context ctx = (Context)pc.getMethod("getPresentationContext").invoke(presentation);
+            View pad = new View(ctx);
+            pad.setBackgroundColor(Color.BLACK);
+            pad.setKeepScreenOn(true);
+            boolean swap = new java.io.File(getFilesDir(), "rear_swap.txt").exists();
+            pad.setOnTouchListener((v, e) -> { rearTouch(v, e, swap); return true; });
+            pc.getMethod("setPresentationView", View.class).invoke(presentation, pad);
+            if (!rearStarting) return; /* ended meanwhile */
+            /* Only now does the cover screen replace the inner brake zones. */
+            rearActive = true;
+            rearStarting = false;
+            rearFailures = 0;
+            rearButtons(REAR_ON);
+        } catch (Throwable e) {
+            Log.i("ship3out", "rear: presentation failed " + e);
+            ++rearFailures;
+            stopRear(); /* End the session; the next focus or fold change may retry. */
+        } finally {
+            rearSetup = false;
+        }
+    }
+
+    private void rearTouch(View v, MotionEvent e, boolean swap) {
+        int action = e.getActionMasked(), bits = 0;
+        if (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_CANCEL) {
+            boolean wide = v.getWidth() >= v.getHeight();
+            float size = Math.max(1, wide ? v.getWidth() : v.getHeight());
+            for (int i = 0; i < e.getPointerCount(); ++i) {
+                if (action == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex()) continue;
+                float nx = e.getX(i) / Math.max(1, v.getWidth()), ny = e.getY(i) / Math.max(1, v.getHeight());
+                if (nx < REAR_MARGIN || nx > 1 - REAR_MARGIN || ny < REAR_MARGIN || ny > 1 - REAR_MARGIN) continue;
+                boolean first = (wide ? e.getX(i) : e.getY(i)) / size < 0.5f;
+                /* The cover screen faces away: its first half is under the player's right fingers. */
+                bits |= first != swap ? REAR_R2 : REAR_L2;
+            }
+        }
+        if ((bits & ~rearHeld) != 0) rearBuzz();
+        rearHeld = bits;
+        rearButtons(bits | (rearActive ? REAR_ON : 0));
+    }
+
+    private void rearBuzz() {
+        try {
+            android.os.Vibrator vib = getSystemService(android.os.VibratorManager.class).getDefaultVibrator();
+            vib.vibrate(vib.hasAmplitudeControl() ? android.os.VibrationEffect.createOneShot(14, 60)
+                : android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_TICK));
+        } catch (Throwable e) {
+            Log.i("ship3out", "rear: vibrate failed " + e);
+        }
+    }
+
+    private void stopRear() {
+        rearButtons(0);
+        rearHeld = 0;
+        if (!rearActive && !rearStarting) return;
+        rearActive = rearStarting = false;
+        ++rearSession;
+        try {
+            rearAreaClass.getMethod("endRearDisplayPresentationSession").invoke(rearArea);
+        } catch (Throwable e) {
+            Log.i("ship3out", "rear: end failed " + e);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        foldable(hasHinge());
+        startFlex();
+        if (hasFocus) startRear();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (innerScreen()) startRear();
+        else stopRear();
+    }
+
+    @Override
+    protected void onPause() {
+        stopRear();
+        super.onPause();
+    }
 
     @Override
     protected SDLSurface createSDLSurface(Context context) {

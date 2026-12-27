@@ -1,5 +1,8 @@
 /* Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "controller_driver.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include "pad_native.h"
 #include <libapi.h>
 #include <libetc.h>
@@ -33,15 +36,7 @@ void ship_controller_install(ShipControllerDriver *driver, bool native_pad)
     memset(driver->configured, 0, sizeof driver->configured);
     ship_frame_init(driver->frame);
     driver->poll->clock = 0;
-    if (native_pad) {
-        /* These samples already passed through SDL's dead zone. Field-indexed
-         * input instead keeps the retail calibration loaded from the executable. */
-        for (unsigned pad = 0; pad < 8; pad++) {
-            driver->poll->calibration[pad].stick_center = 128;
-            driver->poll->calibration[pad].stick_dead = 0;
-            driver->poll->calibration[pad].stick_scale = 256;
-        }
-    }
+    if (native_pad) ship_controller_native_sticks(driver->poll);
     PadInitDirect(driver->ports[0], driver->ports[1]);
     PadStartCom();
     VSync(20);
@@ -76,6 +71,17 @@ void ship_controller_poll(void)
     ShipControllerDriver *driver = current;
     assert(driver);
     if (driver->guard) return;
+#ifdef SHIP_PSX
+    /* Six NTSC fields cover five PAL input/display deadlines. Keep the
+     * 20 ms clock, pad history, menu and race callbacks on the same beat. */
+    if (psx_ntsc) {
+        if (!psx_field_phase) {
+            psx_field_phase = 5;
+            return;
+        }
+        --psx_field_phase;
+    }
+#endif
     driver->guard = 1;
     ship_frame_vblank();
     ShipControllerPoll *poll = driver->poll;

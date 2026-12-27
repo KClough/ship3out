@@ -6,6 +6,7 @@
 #include <libapi.h>
 #include <libetc.h>
 #include "pal.h"
+#include "psyz_memory.h"
 #include "tick_scale.h"
 #include "pad_native.h"
 #include "wipe/pal.h"
@@ -72,6 +73,14 @@ static struct {
     .irq = {[0] = DispatchVSync, [IRQ_DMA] = DispatchDMA},
     .auto_ack = {1, 1, 1, 1},
 };
+
+bool ship_psyz_kernel_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* IRQ registrations and pending callbacks belong to the emulated
+     * kernel. The host's field-boundary hook is not a kernel registration. */
+    return visit(ctx, &state, sizeof state) &&
+           visit(ctx, &gpu_finish_in_field, sizeof gpu_finish_in_field);
+}
 
 /* One SPU sample per 768 master ticks on I's rational PAL timeline
  * (hal.c): every boundary after the anchor adds exactly NUM/DEN ticks. The
@@ -372,6 +381,11 @@ void ship_psyz_audio_start(void (*run)(unsigned frames))
     }
 }
 
+#ifdef DS3D_TIMING
+#define ship_psyz_advance_to ship_psyz_advance_to_
+#define ship_psyz_advance_by ship_psyz_advance_by_
+void ship_psyz_advance_to_(uint64_t ticks);
+#endif
 void ship_psyz_advance_to(uint64_t ticks)
 {
     assert(ticks >= state.clock.ticks);
@@ -427,6 +441,26 @@ void ship_psyz_advance_by(uint32_t ticks)
         ticks -= retired;
     } while (ticks);
 }
+
+#ifdef DS3D_TIMING
+#undef ship_psyz_advance_to
+#undef ship_psyz_advance_by
+extern uint32_t ds3d_now(void);
+uint32_t psyz_t_advance, psyz_n_advance;
+static unsigned psyz_depth;
+void ship_psyz_advance_to(uint64_t ticks)
+{
+    const uint32_t t0 = psyz_depth++ ? 0 : ds3d_now();
+    ship_psyz_advance_to_(ticks);
+    if (!--psyz_depth) { psyz_t_advance += ds3d_now() - t0; ++psyz_n_advance; }
+}
+void ship_psyz_advance_by(uint32_t ticks)
+{
+    const uint32_t t0 = psyz_depth++ ? 0 : ds3d_now();
+    ship_psyz_advance_by_(ticks);
+    if (!--psyz_depth) { psyz_t_advance += ds3d_now() - t0; ++psyz_n_advance; }
+}
+#endif
 
 void ship_psyz_atomic_begin(void)
 {

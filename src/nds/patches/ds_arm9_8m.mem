@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+MEMORY {
+	ewram	: ORIGIN = 0x02000000, LENGTH = 8M - 512k
+	dtcm	: ORIGIN = 0x02ff4000, LENGTH = 16K
+
+	/* There's a gap between ITCM and main RAM on purpose so that we can catch
+	 * overflows from ITCM and underflows from main RAM with the MPU.  */
+	itcm	: ORIGIN = 0x01ff0000, LENGTH = 32K
+}

@@ -64,7 +64,9 @@ int main(int argc,char **argv)
         int32_t count=(c%17)?6:(c%34?-2:0);
         list.count=count; renderer.packets=packets;
         for(unsigned i=0;i<2048;++i)ot[i].tag=0xffffff;
-        ship_output_render(&list,&effects,camera,racer,state);
+        ShipOutputSample sample;
+        ship_output_sample(&sample,&list,racer,state,NULL);
+        ship_output_render(&sample,&effects,camera);
         size_t bytes=renderer.packets-packets;
         assert(!memcmp(before,rows,sizeof before));
         uintptr_t addresses[64]; unsigned emitted=0; size_t offset=0;
@@ -105,7 +107,13 @@ int main(int argc,char **argv)
     for(unsigned pass=0;pass<4;pass++){
         ship_scene_enable(modes[pass]); ship_scene_discard();
         ship_scene_camera(&(ShipSceneCamera){.aspect=256,.screen=256});
-        ship_output_render(&list,&effects,camera,racer,0);
+        ShipOutputSample sample;
+        ship_output_sample(&sample,&list,racer,0,NULL);
+        rows[0].position[2]=0;
+        section->visibility_stamp=1;
+        ship_output_render(&sample,&effects,camera);
+        rows[0].position[2]=4096;
+        section->visibility_stamp=0;
         assert(renderer.packets==packets&&!memcmp(&saved,gte,sizeof saved));
         ship_scene_view(&(DRAWENV){0},(uint8_t[3]){0},false,false);
         uint32_t serial=ship_scene_close(&(DISPENV){0});
@@ -131,7 +139,9 @@ int main(int argc,char **argv)
         struct rlimit limit={0,0}; assert(!setrlimit(RLIMIT_CORE,&limit));
         memset(rows,0,7*sizeof *rows); rows[0].kind=7; list.count=1;
         section->visibility_stamp=2; racer->local_view_slot=0;
-        ship_output_render(&list,&effects,camera,racer,0); _exit(0);
+        ShipOutputSample sample;
+        ship_output_sample(&sample,&list,racer,0,NULL);
+        ship_output_render(&sample,&effects,camera); _exit(0);
     }
     int status; assert(waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGABRT);
     free(rows); free(section); free(camera); free(view); free(racer); free(texture); free(packets); free(ot);

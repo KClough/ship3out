@@ -133,124 +133,138 @@ static bool ramp_later(const EventScript *script, unsigned index, const ShipEven
     return false;
 }
 
-ShipEventResult ship_event_scene_step(ShipEventScene *scene,
-                                      const ShipAnimationAssets *assets,
-                                      const ShipEventFrame *frame)
+/* Each script owns its model until the next visit. The ordered queue
+ * may flush at 64 models, but never decides emitter visibility. */
+void ship_event_sample(ShipEventModel *sample, const ShipEventFrame *frame, const ShipEventPose *event)
 {
-    if (scene->states == NULL || assets->count <= 0) {
-        return SHIP_EVENT_OK;
+    const EventScript *script = event->script;
+    const unsigned i = (unsigned)event->index;
+    if (SHIP_SCENE_AVAILABLE) {
+        if (i == 0) ramp_used = 0;
+        ramp_track(script, i, frame->timer_step);
     }
-    ramp_used = 0;
-    for (int32_t i = 0; i < assets->count; ++i) {
-        EventScript *script = &assets->scripts[i];
-        ShipEventResult result = ship_event_dispatch(frame->dispatch, script);
-        if (result != SHIP_EVENT_OK)
-            return result;
-        ObjectHeader *object = script->obj;
-        ramp_track(script, (unsigned)i, frame->timer_step);
-        ShipEventRenderState *state = &scene->states[i];
-        if (state->flags & 2) {
-            VECTOR position = {.vx = object->transform->local_tx,
-                               .vy = object->transform->local_ty,
-                               .vz = object->transform->local_tz};
-            if ((state->flags & 4) && state->slot != -1) {
-                VECTOR *source = &frame->sound_geometry->positions[state->slot + 12];
-                source->vx = position.vx;
-                source->vy = position.vy;
-                source->vz = position.vz;
+    const ObjectHeader *object = script->obj;
+    const MATRIX *pose = (const MATRIX *)object->transform;
+    const bool record = ship_scene_on && ship_scene_in_range(pose->t[0], pose->t[1], pose->t[2]);
+    sample->visible = event->visible;
+    sample->owner = record ? SCENE_OWNER_ANIMATION + i : 0;
+    if (!event->visible && !record) return;
+    sample->pose = (ShipModelPose){object, *pose};
+    sample->later = (ShipModelLater){0};
+    if (record) ramp_later(script, i, frame, &sample->later);
+}
+
+void ship_event_model(ShipGameRenderer *game, ShipModelQueue *models, const ShipEventModel *sample)
+{
+    if (sample->visible) {
+        ship_model_queue_pose(game, models, &sample->pose, 2, sample->owner);
+        if (sample->later.fade) ship_model_queue_later(models, &sample->later);
+    } else if (sample->owner && (!ship_scene_classic || ship_scene_classic_full)) {
+        const ObjectHeader *object = sample->pose.node;
+        const MATRIX *pose = &sample->pose.local;
+        SceneInstance instance = { .owner = sample->owner, .mode = SCENE_MODEL_ORIENTED,
+            .translation = { pose->t[0], pose->t[1], pose->t[2] } };
+        for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
+        if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
+        else ship_game_model_detail(&object->list, &instance, NULL, sample->later.fade ? &sample->later : NULL);
+    }
+}
+
+static void event_emit(const ShipEventScene *scene, const ShipEventFrame *frame,
+                       const ShipEventPose *pose)
+{
+    ShipFullEffects *full = frame->full;
+    const bool visible = pose->visible;
+    if (!visible && (!full || !frame->last_view)) return;
+    const ObjectHeader *object = pose->script->obj;
+    for (int32_t j = 0; j < scene->emitters.count; ++j) {
+        const ShipEventEmitter *emitter = &scene->emitters.entries[j];
+        if (emitter->script != pose->script)
+            continue;
+        /* A native visit owns even a failed smoke roll or exhausted pool.
+         * Keep both native visits in split; fill only a shared miss. */
+        const uint16_t bit = (uint16_t)(1u << j);
+        if (visible) {
+            if (full) full->seen_emitters |= bit;
+        } else if (full->seen_emitters & bit) {
+            continue;
+        }
+        uint32_t *random = visible ? frame->random_state : &full->random;
+        if ((emitter->kind == 1 || emitter->kind == 3) && frame->dispatch->track_kind == 3) {
+            /* setup[5]; the retail outer gate makes its other-kind branch dead. */
+            VECTOR origin = {
+                .vx = (int32_t)((uint32_t)object->transform->local_tx + emitter->offset[0]),
+                .vy = (int32_t)((uint32_t)object->transform->local_ty + emitter->offset[1]),
+                .vz = (int32_t)((uint32_t)object->transform->local_tz + emitter->offset[2])};
+            if ((ship_effect_random(random) & 7) == 0) {
+                VECTOR zero = {0};
+                VECTOR velocity;
+                velocity.vx = (int32_t)(ship_effect_random(random) & 63) - 32;
+                velocity.vy = -(int32_t)(ship_effect_random(random) & 127) - 128;
+                velocity.vz = (int32_t)(ship_effect_random(random) & 63) - 32;
+                uint32_t color = (ship_effect_random(random) & 31) + 64;
+                color |= ((ship_effect_random(random) & 31) + 64) << 8;
+                color |= ((ship_effect_random(random) & 31) + 64) << 16;
+                int32_t life = (int32_t)(ship_effect_random(random) & 127) + 189;
+                int32_t spin = (int32_t)(ship_effect_random(random) & 31) - 16;
+                ship_effect_particle_spawn(visible ? frame->particles : &full->particles, random, 2,
+                    &origin, &velocity, &zero, color, 127, (uint32_t)life, 16,
+                    (uint32_t)spin, NULL);
             }
-            state->target.section = ship_effect_walk_section(state->target.section,
-                                                             position, frame->walk_mode);
         }
-        uint32_t expected, actual;
-        if (state->flags & 2) {
-            expected = frame->game->frame | (frame->mode == 1 ? 1u : 2u);
-            actual = state->target.section->visibility_stamp & ~(frame->mode == 1 ? 2u : 1u);
-        } else {
-            expected = frame->game->frame | (frame->mode == 1 ? 0u : 1u);
-            actual = ship_track_object_stamp(state->target.object);
+        if (emitter->kind == 2) {
+            VECTOR origin = {.vx = object->transform->local_tx,
+                             .vy = object->transform->local_ty,
+                             .vz = object->transform->local_tz};
+            for (unsigned k = 0; k < 3; ++k) {
+                VECTOR zero = {0};
+                VECTOR velocity;
+                velocity.vx = (int32_t)(ship_effect_random(random) & 15) - 7;
+                velocity.vy = (int32_t)(ship_effect_random(random) & 63) + 32;
+                velocity.vz = (int32_t)(ship_effect_random(random) & 15) - 7;
+                VECTOR jitter = {.vx = (int32_t)((uint32_t)origin.vx +
+                    (ship_effect_random(random) & 127) - 63), .vy = origin.vy};
+                jitter.vz = (int32_t)((uint32_t)origin.vz +
+                    (ship_effect_random(random) & 127) - 63);
+                uint32_t color = ((ship_effect_random(random) & 63) + 32) >> 2;
+                color |= (((ship_effect_random(random) & 63) + 48) >> 2) << 8;
+                color |= 32u << 16;
+                uint8_t size = (uint8_t)((ship_effect_random(random) & 1) + 1);
+                size += (uint8_t)(ship_effect_random(random) & 1);
+                ship_effect_event_spawn(visible ? frame->events : &full->events, 0,
+                                         &jitter, &velocity, &zero, color, 63, size);
+            }
         }
+    }
+}
+
+bool ship_event_scene_next(ShipEventScene *scene, const ShipAnimationAssets *assets,
+                           const ShipEventFrame *frame, ShipEventPose *pose)
+{
+    if (pose->script) {
+        event_emit(scene, frame, pose);
+        ++pose->index;
+    }
+    if (!scene->states || pose->index >= assets->count) return false;
+    EventScript *script = &assets->scripts[pose->index];
+    pose->result = ship_event_dispatch(frame->dispatch, script);
+    if (pose->result != SHIP_EVENT_OK) return false;
+    pose->script = script;
+    ShipEventRenderState *state = &scene->states[pose->index];
+    if (state->flags & 2) {
+        const ObjectHeader *object = script->obj;
         const TransformObject *transform = object->transform;
-        const bool record = ship_scene_on &&
-            ship_scene_in_range(transform->local_tx, transform->local_ty, transform->local_tz);
-        const uint32_t owner = SCENE_OWNER_ANIMATION + (unsigned)i;
-        ShipModelLater later;
-        const bool fades = record && ramp_later(script, (unsigned)i, frame, &later);
-        const bool visible = actual == expected;
-        ShipFullEffects *full = frame->full;
-        if (!visible) {
-            if (record && (!ship_scene_classic || ship_scene_classic_full)) {
-                const MATRIX *pose = (const MATRIX *)transform;
-                SceneInstance instance = { .owner = owner, .mode = SCENE_MODEL_ORIENTED,
-                    .translation = { pose->t[0], pose->t[1], pose->t[2] } };
-                for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
-                if (ship_scene_classic_full) ship_game_classic_detail(&object->list, &instance, NULL, 20);
-                else ship_game_model_detail(&object->list, &instance, NULL, fades ? &later : NULL);
-            }
-            if (!full || !frame->last_view) continue;
-        } else {
-            ship_model_queue_push(frame->game, frame->models, object, 2, 0, record ? owner : 0);
-            if (fades) ship_model_queue_later(frame->models, &later);
+        VECTOR position = {.vx = transform->local_tx, .vy = transform->local_ty,
+                           .vz = transform->local_tz};
+        if ((state->flags & 4) && state->slot != -1) {
+            VECTOR *source = &frame->sound_geometry->positions[state->slot + 12];
+            source->vx = position.vx;
+            source->vy = position.vy;
+            source->vz = position.vz;
         }
-        for (int32_t j = 0; j < scene->emitters.count; ++j) {
-            const ShipEventEmitter *emitter = &scene->emitters.entries[j];
-            if (emitter->script != script)
-                continue;
-            /* A native visit owns even a failed smoke roll or exhausted pool.
-             * Keep both native visits in split; fill only a shared miss. */
-            const uint16_t bit = (uint16_t)(1u << j);
-            if (visible) {
-                if (full) full->seen_emitters |= bit;
-            } else if (full->seen_emitters & bit) {
-                continue;
-            }
-            uint32_t *random = visible ? frame->random_state : &full->random;
-            if ((emitter->kind == 1 || emitter->kind == 3) && frame->dispatch->track_kind == 3) {
-                /* setup[5]; the retail outer gate makes its other-kind branch dead. */
-                VECTOR origin = {
-                    .vx = (int32_t)((uint32_t)object->transform->local_tx + emitter->offset[0]),
-                    .vy = (int32_t)((uint32_t)object->transform->local_ty + emitter->offset[1]),
-                    .vz = (int32_t)((uint32_t)object->transform->local_tz + emitter->offset[2])};
-                if ((ship_effect_random(random) & 7) == 0) {
-                    VECTOR zero = {0};
-                    VECTOR velocity;
-                    velocity.vx = (int32_t)(ship_effect_random(random) & 63) - 32;
-                    velocity.vy = -(int32_t)(ship_effect_random(random) & 127) - 128;
-                    velocity.vz = (int32_t)(ship_effect_random(random) & 63) - 32;
-                    uint32_t color = (ship_effect_random(random) & 31) + 64;
-                    color |= ((ship_effect_random(random) & 31) + 64) << 8;
-                    color |= ((ship_effect_random(random) & 31) + 64) << 16;
-                    int32_t life = (int32_t)(ship_effect_random(random) & 127) + 189;
-                    int32_t spin = (int32_t)(ship_effect_random(random) & 31) - 16;
-                    ship_effect_particle_spawn(visible ? frame->particles : &full->particles, random, 2,
-                        &origin, &velocity, &zero, color, 127, (uint32_t)life, 16,
-                        (uint32_t)spin, NULL);
-                }
-            }
-            if (emitter->kind == 2) {
-                VECTOR origin = {.vx = object->transform->local_tx,
-                                 .vy = object->transform->local_ty,
-                                 .vz = object->transform->local_tz};
-                for (unsigned k = 0; k < 3; ++k) {
-                    VECTOR zero = {0};
-                    VECTOR velocity;
-                    velocity.vx = (int32_t)(ship_effect_random(random) & 15) - 7;
-                    velocity.vy = (int32_t)(ship_effect_random(random) & 63) + 32;
-                    velocity.vz = (int32_t)(ship_effect_random(random) & 15) - 7;
-                    VECTOR jitter = {.vx = (int32_t)((uint32_t)origin.vx +
-                        (ship_effect_random(random) & 127) - 63), .vy = origin.vy};
-                    jitter.vz = (int32_t)((uint32_t)origin.vz +
-                        (ship_effect_random(random) & 127) - 63);
-                    uint32_t color = ((ship_effect_random(random) & 63) + 32) >> 2;
-                    color |= (((ship_effect_random(random) & 63) + 48) >> 2) << 8;
-                    color |= 32u << 16;
-                    uint8_t size = (uint8_t)((ship_effect_random(random) & 1) + 1);
-                    size += (uint8_t)(ship_effect_random(random) & 1);
-                    ship_effect_event_spawn(visible ? frame->events : &full->events, 0,
-                                             &jitter, &velocity, &zero, color, 63, size);
-                }
-            }
-        }
+        state->target.section = ship_effect_walk_section(state->target.section,
+                                                         position, frame->walk_mode);
     }
-    return SHIP_EVENT_OK;
+    pose->visible = ship_event_visible(state, frame->frame, frame->mode);
+    return true;
 }

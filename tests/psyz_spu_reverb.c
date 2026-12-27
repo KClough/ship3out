@@ -14,7 +14,7 @@
 #include <libspu.h>
 #include "libspu_private.h"
 #include "pal.h"
-#include "sound_reverb.h"
+#include "sound_state.h"
 #define BASE 0x1f801c00u
 #define RETURN_PC 0x80001000u
 #define CALLBACK_PC 0x80001004u
@@ -28,7 +28,7 @@ static uint8_t *ram, *baseline;
 static unsigned sequences, calls, callbacks, waits;
 static bool callback_allowed;
 static SPU_MALLOC *blocks;
-static ShipSoundReverb *game;
+static ShipSoundState *game;
 static SpuReverbAttr *params;
 static void on_callback(void)
 {
@@ -42,7 +42,7 @@ static void emit(uint32_t value)
 }
 static void game_state(uint8_t enabled, uint8_t reserved, uint8_t active, uint8_t depth)
 {
-    *game = (ShipSoundReverb){enabled, reserved, active, depth};
+    game->reverb = (ShipSoundReverb){enabled, reserved, active, depth};
 }
 static void snapshot(bool changed_ram)
 {
@@ -55,7 +55,7 @@ static void snapshot(bool changed_ram)
     emit((uint32_t)_spu_inTransfer); emit(_spu_tsa);
     emit(_spu_transferCallback == on_callback);
     for (unsigned i = 0; i < RECORDS; ++i) { emit(blocks[i].addr); emit(blocks[i].size); }
-    emit(game->enabled); emit(game->reserved); emit(game->active); emit(game->depth);
+    emit(game->reverb.enabled); emit(game->reverb.reserved); emit(game->reverb.active); emit(game->reverb.depth);
     for (unsigned i = 0; i < 256; ++i) emit(spu_read_reg(BASE + i * 2));
     spu_read_ram(0, ram, RAM_SIZE);
     if (changed_ram) {
@@ -123,8 +123,8 @@ static void action(unsigned operation, uint8_t value, bool changed_ram)
 {
     ++calls; emit(operation + 3); emit(value);
     switch (operation) {
-    case 0: ship_sound_reverb_enable(game); break;
-    case 1: ship_sound_reverb_activate(game); break;
+    case 0: ship_sound_reverb_enable(&game->reverb); break;
+    case 1: ship_sound_reverb_activate(&game->reverb); break;
     case 2: ship_sound_reverb_depth(game, value); break;
     default: abort();
     }
@@ -244,6 +244,7 @@ int main(int argc, char **argv)
     blocks = malloc(RECORDS * sizeof *blocks);
     params = malloc(sizeof *params); game = malloc(sizeof *game);
     assert(blocks && params && game);
+    game->driver = &ship_sound_spu;
     if (sizeof(void *) > 4) {
         assert((uintptr_t)blocks > UINT32_MAX && (uintptr_t)params > UINT32_MAX && (uintptr_t)game > UINT32_MAX);
     }

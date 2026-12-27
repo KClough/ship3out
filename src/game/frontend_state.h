@@ -2,6 +2,7 @@
 #ifndef SHIP_GAME_FRONTEND_STATE_H
 #define SHIP_GAME_FRONTEND_STATE_H
 #include <libgte.h>
+#include "wipe/link.h"
 #include "roster_entry.h"
 #include "player_slots.h"
 #include "countdown_state.h"
@@ -25,7 +26,7 @@ void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h);
 
 static inline int ship_menu_tapped_row(uint32_t tap, unsigned view)
 {
-    return tap >> 8 == view ? (int)(tap & 255) - 1 : -1;
+    return (tap & ~LINK_MENU_CLICK) >> 8 == view ? (int)(tap & 255) - 1 : -1;
 }
 
 /* Retail 800fc888 and 80113d98. The entry argument may differ from setup. */
@@ -56,7 +57,8 @@ typedef struct {
 int32_t ship_menu_input(const ShipMenuInput *, int16_t direction);
 void ship_menu_take_tap(ShipMenuInput *, uint32_t *pending);
 /* Retail 8012c100 and 80117edc. */
-void ship_menu_countdown(CountdownState *, int32_t *level, ShipExtendedTextRenderer *,
+bool ship_menu_countdown_step(CountdownState *, int32_t *level);
+void ship_menu_countdown(ShipExtendedTextRenderer *,
                          const uint8_t *first, const uint8_t *second,
                          int32_t x, int32_t first_y, int32_t second_y, int32_t shade);
 void ship_menu_color(Gte *, CVECTOR *, uint16_t depth);

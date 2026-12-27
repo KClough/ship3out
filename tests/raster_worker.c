@@ -3,6 +3,7 @@
 #include "wipe/gpu.h"
 
 #include <assert.h>
+#include <stdatomic.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -76,9 +77,55 @@ static int available_threads(void)
 #endif
 }
 
+/* The window splits on a pool G starts and stops: it reads the dispatcher
+ * once and may call it after the stop, when it must still draw every row. */
+enum { CHURN_ROWS = 96, CHURN_CYCLES = 200 };
+static atomic_int churn_drawn[CHURN_ROWS], churn_g_drawn[CHURN_ROWS];
+static atomic_bool churn_done;
+
+static void churn_rows(const void *job, int y, int end)
+{
+    atomic_int *drawn = (atomic_int *)job;
+    for (int row = y; row < end; ++row) atomic_fetch_add(&drawn[row], 1);
+}
+
+static void *churn_window(void *arg)
+{
+    unsigned *splits = arg;
+    while (!atomic_load(&churn_done)) {
+        GpuSplit *split = atomic_load(&gpu_parallel_rows);
+        if (!split) continue;
+        for (int row = 0; row < CHURN_ROWS; ++row) atomic_store(&churn_drawn[row], 0);
+        split(churn_rows, churn_drawn, 0, CHURN_ROWS);
+        for (int row = 0; row < CHURN_ROWS; ++row) assert(atomic_load(&churn_drawn[row]) == 1);
+        ++*splits;
+    }
+    return NULL;
+}
+
+static int churn(void)
+{
+    pthread_t window;
+    unsigned splits = 0;
+    assert(pthread_create(&window, NULL, churn_window, &splits) == 0);
+    for (int cycle = 0; cycle < CHURN_CYCLES; ++cycle) {
+        raster_worker_start();
+        assert(gpu_parallel_rows != NULL);
+        for (int row = 0; row < CHURN_ROWS; ++row) atomic_store(&churn_g_drawn[row], 0);
+        gpu_parallel_rows(churn_rows, churn_g_drawn, 0, CHURN_ROWS);
+        for (int row = 0; row < CHURN_ROWS; ++row) assert(atomic_load(&churn_g_drawn[row]) == 1);
+        raster_worker_stop();
+    }
+    atomic_store(&churn_done, true);
+    assert(pthread_join(window, NULL) == 0);
+    printf("raster worker churn: %d start/stop cycles beside %u window splits\n", CHURN_CYCLES, splits);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
+    if (!strcmp(argv[1], "churn")) return churn();
     expected = !strcmp(argv[1], "auto") ? available_threads() : atoi(argv[1]);
     assert(expected >= 1);
     /* Each thread must be able to claim a row before the barrier opens. */

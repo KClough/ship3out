@@ -8,6 +8,16 @@
  * replacement includes both the pointer-sized tag and trailing ABI padding. */
 enum { SHIP_FRAME_PACKET_BYTES=(81920/8)*sizeof(DR_TPAGE) };
 
+#ifdef SHIP_PSX
+/* One DMA lifetime. Keep the independent cursors and full capacities;
+ * track emission and the general packet stream interleave. */
+typedef struct {
+    uint8_t packets[SHIP_FRAME_PACKET_BYTES];
+    POLY_FT4 quads[750];
+    POLY_FT3 triangles[190];
+} PsxPacketPage;
+#endif
+
 typedef struct {
     int16_t kind;
     ShipOrderingTag *draw;
@@ -35,11 +45,13 @@ typedef struct {
     void (*previous_draw)(void);
     ShipRenderer *renderer;
     int32_t primitive_count,primitive_base;
-    bool skip_scene_draw, skip_scene_ui, retain_picture;
+    bool skip_scene_draw, skip_scene_ui, legacy_checkpoints;
+    bool seek_only; /* Empty DMA submission; preserve flip and input timing. */
+    bool retain_feedback;
     bool classic_pal; /* Keep the original draw packets even with detached physics. */
     bool fast_menu, menu_flipped, pause_menu;
-    bool fixed_race; /* live solo play owns the race deadline */
-    bool defer_race_flip; /* Detached 1X Original: show on VBlank, but don't wait */
+    bool defer_race_flip; /* Scheduled PAL pictures: show on VBlank without waiting for it */
+    bool scheduled_race; /* simulation retires the update independently of the display */
     /* Observation only, for the host's picture comparison: the loading word
      * (retail 80178350) as each display command queued, and that of the
      * picture vblank last flipped to. For R (scene_record.h) the same for
@@ -48,7 +60,13 @@ typedef struct {
     uint8_t queued_loading[8],shown_loading;
     bool queued_pause[8], shown_pause;
     uint32_t queued_scene[8],shown_scene,shown_puts;
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     struct { unsigned count; LinkMenu menu; } menu_pending, menu_queue[8], menu_shown;
+#endif
+#ifdef SHIP_PSX
+    uint16_t flip_line;
+    bool paced, recover;
+#endif
 } ShipFrame;
 
 /* The SDK and original game are single-machine-thread owners. A bound frame
@@ -57,6 +75,10 @@ ShipFrame *ship_frame_bind(ShipFrame *frame);
 /* Only the bound frame's queue is retired by those callbacks; VRAM uploads
  * queue on it, as retail 800eec80 on the one global queue. */
 extern ShipFrame *ship_frame_current;
+/* TIM readers always construct descriptors. Only a bound frame also
+ * consumes their pixel transfers, synchronously before the bank is freed. */
+typedef void (*ShipTextureTransfer)(RECT *rectangle, void *pixels);
+extern ShipTextureTransfer ship_texture_transfer;
 void ship_frame_enter(ShipFrame *frame);
 void ship_frame_leave(ShipFrame *frame);
 void ship_frame_init(ShipFrame *frame);

@@ -20,8 +20,7 @@ void ship_effect_weather(ShipEffects *ctx, const ShipWeatherEffects *weather)
     gte_write_ctrl(g, 28, 0x1400000);
     const LaneTable *table = weather->lanes;
     TILE_1 *dot = weather->dots + weather->buffer * table->params[2];
-    TILE *tile = weather->tiles + weather->buffer * table->params[1] +
-                 (ship_effect_random(weather->random_state) & 3);
+    TILE *tile = weather->tiles + weather->buffer * table->params[1] + weather->tile_offset;
     int32_t dots = 0, tiles = 0;
     for (int32_t lane = 0; lane < table->lane_count; ++lane)
         for (unsigned row = 0; row < 30; ++row) {

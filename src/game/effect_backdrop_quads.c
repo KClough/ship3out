@@ -1,6 +1,9 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 #include "backdrop_storage.h"
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+#endif
 
 void ship_effect_backdrop_quads(ShipEffects *ctx, const ShipBackdropEffects *state)
 {
@@ -33,7 +36,11 @@ void ship_effect_backdrop_quads(ShipEffects *ctx, const ShipBackdropEffects *sta
             poly->b1 = color >> 16;
             poly->pad1 = color >> 24;
             setlen(poly, 8);
+#ifdef SHIP_DS3D
+            setcode(poly, DS3D_ADD_G4);
+#else
             setcode(poly, 0x3a);
+#endif
             poly->x0 = ctx->scratch[7];
             poly->y0 = ctx->scratch[7] >> 16;
             poly->x1 = ctx->scratch[8];

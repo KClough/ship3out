@@ -456,7 +456,46 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  
      vulkanCommandBuffer->currentGraphicsPipeline = NULL;
  
-@@ -11254,6 +11308,7 @@
+@@ -10072,7 +10126,20 @@
+ #else
+     VULKAN_INTERNAL_DestroySwapchainImage(renderer, windowData);
+ #endif
+-    return VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
++    Uint32 result = VULKAN_INTERNAL_CreateSwapchain(renderer, windowData);
++    if (!result) {
++        // Android replaces the surface when a foldable closes or opens. A resize then gets here
++        // before vkAcquireNextImageKHR can report the loss, so flag it for the next frame.
++        VkSurfaceCapabilitiesKHR capabilities;
++        if (renderer->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(
++                renderer->physicalDevice,
++                windowData->surface,
++                &capabilities) == VK_ERROR_SURFACE_LOST_KHR) {
++            windowData->needsSurfaceRecreate = true;
++            windowData->needsSwapchainRecreate = true;
++        }
++    }
++    return result;
+ }
+ 
+ static bool VULKAN_WaitForSwapchain(
+@@ -10140,10 +10207,16 @@
+         SDL_VideoDevice *videoDevice = SDL_GetVideoDevice();
+         SDL_assert(videoDevice);
+         SDL_assert(videoDevice->Vulkan_CreateSurface);
++        // The old swapchain must go before its surface.
++        if (!VULKAN_Wait((SDL_GPURenderer *)renderer)) {
++            return false;
++        }
++        VULKAN_INTERNAL_DestroySwapchain(renderer, windowData);
+         renderer->vkDestroySurfaceKHR(
+                 renderer->instance,
+                 windowData->surface,
+                 NULL);
++        windowData->surface = VK_NULL_HANDLE; // creation can fail while the window has no surface
+         if (!videoDevice->Vulkan_CreateSurface(
+                 videoDevice,
+                 windowData->window,
+@@ -11254,6 +11327,7 @@
      }
          CHECK(KHR_swapchain)
          else CHECK(KHR_maintenance1) else CHECK(KHR_driver_properties) else CHECK(KHR_portability_subset) else CHECK(MSFT_layered_driver) else CHECK(EXT_texture_compression_astc_hdr)
@@ -464,7 +503,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
      }
  
-@@ -11269,7 +11324,10 @@
+@@ -11269,7 +11343,10 @@
          supports->KHR_driver_properties +
          supports->KHR_portability_subset +
          supports->MSFT_layered_driver +
@@ -476,7 +515,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  }
  
  static inline void CreateDeviceExtensionArray(
-@@ -11287,6 +11345,9 @@
+@@ -11287,6 +11364,9 @@
      CHECK(KHR_portability_subset)
      CHECK(MSFT_layered_driver)
      CHECK(EXT_texture_compression_astc_hdr)
@@ -486,7 +525,7 @@ diff --git a/src/gpu/vulkan/SDL_gpu_vulkan.c b/src/gpu/vulkan/SDL_gpu_vulkan.c
  #undef CHECK
  }
  
-@@ -12847,6 +12908,14 @@
+@@ -12847,6 +12927,14 @@
          renderer->props,
          SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING,
          driverVer);

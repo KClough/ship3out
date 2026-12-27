@@ -86,16 +86,6 @@ static bool read_classic_run(ClassicSceneData *classic, ClassicPackets *s, Scene
     return true;
 }
 
-/* Build native links only after the packet arena has stopped growing. */
-static void link_packets(ClassicPackets *s)
-{
-    for (size_t at=0;at<s->packet_bytes;) {
-        ClassicTag *tag=(void *)(s->packets+at);
-        at=tag->next;
-        tag->next=(uintptr_t)(s->packets+at);
-    }
-}
-
 static void free_packets(ClassicPackets *s)
 {
     free(s->runs);
@@ -378,8 +368,8 @@ static bool read_texture(DecodedScene *scene, const SceneHeader *head, const uin
         memcpy(scene->vram + (size_t)(tex.y + row) * SCENE_VRAM_W + tex.x,
                data + sizeof tex + (size_t)row * tex.w * 2, (size_t)tex.w * 2);
     scene->texture_version++;
-    scene->remastered.vram_log[scene->texture_version % R_VRAM_LOG] = (RVramWrite){
-        scene->texture_version, (uint16_t)tex.y, (uint16_t)(tex.y + tex.h) };
+    scene->vram_log[scene->texture_version % R_VRAM_LOG] = (RVramWrite){
+        scene->texture_version, tex.y, tex.y + tex.h, tex.x, tex.w };
     return true;
 }
 
@@ -788,7 +778,8 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
             break;
         }
         case SCENE_CLASSIC_RUN:
-            if (ui || !read_classic_run(c,&c->retained,head,section+at)) goto invalid;
+            if ((ui && !(field.head.flags & SCENE_FIELD_CLASSIC)) ||
+                !read_classic_run(c,&c->retained,head,section+at)) goto invalid;
             break;
         case SCENE_CLASSIC_INSTANCE:
             if (view.has_sky || !read_classic_instance(scene,&head,section+at)) goto invalid;
@@ -954,7 +945,6 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
     if (step_view >= 0) {
         scene->step_end[step_view] = scene->step_effect_count;
         if (scene->motion.phase != scene->step_phase) goto invalid;
-        for (unsigned v=0;v<field.views;++v) link_packets(&c->step[v]);
     } else if (scene->motion.phase != scene->step_phase) {
         clear_step_effects(scene);
     }
@@ -967,7 +957,6 @@ bool scene_read(DecodedScene *scene, const uint8_t *section, size_t bytes, uint6
                : field.generation != scene->generation)))) goto invalid;
     if (rebuild) {
         scene->draw_version++;
-        link_packets(&c->retained);
         for (unsigned v = 0; scene->previous && v < scene->view_count; ++v) {
             if (scene->views[v].view.aspect == scene->previous_views[v].view.aspect) continue;
             /* Don't cross-fade world and effects from two different lenses. */

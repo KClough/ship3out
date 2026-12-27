@@ -37,8 +37,10 @@ No container, target emulator or system-wide cross toolchain is needed.
 The binaries target Debian's armhf baseline: ARMv7-A with VFPv3-D16, no NEON
 required. On Debian Bookworm or newer (including 32-bit Raspberry Pi OS on a
 Pi 3B) with `libatomic1`, unpack the archive and run
-`ship3out-armhf/ship3out --view classic`. Classic and Legacy don't require
-Vulkan. The archive includes both workers but no game data.
+`ship3out-armhf/ship3out --view r --resolution 1x`. Remastered tries hardware
+SDL GPU first and then OpenGL ES 2.0 or desktop OpenGL. To select a specific
+backend, use `--r-backend opengles2`, `--r-backend opengl` or `--r-backend gpu`.
+Classic and Legacy don't require Vulkan. The archive includes both workers but no game data.
 
 **Icons**
 
@@ -98,15 +100,24 @@ You will need:
 |---|---|---|
 | `make` | `build/ship3out`, `build/ship3out-machine-e` | Default goal. Builds E on desktop. |
 | `make machines` | both machine binaries | Adds the game worker (`build/ship3out-machine-g`). |
+| `make psx` | `build/psx/ship3out.cue` + `ship3out.bin` | Open the CUE for the game and all 13 CD audio tracks. Works on stock and expanded consoles; an `8` in the menu indicates 8 MiB RAM. |
+| `make psx-chd` | `build/psx/ship3out.chd` | Same disc in a single losslessly compressed file. Requires `chdman` from MAME. |
 | `make appImage` (or `make appimage`) | `build/ship3out-<arch>.AppImage` | Includes both workers, the patched SDL and the Vulkan profiler when built. Game data, emulator core and BIOS are not bundled. |
 | `make armhf` | `build/ship3out-linux-armhf.tar.gz` | ARMv7-A, 32-bit hard-float, LTO, static SDL and FLAC. |
 | `make app` | `build/Ship3out.app` | macOS only. Bundles both workers, the Vulkan profiler when built, and every non-system dylib, signed ad hoc. Game data, emulator core and BIOS are not bundled. |
 | `make windows` | `build/windows/ship3out.exe` | Static, console subsystem. |
 | `make switch` | `build/switch/ship3out.nro` | Needs devkitPro. |
+| `make switch RYUBING=1` | `build/switch/ship3out.nro` | Avoids unsupported `PRET` shader instructions in Ryubing. Run plain `make switch` to restore hardware shaders; no clean needed. |
 | `make android` | `build/android/ship3out.apk` | arm64-v8a only. |
 | `make wasm` | `build/web/` | Emscripten build. |
 | `make wasm-serve` | serves `build/web` | Runs `wasm` first. |
 | `make compdb` | compilation database | Via `tools/compile_commands.py`. |
+
+Both PSX targets use an existing import of the complete PAL Special Edition
+disc, including `manifest.txt`, `files/` and `music/original/`. Set `PSX_ASSETS`
+to override the default `$XDG_DATA_HOME/ship3out/assets` (`~/.local/share/ship3out/assets`
+when unset). The source CUE or CHD is not needed after import. Install `mkisofs`
+and, for FLAC imports, the `flac` command. WAV imports need no audio decoder.
 
 Variables are overridable on the command line, for example
 `make CC=clang GLSLC=/path/to/glslc`. Other useful ones: `VULKAN_SDK`,
@@ -149,6 +160,10 @@ Windows, Android, Switch and web builds run G as a thread without E.
 
 ## Comparisons and captures
 
+For interactive rate comparisons and the `--dev FIFO` console, run `make lab`.
+This builds a separate `build/ship3out-lab` executable. See [Director Lab](DIRECTOR_LAB.md)
+for generating and reviewing cases. The normal game needs neither the tools nor the case packs.
+
 `--view` selects pictures, not workers. Use `emulator` (`e`) for E. G provides
 `legacy` (`l`) framebuffer scanout, `classic` (`c`) and `remastered` (`r`).
 List each view once in any order. `--compare auto` checks compatible views:
@@ -158,12 +173,46 @@ List each view once in any order. `--compare auto` checks compatible views:
   and a difference mask under `screenshots/desync` (override with `--desync-dir`).
 - `--view e,l,c` also compares game state between E and G. E sets the clock
   whenever E and Classic are both present, regardless of pane order.
+- `--view e,p` boots the retail game and the PSX port in separate instances
+  of the same GooseStation debug core. Build with `make machines psx`;
+  P defaults to `psx/ship3out.cue` beside the desktop executable, or
+  `psx/ship3out.chd` if the CUE is absent.
+  `--psx-disc FILE` selects another image with its matching `ship3out.elf` alongside.
+  Rebuild older disc/ELF pairs with `make psx` if P reports missing probe
+  metadata. The desktop harness reads the game layout from that ELF.
+  Set `goosestation_cpu_ram_size=8MB` in the environment to test P with
+  expanded RAM. Retail E stays at 2 MiB.
+  Both card slots are disconnected in runs with P. Use PAL timing for both.
+  `--view e,p,c,r` adds Classic and Remastered to the same comparison.
 - `--view c,r` shows both renderers. Their scene formats differ, so this
   combination requires desktop process support and a second G worker.
+  On replay it compares native gameplay samples at matching updates, not
+  pixels. The reported CRC32 identifies the matched stream across runs.
+
+```sh
+build/ship3out --view e,p --replay tests/demos/race1.dmo --no-verify
+build/ship3out --view e,p,c,r --replay tests/demos/race1.dmo
+```
+
+E/P checks ship positions, velocities, rotations, speed, progress, laps and
+pickup RNG by race, restart and simulation update. Missing or differing
+updates fail replay verification even with `--no-verify`. The first example
+skips the recording's picture checkpoints because the PSX port can output
+a different width from retail. Scanout hashes still compare the two views;
+the first same-size mismatch also produces a pixel mask. Frame timings use
+emulated cycles between display changes, not host wall time. GP0 words
+measure command traffic, not GPU busy time. Nonzero bytes in sampled RAM
+and VRAM are content measurements, not allocator usage or free space.
 
 Use `--compare off` to show multiple panes without comparing them. F7 cycles
 focus. Replay verification is separate: `--no-verify` skips picture checks
 against the recording, not comparisons between panes.
+
+In live comparisons without P, all views start with the same two memory cards. Only
+the first view saves changes to disk: `--view e,c` keeps Emulator saves,
+while `--view c,e` keeps Classic saves. Changing focus does not switch writers.
+After a successful memory card load, E defaults to Wipeout 3 in Single Race,
+just as it does after language selection.
 
 For emulator vs game comparisons, `screenshots/desync` holds the first
 frame of each disagreement (`e001-E.ppm`, `e001-G.ppm`, etc.). `index.txt`
@@ -181,6 +230,50 @@ saves the final frame of the focused view (first view when split).
 `--profile-csv` logs timings independently of the overlay. `--headless` hides
 the window and silences audio; Remastered still needs graphics support.
 Use explicit output paths to keep captures after an isolated session.
+
+### Rewind lab
+
+On Linux with the desktop build dependencies, game data, Python 3 and
+Pillow, run `python3 tools/rate_review/review.py serve tests/demos/race1.dmo`.
+Pass additional single-player Stock PAL `.dmo` files to offer more recordings.
+The local editor lists wall contacts. Pick one or enter a tick, set the save
+point and compare with 2×, 4× or 8×. Ticks count race updates
+from 1, including the countdown. Keep the window within player control.
+
+The lab replays the same PAL controller sample for each 40 ms interval,
+not new reactions at higher rates. It verifies a repeat PAL run, both
+snapshot restores, decoded controls and matching scene IDs before adding
+the clip to `build/rate-review/clips`. Use **Save HTML** to share one
+comparison offline or **Export tour** for the whole library.
+
+```sh
+python3 tools/rate_review/review.py scan tests/demos/race1.dmo
+python3 tools/rate_review/review.py capture tests/demos/race1.dmo --save 1537 --key 1541 --length 20 --rate 8
+python3 tools/rate_review/review.py list
+python3 tools/rate_review/review.py export build/review.html
+python3 tools/rate_review/review.py export build/review.apk
+```
+
+Append clip IDs after the output path to choose tour order. APK export uses
+`ANDROID_HOME` (default `/opt/android-sdk`), platform 36, build tools 35.0.0,
+a JDK and `zip`/`unzip`. Keep `build/rate-review/review.p12` to update an
+installed lab APK. This local test key is not for release builds.
+
+For scheduling analysis, capture one view at a time. Each CSV row covers
+one present interval. `g_physics_ms` and `g_visit_ms` measure simulation;
+`g_draw_ms`, `g_raster_ms` and `g_scene_ms` measure worker presentation.
+`g_ask_wait_ms` is time the worker spent receiving its next request, reported
+with that reply. It can overlap the previous present. `reply_header_ms`
+(host waiting for and reading replies) and `scene_transfer_ms` (receiving
+scene-bearing payloads) are **within** `machine_roundtrip_ms`, not additional
+costs. `decode_ms` and `render_ms` cover host decoding and Classic rendering
+or Remastered submission. These are elapsed times, not CPU utilization.
+
+To check presentation independence, run the same `--view c,r --replay FILE
+--fps pal --headless --turbo --no-verify` command with and without
+`SHIP3OUT_SPARSE_REPLAY=1`. With this diagnostic, `--screenshot-at` selects
+the only fields to draw. Without it, neither presentation renderer starts.
+Leave profiling, recording and the developer console off for this check.
 
 Run `make check-game` after changes to the game code. Run `make check-log`
 after changes to logging.

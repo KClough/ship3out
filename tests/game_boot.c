@@ -40,6 +40,7 @@
 #include "wipe/scene.h"
 #include "wipe/spu.h"
 #include "game_main.h"
+#include "race_snapshot.h"
 #ifndef __EMSCRIPTEN__
 #include "../src/disc_import.h"
 #endif
@@ -631,6 +632,7 @@ static void devices(void)
 }
 
 static ShipGame game;
+static ShipGameHost game_host;
 /* Exact camera identities; unknown callbacks fail rather than sharing a bucket. */
 static uint32_t camera_id(void (*handler)(void))
 {
@@ -734,16 +736,16 @@ static void boot_record(void)
 {
     devices();
     for (unsigned i = 0; i < 32; ++i) word(Psyz_GteCtrlRead(i));
-    bytes(game.display.display, sizeof game.display.display);
+    bytes(game.host->display.display, sizeof game.host->display.display);
     const DRAWENV *envs[20];
     unsigned n = 0;
-    for (unsigned i = 0; i < 2; ++i) envs[n++] = &game.display.overlay[i];
-    for (unsigned i = 0; i < 2; ++i) envs[n++] = &game.display.background[i];
-    for (unsigned i = 0; i < 12; ++i) envs[n++] = &game.display.strips_and_tiles[i];
-    for (unsigned i = 0; i < 4; ++i) envs[n++] = &game.display.quadrants[i];
+    for (unsigned i = 0; i < 2; ++i) envs[n++] = &game.host->display.overlay[i];
+    for (unsigned i = 0; i < 2; ++i) envs[n++] = &game.host->display.background[i];
+    for (unsigned i = 0; i < 12; ++i) envs[n++] = &game.host->display.strips_and_tiles[i];
+    for (unsigned i = 0; i < 4; ++i) envs[n++] = &game.host->display.quadrants[i];
     for (unsigned i = 0; i < 20; ++i)
         draw_env((const uint8_t *)envs[i], (uint8_t)getlen(&envs[i]->dr_env), (const uint32_t *)envs[i]->dr_env.code);
-    word((uint32_t)game.display.dither_enabled); word((uint32_t)game.display.dither_bits);
+    word((uint32_t)game.host->display.dither_enabled); word((uint32_t)game.host->display.dither_bits);
     sound_record(false);
     for (unsigned i = 0; i < 5; ++i) { word((uint32_t)game.movie_start[i]); word((uint32_t)game.movie_end[i]); }
     word((uint32_t)game.poll.delay); word((uint32_t)game.poll.counter);
@@ -760,11 +762,11 @@ static void frontend_record(void)
 }
 static void assets_record(void)
 {
-    const ShipFrontendRuntime *front = &game.frontend;
+    const ShipFrontendRuntime *front = &game.host->frontend;
     frontend_texture_vram();
     pad_state(front->pads, sizeof front->pads); pad_state(front->disconnected, sizeof front->disconnected);
     const uint32_t connected = front->connected;
-    pad_state(&connected, 4); word((uint32_t)front->screen); word((uint16_t)front->texture_base);
+    pad_state(&connected, 4); word((uint32_t)front->screen); word(game.race.base_textures);
     word((uint16_t)game.textures.count);
     for (unsigned i = 0; i < 218; ++i) bytes(front->textures[i], sizeof *front->textures[i]);
     bytes(front->icon, sizeof *front->icon);
@@ -780,7 +782,7 @@ static void assets_record(void)
 }
 static void init_record(void)
 {
-    const ShipFrontendRuntime *front = &game.frontend;
+    const ShipFrontendRuntime *front = &game.host->frontend;
     const ShipFrontendCards *cards = &front->cards;
     bytes(&game.poll.calibration[0], 16); bytes(&game.poll.calibration[4], 16);
     word((uint32_t)front->presentation_mode); word(front->attract_phase); word(front->loaded);
@@ -798,12 +800,12 @@ static void init_record(void)
 }
 static void poll_record(void)
 {
-    const ShipFrontendRuntime *front = &game.frontend;
+    const ShipFrontendRuntime *front = &game.host->frontend;
     frontend_record();
-    bytes(front->player_names, sizeof front->player_names);
+    bytes(game.session.player_names, sizeof game.session.player_names);
     word((uint32_t)race_primary_racer_index); word((uint32_t)racer_index(race_primary_racer));
     word((uint32_t)racer_index(race_secondary_racer));
-    word(front->input_active); word(front->input_pending); word(front->input_latched); word(front->menu_input);
+    word(front->input_active); word(game.session.input_pending); word(game.session.input_latched); word(game.session.menu_input);
     for (unsigned i = 0; i < 15; ++i) {
         const Racer *racer = &race_racers[i];
         word((uint32_t)racer->flags_0c); word((uint32_t)racer->pressed_control_flags);
@@ -815,6 +817,52 @@ static void poll_record(void)
 #include "frontend_cards.inc"
 #include "frontend_movies.inc"
 #include "frontend_split.inc"
+
+static void frontend_language_check(void)
+{
+    ShipPortSettings *s = &game.port_settings;
+    ShipFrontendMenuPage *pages = game.host->frontend.pages;
+    s->values.flags |= LINK_SETTINGS_LANGUAGE_OPTION | LINK_SETTINGS_FAST_MENU;
+    s->values.input_devices |= LINK_INPUT_ACTION_MENU;
+    s->page = SHIP_SETTINGS_GAME;
+    ship_asset_put16(pages[11].title + 0x44, 39);
+    pages[39].selected = 4;
+    split_menu_frame(0, 0, 11);
+    const LinkMenu *menu = &game.host->frame.menu_shown.menu;
+    assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_GAME);
+    unsigned count = 0;
+    while (count < LINK_MENU_TARGETS && menu->targets[count].w) ++count;
+    assert(count >= 2);
+    const unsigned tap = menu->view * 256 + count - 1; /* Language precedes Back. */
+    split_menu_frame(0, tap, 11); /* Last menu row wraps to Deutsch. */
+    assert(game.display_mode == 0 && s->game_row == count - 2);
+    split_menu_frame(0, 0, 11);
+    split_menu_frame(PAD_LEFT, 0, 11);
+    assert(game.display_mode == SHIP_LANGUAGE_LIMIT - 1);
+
+    for (unsigned i = 0; i < SHIP_LANGUAGE_ROWS; ++i) {
+        s->changed = false;
+        split_menu_frame(0, 0, 11);
+        split_menu_frame(i ? PAD_RIGHT : PAD_CROSS, 0, 11);
+        assert(s->page == SHIP_SETTINGS_GAME && s->game_row == count - 2 && s->changed);
+        assert(game.display_mode == (int)(i < 5 ? i : i + 1));
+        assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == ((i + 1) << LINK_SETTINGS_LANGUAGE_SHIFT));
+        assert(!strcmp((const char *)pages[3].items[0].retained, (const char *)game.language.strings[94]));
+        assert(ship_asset_u16(pages[11].title + 0x44) == 39 && pages[39].selected == 4);
+        /* Replays may resend the initial saved choice on the next frame. */
+        s->values.flags &= ~LINK_SETTINGS_LANGUAGE_MASK;
+        assert(!strcmp(ship_settings_title(&game, SHIP_SETTINGS_GAME), (const char *)game.language.strings[116]));
+    }
+
+    /* In pause only the two name rows precede Language. */
+    ShipMenuInput input = {.selected = race_primary_racer, .analog = &game.session.input_pending,
+                           .tap = (SHIP_MENU_PAUSE_SETTINGS + SHIP_SETTINGS_GAME) * 256 + 3};
+    s->changed = false;
+    ship_port_settings_input(&game, SHIP_SETTINGS_GAME, &input, true);
+    assert(s->changed && game.display_mode == 0);
+    assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (1u << LINK_SETTINGS_LANGUAGE_SHIFT));
+    assert(game.host->loading.label == game.language.strings[168]);
+}
 
 static void frontend_video_check(void)
 {
@@ -832,10 +880,15 @@ static void frontend_video_check(void)
     };
     s->adapters.count = 1;
     split_menu_frame(0, 0, 11);
-    const LinkMenu *menu = &game.frame.menu_shown.menu;
+    const LinkMenu *menu = &game.host->frame.menu_shown.menu;
     const unsigned tap = menu->view << 8;
     assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_VIDEO);
     assert(menu->targets[15].w && menu->targets[15].y + menu->targets[15].h < 213);
+    split_menu_frame(0, LINK_MENU_CLICK | (tap + 12), 11);
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
+    split_menu_frame(0, LINK_MENU_REVERSE | (tap + 12), 11);
+    assert(!(s->values.flags & LINK_SETTINGS_SIM_MASK));
+    split_menu_frame(0, tap + 1, 11);
     split_menu_frame(PAD_RIGHT, 0, 11);
     assert(s->changed && s->values.video_preset == VIDEO_CLASSIC);
     split_menu_frame(0, 0, 11);
@@ -850,13 +903,18 @@ static void frontend_video_check(void)
     s->values.draw_distance = SCENE_DRAW_ORIGINAL;
     s->values.r_box_limit = 0;
     split_menu_frame(PAD_RIGHT, 0, 11);
-    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
+    split_menu_frame(0, 0, 11);
+    split_menu_frame(PAD_LEFT, 0, 11);
+    assert(!(s->values.flags & LINK_SETTINGS_SIM_MASK));
+    split_menu_frame(0, 0, 11);
+    split_menu_frame(PAD_RIGHT, 0, 11);
     assert(!menu->targets[4].w && !menu->targets[5].w && menu->targets[8].w && menu->targets[11].w);
     split_menu_frame(0, tap + 9, 11);
     s->changed = false;
     split_menu_frame(PAD_RIGHT, 0, 11);
     assert(s->changed && s->values.draw_distance == SCENE_DRAW_ALL);
-    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (1u << LINK_SETTINGS_SIM_SHIFT));
+    assert((s->values.flags & LINK_SETTINGS_SIM_MASK) == (2u << LINK_SETTINGS_SIM_SHIFT));
     /* Classic recordings from before the option keep their old navigation. */
     s->values.draw_distance = 0;
     split_menu_frame(0, tap + 12, 11);
@@ -887,6 +945,18 @@ static void frontend_video_check(void)
     split_menu_frame(0, (menu->view << 8) + back + 2, 11);
     split_menu_frame(PAD_LEFT, 0, 11);
     assert(!(s->values.flags & LINK_SETTINGS_INPUT_LAG_ORIGINAL));
+
+    s->page = SHIP_SETTINGS_MAP_1;
+    s->row = 0;
+    split_menu_frame(0, 0, 11);
+    assert(menu->view & LINK_MENU_SCROLLABLE);
+    const unsigned wheel = LINK_MENU_WHEEL | ((menu->view & 255) << 8);
+    split_menu_frame(0, wheel | 1, 11);
+    assert(menu->targets[0].w && !s->row);
+    split_menu_frame(0, wheel | 2, 11);
+    assert(!menu->targets[0].w && menu->targets[1].w && !s->input_command.op);
+    split_menu_frame(0, wheel | 1, 11);
+    assert(menu->targets[0].w && !s->input_command.op);
 }
 
 static void detached_action_step(unsigned phase, uint16_t held, uint32_t axes)
@@ -911,7 +981,7 @@ static void detached_actions_check(void)
     void (*const attached)(ViewCamera *, Racer *) = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached;
     game.frontend_result = 0;
     game.entry.weapons_enabled = 0; /* only pickups set by the fixture */
-    game.frame.fixed_race = game.immediate_race_input = true;
+    game.fixed_race = game.immediate_race_input = true;
     game.motion_step = (ShipMotionStep){4, 0};
     game.race.frame_clock = 8;
     race_countdown_state.halt = race_countdown_state.run_on = race_countdown_state.countdown_phase = 0;
@@ -991,6 +1061,31 @@ static void detached_actions_check(void)
     const VECTOR paused = ship->pos;
     detached_action_step(1, 0, axes);
     assert(ship->pos.vx == paused.vx && ship->pos.vy == paused.vy && ship->pos.vz == paused.vz);
+
+    /* The final Tournament fade switches to loading before the race loop
+     * returns. Let the first loading frame submit on that same boundary. */
+    race_phase = 6;
+    race_countdown_state.exit_timer = 1;
+    ShipRaceTick tick;
+    assert(!ship_game_race_frame(&game, &tick));
+    assert(race_phase == 99 && !game.fixed_race && game.host->resources.loading);
+    game.host->resources.callback();
+    ship_frame_wait(&game.host->frame);
+}
+
+/* The first view has a single queue flush. Retail cleared the dirty flag
+ * in the model when resolving its transform. The port resolves into a
+ * separate matrix, so capture validity from that cache instead. */
+static void transform_status(const ShipModelQueue *queue, int flushed, const TransformObject *transform)
+{
+    int16_t dirty = transform->transform_dirty;
+    for (int i = 0; i < flushed; ++i) {
+        if (queue->nodes[i]->transform != transform) continue;
+        const MATRIX *projected = &queue->projected[i];
+        assert(memcmp(projected, &(MATRIX){0}, sizeof *projected) != 0);
+        dirty = 0;
+    }
+    bytes(&dirty, sizeof dirty);
 }
 
 int main(int argc, char **argv)
@@ -1033,13 +1128,13 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: %s\n", argv[4], job.error);
             return 1;
         }
-        assert(ship_game_open_source(&game, NULL, &disc));
+        assert(ship_game_open_source(&game, &game_host, NULL, &disc));
     } else
 #endif
     if (argc == 5) {
-        assert(strcmp(argv[3], "--assets") == 0 && ship_game_open(&game, argv[4]));
+        assert(strcmp(argv[3], "--assets") == 0 && ship_game_open(&game, &game_host, argv[4]));
     } else {
-        assert(ship_game_open(&game, test_assets));
+        assert(ship_game_open(&game, &game_host, test_assets));
     }
     if (split) {
         game.port_settings.values.flags = LINK_SETTINGS_FAST_MENU | (3u << LINK_SETTINGS_LANGUAGE_SHIFT);
@@ -1049,6 +1144,7 @@ int main(int argc, char **argv)
             game.port_settings.values.input_devices |= LINK_INPUT_PLAYER_MENU;
         }
     }
+    if (updates) game.port_settings.values.flags |= LINK_SETTINGS_GAME_MENU;
     if (music) frontend_music_disc(&game.playlist);
     ship_game_boot(&game, music ? 0x1234a5a5u : 0);
     if (split || updates) {
@@ -1061,9 +1157,12 @@ int main(int argc, char **argv)
             ShipPortSettings *s = &game.port_settings;
             s->update = UPDATE_CONSENT;
             split_menu_frame(0, 0, 1); /* language selection still owns the first frame */
-            assert(game.frame.menu_shown.menu.view != SHIP_MENU_UPDATE);
-            split_menu_frame(0, 2 * 256 + 1, 0); /* tap the first language */
-            assert(game.frame.menu_shown.menu.view == SHIP_MENU_UPDATE);
+            assert(game.host->frame.menu_shown.menu.view != SHIP_MENU_UPDATE);
+            split_menu_tap(SHIP_LANGUAGE_ROWS - 1, 0);
+            assert(game.display_mode == SHIP_LANGUAGE_LIMIT - 1 && s->changed);
+            assert((s->values.flags & LINK_SETTINGS_LANGUAGE_MASK) == (SHIP_LANGUAGE_ROWS << LINK_SETTINGS_LANGUAGE_SHIFT));
+            s->changed = false;
+            assert(game.host->frame.menu_shown.menu.view == SHIP_MENU_UPDATE);
             const int states[] = {UPDATE_CONSENT, UPDATE_CONSENT, UPDATE_DUE, 7, 7, UPDATE_FAILED};
             const unsigned choices[] = {0, 1, 0, 0, 1, 0};
             const unsigned commands[] = {LINK_UPDATE_DISABLE, LINK_UPDATE_ENABLE, LINK_UPDATE_CHECK,
@@ -1077,11 +1176,11 @@ int main(int argc, char **argv)
             s->values.flags = LINK_SETTINGS_ENABLED | LINK_SETTINGS_CATEGORIES | LINK_SETTINGS_VIDEO_V2 |
                               LINK_SETTINGS_GAME_MENU | LINK_SETTINGS_UPDATE_OPTION;
             s->values.input_devices = LINK_INPUT_PLAYER_BRAKES;
-            game.frontend.screen = 11;
+            game.host->frontend.screen = 11;
             s->page = SHIP_SETTINGS_MISC;
             s->open = true;
             split_menu_frame(0, 0, 11);
-            const LinkMenu *menu = &game.frame.menu_shown.menu;
+            const LinkMenu *menu = &game.host->frame.menu_shown.menu;
             assert(menu->view == SHIP_MENU_SETTINGS + SHIP_SETTINGS_MISC);
             unsigned count = 0;
             while (count < LINK_MENU_TARGETS && menu->targets[count].w) ++count;
@@ -1095,6 +1194,7 @@ int main(int argc, char **argv)
             s->values.flags &= ~LINK_SETTINGS_UPDATE_OPTION;
             split_menu_frame(0, 0, 11);
             assert(menu->targets[count - 2].w && !menu->targets[count - 1].w);
+            frontend_language_check();
             /* Rumble is the row before Done, and only for a gamepad with motors. */
             s->values.input_devices = LINK_INPUT_PLAYER_BRAKES | LINK_INPUT_MAPPINGS | LINK_INPUT_ADAPTIVE_PORTS;
             s->page = SHIP_SETTINGS_ACTION_PORT_2;
@@ -1132,14 +1232,14 @@ int main(int argc, char **argv)
             int32_t clocks[2] = {0, 0};
             assert((frames = tmpfile()) && (displays = tmpfile()));
             const int32_t until = entry_start ? menu_until : 0;
-            while (game.frontend.screen != until && !game.frontend.quit) {
+            while (game.host->frontend.screen != until && !game.session.quit) {
                 assert(count < 1024 && start_frames < 1024);
-                const ShipFrontendRuntime *front = &game.frontend;
+                const ShipFrontendRuntime *front = &game.host->frontend;
                 const int32_t screen = front->screen;
                 FILE *final = out;
                 out = frames;
                 ship_game_frontend_draw(&game);
-                const uint32_t cursor = (uint32_t)(game.frame.primitive_base + game.frame.primitive_count);
+                const uint32_t cursor = (uint32_t)(game.host->frame.primitive_base + game.host->frame.primitive_count);
                 uint16_t pad;
                 if (screen == 1) {
                     if (!entry_start) {
@@ -1154,7 +1254,7 @@ int main(int argc, char **argv)
                     assert(entry_start);
                     start_record(screen, front->pages[screen].selected, front->fade, cursor, front->splash_blink,
                                  front->scene_flags, front->card_flags, front->dialog, front->clock,
-                                 front->attract_deadline, game.frame.color);
+                                 front->attract_deadline, game.host->frame.color);
                     pad = start_pad((uint32_t)screen);
                 }
                 ship_psyz_pad_input(0, true, pad, 0, 0, false);
@@ -1162,23 +1262,24 @@ int main(int argc, char **argv)
                 out = displays;
                 ship_game_frontend_present(&game);
                 if (screen != 1 || !entry_start) {
-                    const RECT *shown = &game.presentation.display->display[game.presentation.page].disp;
+                    const RECT *shown = &game.host->presentation.display->display[game.host->presentation.page].disp;
                     buffer_record((const int16_t[4]){shown->x, shown->y, shown->w, shown->h});
                 }
                 out = final;
-                if (!game.frontend.quit) ship_game_frontend_poll(&game);
+                if (!game.session.quit) ship_game_frontend_poll(&game);
             }
-            if (entry_idle) idle_record(clocks, game.frontend.idle_deadline, count);
+            if (entry_idle) idle_record(clocks, game.host->frontend.idle_deadline, count);
             printf("native %s: %u language frames, %u start-screen frames\n", argv[1], count, start_frames);
         }
         if (draw && menu_until < 44) {
             ship_game_frontend_draw(&game);
-            ship_frame_draw(&game.presentation, -1);
-            ship_frame_present(&game.presentation, &game.resources.loading);
+            ship_frame_draw(&game.host->presentation, -1);
+            ship_frame_present(&game.host->presentation, &game.host->resources.loading);
         }
-        const ShipFrontendRuntime *front = &game.frontend;
+        const ShipFrontendRuntime *front = &game.host->frontend;
         if (menu_until >= 44) {
             uint32_t effect_scratch[3];
+            int flushed = 0;
             if (menu_until >= 45) ship_game_frontend_end(&game);
             if (menu_until >= 46) ship_game_race_resources(&game);
             if (menu_until >= 47) {
@@ -1190,7 +1291,7 @@ int main(int argc, char **argv)
                     if (menu_until >= 49) ship_game_race_begin(&game);
                     if (menu_until >= 50) ship_game_race_scene(&game);
                     if (menu_until >= 51) ship_game_race_setup(&game);
-                    if (menu_until >= 52) ship_game_race_restart(&game, game.frontend_result);
+                    if (menu_until >= 52) ship_game_race_restart(&game, game.frontend_result, ship_game_race_clock(&game));
                     if (!strcmp(argv[1], "detached-actions")) {
                         detached_actions_check();
                         ship_game_close(&game);
@@ -1198,31 +1299,59 @@ int main(int argc, char **argv)
                     }
                     if (menu_until >= 53) ship_game_race_frame_input(&game);
                     if (menu_until >= 54) ship_game_race_frame_ships(&game);
-                    if (menu_until >= 55) ship_game_race_frame_progress(&game);
-                    if (menu_until >= 56) ship_game_race_frame_finish(&game);
+                    if (menu_until >= 55) ship_game_race_frame_progress(&game, ship_game_race_clock(&game));
+                    if (menu_until >= 56) {
+                        if (ship_game_race_frame_finish(&game)) ship_game_trial_save(&game);
+                        ship_game_race_event_time(&game, ship_game_race_clock(&game));
+                    }
                     if (menu_until >= 57) ship_game_race_frame_post(&game);
                     if (menu_until >= 58) ship_game_race_frame_effects(&game);
-                    if (menu_until >= 59) ship_game_race_frame_world(&game);
+                    if (menu_until >= 59) {
+                        ship_game_race_frame_world(&game);
+                        ship_game_race_publish_world(&game);
+                    }
                     if (menu_until >= 60) {
-                        ship_game_race_frame_presentation(&game);
+                        if (ship_game_race_frame_feedback(&game, game.host->controller.actuators) != SHIP_RACE_STAY) abort();
                         for (int32_t i = 0; i < race_racer_count; ++i) {
                             if (race_racers[i].local_view_slot == 0) continue;
                             ship_game_race_view_begin(&game);
-                            if (menu_until >= 61) ship_game_race_view_prepare(&game, i);
-                            if (menu_until >= 62) ship_game_render_world(&game.game_renderer, race_racers[i].camera);
-                            if (menu_until >= 63) ship_game_race_view_hud(&game, i);
-                            if (menu_until >= 64) ship_game_race_view_ships(&game, i);
-                            if (menu_until >= 65) ship_game_race_view_shadows(&game);
-                            if (menu_until >= 66) ship_game_race_view_trails_update(&game, i, game.race.first_view);
+                            ShipRaceSnapshot snapshot;
+                            if (menu_until >= 61) {
+                                ship_game_race_view_menu(&game);
+                                ship_game_race_select_view(&game, i);
+                                ship_game_race_project_view(&game, i);
+                            }
+                            if (menu_until >= 62) {
+                                ship_game_visit_world(&game.race.circuit, &game.race.visibility, race_racers[i].camera,
+                                                      &ship_game_world_storage, &snapshot.world);
+                                ship_game_draw_world(&game.host->game_renderer, &snapshot.world);
+                            }
+                            if (menu_until >= 63) {
+                                ship_game_race_update_hud(&game, i, &snapshot.hud);
+                                ship_game_race_draw_hud(&game, i, &snapshot.hud);
+                            }
+                            if (menu_until >= 64) {
+                                const ShipEnginePair engines = ship_game_race_update_ships(&game, i, &snapshot.fleet);
+                                ship_game_race_draw_ships(&game, i, &snapshot.fleet);
+                                ship_game_race_engine_sound(&game, i, engines);
+                            }
+                            if (menu_until >= 65) ship_game_race_view_shadows(&game, &snapshot.fleet);
+                            if (menu_until >= 66) {
+                                ship_game_race_update_rings(&game, i, &snapshot.trails);
+                                ship_game_race_draw_rings(&game, i, game.race.first_view, &snapshot.trails);
+                            }
                             if (menu_until >= 67) {
-                                ship_game_race_view_controller(&game, i);
-                                ship_bird_project(&game.race.birds, race_split_screen, game.race.active_camera->object,
-                                                    &game.hud_packets, &game.game_renderer, &game.race.model_queue);
-                                ship_output_render(&game.race.outputs, &game.race.effects, game.race.active_camera,
-                                                    race_active_racer, game.game_renderer.frame);
+                                snapshot.controller = ship_game_race_update_controller(&game, i);
+                                ship_game_race_draw_controller(&game, i, snapshot.controller);
+                                ship_game_race_update_birds(&game, &snapshot.effects);
+                                ship_game_race_draw_birds(&game, &snapshot.effects);
+                                ShipOutputSample outputs;
+                                ship_output_sample(&outputs, &game.race.outputs, race_active_racer,
+                                                   game.host->game_renderer.frame, NULL);
+                                ship_output_render(&outputs, &game.race.visual->effects, game.race.active_camera);
                             }
                             if (menu_until >= 68) {
-                                view_effects_rgb_untouched = game.race.model_queue.count <= 49 &&
+                                view_effects_rgb_untouched = game.race.visual->model_queue.count <= 49 &&
                                     (race_split_screen || (game.entry.track_id != 4 && game.entry.track_id != 6));
                                 for (unsigned j = 0; j < 30; ++j)
                                     if (game.assets.weapons[j].active > 0) view_effects_rgb_untouched = false;
@@ -1232,47 +1361,54 @@ int main(int argc, char **argv)
                                     if (game.race.event_records->records[j].active) view_effects_rgb_untouched = false;
                                 for (unsigned j = 0; j < 31; ++j)
                                     if (game.race.particles.records[j].body.active) view_effects_rgb_untouched = false;
-                                ship_game_race_view_droid(&game);
-                                ship_game_race_view_notifies(&game);
-                                ship_game_race_view_effects(&game);
+                                ship_game_race_update_droid(&game);
+                                ship_game_race_draw_droid(&game);
+                                ship_game_race_update_notifies(&game, &snapshot.notify);
+                                ship_game_race_draw_notifies(&game, &snapshot.notify);
+                                ship_game_race_update_effects(&game, &snapshot.effects);
+                                ship_game_race_draw_effects(&game, &snapshot.effects);
                             }
                             if (menu_until >= 69) {
-                                view_effects_rgb_untouched &= game.race.model_queue.count <= 49;
-                                ship_game_race_view_trails_draw(&game);
+                                view_effects_rgb_untouched &= game.race.visual->model_queue.count <= 49;
+                                ship_game_race_update_trails(&game, &snapshot.trails);
+                                ship_game_race_draw_trails(&game, &snapshot.trails);
                             }
                             if (menu_until >= 70) {
                                 const int32_t scripts = game.race.events.states && game.race.animations.count > 0
                                     ? game.race.animations.count : 0;
                                 view_effects_rgb_untouched &=
-                                    game.race.model_queue.count + 3 + scripts <= 64;
-                                ship_game_race_view_tail(&game, i);
+                                    game.race.visual->model_queue.count + 3 + scripts <= 64;
+                                ship_game_race_update_tail(&game, i, &snapshot.effects);
+                                ship_game_race_draw_tail(&game, i, &snapshot.effects);
                             }
                             if (menu_until >= 71) {
                                 /* Retail observes these shared words on entry to the
                                  * billboard pass, before queued models reuse them. */
-                                memcpy(effect_scratch, game.race.effects.scratch, sizeof effect_scratch);
+                                memcpy(effect_scratch, game.race.visual->effects.scratch, sizeof effect_scratch);
                                 /* Projection, CPU clipping colors and sky preserve RGB.
                                  * Any transient billboard fade remains strict. */
                                 view_effects_rgb_untouched &=
                                     game.race.billboards.count <= game.race.billboards.loaded;
                                 if (menu_until >= 72)
                                     view_effects_rgb_untouched &= !game.sound.voice_callbacks_enabled;
-                                ship_game_race_view_flush(&game);
+                                flushed = game.race.visual->model_queue.count;
+                                ship_game_race_update_flush(&game, &snapshot.effects);
+                                ship_game_race_draw_flush(&game, &snapshot.effects);
                             }
                             if (menu_until >= 72) {
-                                const unsigned page = game.presentation.page;
-                                const int draw = game.frame.head;
+                                const unsigned page = game.host->presentation.page;
+                                const int draw = game.host->frame.head;
                                 assert(game.race.first_view);
                                 ship_game_race_view_submit(&game, i);
                                 assert(!game.race.first_view);
                                 /* The flip can retire on a later field. Check what
                                  * was submitted, not the preceding scanout. */
-                                const int flip = game.frame.head;
-                                assert(flip != draw && game.frame.commands[draw].draw == game.renderer.ot + 1073);
+                                const int flip = game.host->frame.head;
+                                assert(flip != draw && game.host->frame.commands[draw].draw == game.host->renderer.ot + 1073);
                                 assert(!ship_game_race_frame_end(&game));
-                                assert(game.presentation.page == (page ^ 1));
-                                assert(game.frame.head != flip && game.frame.commands[flip].kind == -1);
-                                assert(game.frame.commands[flip].display == &game.display.display[game.presentation.page]);
+                                assert(game.host->presentation.page == (page ^ 1));
+                                assert(game.host->frame.head != flip && game.host->frame.commands[flip].kind == -1);
+                                assert(game.host->frame.commands[flip].display == &game.host->display.display[game.host->presentation.page]);
                             }
                             break;
                         }
@@ -1307,7 +1443,7 @@ int main(int argc, char **argv)
                     _Static_assert(sizeof(RacerResetBlock) == 508 && offsetof(RacerResetEntry, flag) == 68,
                         "trail reset scalar layout");
                     word((uint32_t)race->trail_count);
-                    bytes(race->trail_state, race_racer_count * sizeof *race->trail_state);
+                    bytes(race->visual->glow.history, race_racer_count * sizeof *race->visual->glow.history);
                     bytes(race->trail_pairs, race_racer_count * sizeof *race->trail_pairs);
                     for (unsigned i = 0; i < race_racer_count; ++i) {
                         trail_reset_record(race_racers[i].wingtip_trail_0, (unsigned)race->trail_count);
@@ -1316,7 +1452,7 @@ int main(int argc, char **argv)
                     for (unsigned i = 0; i < 15; ++i)
                         trail_reset_record(&race_racers[race_primary_racer_index].engine_trail_bank[i], (unsigned)race->trail_count);
                     for (unsigned i = 0; i < 15; ++i) {
-                        const ObjectHeader *model = &race->trail_models[i];
+                        const ObjectHeader *model = &race->visual->trail_models[i];
                         bytes(model->list.name, sizeof "Trail"); word(model->list.vertex_count);
                         word((uint16_t)model->list.count); word((uint32_t)model->list.xz_radius);
                         const uint8_t *quad = (const uint8_t *)model->list.records;
@@ -1428,14 +1564,14 @@ int main(int argc, char **argv)
                         word((uint16_t)entry->node->list.count);
                         word(entry->node->transform->parent == (TransformObject *)(void *)race->camera.object);
                     }
-                    bytes(race->banks, sizeof race->banks);
-                    word((uint32_t)game.frame.count);
+                    bytes(race->visual->banks, sizeof race->visual->banks);
+                    word((uint32_t)game.host->frame.count);
                     for (unsigned b = 0; b < 2; ++b) {
                         for (unsigned i = 0; i < 750; ++i) {
-                            word((uint32_t)getlen(&game.frame.buffers[b].quads[i])); bytes(&game.frame.buffers[b].quads[i].code, 1);
+                            word((uint32_t)getlen(&game.host->frame.buffers[b].quads[i])); bytes(&game.host->frame.buffers[b].quads[i].code, 1);
                         }
                         for (unsigned i = 0; i < 190; ++i) {
-                            word((uint32_t)getlen(&game.frame.buffers[b].triangles[i])); bytes(&game.frame.buffers[b].triangles[i].code, 1);
+                            word((uint32_t)getlen(&game.host->frame.buffers[b].triangles[i])); bytes(&game.host->frame.buffers[b].triangles[i].code, 1);
                         }
                     }
                     word((uint32_t)race->outputs.count);
@@ -1456,10 +1592,10 @@ int main(int argc, char **argv)
                         else memcpy(&slots[2 + s], race->config + offset, 4);
                     }
                     config_record(race->config, slots);
-                    word((uint32_t)game.resources.loading);
-                    for (unsigned i = 0; i < 3; ++i) bytes(game.frame.masks[i].code, 8);
+                    word((uint32_t)game.host->resources.loading);
+                    for (unsigned i = 0; i < 3; ++i) bytes(game.host->frame.masks[i].code, 8);
                     word((uint32_t)game.clip_width); word((uint32_t)game.clip_height); word((uint32_t)game.random_query);
-                    word((uint32_t)game.display.dither_enabled); word((uint32_t)game.display.dither_bits);
+                    word((uint32_t)game.host->display.dither_enabled); word((uint32_t)game.host->display.dither_bits);
                 }
                 if (menu_until >= 52) {
                     const CountdownState *countdown = &race_countdown_state;
@@ -1540,14 +1676,14 @@ int main(int argc, char **argv)
                         bytes(race->outputs.reusable_indices, (size_t)race->outputs.reusable_count * 4);
                     word(race->particles.free_count);
                     if (race->particles.free_count) bytes(race->particles.free_indices, race->particles.free_count * 4);
-                    word((uint32_t)game.hud_packets.point_count);
-                    word((uint32_t)race->effect_banks.tile); word((uint32_t)race->effect_banks.dot);
-                    word((uint32_t)race->effect_banks.quad);
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
+                    word((uint32_t)race->visual->effect_banks.tile); word((uint32_t)race->visual->effect_banks.dot);
+                    word((uint32_t)race->visual->effect_banks.quad);
                     word((uint32_t)race->speed_scale); word((uint32_t)race->timing.ticks);
-                    word((uint32_t)race->link_timeout); bytes(&game.frontend.input_pending, 1);
-                    bytes(&game.frontend.input_latched, 1); bytes(&race->attract_idle_ticks, 2);
+                    word((uint32_t)race->link_timeout); bytes(&game.session.input_pending, 1);
+                    bytes(&game.session.input_latched, 1); bytes(&race->attract_idle_ticks, 2);
                     word((uint32_t)race->fade_step); word((uint32_t)race->fade_value);
-                    bytes(&game.frontend.attract_shown, 1);
+                    bytes(&game.session.attract_shown, 1);
                     /* Not compared: the controller ring's read/publish indices count
                      * load-timed VBlanks (their speed_scale count is overridden on this
                      * first frame since ticks was -1), and 80137be4's music selection:
@@ -1584,8 +1720,8 @@ int main(int argc, char **argv)
                     for (unsigned i = 0; i < 8; ++i) word(Psyz_GteCtrlRead(i));
                 }
                 if (menu_until >= 55) {
-                    word(game.game_renderer.frame);
-                    bytes(&game.game_renderer.directions[0], 2);
+                    word(race->visibility.frame);
+                    bytes(&race->visibility.directions[0], 2);
                     for (int i = 0; i < circuit->section_count; ++i)
                         word(circuit->sections[i].visibility_stamp);
                     word((uint32_t)race->timing.delta);
@@ -1626,29 +1762,29 @@ int main(int argc, char **argv)
                     }
                 }
                 if (menu_until >= 60) {
-                    bytes(game.controller.actuators, sizeof game.controller.actuators);
-                    word((uint32_t)game.frame.index);
-                    word((uint32_t)game.frame.primitive_count); word((uint32_t)game.frame.primitive_base);
-                    word((uint32_t)game.hud_packets.point_count);
+                    bytes(game.host->controller.actuators, sizeof game.host->controller.actuators);
+                    word((uint32_t)game.host->frame.index);
+                    word((uint32_t)game.host->frame.primitive_count); word((uint32_t)game.host->frame.primitive_base);
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
                 }
                 if (menu_until >= 61) {
                     word((uint32_t)race->dim_step); bytes(&race->pause_initial, 1);
-                    word((uint32_t)game.game_renderer.screen); word((uint32_t)game.game_renderer.aspect);
-                    word((uint32_t)game.game_renderer.distance);
-                    word((uint32_t)game.renderer.screen); word((uint32_t)game.renderer.near);
-                    word((uint32_t)game.renderer.horizontal); word((uint32_t)game.renderer.vertical);
+                    word((uint32_t)game.host->game_renderer.screen); word((uint32_t)game.host->game_renderer.aspect);
+                    word((uint32_t)game.host->game_renderer.distance);
+                    word((uint32_t)game.host->renderer.screen); word((uint32_t)game.host->renderer.near);
+                    word((uint32_t)game.host->renderer.horizontal); word((uint32_t)game.host->renderer.vertical);
                     word(Psyz_GteCtrlRead(24)); word(Psyz_GteCtrlRead(25));
-                    const OT_TYPE *packet = game.renderer.ot + (menu_until >= 62 ? 1073 : 0);
-                    const unsigned page = game.presentation.page ^ (menu_until >= 72);
-                    const DRAWENV *view = page ? race_active_racer->drawenv_page_1 : race_active_racer->drawenv_page_0;
+                    const OT_TYPE *packet = game.host->renderer.ot + (menu_until >= 62 ? 1073 : 0);
+                    const unsigned page = game.host->presentation.page ^ (menu_until >= 72);
+                    const DRAWENV *view = (page ? race_active_racer->drawenv_page_1 : race_active_racer->drawenv_page_0)->draw;
                     FILE *raw = race_gp0_open(argv[2], view->clip.y / 256);
                     for (unsigned links = 0;; ++links) {
                         assert(links < 12254);
                         const uint32_t length = getlen(packet);
                         if (length) {
                             const DRAWENV *environment =
-                                packet == (const OT_TYPE *)&game.display.overlay[page].dr_env
-                                    ? &game.display.overlay[page]
+                                packet == (const OT_TYPE *)&game.host->display.overlay[page].dr_env
+                                    ? &game.host->display.overlay[page]
                                     : packet == (const OT_TYPE *)&view->dr_env ? view : NULL;
                             race_gp0_packet(raw, packet + 1, length, environment ? environment->clip.y / 256 : -1);
                         }
@@ -1669,12 +1805,12 @@ int main(int argc, char **argv)
                 }
                 if (menu_until >= 63) {
                     word((uint32_t)race->hud_mode); word((uint32_t)game.text_shade);
-                    word(race->text_index);
+                    word(race->visual->text_index);
                     bytes(game.hud.route_icon_blinks, sizeof game.hud.route_icon_blinks);
                     bytes(game.hud.energy_icon_blinks, sizeof game.hud.energy_icon_blinks);
                     bytes(game.hud.standing_flash_timers, sizeof game.hud.standing_flash_timers);
-                    const POLY_FT4 *banks[] = {game.hud.pickup_narrow_quads, game.hud.rival_arrow_quads,
-                                               game.hud.route_icon_quads};
+                    const POLY_FT4 *banks[] = {game.hud.quads->pickup_narrow_quads, game.hud.quads->rival_arrow_quads,
+                                               game.hud.quads->route_icon_quads};
                     for (unsigned bank = 0; bank < 3; ++bank)
                         for (unsigned slot = 0; slot < 3; ++slot) {
                             const POLY_FT4 *packet = &banks[bank][slot];
@@ -1705,8 +1841,8 @@ int main(int argc, char **argv)
                         const TransformObject *transform = nodes[i]->transform;
                         bool drawn = false;
                         if (i >= 73)
-                            for (int32_t q = 0; q < race->model_queue.count; ++q)
-                                if (race->model_queue.nodes[q] == nodes[i]) drawn = true;
+                            for (int32_t q = 0; q < race->visual->model_queue.count; ++q)
+                                if (race->visual->model_queue.nodes[q] == nodes[i]) drawn = true;
                         /* Only gull zero generates wing frames; untouched
                          * gull transforms are not initialized by allocation. */
                         const bool rotated = i < 73 || i == 73 ||
@@ -1714,7 +1850,7 @@ int main(int argc, char **argv)
                         if (i >= 73) word(drawn);
                         if (rotated) bytes(transform, 18);
                         if (i < 73 || drawn) bytes(&transform->local_tx, 12);
-                        if (rotated) bytes(&transform->transform_dirty, 2);
+                        if (rotated) transform_status(&race->visual->model_queue, flushed, transform);
                         if (i >= 73) {
                             word(transform->parent == (TransformObject *)(void *)race->camera.object);
                             word((uint32_t)transform->unknown_48); word((uint32_t)transform->unknown_4c);
@@ -1732,16 +1868,16 @@ int main(int argc, char **argv)
                             bytes(matrices[j]->m, 18); bytes(matrices[j]->t, 12);
                         }
                     }
-                    word((uint32_t)race->model_queue.count);
-                    bytes(race->model_queue.modes, 64); bytes(race->model_queue.colors, 64 * 4);
+                    word((uint32_t)race->visual->model_queue.count);
+                    bytes(race->visual->model_queue.modes, 64); bytes(race->visual->model_queue.colors, 64 * 4);
                     for (unsigned i = 0; i < 64; ++i) {
-                        const ObjectHeader *node = race->model_queue.nodes[i];
+                        const ObjectHeader *node = race->visual->model_queue.nodes[i];
                         uint32_t identity = node ? UINT32_MAX : 0;
                         if (node) for (unsigned j = 0; j < node_count; ++j)
                             if (node == nodes[j]) identity = j + 1;
                         if (node && menu_until >= 69)
                             for (unsigned j = 0; j < 15; ++j)
-                                if (node == &race->trail_models[j]) identity = 107 + j;
+                                if (node == &race->visual->trail_models[j]) identity = 107 + j;
                         if (node && menu_until >= 70) {
                             for (unsigned j = 0; j < 3; ++j)
                                 if (node == &race->route_models[j]) identity = 122 + j;
@@ -1767,10 +1903,10 @@ int main(int argc, char **argv)
                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse;
                     const unsigned vertices = hull ? nodes[72]->list.vertex_count + 1 : 0;
                     word(vertices);
-                    for (unsigned i = 0; i < vertices; ++i) bytes(&race->hull_workspace[i].vx, 6);
+                    for (unsigned i = 0; i < vertices; ++i) bytes(&race->visual->hull_workspace[i].vx, 6);
                     unsigned mesh_fades = 0;
                     if (menu_until >= 69) {
-                        mesh_fades = (unsigned)race->trail_quads;
+                        mesh_fades = (unsigned)race->visual->trail_quads;
                         const Racer *active = race_active_racer;
                         const unsigned index = active->ship_index;
                         const Ship *ship = &race_ships[index];
@@ -1788,7 +1924,7 @@ int main(int argc, char **argv)
                 }
                 if (menu_until >= 65)
                     for (unsigned i = 0; i < 15; ++i) {
-                        const ShipShadow *shadow = &race->shadows[i];
+                        const ShipShadow *shadow = &race->visual->shadows[i];
                         word((uint32_t)shadow->intensity);
                         for (unsigned bank = 0; bank < 3; ++bank)
                             for (unsigned j = 0; j < 16; ++j) {
@@ -1811,9 +1947,9 @@ int main(int argc, char **argv)
                 if (menu_until >= 67) {
                     bytes(race->menu_columns, sizeof race->menu_columns);
                     bytes(race->menu_rows, sizeof race->menu_rows);
-                    word((uint32_t)game.hud_packets.point_count);
-                    for (int32_t i = 0; i < game.hud_packets.point_count; ++i) {
-                        const TILE_1 *point = &game.hud_packets.points[i][game.hud_packets.buffer];
+                    word((uint32_t)game.race.visual->hud_packets.point_count);
+                    for (int32_t i = 0; i < game.race.visual->hud_packets.point_count; ++i) {
+                        const TILE_1 *point = &game.race.visual->hud_packets.points[i][game.race.visual->hud_packets.buffer];
                         word((uint32_t)getlen(point)); bytes(&point->r0, 8);
                     }
                 }
@@ -1827,12 +1963,12 @@ int main(int argc, char **argv)
                     }
                     const ObjectHeader *droid = game.droid.obj;
                     bytes(droid->transform, 18); bytes(&droid->transform->local_tx, 12);
-                    bytes(&droid->transform->transform_dirty, 2);
-                    bytes(menu_until >= 71 ? effect_scratch : race->effects.scratch, sizeof effect_scratch);
+                    transform_status(&race->visual->model_queue, flushed, droid->transform);
+                    bytes(menu_until >= 71 ? effect_scratch : race->visual->effects.scratch, sizeof effect_scratch);
                 }
                 if (menu_until >= 69) {
-                    word(race->gouraud_quad_bytes); word((uint32_t)race->trail_quads);
-                    bytes(race->glow_pixels, sizeof race->glow_pixels);
+                    word(race->visual->gouraud_quad_bytes); word((uint32_t)race->visual->trail_quads);
+                    bytes(race->visual->glow.pixels, sizeof race->visual->glow.pixels);
                     const Racer *active = race_active_racer;
                     const unsigned mask = race_racers[active->ship_index].local_view_slot == 1 ? 1 : 16;
                     const bool oriented = active->f39c ==
@@ -1846,14 +1982,14 @@ int main(int argc, char **argv)
                             race->wrecks[i] == -1 && (!(ship->flags_ec & 0x10000) || self) &&
                             (ship->view_mask & mask) &&
                             (self ? !(ship->flags & 0x10004) : (ship->view_mask & (mask << 1)));
-                        const ObjectHeader *model = &race->trail_models[i];
+                        const ObjectHeader *model = &race->visual->trail_models[i];
                         trail_mesh_record(&race_racers[race_primary_racer_index].engine_trail_bank[i],
                             (unsigned)race->trail_count, called, self && oriented,
                             model->list.table, model->transform, model->list.records);
                     }
                 }
                 if (menu_until >= 70) {
-                    for (unsigned i = 0; i < 15; ++i) lock_on_record(&race->locks[i]);
+                    for (unsigned i = 0; i < 15; ++i) lock_on_record(&race->visual->locks[i]);
                     word(race->events.states != NULL);
                     if (race->events.states)
                         for (int32_t i = 0; i < race->animations.count; ++i) {
@@ -1867,7 +2003,7 @@ int main(int argc, char **argv)
                             }
                         }
                     word((uint16_t)race->billboards.loaded); word((uint16_t)race->billboards.count);
-                    word(game.game_renderer.frame);
+                    word(game.host->game_renderer.frame);
                     for (int32_t i = 0; i < race->billboards.count; ++i) bytes(&race->billboards.records[i], 24);
                     for (unsigned i = 0; i < race->route_marker_count; ++i) {
                         const TransformObject *matrix = race->route_models[i].transform;
@@ -1876,7 +2012,7 @@ int main(int argc, char **argv)
                     }
                 }
                 if (menu_until >= 71) {
-                    bytes(game.frame.color, 3);
+                    bytes(game.host->frame.color, 3);
                     if (race->billboards.count > 0) {
                         bytes(&race->billboards.matrix, 18); bytes(race->billboards.matrix.t, 12);
                     }
@@ -1890,9 +2026,9 @@ int main(int argc, char **argv)
                         word(camera_id((void (*)(void))tracking->previous_handler));
                         bytes(tracking->previous_position, 12); word(tracking->previous_position_tail);
                     }
-                    const DRAWENV *drawn = (game.presentation.page ^ 1)
+                    const ShipViewport *drawn = (game.host->presentation.page ^ 1)
                         ? race_active_racer->drawenv_page_1 : race_active_racer->drawenv_page_0;
-                    const RECT *shown = &game.display.display[game.presentation.page].disp;
+                    const RECT *shown = &game.host->display.display[game.host->presentation.page].disp;
                     assert(drawn->clip.x == shown->x && drawn->clip.y == shown->y &&
                            drawn->clip.w == shown->w && drawn->clip.h == shown->h);
                     const ShipSoundTracking *listener = &game.sound_geometry.tracking[0];
@@ -1920,16 +2056,16 @@ int main(int argc, char **argv)
                 ship_game_close(&game); assert(!fclose(out)); return 0;
             }
             roster_fixture_write(out, &game.entry, 0, true, true);
-            word(front->quit); word(front->screen);
+            word(game.session.quit); word(front->screen);
             word(race_roster_ready); word(race_phase); word(race_link_mode);
             word(race_primary_racer_index); word(race_split_screen); word(race_secondary_racer_index); word(racer_class_index);
             bytes(ship_executable_at(&game.executable, 0x8017be44, 4), 4);
             word(ship_asset_u16(ship_executable_at(&game.executable, 0x80175794, 2)));
             if (menu_until == 45) {
-                word(front->menu_input); word(front->input_mode); word(front->menu_counter);
-                word(front->race_mode); word(front->link_mode); bytes(game.frame.color, 3);
+                word(game.session.menu_input); word(front->input_mode); word(front->menu_counter);
+                word(front->race_mode); word(front->link_mode); bytes(game.host->frame.color, 3);
                 bytes(&game.poll.calibration[0], 16); bytes(&game.poll.calibration[4], 16);
-                word(game.resources.loading); word(game.resources.phase);
+                word(game.host->resources.loading); word(game.host->resources.phase);
             }
             pages_record((const uint8_t *)front->pages, front->profile, front->classes, front->medals, front->packets);
             ship_game_close(&game);
@@ -1940,15 +2076,15 @@ int main(int argc, char **argv)
         if (init && !poll) init_record();
         if (poll) poll_record();
         if (draw) {
-            word((uint32_t)(game.frame.primitive_base + game.frame.primitive_count));
+            word((uint32_t)(game.host->frame.primitive_base + game.host->frame.primitive_count));
             bytes(front->splash_blink, 2);
             if (!entry_idle && !entry_start) bytes(front->link_blink, 2);
             if (entry_menu) {
-                word(front->fade); bytes(game.frame.color, 3);
+                word(front->fade); bytes(game.host->frame.color, 3);
                 word((uint32_t)front->scene_flags);
                 final_counters(front->card_flags, front->dialog);
             }
-            ship_frame_wait(&game.frame);
+            ship_frame_wait(&game.host->frame);
             draw_record(argv[2]);
         }
         if (music) frontend_music_check();

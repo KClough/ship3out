@@ -15,7 +15,16 @@ void ship_texture_unpack(ShipTextureBatch *batch, const void *data)
         if (length > UINT32_MAX - total) abort();
         total += length;
     }
+#ifdef SHIP_NO_DISPLAY
+    batch->bank = bytes;
+#else
+#if defined(SHIP_PSX) || defined(SHIP_DS)
+    /* Upload scratch grows from the front until publication. Resident
+     * texture descriptors and course data grow from the other end. */
+    batch->storage = ship_heap_alloc_front(ship_temp_heap, total ? total : 1);
+#else
     batch->storage = malloc(total ? total : 1);
+#endif
     if (!batch->storage) abort();
     u32 offset = 0;
     for (s32 i = 0; i < count; ++i) {
@@ -23,4 +32,5 @@ void ship_texture_unpack(ShipTextureBatch *batch, const void *data)
         offset += ship_asset_u32(bytes + 4 + i * 4);
     }
     ship_lzss_decode(bytes + 4 + (u32)count * 4, batch->storage, total);
+#endif
 }

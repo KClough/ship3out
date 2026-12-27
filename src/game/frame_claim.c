@@ -16,6 +16,9 @@ void ship_frame_claim(ShipFrame *frame)
     }
     frame->primitive_count=0;frame->primitive_base=frame->index*300;
     ShipFrameBuffer *buffer=&frame->buffers[frame->index];
+#ifdef SHIP_DS3D
+    frame->renderer->track_view=NULL;
+#endif
     buffer->sky.pending=false;
     frame->renderer->packets=buffer->packets;frame->renderer->quads=buffer->quads;
     frame->renderer->split=buffer->triangles;frame->renderer->ot=buffer->ot;

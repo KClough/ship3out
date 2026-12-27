@@ -19,7 +19,7 @@ void ship_wall_soft(Ship *ship, const TrackFace *face, int32_t distance,
             ship->vel.vy = lround(ship->vel.vy - y * scale);
             ship->vel.vz = lround(ship->vel.vz - z * scale);
         }
-    } else if (depth > 40) {
+    } else if (depth >= SHIP_WALL_DEEP_SIDE) {
         ship->vel.vx = (int32_t)((uint32_t)ship->vel.vx +
             (uint32_t)((int32_t)((uint32_t)(int32_t)face->normal.vx * (uint32_t)depth) / 120));
         ship->vel.vy = (int32_t)((uint32_t)ship->vel.vy +

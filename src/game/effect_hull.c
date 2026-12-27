@@ -8,11 +8,9 @@ void ship_effect_hull(ShipRenderer *ctx, const ShipHull *hull, const ViewCamera 
                       const uint8_t color[3])
 {
     Gte *g = ctx->gte;
-    const MATRIX *light = hull->light;
+    ship_gte_matrix(g, 8, hull->light);
     for (unsigned i = 0; i <= hull->vertex_last; ++i) {
         const int16_t *v = hull->vertices + i * 3;
-        for (unsigned word = 0; word < 5; ++word)
-            gte_write_ctrl(g, 8 + word, ship_matrix_rotation_word(light, word));
         ship_gte_vector(g, 0, v[(i & 1) ? 1 : 0], v[(i & 1) ? 2 : 1], v[(i & 1) ? 0 : 2]);
         gte_execute(g, 0x4a4a6012);
         hull->workspace[i].vx =
@@ -49,7 +47,8 @@ void ship_effect_hull(ShipRenderer *ctx, const ShipHull *hull, const ViewCamera 
             xy[first + j] = gte_read_data(g, 12 + j);
         gte_execute(g, 0x4b400006);
         int32_t winding = gte_read_data(g, 24);
-        gte_execute(g, kind == 2 ? 0x4b58002d : 0x4b68002e);
+        if (kind == 2) gte_execute(g, SHIP_GTE_AVSZ3);
+        else gte_execute(g, SHIP_GTE_AVSZ4);
         const uint8_t *before = hull->observe ? ctx->packets : NULL;
         if (kind == 2) {
             POLY_FT3 *p = (void *)ctx->packets;

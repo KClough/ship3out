@@ -25,24 +25,6 @@ void ship_racer_clone_stamp_draw(CallbackRecord *record, const ShipWeapons *weap
                                  weapons->control, weapons->stamp_base, weapons->textures,
                                  weapons->texture_count) != 0;
     const bool own_view = (ship->flags & 4) && record->ship_index == weapons->viewed_ship;
-    if (stamped && !own_view) {
-        ShipModelLater later = {0};
-        if (ship_scene_on && weapons->step.count > 1 && !flash && !timed) {
-            const uint32_t clock = weapons->control;
-            const unsigned index = weapons->stamp_base + ((clock / 6 + 1) & 15);
-            const QuadTextureResource *next = index < weapons->texture_count ? weapons->textures[index] : NULL;
-            if (next) {
-                /* The stamp selects a frame every six clock units. Detached
-                 * PAL advances by four, so the holds alternate 2 and 1 updates. */
-                const unsigned offset = clock % 6;
-                later.done = offset / 4;
-                later.total = later.done + (9 - offset) / 4;
-                later.stamp_tpage = GetTPage(next->header.component_0_or_depth, 1, next->pixel_x, next->pixel_y);
-                later.stamp_clut = next->header.component_2_or_clut;
-            }
-        }
-        ship_weapon_scene_shell(record, ship, node, SCENE_SHIP_EFFECT_REFLECTOR, later.total ? &later : NULL);
-        ship_model_queue_push(weapons->game, weapons->queue, node, 0, 0,
-            ship_scene_classic ? SCENE_OWNER_SHIP_EFFECT + record->ship_index*2 + SCENE_SHIP_EFFECT_REFLECTOR : 0);
-    }
+    if (stamped && !own_view)
+        *weapons->output = (ShipWeaponOutput){.kind = SHIP_WEAPON_REFLECTOR, .node = node};
 }

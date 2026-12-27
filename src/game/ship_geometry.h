@@ -32,6 +32,7 @@ int32_t ship_vector_angle(VECTOR, VECTOR, Gte *);
  * remains one byte. Includes the separate destroyed==1/5 rank increments. */
 int32_t ship_race_place(const Ship *, const Racer *, const int16_t *order,
                        uint8_t count, int32_t self, Gte *);
+enum { SHIP_WALL_DEEP_SIDE = 41 }; /* first depth that also advances the ship */
 /* 800eaf60: soft wall impulse and the actual indexed racer request.
  * The selected slot controls the two signed-halfword level owners; no GTE
  * command or device output. Original unused spin/probe arguments omitted. */
@@ -121,7 +122,7 @@ typedef struct {
      * callback. The caller supplies it: the launcher lives in sound-game.a,
      * which links against this library, not the other way round. */
     void (*settle)(CallbackRecord *, const ShipWeapons *);
-    TrackPoint *settle_target;  /* DAT_801e9818.target */
+    TrackVector *settle_target;  /* DAT_801e9818.target */
     Gte *gte;                   /* 8014c704's SquareRoot0 */
 } ShipHomingUpdate;
 /* 8014cb54, a weapon record hook reading `ShipWeapons.homing`, on a record

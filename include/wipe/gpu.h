@@ -17,7 +17,10 @@ void     gpu_set_colour(ColourMode mode);
 /* Optional synchronous dispatcher for independent, half-open row ranges.
  * The callback returns only after all rows are finished. */
 typedef void GpuRows(const void *job, int y, int end);
-extern void (*gpu_parallel_rows)(GpuRows *, const void *, int, int);
+typedef void GpuSplit(GpuRows *rows, const void *job, int y, int end);
+/* G's thread starts and stops the pool; the window's Classic raster reads it
+ * once per frame, so the pointer is atomic. */
+extern GpuSplit *_Atomic gpu_parallel_rows;
 /* Non-empty synchronous GP0 lists, including on-demand Classic redraws.
  * The two notifications surround decoding and all raster helper work. */
 extern void (*gpu_list_profile)(bool entering);

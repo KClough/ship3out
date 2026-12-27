@@ -5,8 +5,7 @@ extern const int16_t rsin_quarter_wave[1032];
 
 uint32_t ship_square_root0(Gte *gte, int32_t value)
 {
-    gte_write_data(gte, 30, (uint32_t)value);
-    unsigned leading = gte_read_data(gte, 31);
+    unsigned leading = gte_leading_sign(gte, value);
     if (leading == 32) return 0; /* Both 0 and -1 take this retail branch. */
     unsigned even = leading & ~1u;
     int32_t mantissa = even >= 24 ? (int32_t)((uint32_t)value << (even - 24)) :

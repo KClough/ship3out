@@ -36,13 +36,21 @@ typedef struct {
     ShipBrakePressure brakes;
 } ShipDrive;
 
-/* Only a repeat of the same event is gated. The first impulse has already
- * paid for one PAL step of drive; subsequent input changes still apply. */
+/* Gate repeated contact responses, not time spent accelerating on a pad.
+ * The first impulse pays for one PAL step of drive; input changes still apply. */
 typedef struct {
     int64_t pad_until, floor_until, jump_until;
     int64_t drive_until;
     ShipDrive drive;
     int8_t countersteer; /* signed digital reversal still held this update */
+    int8_t digital;
+    bool stable, project_yaw;
+    int32_t projected_rate;
+    /* Rolling PAL window for ground forces, carried with the replay pose. */
+    int64_t next_turn;
+    int32_t alignment_length, last_vx, last_vz;
+    int16_t headings[8];
+    uint8_t count, cursor;
 } ShipTrackMotion;
 
 /* Inputs of the physics step 800f04e8. The wall context also supplies the

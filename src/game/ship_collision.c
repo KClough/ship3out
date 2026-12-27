@@ -24,15 +24,20 @@ static void check_index(int32_t index)
     }
 }
 
+static void proximity_overflow(void)
+{
+    fprintf(stderr,"ship_pair_collision: squared proximity takes retail's signed ADD trap\n");
+    abort();
+}
+
+#ifndef SHIP_PSX
 static int32_t trapping_add(int32_t a, int32_t b)
 {
     const int64_t sum = (int64_t)a + b;
-    if (sum < INT32_MIN || sum > INT32_MAX) {
-        fprintf(stderr,"ship_pair_collision: squared proximity takes retail's signed ADD trap\n");
-        abort();
-    }
+    if (sum < INT32_MIN || sum > INT32_MAX) proximity_overflow();
     return (int32_t)sum;
 }
+#endif
 
 static int32_t divide(int32_t value, int32_t divisor)
 {
@@ -49,9 +54,16 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
     Gte *previous = ship_psyz_gte_bind(in->gte);
     Ship *a = &ships[first], *b = &ships[second];
     const int32_t delta[3] = {sub(a->pos.vx,b->pos.vx),sub(a->pos.vy,b->pos.vy),sub(a->pos.vz,b->pos.vz)};
+#ifdef SHIP_PSX
+    /* SQR0 squares signed IR halfwords: all terms are nonnegative and
+     * the total is at most 3 * 2^30. Bit 31 catches either ADD trap. */
+    const int32_t distance = gte_square_sum(in->gte, delta[0] >> 3, delta[1] >> 3, delta[2] >> 3, 0);
+    if (distance < 0) proximity_overflow();
+#else
     for (unsigned axis = 0; axis < 3; ++axis) gte_write_data(in->gte,9+axis,delta[axis] >> 3);
     gte_execute(in->gte,SHIP_GTE_SQR0);
     const int32_t distance = trapping_add(trapping_add(gte_read_data(in->gte,25),gte_read_data(in->gte,26)),gte_read_data(in->gte,27));
+#endif
     const ShipWallResponse *response = in->response;
     const ShipDamage *damage = response->damage;
     const Racer *racers = damage->racers;
@@ -73,6 +85,12 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
         return;
     }
     const bool type_second = ship_racer_type_zero(racers,second);
+#ifdef SHIP_PSX
+    /* The console runs whole PAL updates; race_physics_bind never
+     * supplies substep contact times. */
+    const ShipMotionStep step_a = {0}, step_b = {0};
+    const bool mixed = false;
+#else
     const ShipMotionStep none = {0};
     const ShipMotionStep step_a = in->contacts && (in->substepped & (1u << first)) ? in->step : none;
     const ShipMotionStep step_b = in->contacts && (in->substepped & (1u << second)) ? in->step : none;
@@ -91,6 +109,7 @@ void ship_pair_collision(Ship *ships, int32_t first, int32_t second, const ShipC
          * Other pairs retain one response per PAL update. */
         *next = mixed ? now + SHIP_MOTION_UNITS : ((int64_t)in->frame + 1) * SHIP_MOTION_UNITS;
     }
+#endif
 
     const int32_t mass_b = type_second ? b->mass : b->mass * 2;
     const int32_t mass_a = type_first ? a->mass : a->mass * 2;

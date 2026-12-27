@@ -1,6 +1,7 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects.h"
 #include "heap.h"
+#ifndef SHIP_NO_DISPLAY
 ShipShadow *ship_effect_shadow_init(heap_blk *heap, const Ship ships[15],
                                     const QuadTextureResource *texture, bool alternate)
 {
@@ -36,3 +37,4 @@ ShipShadow *ship_effect_shadow_init(heap_blk *heap, const Ship ships[15],
     }
     return shadows;
 }
+#endif

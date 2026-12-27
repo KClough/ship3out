@@ -34,7 +34,7 @@ static void test_wake(void)
             .uv = {0x1234,0x5678,0x9abc,0xdef0}, .tpage = 35, .clut = 42, .color = {{43,26,13}}};
     struct { POLY_G3 fan[4]; POLY_FT4 dots[3]; } road;
     r.packets = (void *)&road;
-    classic_models_submit(&scene, 0, 1, false, &glow, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, &glow, &r);
     assert(r.packets == (void *)road.dots && nextPrim(ot + 30) == road.fan + 3);
     assert(road.fan[0].x0 == 161 && road.fan[0].x1 == 1 && road.fan[0].y2 == -40);
     assert(road.fan[0].code == 0x32 && road.fan[0].r0 == 37 && !road.fan[0].r1 && !road.fan[0].r2);
@@ -42,7 +42,7 @@ static void test_wake(void)
     for (unsigned redraw = 0; redraw < 2; ++redraw) {
         memset(ot, 0, sizeof ot);
         r.packets = (void *)&road;
-        classic_models_submit(&scene, 0, 1, false, &glow, &r);
+        classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, &glow, &r);
         assert(r.packets == (void *)(&road + 1) && road.fan[0].x0 == 165);
         assert(nextPrim(ot + 6) == road.dots + 1 && nextPrim(road.dots + 1) == road.dots);
         assert(nextPrim(ot + 62) == road.dots + 2 && road.dots[2].x1 - road.dots[2].x0 == 4);
@@ -73,7 +73,7 @@ static void test_wake(void)
     POLY_G4 wing[8];
     memset(ot, 0, sizeof ot);
     r.packets = (void *)wing;
-    classic_models_submit(&scene, 0, 1, false, &glow, &r);
+    classic_models_submit(&scene, 0, 1, false, (ClassicDrawPackets){0}, &glow, &r);
     assert(r.packets == (void *)(wing + 8) && nextPrim(ot + 17) == wing + 3 && nextPrim(ot + 13) == wing + 7);
     assert(wing[0].code == 0x3a && wing[0].r1 == 75 && wing[0].b3 == 37);
     assert(wing[0].x0 == 180 && wing[0].y0 == 128 && wing[0].x2 == 156 && wing[0].y2 == 120);

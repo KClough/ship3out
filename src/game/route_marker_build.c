@@ -81,9 +81,9 @@ void ship_route_marker_initialize(Gte *gte, RouteMarker *entry, const Circuit *c
         }
     }
     entry->state = 0; entry->face = face; entry->section = section;
-    entry->edge_midpoint = (TrackPoint){(p->vx+r->vx)>>1, ((p->vy+r->vy)>>1)-250, (p->vz+r->vz)>>1};
+    entry->edge_midpoint = (TrackVector){(p->vx+r->vx)>>1, ((p->vy+r->vy)>>1)-250, (p->vz+r->vz)>>1};
     p = &points[face[1].point[0]]; q = &points[face[1].point[1]];
-    entry->next_midpoint = (TrackPoint){(p->vx+q->vx)>>1, ((p->vy+q->vy)>>1)-250, (p->vz+q->vz)>>1};
+    entry->next_midpoint = (TrackVector){(p->vx+q->vx)>>1, ((p->vy+q->vy)>>1)-250, (p->vz+q->vz)>>1};
 }
 
 /* 8012583c. Odd packed vertices store z before x/y. */
@@ -125,7 +125,7 @@ void ship_route_marker_model(const RouteMarker *marker, ObjectHeader *node, heap
         uint8_t *quad = records+pair*60, *color = quad+36;
         quad[0] = 8; quad[1] = 5;
         memcpy(quad+2,&material->texture_base,2); memcpy(quad+4,&t->header.component_2_or_clut,2);
-        const uint16_t page = GetTPage(t->header.component_0_or_depth,1,t->pixel_x,t->pixel_y);
+        const uint16_t page = getTPage(t->header.component_0_or_depth,1,t->pixel_x,t->pixel_y);
         memcpy(quad+6,&page,2);
         quad[8] = t->u_top_left[0]; quad[9] = t->v_top_left[0];
         quad[10] = (uint16_t)(t->u_top_right[0]|t->u_top_right[1]<<8)>>1;

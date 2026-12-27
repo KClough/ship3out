@@ -1,4 +1,7 @@
 #include "r_models.h"
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+#include "r_gl_api.h"
+#endif
 
 #include <stdlib.h>
 #include <string.h>
@@ -17,7 +20,8 @@ typedef struct {
 #define MODEL_REFLECTOR_SWEEP (UINT32_C(1) << 31)
 typedef struct { const SceneModelFace *face; uint32_t pose, first; } ModelSemi;
 typedef struct { RModelDraws draws; uint32_t pose, semi_first, semi_end; } ModelView;
-typedef struct { SDL_GPUBuffer *buffer; uint32_t cap; } ModelBuffer;
+typedef struct { SDL_GPUBuffer *buffer; uint32_t cap; void *cpu; } ModelBuffer;
+typedef struct { uint32_t first, count; size_t instance; } ModelSpan;
 
 /* A scenery face embeds a pose index, so each view needs its own slot.
  * Faces and poses have stable prefixes; only the index stream is in draw
@@ -51,6 +55,7 @@ typedef struct {
 struct RModels {
     SDL_GPUDevice *device;
     ModelBuffer points, faces, indices, poses;
+    ModelBuffer spans; /* GL: complete index run and source instance for each pose. */
     SDL_GPUBuffer *old_points, *old_faces;
     SDL_GPUTransferBuffer *staging;
     uint32_t staging_cap;
@@ -88,6 +93,10 @@ void r_models_destroy(RModels *r)
     if (r->indices.buffer) SDL_ReleaseGPUBuffer(r->device, r->indices.buffer);
     if (r->poses.buffer) SDL_ReleaseGPUBuffer(r->device, r->poses.buffer);
     if (r->staging) SDL_ReleaseGPUTransferBuffer(r->device, r->staging);
+    free(r->indices.cpu);
+    free(r->faces.cpu);
+    free(r->poses.cpu);
+    free(r->spans.cpu);
     free(r->scenery.models);
     free(r->scenery.indices);
     free(r->edits);
@@ -108,11 +117,18 @@ static bool reserve(RModels *r, ModelBuffer *b, uint32_t bytes, SDL_GPUBufferUsa
 {
     if (bytes <= b->cap) return true;
     const uint32_t cap = grow(b->cap, bytes);
+    if (!r->device) {
+        void *data = realloc(b->cpu, cap);
+        if (!data) return SDL_OutOfMemory();
+        b->cpu = data;
+        b->cap = cap;
+        return true;
+    }
     SDL_GPUBuffer *buffer = SDL_CreateGPUBuffer(r->device, &(SDL_GPUBufferCreateInfo){ .usage = usage, .size = cap });
     if (!buffer) return false;
     if (preserve) *preserve = b->buffer;
     else if (b->buffer) SDL_ReleaseGPUBuffer(r->device, b->buffer);
-    *b = (ModelBuffer){ buffer, cap };
+    *b = (ModelBuffer){ .buffer = buffer, .cap = cap };
     return true;
 }
 
@@ -172,9 +188,11 @@ static bool plan_scenery(RModels *r, const DecodedScene *scene, uint32_t *faces)
         s->indices = indices;
     }
     if (data->model_instances > r->edit_cap) {
-        RModelRange *edits = realloc(r->edits, data->model_instances * sizeof *edits);
-        if (!edits) return SDL_OutOfMemory();
-        r->edits = edits;
+        if (r->device) {
+            RModelRange *edits = realloc(r->edits, data->model_instances * sizeof *edits);
+            if (!edits) return SDL_OutOfMemory();
+            r->edits = edits;
+        }
         RGap *gaps = realloc(r->gaps, data->model_instances * sizeof *gaps);
         if (!gaps) return SDL_OutOfMemory();
         r->gaps = gaps;
@@ -189,14 +207,15 @@ static uint32_t pack_model(RModels *r, const SceneInstance *instance, bool inter
                            uint32_t first_face, uint32_t *indices, uint32_t first_index, uint32_t *semi)
 {
     static const uint8_t order[6] = { 0, 1, 2, 1, 3, 2 };
-    ModelFace *faces = (void *)(r->mapped + r->face_offset);
+    ModelFace *faces = r->device ? (void *)(r->mapped + r->face_offset) : r->faces.cpu;
+    const uint32_t base = r->device ? first_face - r->face_first : first_face;
     const SceneModelFace *src = (const void *)(instance + 1);
     const size_t count = (instance->head.bytes - sizeof *instance) / sizeof *src;
     const uint32_t shell = instance->owner - SCENE_OWNER_SHIP_EFFECT;
     const bool reflector = shell < SCENE_SHIP_COUNT * 2 && shell % 2 == SCENE_SHIP_EFFECT_REFLECTOR;
     uint32_t index_count = 0;
     for (size_t f = 0; f < count; f++, src++) {
-        ModelFace *out = &faces[first_face - r->face_first + f];
+        ModelFace *out = &faces[base + f];
         out->pose = pose;
         out->material = (src->tpage & 511u) | (src->clut & 32767u) << 9 |
                         (uint32_t)(src->flags & ~(SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) << 24;
@@ -225,7 +244,8 @@ static uint32_t pack_model(RModels *r, const SceneInstance *instance, bool inter
 static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
 {
     ModelScenery *s = &r->scenery;
-    uint32_t *indices = (void *)r->mapped;
+    uint32_t *indices = r->device ? (void *)r->mapped : r->indices.cpu;
+    ModelSpan *spans = r->spans.cpu;
     uint32_t face = s->faces, index = 0, pose = s->poses, semi = s->semis;
     size_t gap_base = 0;
     for (unsigned v = 0; v < scene->view_count; v++) {
@@ -237,6 +257,7 @@ static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
             const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
             at += instance->head.bytes;
             const uint32_t first = index;
+            const size_t instance_at = at - instance->head.bytes;
             SceneryModel *model = scenery_model(s, instance, v);
             if (model) {
                 ++gap_base;
@@ -258,15 +279,17 @@ static void stage_faces(RModels *r, const DecodedScene *scene, bool new_indices)
                 const bool retained = !new_indices && model->frame + 1 == s->frame && model->indices.first == first;
                 model->frame = s->frame;
                 model->indices.first = first;
+                if (spans) spans[model->pose] = (ModelSpan){first, index - first, instance_at};
                 if (retained) continue;
                 memcpy(indices + first, corners, model->indices.count * sizeof *indices);
             } else {
                 index += pack_model(r, instance, scene->motion.steps > 1, pose++, face, indices + first, first, &semi);
+                if (spans) spans[pose - 1] = (ModelSpan){first, index - first, instance_at};
                 face += (instance->head.bytes - sizeof *instance) / sizeof(SceneModelFace);
                 if (cockpit_owner(instance->owner))
                     gpu->draws.cockpit = (RModelRange){ first, index - first };
             }
-            if (s->faces) {
+            if (s->faces && r->device) {
                 RModelRange *last = r->edit_count ? &r->edits[r->edit_count - 1] : NULL;
                 if (last && last->first + last->count == first) last->count += index - first;
                 else r->edits[r->edit_count++] = (RModelRange){first, index - first};
@@ -326,14 +349,23 @@ bool r_models_prepare(RModels *r, const DecodedScene *scene)
         new_indices = max_indices > r->indices.cap;
         if (!reserve(r, &r->indices, max_indices, SDL_GPU_BUFFERUSAGE_INDEX, NULL) ||
             !reserve(r, &r->faces, faces * sizeof(ModelFace), storage, &r->old_faces) ||
-            !reserve(r, &r->poses, r->pose_count * sizeof(ModelPose), storage, NULL) ||
-            !reserve(r, &r->points, scene->point_count * sizeof(ModelPoint), storage, &r->old_points))
+            !reserve(r, &r->poses, r->pose_count * sizeof(ModelPose), storage, NULL))
+            return false;
+        /* CPU draws read the decoder's points directly. realloc preserves
+         * both the resident face prefix and unchanged index ranges. */
+        if (!r->device) {
+            if (!reserve(r, &r->spans, r->pose_count * sizeof(ModelSpan), 0, NULL)) return false;
+            stage_faces(r, scene, false);
+            return true;
+        }
+        if (!reserve(r, &r->points, scene->point_count * sizeof(ModelPoint), storage, &r->old_points))
             return false;
         r->point_first = r->point_count;
         r->point_bytes = (scene->point_count - r->point_first) * sizeof(ModelPoint);
         r->point_count = scene->point_count;
         r->face_offset = max_indices;
     } else {
+        if (!r->device) return true;
         r->face_offset = 0;
     }
     r->point_offset = r->face_offset + r->face_bytes;
@@ -544,7 +576,7 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
     const unsigned supported = view->remastered.director_ships | view->remastered.supported_wrecks;
     if (supported)
         support_hulls(lift, &r->director[projection->view], scene, view, projection, live_poses, camera->pal_phase, blend);
-    ModelPose *poses = (void *)(r->mapped + r->pose_offset);
+    ModelPose *poses = r->device ? (void *)(r->mapped + r->pose_offset) : r->poses.cpu;
     uint32_t dynamic_pose = gpu->pose, i = gpu->semi_first;
     for (size_t at = view->remastered.instances_first; at < view->remastered.instances_end;) {
         const SceneInstance *instance = (const void *)(scene->remastered.instances + at);
@@ -577,6 +609,7 @@ RModelDraws r_models_view(RModels *r, const DecodedScene *scene, const DecodedVi
             for (unsigned a = 0; a < 3; a++) transform.row[a][3] += lift[ship][a];
         const uint32_t range = hull ? contacts->ship[ship] : r_contact_range(contacts, instance->owner);
         transform.flags |= (range & 255u) << 8 | (range & 0xffff0000u);
+        if (hull) transform.flags |= 1u << 24; /* opaque depth belongs to a ship */
         if (status) transform.flags |= POSE_SHELL;
         poses[pose] = transform;
         /* Depth keys use the CPU copy, not the write-combined staging map. */
@@ -636,3 +669,407 @@ void r_models_bind(const RModels *r, SDL_GPURenderPass *pass)
     SDL_BindGPUIndexBuffer(pass, &(SDL_GPUBufferBinding){ .buffer = r->indices.buffer }, SDL_GPU_INDEXELEMENTSIZE_32BIT);
     SDL_BindGPUVertexStorageBuffers(pass, 0, (SDL_GPUBuffer *const[]){ r->points.buffer, r->faces.buffer, r->poses.buffer }, 3);
 }
+
+#if !defined(__SWITCH__) && !defined(__EMSCRIPTEN__)
+/* The local coordinates are immutable within a scene resource epoch. Scenery
+ * also has immutable faces. Ship owners can change skins, damage and LOD:
+ * only reuse a buffer when its mesh and the complete face records match. */
+typedef struct {
+    GLuint buffers[2];
+    uint32_t mesh, face_bytes;
+    unsigned count;
+    RGLModelRun runs[];
+} GLModel;
+
+typedef struct {
+    GLModel *group;
+    unsigned first_index, first_run, runs;
+} GLScenery;
+
+struct RGLModels {
+    uint64_t epoch;
+    uint32_t generation;
+    GLModel *ships[SCENE_SHIP_COUNT * 4];
+    GLScenery *scenery;
+    size_t capacity;
+};
+
+static void release_model(RGL *gl, GLModel *model)
+{
+    if (!model) return;
+    gl->DeleteBuffers(2, model->buffers);
+    free(model);
+}
+
+void r_gl_models_release(RGL *gl)
+{
+    RGLModels *cache = gl->models;
+    if (!cache) return;
+    for (unsigned i = 0; i < SDL_arraysize(cache->ships); ++i) release_model(gl, cache->ships[i]);
+    for (size_t i = 0; i < cache->capacity; ++i)
+        if (!cache->scenery[i].first_index) release_model(gl, cache->scenery[i].group);
+    free(cache->scenery);
+    free(cache);
+    gl->models = NULL;
+}
+
+static const SceneInstance *model_source(const RModels *r, const DecodedScene *scene,
+                                         unsigned at, unsigned end, const ModelSpan **out)
+{
+    const uint32_t *indices = r->indices.cpu;
+    const ModelFace *faces = r->faces.cpu;
+    const ModelSpan *spans = r->spans.cpu;
+    const ModelSpan *span = &spans[faces[indices[at] >> 2].pose];
+    if (span->first != at || span->count > end - at) return NULL;
+    *out = span;
+    return (const void *)(scene->remastered.instances + span->instance);
+}
+
+static bool world_object(const DecodedScene *scene, const SceneInstance *instance)
+{
+    const unsigned object = instance->owner - SCENE_OWNER_TRACK;
+    if (!scene->resident_world || instance->mode != SCENE_MODEL_WORLD ||
+        object >= scene->scenery_cap || object >= INT16_MAX) return false;
+    /* Baking in the origin must not round a local signed short. */
+    for (unsigned a = 0; a < 3; ++a)
+        if (instance->translation[a] < -(1 << 24) - INT16_MIN ||
+            instance->translation[a] > (1 << 24) - INT16_MAX) return false;
+    return true;
+}
+
+/* Adjacent static instances use one camera and buffer pair. Keep individual
+ * index ranges so later visibility changes never require a re-upload. */
+static GLModel *upload_model(RGL *gl, const RModels *r, const DecodedScene *scene,
+                             unsigned first, unsigned end, bool scenery)
+{
+    /* A camera cut can expose dozens of groups. Spread buffer creation
+     * over pictures; uncached objects still draw in the triangle stream. */
+    if (gl->model_uploads >= 2) return NULL;
+    unsigned n = 0, runs = 0, stop = first;
+    while (stop < end) {
+        const ModelSpan *span;
+        const SceneInstance *instance = model_source(r, scene, stop, end, &span);
+        if (!instance) break;
+        if (scenery && (!world_object(scene, instance) ||
+            gl->models->scenery[instance->owner - SCENE_OWNER_TRACK].group)) break;
+        const SceneModelFace *source = (const void *)(instance + 1);
+        const unsigned count = (instance->head.bytes - sizeof *instance) / sizeof *source;
+        if (n + count > UINT16_MAX / 4) break;
+        unsigned f = 0, changes = 1;
+        for (; f < count; ++f) {
+            const unsigned flags = source[f].flags;
+            if ((flags & (SCENE_DRAW_RAMP | SCENE_DRAW_FADE)) || r_screen_material(source + f) ||
+                (flags & (SCENE_DRAW_TEXTURED | SCENE_DRAW_SEMI)) == SCENE_DRAW_SEMI) break;
+            if (f && ((flags ^ source[f - 1].flags) & SCENE_DRAW_CULL)) ++changes;
+        }
+        if (f != count) break;
+        runs += changes;
+        n += count;
+        stop += span->count;
+        if (!scenery) break;
+    }
+    if (!n) return NULL;
+    const unsigned bytes = scenery ? 0 : n * sizeof(SceneModelFace);
+    GLModel *model = malloc(sizeof *model + runs * sizeof(RGLModelRun) + bytes);
+    if (!model) return NULL;
+    RGLPacked *vertices = malloc(n * (4 * sizeof *vertices + 6 * sizeof(uint16_t)));
+    if (!vertices) { free(model); return NULL; }
+    uint16_t *indices = (void *)(vertices + 4 * n);
+    unsigned nv = 0, ni = 0;
+    const uint32_t *stream = r->indices.cpu;
+    const ModelFace *faces = r->faces.cpu;
+    model->face_bytes = bytes;
+    model->count = 0;
+    for (unsigned at = first; at < stop;) {
+        const ModelSpan *span;
+        const SceneInstance *instance = model_source(r, scene, at, stop, &span);
+        const SceneModelFace *source = (const void *)(instance + 1);
+        const uint32_t base = scene->models[instance->mesh].first;
+        const unsigned count = (instance->head.bytes - sizeof *instance) / sizeof *source;
+        const unsigned start = ni, run = model->count, id = stream[at] >> 2;
+        uint16_t last[SCENE_MODEL_VERTICES] = {0};
+        for (unsigned f = 0; f < count; ++f) {
+            const SceneModelFace *face = source + f;
+            const bool cull = face->flags & SCENE_DRAW_CULL;
+            if (!f || model->runs[model->count - 1].cull != cull)
+                model->runs[model->count++] = (RGLModelRun){ .cull = cull };
+            RGLPacked v = {0};
+            r_gl_pack_material(NULL, &v, faces[id + f].material);
+            uint16_t corner[4];
+            for (unsigned k = 0; k < face->corners; ++k) {
+                const unsigned point = face->indices[k];
+                const int16_t *xyz = scene->points[base + point];
+                for (unsigned a = 0; a < 3; ++a)
+                    v.xyz[a] = xyz[a] + (scenery ? instance->translation[a] : 0);
+                v.uv[0] = face->uv[k] & 255u;
+                v.uv[1] = face->uv[k] >> 8;
+                memcpy(v.color, face->color[k], 3);
+                v.color[3] = 255;
+                /* Share a point only across matching UV, colour and material seams. */
+                if (!last[point] || memcmp(&vertices[last[point] - 1], &v, sizeof v)) {
+                    vertices[nv++] = v;
+                    last[point] = nv;
+                }
+                corner[k] = last[point] - 1;
+            }
+            static const uint8_t order[] = {0, 1, 2, 1, 3, 2};
+            const unsigned size = face->corners == 4 ? 6 : 3;
+            for (unsigned k = 0; k < size; ++k) indices[ni++] = corner[order[k]];
+            model->runs[model->count - 1].count += size;
+        }
+        if (scenery) {
+            GLScenery *slot = &gl->models->scenery[instance->owner - SCENE_OWNER_TRACK];
+            *slot = (GLScenery){model, start, run, model->count - run};
+        } else {
+            model->mesh = instance->mesh;
+            memcpy(model->runs + runs, source, bytes);
+        }
+        at += span->count;
+    }
+    gl->GenBuffers(2, model->buffers);
+    gl->BindBuffer(GL_ARRAY_BUFFER, model->buffers[0]);
+    gl->BufferData(GL_ARRAY_BUFFER, nv * sizeof *vertices, vertices, GL_STATIC_DRAW);
+    gl->BindBuffer(GL_ELEMENT_ARRAY_BUFFER, model->buffers[1]);
+    gl->BufferData(GL_ELEMENT_ARRAY_BUFFER, ni * sizeof *indices, indices, GL_STATIC_DRAW);
+    ++gl->model_uploads;
+    free(vertices);
+    return model;
+}
+
+/* Most hulls are nowhere near their candidate walls. In local space the
+ * corner that minimises a plane is known from the signs of its normal.
+ * Only run the contact shader if the bounds can reach the correction band. */
+static bool needs_contacts(const ModelPose *pose, const RModelCamera *camera,
+                           const RContacts *contacts, const SceneBounds *bounds)
+{
+    const unsigned first = (pose->flags >> 8) & 255u, count = (pose->flags >> 16) & 255u;
+    for (unsigned i = 0; i < count; ++i) {
+        const RWallPlane *wall = &contacts->plane[first + i];
+        float n[3], minimum = 0;
+        if (pose->flags & POSE_RESOLVED) memcpy(n, wall->normal, sizeof n);
+        else {
+            for (unsigned k = 0; k < 3; ++k) {
+                n[k] = 0;
+                for (unsigned a = 0; a < 3; ++a) n[k] += wall->normal[a] * camera->row[a][k];
+                minimum += wall->normal[k] * camera->row[k][3];
+            }
+        }
+        for (unsigned k = 0; k < 3; ++k) {
+            float local = 0;
+            for (unsigned a = 0; a < 3; ++a) local += n[a] * pose->row[a][k];
+            minimum += n[k] * pose->row[k][3] + local * (local < 0 ? bounds->hi[k] : bounds->lo[k]);
+        }
+        /* Contact planes face the camera (negative distance). Keep a margin
+         * for rounding when the plane and pose are composed in reverse order. */
+        if (minimum <= 0.99f * wall->distance + 1.0f) return true;
+    }
+    return false;
+}
+
+static unsigned draw_resident(RGL *gl, const RModels *r, const DecodedScene *scene,
+                              const RModelCamera *camera, const RContacts *contacts,
+                              const ModelPose *pose, unsigned first, unsigned end)
+{
+    const ModelSpan *span;
+    const SceneInstance *instance = model_source(r, scene, first, end, &span);
+    if (!instance || pose->previous != UINT32_MAX || (pose->flags & POSE_SHELL) ||
+        ((pose->flags >> 16) & 255u) > 12) return 0;
+    const unsigned ship = instance->owner - SCENE_OWNER_SHIP;
+    const bool scenery = world_object(scene, instance);
+    if (!scenery && (ship >= SCENE_SHIP_COUNT * 4 || span->count < 24)) return 0;
+    RGLModels *cache = gl->models;
+    if (cache && (cache->epoch != scene->resource_epoch || cache->generation != scene->generation)) {
+        r_gl_models_release(gl);
+        cache = NULL;
+    }
+    if (!cache) {
+        cache = calloc(1, sizeof *cache);
+        if (!cache) return 0;
+        cache->epoch = scene->resource_epoch;
+        cache->generation = scene->generation;
+        gl->models = cache;
+    }
+    if (scenery) {
+        if (scene->scenery_cap > cache->capacity) {
+            GLScenery *slots = realloc(cache->scenery, scene->scenery_cap * sizeof *slots);
+            if (!slots) return 0;
+            memset(slots + cache->capacity, 0, (scene->scenery_cap - cache->capacity) * sizeof *slots);
+            cache->capacity = scene->scenery_cap;
+            cache->scenery = slots;
+        }
+        const GLScenery *slot = &cache->scenery[instance->owner - SCENE_OWNER_TRACK];
+        if (!slot->group && !upload_model(gl, r, scene, first, end, true)) return 0;
+        const GLModel *group = slot->group;
+        ModelPose world = *pose;
+        for (unsigned a = 0; a < 3; ++a) world.row[a][3] -= instance->translation[a] * 0.5f;
+        unsigned count = span->count, runs = slot->runs;
+        const ModelFace *faces = r->faces.cpu;
+        const uint32_t *indices = r->indices.cpu;
+        const ModelPose *poses = r->poses.cpu;
+        while (!world.flags && first + count < end) {
+            const unsigned at = first + count;
+            const ModelSpan *next;
+            const SceneInstance *item = model_source(r, scene, at, end, &next);
+            if (!item || !world_object(scene, item)) break;
+            const GLScenery *part = &cache->scenery[item->owner - SCENE_OWNER_TRACK];
+            if (part->group != group || part->first_index != slot->first_index + count) break;
+            const ModelPose *other = &poses[faces[indices[at] >> 2].pose];
+            if (other->flags) break;
+            unsigned a = 0;
+            while (a < 3 && other->row[a][3] - item->translation[a] * 0.5f == world.row[a][3]) ++a;
+            if (a != 3) break;
+            count += next->count;
+            runs += part->runs;
+        }
+        r_gl_model_draw(gl, group->buffers[0], group->buffers[1], group->runs + slot->first_run,
+                        slot->first_index, runs, &world, camera, contacts);
+        return count;
+    }
+    GLModel **slot = &cache->ships[ship];
+    GLModel *model = *slot;
+    if (!model || model->mesh != instance->mesh) {
+        GLModel *replacement = upload_model(gl, r, scene, first, end, false);
+        if (!replacement) return 0;
+        release_model(gl, model);
+        *slot = model = replacement;
+    } else if (model->face_bytes != instance->head.bytes - sizeof *instance ||
+               memcmp(model->runs + model->count, instance + 1, model->face_bytes)) return 0;
+    ModelPose rigid;
+    if ((pose->flags & 0xff0000u) &&
+        !needs_contacts(pose, camera, contacts, &scene->models[instance->mesh].bounds)) {
+        rigid = *pose;
+        rigid.flags &= ~0xff0000u;
+        pose = &rigid;
+    }
+    r_gl_model_draw(gl, model->buffers[0], model->buffers[1], model->runs, 0, model->count,
+                    pose, camera, contacts);
+    return span->count;
+}
+
+/* GLES2 has no core fragment depth output. Apply the reverse-Z contact
+ * correction at corners instead, moving along each ray to keep coverage. */
+static void model_depth(float p[3], uint32_t flags, const RContacts *contacts)
+{
+    if ((flags & POSE_SHELL) && p[2] > 1) {
+        const float scale = SDL_max(1.0f, p[2] - 2) / p[2];
+        for (unsigned a = 0; a < 3; ++a) p[a] *= scale;
+    }
+    const unsigned first = (flags >> 8) & 255u, count = (flags >> 16) & 255u;
+    float nearest = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        const RWallPlane *plane = &contacts->plane[first + i];
+        const float *n = plane->normal;
+        const float ratio = (n[0] * p[0] + n[1] * p[1] + n[2] * p[2]) / plane->distance;
+        if (ratio > 0.99f && ratio > nearest && ratio < 0.97f * p[2]) nearest = ratio;
+    }
+    if (nearest) {
+        const float scale = 1 / (1.005f * nearest + 0.015f);
+        for (unsigned a = 0; a < 3; ++a) p[a] *= scale;
+    }
+}
+
+/* Faces share point indices, but not their colors or UVs. Cache the
+ * camera transform and contact correction for the current pose only. */
+typedef struct {
+    uint32_t valid[8];
+    float xyz[256][3];
+} ModelPoints;
+
+static void model_point(float xyz[3], const DecodedScene *scene, const RModelCamera *camera,
+                        const RContacts *contacts, const ModelPose *pose, unsigned vertex)
+{
+    const int16_t *p = scene->points[pose->first + vertex];
+    float local[3] = { p[0], p[1], p[2] };
+    if (pose->previous != UINT32_MAX) {
+        const int16_t *old = scene->points[pose->previous + vertex];
+        for (unsigned a = 0; a < 3; ++a) local[a] = old[a] + (p[a] - old[a]) * pose->blend;
+    }
+    float relative[3];
+    float *point = pose->flags & POSE_RESOLVED ? xyz : relative;
+    for (unsigned a = 0; a < 3; ++a) {
+        const float *r = pose->row[a];
+        point[a] = r[3] + (r[0] * local[0] + r[1] * local[1] + r[2] * local[2]);
+    }
+    if (!(pose->flags & POSE_RESOLVED)) {
+        for (unsigned a = 0; a < 3; ++a) {
+            const float *r = camera->row[a];
+            xyz[a] = r[0] * relative[0] + r[1] * relative[1] + r[2] * relative[2] + r[3];
+        }
+    }
+    model_depth(xyz, pose->flags, contacts);
+}
+
+static void model_vertex(RGLVertex *out, const DecodedScene *scene, const RModelCamera *camera,
+                         const RContacts *contacts, const ModelPose *pose, const ModelFace *face,
+                         unsigned k, ModelPoints *points)
+{
+    const uint32_t corner = face->corner[k], vertex = corner & 255u, color = face->color[k];
+    const uint32_t bit = 1u << (vertex & 31);
+    if (!points) {
+        model_point(out->xyz, scene, camera, contacts, pose, vertex);
+    } else {
+        if (!(points->valid[vertex >> 5] & bit)) {
+            model_point(points->xyz[vertex], scene, camera, contacts, pose, vertex);
+            points->valid[vertex >> 5] |= bit;
+        }
+        memcpy(out->xyz, points->xyz[vertex], sizeof out->xyz);
+    }
+    out->material = face->material;
+    out->uv[0] = (corner >> 8) & 255u;
+    out->uv[1] = (corner >> 16) & 255u;
+    for (unsigned a = 0; a < 3; ++a) {
+        const unsigned shift = a * 8;
+        int channel = (color >> shift) & 255u;
+        if (color & (1u << 24)) {
+            const int next = face->corner[a] >> 24, start = (face->color[0] >> shift) & 255u;
+            channel = (int)SDL_roundf(channel + (next - start) * camera->pal_phase);
+            channel = SDL_clamp(channel, 0, 255);
+        }
+        out->color[a] = (uint8_t)channel;
+    }
+    out->color[3] = 255;
+}
+
+void r_gl_models(RGL *gl, const RModels *models, const DecodedScene *scene, const RModelCamera *camera,
+                 const RContacts *contacts, uint32_t first, uint32_t count)
+{
+    const uint32_t *indices = models->indices.cpu;
+    const ModelFace *faces = models->faces.cpu;
+    const ModelPose *poses = models->poses.cpu;
+    ModelPoints cache;
+    ModelPoints *points = count > 6 ? &cache : NULL;
+    const ModelPose *last = NULL;
+    for (uint32_t i = first; i < first + count; i += 3) {
+        const uint32_t id = indices[i] >> 2;
+        const ModelFace *face = &faces[id];
+        const ModelPose *pose = &poses[face->pose];
+        if (points && last != pose) {
+            /* Sorted transparent faces stay in the original streaming path. */
+            const unsigned drawn = draw_resident(gl, models, scene, camera, contacts, pose, i, first + count);
+            if (drawn) {
+                i += drawn - 3;
+                continue;
+            }
+            memset(points->valid, 0, sizeof points->valid);
+            last = pose;
+        }
+        RGLFade fade;
+        if (face->fade) {
+            fade.material = face->fade_material;
+            fade.uv = face->fade >> 16;
+            fade.weight = ((face->fade & 255u) + camera->pal_phase) / ((face->fade >> 8) & 255u);
+        }
+        RGLVertex triangle[3];
+        for (unsigned k = 0; k < 3; ++k)
+            model_vertex(&triangle[k], scene, camera, contacts, pose, face, indices[i + k] & 3u, points);
+        r_gl_triangle(gl, triangle, face->fade ? &fade : NULL);
+        /* pack_model orders a quad as 012, 132. Reuse its shared edge. */
+        if (i + 3 < first + count && (indices[i + 3] >> 2) == id) {
+            i += 3;
+            triangle[0] = triangle[1];
+            model_vertex(&triangle[1], scene, camera, contacts, pose, face, 3, points);
+            r_gl_triangle(gl, triangle, face->fade ? &fade : NULL);
+        }
+    }
+}
+#endif

@@ -1,5 +1,19 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "frame_internal.h"
+
+static void texture_transfer(RECT *rectangle, void *pixels)
+{
+    ship_frame_upload(ship_frame_current, rectangle, pixels);
+}
+
+ShipFrame *ship_frame_bind(ShipFrame *frame)
+{
+    ShipFrame *previous = ship_frame_current;
+    ship_frame_current = frame;
+    ship_texture_transfer = frame ? texture_transfer : NULL;
+    return previous;
+}
+
 void ship_frame_upload(ShipFrame *frame,RECT *rectangle,void *pixels)
 {
     ship_frame_enter(frame);

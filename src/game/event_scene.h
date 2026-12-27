@@ -11,7 +11,7 @@
 typedef struct {
     int16_t index, slot;
     union { Section *section; TrackObject *object; } target;
-    uint32_t flags;
+    uint16_t flags, owner_index; /* static target's bit in spectator visibility */
 } ShipEventRenderState;
 typedef struct {
     ShipEventRenderState *states;
@@ -23,8 +23,7 @@ typedef struct {
 typedef struct {
     const ShipEventContext *dispatch;
     ShipSoundGeometry *sound_geometry;
-    ShipGameRenderer *game;
-    ShipModelQueue *models;
+    uint32_t frame; /* Visibility epoch, independent of model submission. */
     ShipParticleStorage *particles;
     ShipEventStorage *events;
     uint32_t *random_state;
@@ -34,20 +33,51 @@ typedef struct {
     bool last_view;
 } ShipEventFrame;
 
-/* 800ef038. One real caller visit, not a PAL scheduler. Dispatch precedes
- * position/source writes and section walking; visible objects push mode 2
- * through the actual 64-model queue, then emit in registered order. Moving
- * sound slots are -1 or 0..19. Positive counts own matching script/state
- * arrays; emitters name those scripts and count <=16. Only reached paths
- * require the corresponding frame owners. Null states/nonpositive count
+/* Script targets and their authored stamps are stable through submission.
+ * A spectator's independent visibility never participates in this test. */
+static inline bool ship_event_visible(const ShipEventRenderState *state, uint32_t frame, int32_t mode)
+{
+    if (state->flags & 2) {
+        const uint32_t expected = frame | (mode == 1 ? 1u : 2u);
+        const uint32_t actual = state->target.section->visibility_stamp & ~(mode == 1 ? 2u : 1u);
+        return actual == expected;
+    }
+    return ship_track_object_stamp(state->target.object) == (frame | (mode == 1 ? 0u : 1u));
+}
+
+/* Zero-initialize once per view. A true return exposes one live pose until
+ * the next call. Visibility comes from PAL stamps, never model submission. */
+typedef struct {
+    const EventScript *script;
+    ShipEventResult result;
+    int16_t index;
+    bool visible;
+} ShipEventPose;
+
+/* 800ef038. Run to false, then check pose.result. Each call finishes the
+ * preceding pose's emitters in registered order (including the last pose),
+ * then dispatches the next script, writes positions and walks sections.
+ * Moving sound slots are -1 or 0..19. Positive counts own matching
+ * script/state arrays; up to 16 emitters name those scripts. Only reached
+ * paths require the corresponding frame owners. Null states/nonpositive count
  * return OK before reading frame dependencies.
  * DIVISOR_ZERO returns at the original dispatcher fault: preceding objects
  * and channels survive, but the failing object's later work is not run.
  * Only the two unwritten colour-code bytes intentionally differ from retail:
  * by explicit approval, G emits code zero. RGB/RNG order and retained record
  * fields are otherwise unchanged. */
-ShipEventResult ship_event_scene_step(ShipEventScene *, const ShipAnimationAssets *,
-                                      const ShipEventFrame *);
+bool ship_event_scene_next(ShipEventScene *, const ShipAnimationAssets *,
+                           const ShipEventFrame *, ShipEventPose *);
+typedef struct {
+    ShipModelPose pose;
+    ShipModelLater later;
+    uint32_t owner;
+    bool visible;
+} ShipEventModel;
+void ship_event_sample(ShipEventModel *, const ShipEventFrame *, const ShipEventPose *);
+/* Queue in script order, including hidden interpolation owners and any
+ * immediate 64-model flush. */
+void ship_event_model(ShipGameRenderer *, ShipModelQueue *, const ShipEventModel *);
 
 /* 800e596c. count is nonnegative, with <=20 eligible sound sources. Emitter
  * storage saturates at 16 rows. Stationary events require a nearest section

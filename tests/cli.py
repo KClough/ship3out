@@ -41,8 +41,10 @@ class CliTests(unittest.TestCase):
     def test_cli_excludes_file_only_spellings(self):
         for arg in ['--window-scale=free', '--window-scale=2x', '--draw-distance=all',
                     '--view=goose', '--resolution=4', '--downsample=2', '--resolution=33x',
+                    '--c-resolution=4', '--c-resolution=17x', '--c-resolution=0x', '--c-resolution=auto',
                     '--aspect=off', '--c-color=truecolor', '--color=on', '--overlay=dev',
                     '--music=yes', '--turbo=false', '--skip-movies=1', '--sim-rate=2',
+                    '--dev=fifo', '--lab=cases', '--lab-trace=trace.csv',
                     '--quiet', '-q']:
             with self.subTest(arg=arg):
                 self.launch('--no-config', '--print-config', arg, status=2)
@@ -77,6 +79,25 @@ class CliTests(unittest.TestCase):
         r = self.settings('--renderer', 'remastered', '--resolution=32x', '--downsample', '2x')
         self.assertEqual((r['r-resolution'], r['r-box']), ('32x', '2x'))
 
+    def test_single_step_uses_stock_pal(self):
+        cfg = self.root / 'legacy.cfg'
+        cfg.write_text('c-sim-steps = 1\nr-sim-steps = 1\n')
+        saved = self.settings('--config', cfg)
+        self.assertEqual((saved['c-sim-steps'], saved['r-sim-steps']), ('0', '0'))
+        for rate in ('stock', '1x'):
+            profile = self.settings('--preset', 'remastered', '--sim-rate', rate)
+            self.assertEqual((profile['r-preset'], profile['r-sim-steps']), ('remastered', '0'))
+
+    def test_resolution_per_renderer(self):
+        cfg = self.root / 'settings.cfg'
+        cfg.write_text('c-resolution = 4x\nr-resolution = 8x\n')
+        native = self.settings('--config', cfg, '--renderer', 'classic', '--c-resolution', '1x')
+        self.assertEqual((native['c-preset'], native['c-resolution'], native['r-resolution']), ('classic', '1x', '8x'))
+        dual = self.settings('--config', cfg, '--view', 'c,r', '--resolution=32x')
+        self.assertEqual((dual['c-preset'], dual['c-resolution'], dual['r-resolution']), ('custom', '4x', '32x'))
+        high = self.settings('--c-resolution=16x', '--preset', 'improved')
+        self.assertEqual((high['c-preset'], high['c-resolution']), ('custom', '16x'))
+
     def test_draw_distance_per_renderer(self):
         cfg = self.root / 'settings.cfg'
         cfg.write_text('r-draw-distance = original\n')
@@ -93,13 +114,36 @@ class CliTests(unittest.TestCase):
         for args in [('--view', 'classic', '--resolution', '2x'), ('--compare', 'off'),
                      ('--preset', 'improved', '--renderer', 'remastered'),
                      ('--record', 'out', '--record-legacy', 'out'), ('--no-verify',),
+                     ('--replay-settings',),
                      ('--config', '--fullscreen'), ('--frames', '0'), ('--frames', '9ms'),
                      ('--screenshot-at', '1,4-2'), ('--screenshot-at', '4294967296')]:
             with self.subTest(args=args):
                 self.launch('--print-config', *args, status=2)
 
+    def test_race_view_controls(self):
+        for view in ('e', 'l', 'c', 'r', 'l,c', 'c,r', 'e,r', 'e,l,c,r', 'r,c,l,e'):
+            with self.subTest(view=view):
+                cfg = self.settings('--view', view, '--director-camera', 'on', '--hud', 'off')
+                self.assertEqual((cfg['director-camera'], cfg['hud']), ('on', 'off'))
+
+    def test_psx_views(self):
+        for view, expected in [('p', 'psx'), ('e,p', 'emulator,psx'), (' PSX , E ', 'psx,emulator'),
+                               ('e,p,c,r', 'emulator,psx,classic,remastered'),
+                               ('l,r,p,c,e', 'legacy,remastered,psx,classic,emulator')]:
+            with self.subTest(view=view):
+                cfg = self.settings('--psx-disc', 'my build.iso', '--view', view)
+                self.assertEqual((cfg['view'], cfg['psx-disc']), (expected, 'my build.iso'))
+        self.assertEqual(self.settings('--view=p,e')['view'], 'psx,emulator')
+
+    def test_psx_constraints(self):
+        for args in [('--view=p,psx',), ('--view=l,p',), ('--view=p,c',), ('--view=r,p',),
+                     ('--view=e', '--psx-disc=wrong.iso'), ('--psx-disc=wrong.iso',),
+                     ('--view=p,e', '--compare=off', '--sim-rate=2x')]:
+            with self.subTest(args=args):
+                self.launch('--print-config', *args, status=2)
+
     def test_view_constraints_before_activation(self):
-        for args in [('--hud', 'off'), ('--director-camera', 'on'), ('--sim-rate', '2x'),
+        for args in [('--sim-rate', '2x'),
                      ('--compare', 'off', '--record', 'out.dmo', '--sim-rate', '2x')]:
             with self.subTest(args=args):
                 command = ['--data-dir', self.profile, '--view', 'l,c', *args]

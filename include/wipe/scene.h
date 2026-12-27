@@ -79,7 +79,7 @@ enum { SCENE_FIELD_RESET = 1u << 0, SCENE_FIELD_UI = 1u << 1, SCENE_FIELD_CLASSI
        SCENE_FIELD_WORLD = 1u << 3, SCENE_FIELD_FULL = 1u << 4, SCENE_FIELD_RETAIL = 1u << 5 };
 
 enum { SCENE_HUD_PRECISE = 1, SCENE_HUD_RACE_RUNNING = 2, SCENE_HUD_CHECK_RUNNING = 4 };
-/* Detached 1X still advances the game's clocks by four hundredths per tick. */
+/* Legacy 1× recordings advance the game's clocks by four hundredths per tick. */
 enum { SCENE_HUD_TICK_MS = 40 };
 
 typedef struct {
@@ -284,13 +284,13 @@ typedef struct {
     uint32_t mode;
 } SceneClassicShadow;
 
-/* Classic owns the pixels and brightness history. A zero box means no
- * read this tick; the nozzle disc itself is still drawn. */
+/* PAL brightness comes from the authored transfer. Intermediate pictures
+ * can sample Classic's own page around the moving nozzle. */
 typedef struct {
     SceneHeader head;
     int16_t x, y, width, height;
     uint16_t mask;
-    uint8_t ship, page, color[3], reserved;
+    uint8_t ship, page, color[3], volume;
 } SceneClassicGlow;
 
 enum { SCENE_SHADOW_SECTIONS = 4 };
@@ -395,9 +395,6 @@ enum { SCENE_EXHAUST_FLARE, SCENE_EXHAUST_INNER, SCENE_EXHAUST_OUTER, SCENE_EXHA
        SCENE_EXHAUST_LAYERS };
 /* Four Classic gouraud quads between successive rings of a stepped ribbon. */
 static const uint8_t scene_trail_faces[4][4] = {{4,0,6,2}, {5,1,4,0}, {1,5,3,7}, {3,7,2,6}};
-/* Floor contacts share the flare layer; the low bits distinguish them from
- * the flare's four triangles. */
-enum { SCENE_EXHAUST_FLOOR = 16 };
 
 enum { SCENE_ROAD_GLINTS = 3 };
 typedef struct {

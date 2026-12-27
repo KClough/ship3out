@@ -25,10 +25,6 @@ static void *temp_arena, *main_arena;
 static FILE *exe;
 static const size_t capacity = 15;
 static ShipRacerRuntime runtime;
-static ShipGameRenderer game;
-static ShipRenderer renderer;
-static ShipHudPackets hud;
-static ShipDisplay display;
 static CameraTracking tracking;
 static uint8_t slots[15];
 static void *host(const void *p) { return (void *)p; }
@@ -82,11 +78,10 @@ static void prepare(unsigned count, unsigned primary, unsigned variant)
         racers[i].participant_enabled = 0;
     }
     unsigned klass = variant % 13;
-    memset(&hud, 0x5c, sizeof hud); memset(&tracking, 0x5c, sizeof tracking);
-    renderer = (ShipRenderer){0}; game = (ShipGameRenderer){.renderer = &renderer};
+    memset(&tracking, 0x5c, sizeof tracking);
     for (unsigned i = 0; i < count; ++i) slots[i] = count - 1 - i;
     runtime = (ShipRacerRuntime){.racers = racers, .ships = ships, .capacity = capacity,
-        .display = &display, .game = &game, .hud = &hud, .tracking = &tracking,
+        .tracking = &tracking,
         .primary = primary, .secondary = (primary + 1) % capacity, .excluded = {2,3},
         .race_mode = variant & 1 ? 99 : 0, .participant_mode = variant & 2 ? 2 : 0,
         .entrant_slots = slots, .entrant_count = count,

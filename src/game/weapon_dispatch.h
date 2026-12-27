@@ -2,11 +2,12 @@
 #ifndef SHIP_GAME_WEAPON_DISPATCH_H
 #define SHIP_GAME_WEAPON_DISPATCH_H
 #include <libgte.h>
+#include "billboards.h"
 #include "callback.h"
+#include "effects.h"
 #include "game_renderer.h"
-#include "game_renderer_internal.h"
-#include "hud_packets.h"
 #include "quad_texture.h"
+#include "rand_record.h"
 #include "racer.h"
 #include "scene.h"
 #include "ship.h"
@@ -23,6 +24,61 @@
 #include "motion_step.h"
 #include <stddef.h>
 #include <stdint.h>
+
+/* One notify's result. A node and its material remain live only until the
+ * next notify, which can place or recolour the same scene entry. */
+typedef struct {
+    enum {
+        SHIP_WEAPON_NONE,
+        SHIP_WEAPON_MISSILE,
+        SHIP_WEAPON_TARGETED_MISSILE,
+        SHIP_WEAPON_PULSE,
+        SHIP_WEAPON_GATE,
+        SHIP_WEAPON_REFLECTOR,
+        SHIP_WEAPON_SHIELD,
+        SHIP_WEAPON_DRAIN,
+        SHIP_WEAPON_BURST
+    } kind;
+    union {
+        ObjectHeader *node;
+        unsigned target;
+        ShipBurstStep burst;
+    };
+} ShipWeaponOutput;
+
+/* Consume before the next notify: the circuit assets and interpolation
+ * scratch are expanded into Scene records or native packets in this visit. */
+typedef struct {
+    ShipModelPose pose;
+    uint32_t owner;
+    union {
+        struct {
+            SceneInstance instance;
+            ShipModelLater later;
+            const Circuit *circuit;
+            const Section *section;
+        } detail;
+        int32_t life;
+        bool pulse;
+    };
+} ShipWeaponModel;
+
+typedef struct {
+    unsigned kind;
+    union {
+        ShipWeaponModel model;
+        ShipMarkerSample marker;
+        ShipBurstSample burst;
+    };
+} ShipWeaponSample;
+
+typedef struct {
+    ShipGameRenderer *game;
+    ShipModelQueue *queue;
+    ShipEffects *effects;
+    ShipBillboards *billboards;
+    const RandomEntry *entries;     /* DAT_801ea880, 32 particle offsets */
+} ShipWeaponView;
 
 /* The context every weapon record hook receives. Retail's dispatchers
  * (8015b2b8 for callbacks, 8015b338 for notifies) pass the ships, the scene
@@ -42,8 +98,7 @@ struct ShipWeapons {
     ShipCountdown countdown;
     ShipSoundState *sound;
     ShipSoundSpatial *spatial;
-    ShipGameRenderer *game;
-    ShipModelQueue *queue;
+    ShipWeaponOutput *output;       /* bound for the notify pass only */
     uint32_t control;               /* DAT_80173ae8 */
     uint16_t stamp_base;            /* 801eaa04 */
     uint16_t animate_base;          /* 801e9e40 */
@@ -82,19 +137,6 @@ static inline uint32_t ship_weapon_scene_owner(const ShipWeapons *weapons, const
     return ship_weapon_slot_owner(weapons->scene_lifetimes[slot], slot);
 }
 
-/* Status shells are drawn on the owner, not on the last callback position.
- * Keep their classic model queue intact; only the R scene uses this pose. */
-static inline void ship_weapon_scene_shell(const CallbackRecord *record, const Ship *ship,
-                                           const ObjectHeader *node, unsigned layer,
-                                           const ShipModelLater *later)
-{
-    if (!ship_scene_on) return;
-    SceneInstance instance = { .owner = SCENE_OWNER_SHIP_EFFECT + record->ship_index * 2 + layer,
-        .mode = SCENE_MODEL_ORIENTED, .translation = {ship->pos.vx, ship->pos.vy, ship->pos.vz} };
-    const MATRIX *pose = (const MATRIX *)node->transform;
-    for (unsigned k = 0; k < 9; k++) instance.rotation[k] = pose->m[k / 3][k % 3];
-    ship_game_model_detail(&node->list, &instance, NULL, later);
-}
 /* Collision callbacks know which wall was actually hit; a mine hit can
  * have the same active sentinel but must not be projected onto a wall. */
 static inline void ship_weapon_scene_impact(const ShipWeapons *weapons, const CallbackRecord *record,
@@ -133,9 +175,14 @@ static inline int32_t ship_weapon_flight(ShipMotionStep step, int32_t *velocity,
     *velocity = (int32_t)((uint32_t)before + (uint32_t)ship_motion_damping(step, change, 1.0 / (1u << drag)));
     return ship_motion_delta(step, ship_motion_drift(step, before, *velocity));
 }
-/* 8015b338: in index order, each positive record with a notify runs it; then
- * the HUD flash 80156d54 (`ship_hud_flash`). */
-void ship_weapon_notifies(const ShipWeapons *weapons, ShipHudPackets *hud);
+/* 8015b338: start next at zero. Place the next positive record's model
+ * or recover its completed plasma step. Consume weapons->output before
+ * advancing, since successive hooks can share a scene entry. */
+const CallbackRecord *ship_weapon_notify_next(const ShipWeapons *weapons, unsigned *next);
+void ship_weapon_sample(ShipWeaponSample *, const ShipWeapons *, const CallbackRecord *,
+                        const ShipMarkerEffects *);
+void ship_weapon_emit(const ShipWeaponView *, const ShipWeaponSample *);
+void ship_effect_burst_billboards(const ShipWeaponView *, const ShipBurstSample *);
 /* 8015bc90 (installed by 8015bc7c for pickup 12) and its identical twins
  * 8015bc98 (installed by 8014ea88 for pickup 9 with life 600) and 8015b444
  * (the track wave's notify, installed by 80150578): a hook that does

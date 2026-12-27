@@ -1,6 +1,10 @@
 /* Native race simulation caller. Game-code notice: src/game/UPSTREAM_NOTICE. */
-#include "game_main.h"
+#include "race_notify.h"
+#include "gte_state.h"
 #include "collision_vectors.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include "game_state.h"
 #include "asset.h"
 #include "event_data.h"
@@ -8,6 +12,7 @@
 #include "camera_player.h"
 #include "race_rules.h"
 #include "racer_state.h"
+#include "racer_feedback.h"
 #include "race_finish.h"
 #include "racer_effects.h"
 #include "rescue_droid.h"
@@ -17,7 +22,6 @@
 #include "ship_update.h"
 #include "weapon_dispatch.h"
 #include "scene_record.h"
-#include "pad_native.h"
 #include "transform_ops.h"
 #include "hud_widgets.h"
 #include "wipe/pad.h"
@@ -31,9 +35,6 @@
 typedef struct {
     ShipDamage damage;
     ShipPhysics physics;
-    ShipCollision collision;
-    ShipMarkerEffects markers;
-    ShipExpandingBurst burst;
     ShipMine mine;
     ShipDrain drain;
     ShipMissile missile;
@@ -42,6 +43,11 @@ typedef struct {
     ShipHomingUpdate homing;
     ShipGateHazard gate;
     ShipWeapons weapons;
+} RaceWeapons;
+
+typedef struct {
+    RaceWeapons gear;
+    ShipCollision collision;
     ShipPickupButtons pickups;
     ShipAvoidance avoidance;
     ShipAiControl ai;
@@ -55,13 +61,22 @@ typedef struct {
 void ship_game_race_simulation_init(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
+#ifndef SHIP_PSX
+    gte_reset(&game->sim_gte);
+#endif
+    race->birds.gte = &game->sim_gte;
     race->precise_pitch_players = 0;
-    memset(race->watch, 0, sizeof race->watch);
-    race->director = false;
+#ifndef SHIP_PSX
+    if (ship_game_capturing(game)) {
+        memset(race->visual->watch, 0, sizeof race->visual->watch);
+        race->visual->director = false;
+    }
+#endif
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     /* Entry records contain no pointers; decode the fields consumed by the
      * camera rather than installing serialized PSX addresses in native views. */
-    for (unsigned i = 0; i < 128; ++i) {
-        const uint8_t *wire = race->config_entries + i * 0xe8;
+    for (unsigned i = 0; i < CIRCUIT_ENTRY_COUNT; ++i) {
+        const uint8_t *wire = race->config_entries + i * CIRCUIT_ENTRY_WIRE_BYTES;
         CircuitEntry *entry = &race->camera_entries[i];
         entry->position_mode = (int16_t)ship_asset_u16(wire + 8);
         entry->distance = (int16_t)ship_asset_u16(wire + 10);
@@ -79,6 +94,7 @@ void ship_game_race_simulation_init(ShipGame *game)
         entry->duration = (int32_t)ship_asset_u32(wire + 224);
         entry->next_index = (int32_t)ship_asset_u32(wire + 228);
     }
+#endif
     for (unsigned i = 0; i < CIRCUIT_VIEW_COUNT; ++i) {
         const uint8_t *wire = race->config + offsetof(CircuitConfigWire, routes) + i * sizeof(CircuitRouteWire);
         CircuitView *view = &race->camera_views[i];
@@ -102,20 +118,20 @@ void ship_game_race_simulation_init(ShipGame *game)
     race->camera_route.racers = race_racers;
     race->camera_blend.route = &race->camera_route;
     race->camera_blend.ships = race_ships;
-    ShipEffects *effects = &race->effects;
-    effects->renderer = &game->renderer;
-    effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
-    effects->event_texture = game->assets.effects.event;
-    effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
-    effects->particles = race->particles.records;
-    effects->particle_walls = race->particles.walls;
-    effects->circuit = &race->circuit.circuit;
-    effects->particle_lifetimes = race->particles.lifetimes;
-    effects->events = &race->event_records->records[0];
-    effects->event_lifetimes = race->event_records->lifetimes;
-    effects->event_mask = &race->event_records->mask;
-    effects->particle_templates[0] = race->particles.templates;
-    effects->particle_templates[1] = race->particles.templates + 16;
+    if (ship_game_capturing(game)) {
+        ShipEffects *effects = &race->visual->effects;
+        effects->renderer = &game->host->renderer;
+        effects->particle_texture = game->assets.effects.sparks[4]; /* 801d535c + 4*4 */
+        effects->event_texture = game->assets.effects.event;
+        effects->event_texture_two = game->texture_table[game->models.texture_base + 1];
+        effects->circuit = &race->circuit.circuit;
+#ifndef SHIP_NO_DISPLAY
+        effects->particle_templates[0] = race->particles.templates;
+        effects->particle_templates[1] = race->particles.templates + 16;
+#endif
+        game->host->game_renderer.circuit = &race->circuit;
+        game->host->game_renderer.banks = (const ShipTextureBank (*)[2])race->visual->render.banks;
+    }
     race->debris.random_state = &cosmetic_random;
     race->debris.ships = race_ships;
     race->debris.models = race->debris_models;
@@ -131,12 +147,8 @@ void ship_game_race_simulation_init(ShipGame *game)
     update->mode = game->entry.track_id;
     update->debris_enabled = update->mode == 7 || update->mode == 2 || update->mode == 21;
     update->streak_camera = NULL;
-    game->game_renderer.circuit = &race->circuit;
-    game->game_renderer.banks = (const ShipTextureBank (*)[2])race->render.banks;
     ShipRaceTiming *timing = &race->timing;
-    timing->poll = &game->poll;
-    timing->frame = &game->frame;
-    timing->gte = &game->gte;
+    timing->gte = &game->sim_gte;
     timing->countdown = &race_countdown_state;
     timing->racers = race_racers;
     timing->positions = race->laps;
@@ -170,7 +182,7 @@ static void race_contact_bind(ShipGame *game, ShipDamage *damage, ShipPhysics *p
         .wall = {.response = {.damage = damage, .first = first, .second = second,
             .mode = r->collision_mode, .debris = &r->debris.debris, .random = &cosmetic_random},
             .circuit = &r->circuit.circuit, .track = game->entry.track_id, .selected = race_primary_racer_index,
-            .levels = game->sound_engine.pulse, .gte = &game->gte,
+            .levels = game->sound_engine.pulse, .gte = &game->sim_gte,
             .impacts = r->wall_impacts, .now = ship_motion_time(r->frame_clock, game->motion_step)},
         .surface = {.racers = race_racers, .wrecks = r->wrecks, .sound = &game->sound,
             .spatial = &game->spatial, .first = first, .second = second,
@@ -189,40 +201,23 @@ static bool race_weapon_flies(void (*hook)(CallbackRecord *, const ShipWeapons *
            hook == ship_targeted_missile_update || hook == ship_homing_update;
 }
 
-static void race_weapons_bind(RacePhysics *x, ShipGame *game)
+static void race_weapons_bind(RaceWeapons *x, ShipGame *game)
 {
     ShipGameRace *r = &game->race;
     Ship *ships = race_ships;
     Circuit *circuit = &r->circuit.circuit;
     SceneNodeEntry *entries = game->assets.entries;
-    Gte *gte = &game->gte;
+    Gte *gte = &game->sim_gte;
     uint32_t *random = &cosmetic_random;
     race_contact_bind(game, &x->damage, &x->physics);
     const ViewCamera *first = x->physics.wall.response.first, *second = x->physics.wall.response.second;
-    x->collision = (ShipCollision){.response = &x->physics.wall.response,
-        .full = r->full_effects, .visibility_mode = r->playback_mode,
-        .models = r->models.markers, /* 8017bee0 collision hulls, not visual chains. */
-        .probes = &r->collision_probes, .gte = gte,
-        .viewed = race_primary_racer_index, .other_viewed = race_secondary_racer_index, .pushed = r->contact_pushed};
-    r->effects.camera = r->active_camera;
-    r->effects.dither = game->display.dither_enabled;
-    x->markers = (ShipMarkerEffects){.textures = (const QuadTextureResource *const *)game->texture_table,
-        .phase = r->models.phases, .energy = r->energy, .texture_base = game->models.pickup_base,
-        .green = *ship_executable_at(&game->executable, 0x8016eae7, 1),
-        .blue = *ship_executable_at(&game->executable, 0x8016eae7, 1),
-        .phase_step = !race_countdown_state.halt};
-    r->billboards.block_insertion = race_countdown_state.halt == 1;
-    x->burst = (ShipExpandingBurst){.effects = &r->effects, .circuit = circuit,
-        .billboards = &r->billboards, .racers = race_racers, .entries = game->random_entries,
-        .alternation = &r->burst_alternation, .random_state = random,
-        .start = r->durations[10], .length = r->durations[7]};
     x->mine = (ShipMine){.damage = &x->damage, .scores = game->challenge_scores,
         .tallies = game->challenge_tallies, .league = game->league, .entries = entries,
         .gte = gte, .first = first, .second = second, .speed_scale = r->speed_scale};
     x->drain = (ShipDrain){.order = r->active, .count = r->grid.active_count,
         .lap_slots = r->laps, .lap_length = r->circuit.lap_length, .targeted = r->targeted,
         .damage = &x->damage, .scores = game->challenge_scores, .tallies = game->challenge_tallies,
-        .league = game->league, .effects = &r->effects, .markers = &x->markers};
+        .league = game->league};
     x->missile = (ShipMissile){.damage = &x->damage, .scores = game->challenge_scores,
         .tallies = game->challenge_tallies, .league = game->league, .circuit = circuit,
         .birds = &r->birds, .debris = &r->debris.debris, .random = random, .events = r->event_records,
@@ -251,16 +246,12 @@ static void race_weapons_bind(RacePhysics *x, ShipGame *game)
         .physics_shift = r->physics_shift, .type8_taken = &r->type8, .four_reserved = &r->four_reserved,
         .step = game->motion_step, .moving = game->motion_players | game->motion_ai};
     x->weapons = (ShipWeapons){.records = game->assets.weapons, .ships = ships, .racers = race_racers,
-        .scene_lifetimes = r->weapon_scene_lifetimes,
-        .scene_impacts = ship_scene_on ? r->weapon_scene_impacts : NULL,
+        .scene_lifetimes = r->signals ? r->signals->lifetimes : NULL,
+        .scene_impacts = r->signals && r->signals->scene ? r->signals->scene->impacts : NULL,
         .entries = entries, .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
         .viewed = race_primary_racer_index, .countdown = ship_countdown(race_countdown_state.halt, race_countdown_state.countdown_phase),
-        .sound = &game->sound, .spatial = &game->spatial, .control = r->timing.ticks,
-        .game = &game->game_renderer, .queue = &r->model_queue,
-        .stamp_base = r->assets.alternate_texture_base, .animate_base = r->assets.model_texture_base,
-        .textures = (const QuadTextureResource *const *)game->texture_table, .texture_count = game->textures.count,
-        .viewed_ship = race_active_racer->ship_index, .mine = &x->mine, .wave = &x->wave,
-        .durations = r->durations, .projectile = &x->projectile, .burst = &x->burst, .speed_flag = race_force_class_one,
+        .sound = &game->sound, .spatial = &game->spatial, .mine = &x->mine, .wave = &x->wave,
+        .durations = r->durations, .projectile = &x->projectile, .speed_flag = race_force_class_one,
         .homing = &x->homing, .drain = &x->drain, .missile = &x->missile, .gate_hazard = &x->gate,
         .step = game->motion_step.count > 1 ? game->motion_step : (ShipMotionStep){0},
         .flies = race_weapon_flies, .flying = game->motion_step.count > 1 ? &game->motion_weapons : NULL};
@@ -271,15 +262,20 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
     ShipGameRace *r = &game->race;
     Ship *ships = race_ships;
     Circuit *circuit = &r->circuit.circuit;
-    Gte *gte = &game->gte;
+    Gte *gte = &game->sim_gte;
     const ShipViewToggle view = {.racers = race_racers, .ships = ships,
         .alternate_blocked = race_split_screen, /* 80175eb0 blend_mode is never written. */
         .reverse = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse,
         .chase = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player,
         .attached = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached,
         .alternate = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate};
-    race_weapons_bind(x, game);
-    x->pickups = (ShipPickupButtons){.install = {.weapons = &x->weapons, .type8_taken = &r->type8,
+    race_weapons_bind(&x->gear, game);
+    x->collision = (ShipCollision){.response = &x->gear.physics.wall.response,
+        .full = ship_game_full_effects(game), .visibility_mode = r->playback_mode,
+        .models = r->models.markers, /* 8017bee0 collision hulls, not visual chains. */
+        .probes = &r->collision_probes, .gte = gte,
+        .viewed = race_primary_racer_index, .other_viewed = race_secondary_racer_index, .pushed = r->contact_pushed};
+    x->pickups = (ShipPickupButtons){.install = {.weapons = &x->gear.weapons, .type8_taken = &r->type8,
         .autopilot = (void (*)())ship_ai_control}, .random = &game->random_pickup,
         .four_reserved = &r->four_reserved, .four_blocked = race_split_screen, .redraw = race_cheat_flags.unlimited_pickups};
     x->avoidance = (ShipAvoidance){.circuit = circuit, .racers = race_racers, .wander = r->wander,
@@ -291,8 +287,8 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
         .viewed = race_primary_racer_index, .section_count = r->circuit.lap_length, .order_count = r->grid.active_count,
         .speed = r->speed_class, .entrant_count = game->entry.entrant_count, .triple_speed = race_force_class_one,
         .strong_pads = race_cheat_flags.mirror_and_craft_cheats[1], .finish_lap = (uint8_t)r->limits[r->speed_class],
-        .step = game->motion_step, .motion = game->motion_step.count > 1 ? r->ai_motion : NULL};
-    x->player = (ShipPlayerControl){.physics = &x->physics, .damage = &x->damage, .view = view,
+        .step = game->motion_step};
+    x->player = (ShipPlayerControl){.physics = &x->gear.physics, .damage = &x->gear.damage, .view = view,
         .pickups = &x->pickups, .steering_divisor = &r->steering_divisor,
         .airbrakes = r->airbrakes,
         .thrust_multiplier = r->pickup_level, .control = (int8_t)game->entry.speed_class};
@@ -307,17 +303,80 @@ static void race_physics_bind(RacePhysics *x, ShipGame *game)
         .count = &r->grid.active_count, .circuit = circuit, .gte = gte, .controllers = &x->controllers,
         .collision = &x->collision, .viewed = race_primary_racer_index, .selected = race_replay_target_index, .phase = race_phase,
         .player_step = game->motion_step};
+#ifndef SHIP_PSX
     if (game->motion_step.count > 1) {
+        x->ai.motion = r->ai_motion;
         x->collision.contacts = &r->contacts;
         x->collision.frame = r->frame_clock;
         x->collision.step = game->motion_step;
     }
+#endif
 }
-void ship_game_race_view_notifies(ShipGame *game)
+
+void ship_game_race_update_notifies(ShipGame *game, ShipNotifyVisit *visit)
 {
-    RacePhysics contexts;
-    race_weapons_bind(&contexts, game);
-    ship_weapon_notifies(&contexts.weapons, &game->hud_packets);
+    ShipGameRace *r = &game->race;
+    const ShipExpandingBurst burst = {.gte = &game->sim_gte, .circuit = &r->circuit.circuit,
+        .racers = race_racers, .alternation = &r->burst_alternation, .random_state = &cosmetic_random,
+        .start = r->durations[10]};
+    ShipWeaponOutput output;
+    const ShipWeapons weapons = {.burst = &burst, .output = visit ? &output : NULL};
+    /* Only the plasma hook moves the record, spends RNG and toggles
+     * alternation. The other hooks place models or select markers. */
+    for (unsigned i = 0; i < 30; ++i) {
+        CallbackRecord *record = &game->assets.weapons[i];
+        if (record->active <= 0 || record->notify != ship_effect_expanding_burst) continue;
+        ship_effect_expanding_burst(record, &weapons);
+        if (visit) visit->bursts[i] = output.burst;
+    }
+    const int32_t flash = ship_hud_flash_advance(&game->hud_flash, game->racers.active->ship_index);
+    if (visit) visit->flash = flash;
+}
+
+void ship_game_race_draw_notifies(ShipGame *game, const ShipNotifyVisit *visit)
+{
+    ShipGameRace *r = &game->race;
+    const Circuit *circuit = &r->circuit.circuit;
+    const ShipExpandingBurst burst = {.circuit = circuit, .completed = visit->bursts,
+        .start = r->durations[10], .length = r->durations[7]};
+    const ShipGateHazard gate = {.gate = &r->gate};
+    const ShipMissile missile = {.circuit = circuit};
+    ShipWeaponOutput output;
+    const ShipWeapons weapons = {.records = game->assets.weapons, .ships = race_ships,
+        .scene_lifetimes = r->signals ? r->signals->lifetimes : NULL, .entries = game->assets.entries,
+        .timers5 = r->timers5, .timers11 = r->timers11, .speed_scale = r->speed_scale,
+        .output = &output, .control = r->timing.ticks, .stamp_base = r->assets.alternate_texture_base,
+        .animate_base = r->assets.model_texture_base,
+        .textures = (const QuadTextureResource *const *)game->texture_table, .texture_count = game->textures.count,
+        .viewed_ship = race_active_racer->ship_index, .burst = &burst, .missile = &missile,
+        .gate_hazard = &gate, .step = game->motion_step};
+    const uint8_t tint = *ship_executable_at(&game->executable, 0x8016eae7, 1);
+    const ShipMarkerEffects markers = {.textures = weapons.textures, .phase = r->models.phases,
+        .energy = r->energy, .texture_base = game->models.pickup_base, .green = tint, .blue = tint,
+        .phase_step = !race_countdown_state.halt};
+    r->billboards.block_insertion = race_countdown_state.halt == 1;
+    const ShipWeaponView view = {.game = &game->host->game_renderer, .queue = &r->visual->model_queue,
+        .effects = &r->visual->effects, .billboards = &r->billboards, .entries = game->random_entries};
+    unsigned next = 0;
+    const CallbackRecord *record;
+    while ((record = ship_weapon_notify_next(&weapons, &next))) {
+        ShipWeaponSample sample;
+        ship_weapon_sample(&sample, &weapons, record, &markers);
+#ifdef SHIP_PSX
+        if (psx_sampling) {
+            psx_keep_weapon(next - 1, &sample);
+            continue;
+        }
+#endif
+        SHIP_EMIT(game, "weapon", ship_weapon_emit(&view, &sample));
+    }
+#ifdef SHIP_PSX
+    if (psx_sampling) {
+        psx_keep_flash(visit->flash);
+        return;
+    }
+#endif
+    SHIP_EMIT(game, "flash", ship_hud_flash_emit(&r->visual->hud_packets, &game->hud_flash, visit->flash));
 }
 
 
@@ -358,8 +417,30 @@ static void race_camera_trackside(ShipGame *game, Racer *racer, ShipMotionStep s
         .enabled = (int32_t)ship_asset_u32(r->config + offsetof(CircuitConfigWire, route_camera_gate)),
         .section_mode = game->frontend_result,
         .rotation = step.count > 1 ? r->trackside_rotation[port] : NULL};
-    ship_camera_update(&update, racer->camera, racer, &game->gte);
+    ship_camera_update(&update, racer->camera, racer, &game->sim_gte);
     if (update.rotation) r->trackside_cameras |= 1u << racer->ship_index;
+}
+
+/* The winner's timed shots install the selector on their last PAL update.
+ * Keep sampling that last shot, not the next one, through its substeps. */
+static void race_camera_replay(ShipGame *game, Racer *racer, ShipMotionStep step)
+{
+    ShipGameRace *race = &game->race;
+    const unsigned port = racer->ship_index != race_primary_racer_index;
+    void (*shot)(ViewCamera *, Racer *) = step.phase ? race->replay_shot[port] : racer->f39c;
+    void (*select)(ViewCamera *, Racer *) = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select;
+    if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit)
+        ship_camera_replay_orbit(racer->camera, racer, race_ships, race->replay_override, select, &game->sim_gte, step);
+    else if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed)
+        ship_camera_replay_fixed(racer->camera, racer, race_ships, &race->replay_position,
+                                 race->replay_override, select, &game->sim_gte, step);
+    else if (shot == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit)
+        ship_camera_orbit(racer->camera, racer, race_ships, race_remote_primary_index, &game->sim_gte);
+    else {
+        fprintf(stderr, "[G] unported race camera handler\n");
+        abort();
+    }
+    if (!step.phase && step.count > 1) race->replay_shot[port] = shot;
 }
 
 static void race_camera(ShipGame *game, Racer *racer)
@@ -371,6 +452,16 @@ static void race_camera(ShipGame *game, Racer *racer)
     /* A substepped player's camera filters take the update's phase 0. */
     const ShipMotionStep step = ship_index < SCENE_SHIP_COUNT && (game->motion_players & (1u << ship_index))
         ? game->motion_step : (ShipMotionStep){0};
+    if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select) {
+        const ShipReplaySelection selection = {.ships = race_ships, .random_a = game->random_query,
+            .random_b = r->frame_clock, .override = (uint8_t *)&r->replay_override,
+            .handlers = {(void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase,
+                         (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed}};
+        ship_camera_replay_select(&selection, racer);
+        handler = racer->f39c;
+    }
     if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_countdown) {
         const ShipCameraStart start = {.ships = race_ships, .circuit = &r->circuit,
             .mode = race_phase, .section_mode = game->frontend_result, .alternate_blocked = race_split_screen,
@@ -378,29 +469,27 @@ static void race_camera(ShipGame *game, Racer *racer)
             .attached = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached,
             .player = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player,
             .alternate = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate};
-        ship_camera_countdown(&start, camera, racer, &game->gte);
+        ship_camera_countdown(&start, camera, racer, &game->sim_gte);
     } else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_update) {
         race_camera_trackside(game, racer, (ShipMotionStep){game->presentation_steps, 0});
     } else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player) {
-        ship_camera_player_step(camera, racer, race_ships, game->frontend_result, &game->gte, step);
+        ship_camera_player_step(camera, racer, race_ships, game->frontend_result, &game->sim_gte, step);
     } else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase)
-        ship_camera_chase_step(camera, racer, race_ships, game->frontend_result, 200, &game->gte, step);
+        ship_camera_chase_step(camera, racer, race_ships, game->frontend_result, 200, &game->sim_gte, step);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse)
-        ship_camera_reverse_step(camera, racer, race_ships, game->frontend_result, &game->gte, step);
+        ship_camera_reverse_step(camera, racer, race_ships, game->frontend_result, &game->sim_gte, step);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached)
         ship_camera_attached(camera, racer, race_ships);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate)
-        ship_camera_alternate_step(camera, racer, race_ships, &race_camera_tracking, &game->gte, step);
-    else {
-        fprintf(stderr, "[G] unported race camera handler\n");
-        abort();
-    }
+        ship_camera_alternate_step(camera, racer, race_ships, &race_camera_tracking, &game->sim_gte, step);
+    else
+        race_camera_replay(game, racer, step);
 }
 
 static void race_streak_camera(ShipGame *game, ShipEffectUpdate *update)
 {
     const Racer *racer = race_active_racer;
-    const ViewCamera *camera = game->race.effects.camera;
+    const ViewCamera *camera = game->race.active_camera;
     /* Sound's retail changed flag is indexed by viewed ship, not by camera.
      * In the stepped path detect actual cuts, even within a PAL tick. */
     const unsigned port = racer->ship_index != race_primary_racer_index;
@@ -416,11 +505,11 @@ static void race_streak_camera(ShipGame *game, ShipEffectUpdate *update)
 /* Keep the retail replay's cameras, UI and game events, but replay the
  * motion actually recorded at each detached step. Re-running the solver
  * between recorded PAL checkpoints can disagree with the next checkpoint. */
-static ShipReplayFrame *race_replay_frame(ShipRaceReplay *replay, int32_t clock)
+static const ShipReplayFrame *race_replay_frame(const ShipRaceReplay *replay, int32_t clock)
 {
-    while (replay->cursor < replay->count && replay->frames[replay->cursor].clock < clock) ++replay->cursor;
-    return replay->cursor < replay->count && replay->frames[replay->cursor].clock == clock
-        ? &replay->frames[replay->cursor] : NULL;
+    for (size_t i = replay->cursor; i < replay->count && replay->frames[i].clock <= clock; ++i)
+        if (replay->frames[i].clock == clock) return &replay->frames[i];
+    return NULL;
 }
 
 unsigned ship_game_race_replay_steps(const ShipGame *game)
@@ -430,39 +519,42 @@ unsigned ship_game_race_replay_steps(const ShipGame *game)
     if (race->playback_mode != 2 || !replay->detached || !replay->count) return 0;
     /* The coming update's clock, as ship_game_race_frame_input advances it. */
     const int32_t clock = race->frame_clock + (race_countdown_state.halt == 0 || race_countdown_state.run_on != 0);
-    for (size_t i = replay->cursor; i < replay->count && replay->frames[i].clock <= clock; ++i)
-        if (replay->frames[i].clock == clock) return replay->frames[i].steps;
+    const ShipReplayFrame *next = race_replay_frame(replay, clock);
+    if (next) return next->steps;
     /* The results camera keeps following the ships after the recording ends.
      * Continue with the same solver and cadence instead of switching to PAL. */
     const ShipReplayFrame *last = &replay->frames[replay->count - 1];
     return clock > last->clock ? last->steps : 0;
 }
 
-static ShipReplaySample race_replay_sample(const Ship *ship, double pitch_fraction)
+static ShipReplaySample race_replay_sample(const ShipGameRace *race, unsigned index, unsigned phase)
 {
+    const Ship *ship = &race_ships[index];
     return (ShipReplaySample){
-        .position = {ship->pos.vx, ship->pos.vy, ship->pos.vz}, .section = ship->section,
+        .pose = {
+            .clock = race->frame_clock, .phase = phase,
+            .position = {ship->pos.vx, ship->pos.vy, ship->pos.vz},
+            .section = ship->section ? (int32_t)(ship->section - race->circuit.circuit.sections) : -1,
+            .angle = {ship->angle[0], ship->angle[1], ship->angle[2]},
+        },
         .velocity = ship->vel, .thrust = ship->thrust_scalar, .speed = ship->speed,
         .left_airbrake = ship->left_airbrake, .right_airbrake = ship->right_airbrake,
-        .angle = {ship->angle[0], ship->angle[1], ship->angle[2]}, .pitch_fraction = (float)pitch_fraction,
+        .pitch_fraction = race->precise_pitch_players & (1u << index) ? (float)race->pitch_fractions[index] : 0,
         .forward = {ship->dir[0], ship->dir[1], ship->dir[2]},
         .side = {ship->lateral_x, ship->lateral_y, ship->lateral_z},
         .up = {ship->up_axis[0], ship->up_axis[1], ship->up_axis[2]},
     };
 }
 
-static void race_replay_restore(Ship *ship, const ShipReplaySample *sample, double *pitch_fraction)
+static void race_replay_restore(ShipGameRace *race, unsigned index, const ShipReplaySample *sample)
 {
-    ship->pos.vx = sample->position[0];
-    ship->pos.vy = sample->position[1];
-    ship->pos.vz = sample->position[2];
-    ship->section = sample->section;
+    Ship *ship = &race_ships[index];
+    ship_motion_pose_restore(ship, &sample->pose, race->circuit.circuit.sections);
     ship->vel = sample->velocity;
     ship->thrust_scalar = sample->thrust;
     ship->speed = sample->speed;
     ship->left_airbrake = sample->left_airbrake;
     ship->right_airbrake = sample->right_airbrake;
-    memcpy(ship->angle, sample->angle, sizeof sample->angle);
     ship->lateral_x = sample->side[0];
     ship->lateral_y = sample->side[1];
     ship->lateral_z = sample->side[2];
@@ -470,12 +562,13 @@ static void race_replay_restore(Ship *ship, const ShipReplaySample *sample, doub
         ship->dir[a] = sample->forward[a];
         ship->up_axis[a] = sample->up[a];
     }
-    *pitch_fraction = sample->pitch_fraction;
+    race->pitch_fractions[index] = sample->pitch_fraction;
 }
 
 static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
-                                const ShipReplayFrame *replayed, unsigned phase)
+                                const ShipReplayFrame *replayed, ShipMotionStep step)
 {
+    const unsigned phase = step.phase;
     ShipRaceReplay *replay = &race->replay;
     if (taken) {
         if ((unsigned)taken->phases + 1 != phase) return;
@@ -487,17 +580,17 @@ static void race_replay_substep(ShipGameRace *race, ShipReplayFrame *taken,
             replay->sample_capacity = capacity;
         }
         ShipReplaySample *sample = replay->samples[replay->sample_count++];
+        const unsigned fraction = ship_motion_phase(step);
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i)
-            sample[i] = race_replay_sample(&race_ships[i],
-                race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0);
+            sample[i] = race_replay_sample(race, i, fraction);
         taken->phases = phase;
     } else if (replayed) {
         const ShipReplaySample *sample = replay->samples[replayed->substep + phase - 1];
         const ShipReplaySample *previous = phase > 1 ? replay->samples[replayed->substep + phase - 2] : NULL;
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i) {
-            Ship *ship = &race_ships[i];
-            ship->last_section = previous ? previous[i].section : replayed->ship[i].sample.section;
-            race_replay_restore(ship, &sample[i], &race->pitch_fractions[i]);
+            const int32_t section = (previous ? &previous[i] : &replayed->ship[i].sample)->pose.section;
+            race_ships[i].last_section = section < 0 ? NULL : &race->circuit.circuit.sections[section];
+            race_replay_restore(race, i, &sample[i]);
         }
     }
 }
@@ -515,7 +608,7 @@ static void race_replay_motion(ShipGame *game)
             replay->frames = frames;
             replay->capacity = capacity;
         }
-        replay->detached |= game->frame.fixed_race;
+        replay->detached |= game->fixed_race;
         ShipReplayFrame *frame = &replay->frames[replay->count++];
         frame->clock = race->frame_clock;
         frame->substep = replay->sample_count;
@@ -527,8 +620,7 @@ static void race_replay_motion(ShipGame *game)
         for (unsigned i = 0; i < 15; ++i) {
             const Ship *ship = &race_ships[i];
             frame->ship[i] = (ShipReplayPose){
-                .sample = race_replay_sample(ship,
-                    race->precise_pitch_players & (1u << i) ? race->pitch_fractions[i] : 0),
+                .sample = race_replay_sample(race, i, 0),
                 .last_section = ship->last_section, .wall = race->wall_impacts[i],
                 .track = race->track_motion[i],
             };
@@ -539,7 +631,7 @@ static void race_replay_motion(ShipGame *game)
         for (unsigned i = 0; i < 15; ++i) {
             Ship *ship = &race_ships[i];
             const ShipReplayPose *pose = &frame->ship[i];
-            race_replay_restore(ship, &pose->sample, &race->pitch_fractions[i]);
+            race_replay_restore(race, i, &pose->sample);
             ship->last_section = pose->last_section;
             race->wall_impacts[i] = pose->wall;
             race->track_motion[i] = pose->track;
@@ -566,7 +658,8 @@ static void race_replay_controls(ShipGame *game)
     const int32_t players[] = {race_primary_racer_index, race_secondary_racer_index};
     const unsigned ports = race_split_screen ? 2u : 1u;
     /* A legacy boot recording can hand over live fixed-rate input after grid setup. */
-    if (race->playback_mode == 1 && game->frame.fixed_race)
+    if (race->playback_mode == 1 && game->fixed_race && !game->race_menu.watching &&
+        (!game->race_menu.native_replay || race_phase == 1))
         replay->capture = true;
     if (race->playback_mode == 1 && replay->capture) {
         memset(replay->pending, 0, sizeof replay->pending);
@@ -589,15 +682,15 @@ static void race_substep_camera(ShipGame *game, Racer *racer, ShipMotionStep ste
 {
     void (*handler)(ViewCamera *, Racer *) = racer->f39c;
     if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player)
-        ship_camera_player_step(racer->camera, racer, race_ships, game->frontend_result, &game->gte, step);
+        ship_camera_player_step(racer->camera, racer, race_ships, game->frontend_result, &game->sim_gte, step);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached)
         ship_camera_attached(racer->camera, racer, race_ships);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse)
-        ship_camera_reverse_step(racer->camera, racer, race_ships, game->frontend_result, &game->gte, step);
+        ship_camera_reverse_step(racer->camera, racer, race_ships, game->frontend_result, &game->sim_gte, step);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate)
-        ship_camera_alternate_step(racer->camera, racer, race_ships, &race_camera_tracking, &game->gte, step);
+        ship_camera_alternate_step(racer->camera, racer, race_ships, &race_camera_tracking, &game->sim_gte, step);
     else if (handler == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase)
-        ship_camera_chase_step(racer->camera, racer, race_ships, game->frontend_result, 200, &game->gte, step);
+        ship_camera_chase_step(racer->camera, racer, race_ships, game->frontend_result, 200, &game->sim_gte, step);
 }
 
 /* Nearest-centre distance difference between two sections, as the section
@@ -691,16 +784,22 @@ static void race_rear_view(Racer *racer, uint32_t flags, const ShipViewToggle *v
     }
 }
 
-static void race_sample_control(ShipGame *game, unsigned port, int32_t index, ControlState *control, bool actions)
+static void race_sample_control(ShipGame *game, unsigned port, int32_t index, ControlState *control,
+                                bool actions, const ShipRaceInput *input)
 {
     ShipGameRace *race = &game->race;
-    uint8_t pad[8];
+    const uint8_t *pad = input->pad[port];
+    uint8_t remapped[8];
     uint16_t start = 0;
     control->flags = 0;
     race->airbrakes[index] = 0;
-    if (ship_psyz_pad_snapshot(port, pad)) {
+    if (pad) {
         if (link_settings_brakes(&game->port_settings.values, port) & LINK_BRAKE_ANALOG) {
-            race->airbrakes[index] = ship_control_airbrakes(&game->controls, port, pad, ship_psyz_pad_airbrakes(port));
+            /* Unmapped analog triggers can synthesize digital presses.
+             * Never write them back into the host's held sample. */
+            memcpy(remapped, pad, sizeof remapped);
+            pad = remapped;
+            race->airbrakes[index] = ship_control_airbrakes(&game->controls, port, remapped, input->brakes[port]);
             if (race->airbrakes[index]) race->replay.detached = true;
         }
         if (actions) {
@@ -743,25 +842,17 @@ void ship_game_race_frame_ships(ShipGame *game)
     game->motion_ai = 0;
     game->motion_weapons = 0;
     game->race.trackside_cameras = 0;
+    for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) game->race.replay_shot[p] = NULL;
+#ifndef SHIP_PSX
     for (unsigned i = 0; i < 15; ++i) {
         game->race.ai_motion[i].active = false;
         if (game->motion_step.count <= 1 || race_ships[i].handler != ship_ai_control)
             game->race.ai_motion[i].lift_left = 0;
     }
+#endif
     const CountdownState *countdown = &race_countdown_state;
     game->race.replay.checkpoint_running = (countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on;
     ShipGameRace *race = &game->race;
-    if (ship_scene_classic_full || ship_scene_full_world()) {
-        if (!race->full_effects) {
-            race->full_effects = &race->full_storage;
-            ship_full_effects_init(race->full_effects, &race->debris, 0x6d2b79f5u ^ game->entry.track_id);
-        }
-        race->full_effects->seen_emitters = 0;
-        ship_effect_particle_rebuild(&race->full_effects->particles);
-    } else {
-        /* A late switch to Full starts cold, never resurrects old history. */
-        race->full_effects = NULL;
-    }
     if (!game->race.replay.checkpoint_running) return;
     RacePhysics physics;
     race_physics_bind(&physics, game);
@@ -782,7 +873,7 @@ void ship_game_race_frame_ships(ShipGame *game)
     /* Start a new residual when a ship rejoins player motion after a
      * countdown, rescue, or a switch from the stock solver. */
     uint16_t precise = 0;
-    if (physics.physics.pitch_fractions)
+    if (physics.gear.physics.pitch_fractions)
         for (uint16_t m = game->motion_players; m; m &= m - 1)
             if (race_ships[__builtin_ctz((unsigned)m)].handler == ship_player_control)
                 precise |= (uint16_t)(m & -m);
@@ -807,11 +898,13 @@ void ship_game_race_frame_ships(ShipGame *game)
     ++game->physics_steps;
     for (; suppressed; suppressed &= suppressed - 1)
         race_racers[__builtin_ctz((unsigned)suppressed)].flags_0c |= RACE_HYPERTHRUST_FLAG;
+#ifndef SHIP_PSX
     for (unsigned i = 0; i < 15; ++i)
         if (race->ai_motion[i].active) game->motion_ai |= 1u << i;
     /* An autopilot moves a viewed ship per substep; its camera, cockpit
      * and HUD follow like a player's. */
     game->motion_players |= game->motion_ai & ((1u << race_primary_racer_index) | (race_split_screen ? 1u << race_secondary_racer_index : 0));
+#endif
     if (game->motion_step.count <= 1) memset(race->step_sections, 0, sizeof race->step_sections);
     race_replay_motion(game);
     ship_game_trial_pose(game, 0);
@@ -831,7 +924,7 @@ static void race_pit_lane(ShipGame *game, const ShipDamage *damage)
     ShipGameRace *race = &game->race;
     const CountdownState *countdown = &race_countdown_state;
     const ShipDebrisBurst burst = {.ships = race_ships, .racers = race_racers,
-        .full = race->full_effects, .visibility_mode = race->playback_mode,
+        .full = ship_game_full_effects(game), .visibility_mode = race->playback_mode,
         .primary_index = race_primary_racer_index, .secondary_index = race_secondary_racer_index,
         .alternate_mode = race_split_screen, .mode = race_link_mode,
         .step = race->effects_update.step, .pit = race->effects_update.births.pit};
@@ -858,11 +951,14 @@ static void race_pickup_pads(ShipGame *game, ShipMotionStep step)
                 sizeof race->pad_phases);
         abort();
     }
-    const ShipPickupPads pads = {.sound = &game->sound, .spatial = &game->spatial, .gte = &game->gte,
+    ShipSceneSignals *scene = race->signals ? race->signals->scene : NULL;
+    const ShipPickupPads pads = {.sound = &game->sound, .spatial = &game->spatial, .gte = &game->sim_gte,
         .faces = race->circuit.circuit.faces, .racers = race_racers, .roll = &roll, .phase = race_phase,
         .speed_scale = race->speed_scale, .speed_class = race->speed_class, .challenge_kind = game->challenge.kind,
-        .step = step, .collected = race->pad_phases};
-    ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
+        .step = step, .collected = race->pad_phases,
+        .pulses = scene ? scene->pad_pulses : NULL};
+    const unsigned written = ship_pickup_pads(&pads, race_ships, game->assets.markers, race->section_marker_count);
+    if (written) scene->pulse_count = written;
 }
 
 static void race_targets(ShipGame *game, unsigned i)
@@ -875,13 +971,14 @@ static void race_targets(ShipGame *game, unsigned i)
     ShipSoundState *sound = race->lock_notified & (1u << i) ? NULL : &game->sound;
     const bool assigned = ship->pickup == 7
         ? ship_missile_lock_on_refresh(sound, &game->spatial, race_ships, race->active,
-            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->locks, index)
+            race->grid.active_count, race_racers, race->laps, race->circuit.lap_length,
+            race->signals ? race->signals->acquired[index] : NULL, index)
         : ship_target_acquire(sound, &game->spatial, race_ships, race->active,
             race->grid.active_count, race_racers, race->laps, race->circuit.lap_length, race->targeted, index);
     if (assigned) race->lock_notified |= 1u << i;
 }
 
-bool ship_game_race_substep(ShipGame *game, unsigned phase)
+static bool race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *input)
 {
     ShipGameRace *race = &game->race;
     const unsigned steps = game->motion_step.count;
@@ -911,11 +1008,11 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     const bool recorded_actions = replayed && replayed->substep_actions;
     RacePhysics ai;
     race_physics_bind(&ai, game);
-    ai.physics.surface.step = (ShipMotionStep){steps, phase};
-    ai.physics.wall.now = ship_motion_time(race->frame_clock, ai.physics.surface.step);
+    ai.gear.physics.surface.step = (ShipMotionStep){steps, phase};
+    ai.gear.physics.wall.now = ship_motion_time(race->frame_clock, ai.gear.physics.surface.step);
     ai.player.substep_actions = live_actions || recorded_actions;
     uint32_t installed = 0;
-    if (ai.player.substep_actions) ai.weapons.installed = &installed;
+    if (ai.player.substep_actions) ai.gear.weapons.installed = &installed;
     /* Records the views spawned after phase 0's effects count from phase 0. */
     if (phase == 1 && race->effects_update.step.count > 1)
         ship_effect_update_births(&race->effects_update, 0, false);
@@ -938,12 +1035,12 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
             control = replayed->input[port][phase].control;
             race->airbrakes[index] = replayed->input[port][phase].airbrakes;
         } else if (game->immediate_race_input) {
-            race_sample_control(game, port, index, &control, live_actions);
+            race_sample_control(game, port, index, &control, live_actions, input);
             if (live_actions) {
                 if (ship_racer_type_zero_mode_one(race_racers, index))
                     race_rear_view(racer, control.flags, &ai.player.view, race->wrecks[index]);
                 if (ship->handler != ship_player_control || !player_motion ||
-                    ((control.flags & RACE_HYPERTHRUST_FLAG) && !race_hyperthrust_due(race, port, ai.physics.surface.step)))
+                    ((control.flags & RACE_HYPERTHRUST_FLAG) && !race_hyperthrust_due(race, port, ai.gear.physics.surface.step)))
                     control.flags &= ~RACE_HYPERTHRUST_FLAG;
             }
         }
@@ -961,9 +1058,9 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         if (!player_motion) continue;
         if (ai.player.substep_actions && ship->handler == ship_start_control)
             ship_view_toggle(index, &control, &ai.start.view);
-        ai.physics.steering_rate = ship->rate[0];
+        ai.gear.physics.steering_rate = ship->rate[0];
         ship_update_player_motion(race_ships, index, &control, &ai.update);
-        if (!replayed) race_substep_camera(game, racer, ai.physics.surface.step);
+        if (!replayed) race_substep_camera(game, racer, ai.gear.physics.surface.step);
         advanced = true;
     }
     ai.ai.step.phase = ai.avoidance.step.phase = phase;
@@ -977,7 +1074,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
         const int32_t steps = (int32_t)game->motion_step.count;
         const VECTOR motion = {(ship->pos.vx - before.vx) * steps, (ship->pos.vy - before.vy) * steps,
                                (ship->pos.vz - before.vz) * steps, 0};
-        ship->update_displacement = (int16_t)ship_vector_magnitude(motion, &game->gte);
+        ship->update_displacement = (int16_t)ship_vector_magnitude(motion, &game->sim_gte);
         moved[count++] = (ShipListEntry){.ship_index = (int16_t)index};
     }
     advanced |= count != 0;
@@ -992,7 +1089,7 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     }
     if (count) {
         ship_orientation(race_ships, race_racers, moved, count, race_replay_target_index, race_phase,
-                         &race->circuit.circuit, &game->gte);
+                         &race->circuit.circuit, &game->sim_gte);
         if (!replayed)
             for (int32_t i = 0; i < count; ++i) {
                 const unsigned index = moved[i].ship_index;
@@ -1000,17 +1097,21 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
                     race_substep_camera(game, &race_racers[index], ai.ai.step);
             }
     }
-    race_replay_substep(race, taken, replayed, phase);
+    race_replay_substep(race, taken, replayed, ai.gear.physics.surface.step);
     ship_game_trial_pose(game, phase);
     /* Route cameras read the final pose, but the timed flyby doesn't
      * depend on the ship moving or its controller advancing. */
     for (unsigned i = 0; i < race_racer_count; ++i) {
         Racer *racer = &race_racers[i];
         if (!racer->local_view_slot) continue;
+        if (race->replay_shot[racer->ship_index != race_primary_racer_index]) {
+            race_camera_replay(game, racer, ai.gear.physics.surface.step);
+            continue;
+        }
         if (racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_update)
-            race_camera_trackside(game, racer, ai.physics.surface.step);
+            race_camera_trackside(game, racer, ai.gear.physics.surface.step);
         else if (replayed)
-            race_substep_camera(game, racer, ai.physics.surface.step);
+            race_substep_camera(game, racer, ai.gear.physics.surface.step);
     }
     /* Weapons after the ships they may hit, as the PAL update runs them.
      * PAL runs them after the effects, so their spawns count an update
@@ -1018,11 +1119,11 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     ShipEffectUpdate *effects = &race->effects_update;
     if (game->motion_weapons || installed) {
         if (effects->step.count > 1) ship_effect_update_births(effects, phase, false);
-        ai.weapons.step.phase = phase;
+        ai.gear.weapons.step.phase = phase;
         /* A reused zero-life slot may still be in the flight mask from
          * phase 0. Dispatch its birth, not another flight of its old owner. */
-        ship_weapon_substep(&ai.weapons, game->motion_weapons & ~installed);
-        if (installed) ship_weapon_births(&ai.weapons, installed);
+        ship_weapon_substep(&ai.gear.weapons, game->motion_weapons & ~installed);
+        if (installed) ship_weapon_births(&ai.gear.weapons, installed);
         if (effects->step.count > 1) ship_effect_update_births(effects, phase, true);
         advanced = true;
     }
@@ -1033,9 +1134,9 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     if (effects->step.count > 1) {
         effects->step.phase = phase;
         if (!effects->suppressed && effects->debris_enabled) race_streak_camera(game, effects);
-        ship_effect_update(&race->effects, effects);
-        if (race->full_effects) ship_full_effects_update(race->full_effects, effects->step);
-        race_pit_lane(game, &ai.damage);
+        ship_effect_update(&game->sim_gte, race->active_camera, effects);
+        if (ship_game_full_effects(game)) ship_full_effects_update(ship_game_full_effects(game), effects->step);
+        race_pit_lane(game, &ai.gear.damage);
     }
     /* The next fire edge sees the sections reached in this step. */
     if ((race_countdown_state.halt == 0 && race_countdown_state.countdown_phase == 0) || race_countdown_state.run_on)
@@ -1052,6 +1153,15 @@ bool ship_game_race_substep(ShipGame *game, unsigned phase)
     return advanced;
 }
 
+bool ship_game_race_integrate(ShipGame *game, unsigned phase, const ShipRaceInput *input)
+{
+    Gte *previous = ship_psyz_gte_bind(&game->sim_gte);
+    const bool advanced = race_integrate(game, phase, input);
+    ship_psyz_gte_bind(previous);
+    return advanced;
+}
+
+#ifndef SHIP_PSX
 /* The camera filters run every substep; ship motion is live. */
 static void race_motion_filtered_eye(SceneRacePlayer *motion, SceneRacePlayer *reference,
                                      const Racer *racer, const Ship *ship, bool dashboard, unsigned phase)
@@ -1149,11 +1259,13 @@ static void race_motion_pose(SceneRacePose *motion, SceneRacePose *reference, co
             motion->rotation[a * 3 + k] = (a == k ? 4096 : 0) + dot * (1.0f / 4096);
         }
 }
-static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionStep step)
+#endif
+
+static ShipWatchCamera *watch_camera(const ShipGame *game, const Racer *racer, ShipMotionStep step)
 {
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     const unsigned port = racer->ship_index != race_primary_racer_index;
-    ShipWatchCamera *w = &race->watch[port];
+    ShipWatchCamera *w = &race->visual->watch[port];
     if (!w->camera.object) {
         w->position = *(TransformObject *)(void *)racer->camera->object;
         w->position.parent = &w->rotation;
@@ -1179,79 +1291,55 @@ static ShipWatchCamera *watch_camera(ShipGame *game, Racer *racer, ShipMotionSte
     w->blend.timer_delta = race_ships[race_primary_racer_index].handler == ship_start_control ? race->speed_scale : 0;
     w->blend.replay = race_countdown_state.started;
     ShipCameraUpdate update = {.blend = &w->blend, .circuit = &race->circuit, .tracking = w->tracking,
-        .route_modes = race->camera_modes, .route_count = CIRCUIT_ROUTE_MODE_COUNT, .rotation = w->basis,
+        .route_modes = race->camera_modes, .route_count = CIRCUIT_ROUTE_MODE_COUNT,
         .section_mode = game->frontend_result,
         .enabled = (int32_t)ship_asset_u32(race->config + offsetof(CircuitConfigWire, route_camera_gate))};
+#ifndef SHIP_PSX
+    update.rotation = w->basis;
+    if (race->visual->director_clearance) update.boom = &w->boom;
+    else w->boom = (ShipDirectorBoom){0};
+#endif
     w->tracking[port].changed = 0;
-    w->player_left = racer->camera_left;
-    w->player_right = racer->camera_right;
-    racer->camera_left = route.class_width;
-    racer->camera_right = route.class_height;
-    ship_camera_update(&update, &w->camera, racer, &game->gte);
-    w->left = racer->camera_left;
-    w->right = racer->camera_right;
-    racer->camera_left = w->player_left;
-    racer->camera_right = w->player_right;
+    w->left = route.class_width;
+    w->right = route.class_height;
+    route.lens_left = &w->left;
+    route.lens_right = &w->right;
+    ship_camera_update(&update, &w->camera, racer, &race->visual->watch_gte);
+#ifndef SHIP_PSX
+    if (update.boom && w->boom.lens_scale < 1.0)
+        w->right = (int16_t)(w->left + lround((w->right - w->left) * w->boom.lens_scale));
+#endif
     w->blend.route = NULL;
     return w;
 }
 
-void ship_game_watch_draw(ShipGame *game, bool begin)
+void ship_game_watch_prepare(const ShipGame *game)
 {
-    ShipGameRace *r = &game->race;
+    const ShipGameRace *race = &game->race;
+    ShipRaceVisual *visual = race->visual;
     const int ports[2] = {race_primary_racer_index, race_secondary_racer_index};
-    if (begin) {
-        for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
-            const int id = r->grid_order[i];
-            const Ship *s = &race_ships[id];
-            r->watch_cull[id].flags = s->flags;
-            r->watch_cull[id].effects = s->flags_ec;
-            r->watch_cull[id].distance = s->camera_distance_sq;
-            r->watch_cull[id].mask = s->view_mask;
+    const unsigned views = race_split_screen ? 2 : 1;
+    for (unsigned p = 0; p < views; ++p)
+        watch_camera(game, &race_racers[ports[p]], (ShipMotionStep){game->presentation_steps, 0});
+    ShipWatchVisibility *watch = ship_race_watch(visual);
+    ship_game_watch_visibility(watch, &race->circuit.circuit, &race->visibility,
+                               &visual->watch[0].camera, views == 2 ? &visual->watch[1].camera : NULL);
+    memset(visual->watch_mask, 0, sizeof visual->watch_mask);
+    for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
+        const int id = race->grid_order[i];
+        const Ship *ship = &race_ships[id];
+        if ((ship->flags_ec & 0x8000) && !ship_racer_type_zero(race_racers, id)) continue;
+        const uint32_t stamp = ship_game_watch_stamp(watch, ship->section);
+        for (unsigned p = 0; p < views; ++p) {
+            if ((stamp & ~(2u >> p)) != (watch->view.frame | (1u << p))) continue;
+            const int32_t d = ship_view_distance(ship, visual->watch[p].camera.object, &visual->watch_gte);
+            if (d <= 0x80538f) visual->watch_mask[id] |= (d <= 0x15f8ff ? 3u : 1u) << (p * 4);
         }
-    }
-    for (unsigned p = 0; p < (race_split_screen ? 2u : 1u); ++p) {
-        Racer *racer = &race_racers[ports[p]];
-        ShipWatchCamera *w = &r->watch[p];
-        if (begin) {
-            watch_camera(game, racer, (ShipMotionStep){game->presentation_steps, 0});
-            w->player_camera = racer->camera;
-            racer->camera = &w->camera;
-            racer->camera_left = w->left;
-            racer->camera_right = w->right;
-            race_ships[ports[p]].flags &= ~0x10004u; /* show the hull, never the cockpit */
-        } else {
-            racer->camera = w->player_camera;
-            racer->camera_left = w->player_left;
-            racer->camera_right = w->player_right;
-        }
-    }
-    /* Keep spectator visibility stamps distinct from racing stamps. Restore
-     * the player's visibility lists before physics consumes the next step. */
-    game->game_renderer.frame = ((game->game_renderer.frame & ~3u) ^ 0x40000000u) - 4;
-    Racer *first = &race_racers[ports[0]], *second = race_split_screen ? &race_racers[ports[1]] : NULL;
-    ship_game_visibility(&game->game_renderer, begin ? 0 : first->visibility_override, first->camera,
-                         !begin && second ? second->visibility_override : 0, second ? second->camera : NULL);
-    if (begin) {
-        const ShipViewProximity proximity = {.ships = race_ships, .racers = race_racers, .order = r->grid_order,
-            .count = game->entry.entrant_count, .viewers = race_racer_count, .frame = game->game_renderer.frame, .mode = 2};
-        ship_view_proximity(&proximity, &game->gte);
-    } else {
-        for (unsigned i = 0; i < game->entry.entrant_count; ++i) {
-            const int id = r->grid_order[i];
-            Ship *s = &race_ships[id];
-            s->flags = (s->flags & ~0x18204u) | (r->watch_cull[id].flags & 0x18204u);
-            s->flags_ec = (s->flags_ec & ~0x80u) | (r->watch_cull[id].effects & 0x80u);
-            s->camera_distance_sq = r->watch_cull[id].distance;
-            s->view_mask = r->watch_cull[id].mask;
-        }
-        r->active_camera = second ? second->camera : first->camera;
-        *(TransformObject *)(void *)r->camera.object = *(TransformObject *)(void *)r->active_camera->object;
     }
 }
 
-
-void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion *anchor, unsigned phase,
+#ifndef SHIP_PSX
+void ship_game_race_motion(const ShipGame *game, SceneRaceMotion *out, SceneRaceMotion *anchor, unsigned phase,
                            unsigned steps)
 {
     *out = (SceneRaceMotion){.head = {SCENE_RACE_MOTION, 0, sizeof *out}, .phase = phase, .steps = steps};
@@ -1259,7 +1347,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         for (unsigned p = 0; p < SCENE_RACE_PLAYERS; ++p) anchor->player[p].pose.ship = 0;
         for (unsigned i = 0; i < SCENE_SHIP_COUNT; ++i) anchor->opponent[i].ship = 0;
     }
-    ShipGameRace *race = &game->race;
+    const ShipGameRace *race = &game->race;
     const ShipReplayFrame *replayed = race->playback_mode == 2 && race->replay.detached
         ? race_replay_frame(&race->replay, race->frame_clock) : NULL;
     const bool recorded = steps > 1 && replayed && replayed->steps == steps && phase <= replayed->phases;
@@ -1273,22 +1361,16 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         SceneRacePlayer *motion = &out->player[view - 1];
         SceneRacePlayer *reference = &anchor->player[view - 1];
         const bool trackside = race->trackside_cameras & (1u << racer->ship_index);
-        if (race->director) {
-            ShipWatchCamera *w = phase ? watch_camera(game, &race_racers[index], (ShipMotionStep){steps, phase})
-                                       : &race->watch[view - 1];
+        const ShipWatchCamera *w = NULL;
+        if (race->visual->director) {
+            w = phase ? watch_camera(game, &race_racers[index], (ShipMotionStep){steps, phase})
+                      : &race->visual->watch[view - 1];
             motion->view = view;
             motion->camera[0] = w->position.local_tx;
             motion->camera[1] = w->position.local_ty;
             motion->camera[2] = w->position.local_tz;
             memcpy(motion->camera_rotation, w->basis, sizeof w->basis);
-            const unsigned cls = racer_class_index;
-            const ShipViewProjection lens = ship_game_view_projection(w->left, w->right,
-                racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
-            motion->camera_screen = lens.screen;
-            motion->camera_aspect = lens.aspect;
-            motion->camera_distance = lens.distance;
-        } else
-        if (trackside) {
+        } else if (trackside) {
             const ViewObject *camera = racer->camera->object;
             motion->view = view;
             motion->camera[0] = camera->x;
@@ -1296,9 +1378,13 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             motion->camera[2] = camera->z;
             const unsigned port = racer->ship_index != race_primary_racer_index;
             memcpy(motion->camera_rotation, race->trackside_rotation[port], sizeof motion->camera_rotation);
+        }
+        if (w || trackside) {
             const unsigned cls = racer_class_index;
-            const ShipViewProjection lens = ship_game_view_projection(racer->camera_left, racer->camera_right,
-                racer_class_projection_width[cls], racer_class_projection_height[cls], racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
+            const ShipViewProjection lens = ship_game_view_projection(
+                w ? w->left : racer->camera_left, w ? w->right : racer->camera_right,
+                racer_class_projection_width[cls], racer_class_projection_height[cls],
+                racer_class_projection_scale_x[cls], racer_class_projection_scale_y[cls]);
             motion->camera_screen = lens.screen;
             motion->camera_aspect = lens.aspect;
             motion->camera_distance = lens.distance;
@@ -1337,7 +1423,8 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         const bool follow = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_player;
         const bool attached = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_attached;
         const bool chase = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase;
-        if (race->director) continue; /* camera sampled independently above */
+        if (race->visual->director) continue; /* camera sampled independently above */
+        const bool replay_shot = race->replay_shot[racer->ship_index != race_primary_racer_index] != NULL;
         const bool cockpit = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_alternate;
         const bool live_cockpit = cockpit && phase && ship_game_race_substep_actions(game);
         const bool reverse = racer->f39c == (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_reverse;
@@ -1353,7 +1440,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
         } else if ((cockpit && !live_cockpit) || rear_chase) {
             motion->view = view;
             race_motion_filtered_eye(motion, reference, racer, ship, cockpit, phase);
-        } else if (follow || attached || chase || live_cockpit) {
+        } else if (follow || attached || chase || live_cockpit || replay_shot) {
             const ViewObject *camera = racer->camera->object;
             root = (const TransformObject *)camera->rotation;
             while (root->parent) root = root->parent;
@@ -1363,7 +1450,7 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             motion->camera[2] = camera->z;
         }
         if (root) {
-            const float turn = chase ? 0 : fraction;
+            const float turn = chase || replay_shot ? 0 : fraction;
             TransformObject next;
             if (turn) {
                 if (follow) ship_transform_camera_rotation(&next, -pitch - 1, -yaw, 0);
@@ -1399,24 +1486,25 @@ void ship_game_race_motion(ShipGame *game, SceneRaceMotion *out, SceneRaceMotion
             const unsigned slot = (unsigned)__builtin_ctz(m);
             const CallbackRecord *record = &game->assets.weapons[slot];
             out->weapon[slot] = (SceneRaceWeapon){
-                ship_weapon_slot_owner(game->race.weapon_scene_lifetimes[slot], slot),
+                ship_weapon_slot_owner(race->signals->lifetimes[slot], slot),
                 {record->x, record->y, record->z}};
         }
 }
+#endif
 
-void ship_game_race_frame_progress(ShipGame *game)
+void ship_game_race_frame_progress(ShipGame *game, int32_t poll_clock)
 {
     ShipGameRace *race = &game->race;
     ship_racer_mark_active(race_racers, race_ships, race_racer_count,
                            race->playback_mode, game->frontend_result);
     Racer *primary = &race_racers[race_primary_racer_index];
     Racer *secondary = race_split_screen ? &race_racers[race_secondary_racer_index] : NULL;
-    ship_game_visibility(&game->game_renderer, primary->visibility_override, primary->camera,
+    ship_game_visibility(&race->visibility, &race->circuit.circuit, primary->visibility_override, primary->camera,
                          secondary ? secondary->visibility_override : 0, secondary ? secondary->camera : NULL);
     const ShipViewProximity proximity = {.ships = race_ships, .racers = race_racers,
         .order = race->grid_order, .count = game->entry.entrant_count, .viewers = race_racer_count,
-        .frame = game->game_renderer.frame, .mode = race->playback_mode};
-    ship_view_proximity(&proximity, &game->gte);
+        .frame = race->visibility.frame, .mode = race->playback_mode};
+    ship_view_proximity(&proximity, &game->sim_gte);
     ShipRaceTiming *timing = &race->timing;
     timing->speed_scale = race->speed_scale;
     timing->viewed = race_primary_racer_index;
@@ -1431,30 +1519,30 @@ void ship_game_race_frame_progress(ShipGame *game)
     for (unsigned i = 0; i < 15; ++i)
         crossing[i] = race->crossings_pending >> i & 1 ? (float)(race->crossings[i] - race->frame_clock) : NAN;
     timing->crossing = game->motion_step.count > 1 ? crossing : NULL;
-    ship_race_timing(race_ships, timing, race->section_marker_count);
+    ship_race_timing(race_ships, timing, race->section_marker_count, poll_clock);
     timing->crossing = NULL;
     race->crossings_pending = 0;
 }
 
-void ship_game_race_frame_finish(ShipGame *game)
+bool ship_game_race_frame_finish(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
-    RacePhysics physics;
-    race_physics_bind(&physics, game);
+    RaceWeapons physics;
+    race_weapons_bind(&physics, game);
     const ShipRaceRecords records = {.ships = race_ships, .profile = &player_profile,
         .entry = &frontend_code_state, .setup = &game->entry, .mode = race_phase,
         .primary = race_primary_racer_index, .secondary = race_secondary_racer_index, .third = race_remote_primary_index,
         .challenge_kind = game->challenge.kind, .laps = race->limits[(int8_t)game->entry.speed_class]};
     const ShipProgressionAwards progression = {.profile = &player_profile, .entry = &frontend_code_state,
-        .notes = &game->frontend.notes, .messages = (const uint8_t *const *)game->language.strings,
+        .notes = &game->session.notes, .messages = (const uint8_t *const *)game->language.strings,
         .class_ranges = ship_executable_at(&game->executable, 0x80175ca0, 9),
-        .special_reward = &game->frontend.special_reward,
+        .special_reward = &game->session.special_reward,
         .class_rewards = ship_executable_at(&game->executable, 0x80175eec, 2), .mode = race_phase};
     const ShipRaceAwards awards = {.progression = &progression, .ships = race_ships,
         .racers = race_racers, .selected = race_active_racer, .scores = game->challenge_scores,
         .setup = &game->entry, .challenge = &game->challenge, .split = race_split_screen};
     const ShipRecordingSave recording = {.racers = race_racers, .ships = race_ships,
-        .selected = &race_primary_racer_index, .result_pending = &game->frontend.result_pending};
+        .selected = &race_primary_racer_index, .result_pending = &game->session.result_pending};
     const ShipRacePoints points = {.ships = race_ships, .racers = race_racers, .order = race->grid_order,
         .count = game->entry.entrant_count, .league = game->league, .league_bytes = sizeof game->league,
         .round = race->round, .mode = race_phase};
@@ -1473,12 +1561,16 @@ void ship_game_race_frame_finish(ShipGame *game)
         .chase = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_chase,
         .replay = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select};
     bool racing_trial = race_phase == 1 && race->playback_mode == 1 && !race_racers[race_primary_racer_index].destroyed;
-    ship_race_finish(&finish, &game->gte);
-    if (!game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
-        race_ships[race_primary_racer_index].lap_number > records.laps)
-        ship_game_trial_save(game);
+    ship_race_finish(&finish, &game->sim_gte);
+    return !game->race_menu.watching && racing_trial && race_racers[race_primary_racer_index].destroyed &&
+           race_ships[race_primary_racer_index].lap_number > records.laps;
+}
+
+void ship_game_race_event_time(ShipGame *game, int32_t poll_clock)
+{
+    ShipGameRace *race = &game->race;
     event_script_timer = race->animations.timer = ship_event_clock(&race->event_clock, &race->animations.pending,
-        &game->poll, &game->frame, race_countdown_state.halt == 1, race->speed_scale);
+        poll_clock, race_countdown_state.halt == 1, race->speed_scale);
 }
 
 /* 8011dd7c. Keep the independent expiry tests: 2 reaches 1 and then 0
@@ -1505,7 +1597,7 @@ static void race_wreck_update(ShipGame *game, const ShipWeapons *weapons, unsign
         const ShipTrailTables *own = &race->own_trails[index];
         const bool fits = model->list.vertex_count <= race->trail_choices;
         const ShipWreckSmoke smoke = {.ships = ships, .racers = race_racers, .viewed = race_active_racer,
-            .full = race->full_effects, .visibility_mode = race->playback_mode,
+            .full = ship_game_full_effects(game), .visibility_mode = race->playback_mode,
             .particles = &race->particles, .events = race->event_records, .trails = &race->debris.trails,
             .trail_choices = model, .trail_order = fits ? race->trail_order : own->order,
             .trail_spans = fits ? race->trail_spans : own->spans,
@@ -1529,11 +1621,10 @@ static void race_wreck_update(ShipGame *game, const ShipWeapons *weapons, unsign
 void ship_game_race_frame_post(ShipGame *game)
 {
     ShipGameRace *race = &game->race;
-    race->text_index = game->frame.index * 300;
     const CountdownState *countdown = &race_countdown_state;
     if (!((countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on)) return;
-    RacePhysics physics;
-    race_physics_bind(&physics, game);
+    RaceWeapons physics;
+    race_weapons_bind(&physics, game);
     if ((game->entry.checkpoints_enabled || race_phase == 8) && race_phase != 7)
         for (unsigned i = 0; i < race->route_marker_count; ++i)
             ship_route_marker_animate(&race->route_markers[i], &race->route_models[i].list, &race->route_material);
@@ -1569,11 +1660,8 @@ void ship_game_race_frame_effects(ShipGame *game)
     ShipGameRace *race = &game->race;
     ShipEffectUpdate *update = &race->effects_update;
     update->step = (ShipMotionStep){0};
-    race->step_view_count = 0;
     const CountdownState *countdown = &race_countdown_state;
     if (!((countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on)) return;
-    race->effects.camera = race->active_camera;
-    race->effects.dither = game->display.dither_enabled;
     /* PAL 2X-8X: the pools step with the ships, from phase 0 here. */
     if (game->motion_step.count > 1 && (game->motion_players | game->motion_ai | game->motion_weapons))
         update->step = (ShipMotionStep){game->motion_step.count, 0};
@@ -1602,8 +1690,8 @@ void ship_game_race_frame_effects(ShipGame *game)
             abort();
         }
     }
-    ship_effect_update(&race->effects, update);
-    if (race->full_effects) ship_full_effects_update(race->full_effects, update->step);
+    ship_effect_update(&game->sim_gte, race->active_camera, update);
+    if (ship_game_full_effects(game)) ship_full_effects_update(ship_game_full_effects(game), update->step);
 }
 
 void ship_game_race_frame_world(ShipGame *game)
@@ -1611,8 +1699,8 @@ void ship_game_race_frame_world(ShipGame *game)
     ShipGameRace *race = &game->race;
     const CountdownState *countdown = &race_countdown_state;
     if (!((countdown->halt == 0 && countdown->countdown_phase == 0) || countdown->run_on)) return;
-    RacePhysics physics;
-    race_physics_bind(&physics, game);
+    RaceWeapons physics;
+    race_weapons_bind(&physics, game);
     const ViewCamera *first = race_racers[race_primary_racer_index].camera;
     const ViewCamera *second = race_split_screen ? race_racers[race_secondary_racer_index].camera : NULL;
     const ShipOutputStep output = {.circuit = &race->circuit.circuit, .events = race->event_records,
@@ -1622,7 +1710,7 @@ void ship_game_race_frame_world(ShipGame *game)
     ship_output_update(&race->outputs, &output);
     race_pit_lane(game, &physics.damage);
     ship_weapon_record_bursts(game->assets.weapons, &race->particles, &cosmetic_random,
-        race->weapon_scene_impacts);
+        race->signals && race->signals->scene ? race->signals->scene->impacts : NULL);
     ship_bird_update(&race->birds, race_split_screen, race_ships, race_racers,
         race_active_racer->ship_index, race->active_camera->object, race_ships[race_primary_racer_index].section);
     ship_weapon_callbacks(&physics.weapons);
@@ -1630,10 +1718,53 @@ void ship_game_race_frame_world(ShipGame *game)
         (game->motion_players | game->motion_ai | game->motion_weapons) ?
         (ShipMotionStep){game->motion_step.count, 0} : (ShipMotionStep){0});
     ship_face_glow_pulse(race->glow_faces, race->glow_count, &race->glow_level, &race->glow_step);
-    /* PAL 2X-8X: R ramps each pit face from this update's colour toward the
-     * level the next update writes (to be validated). */
-    if (ship_scene_on)
-        for (int32_t i = 0; i < race->glow_count; ++i)
-            ship_scene_track_pulse((unsigned)(race->glow_faces[i] - race->circuit.circuit.faces),
-                                   SCENE_PULSE_GLOW | (uint16_t)race->glow_level);
 }
+
+/* 80123d20..80123e78: once per PAL update, even without a picture.
+ * All race-exit gates precede feedback on either controller. */
+ShipRaceExit ship_game_race_frame_feedback(ShipGame *game, uint8_t *actuators)
+{
+    uint8_t *countdown = &race_countdown_state.exit_timer;
+    if (*countdown >= 4) {
+        --*countdown;
+        if (*countdown == 6) {
+            if (race_link_enabled && race_phase != 6)
+                game->race.results.advance_race = 1; /* 80175ee4 */
+            return SHIP_RACE_LEAVE;
+        }
+    }
+    if (*countdown == 3) return SHIP_RACE_RESET;
+    if (*countdown == 1 || *countdown == 2) {
+        --*countdown;
+        if (*countdown == 0) {
+            if (race_phase == 6) {
+                game->entry.track_id = 1;
+                race_phase = 99;
+            }
+            return race_link_mode >= 2 ? SHIP_RACE_RESET : SHIP_RACE_LEAVE;
+        }
+    }
+    ship_rumble_state_step(&race_racers[race_primary_racer_index].feedback, 0, actuators);
+    if (race_split_screen)
+        ship_rumble_state_step(&race_racers[race_secondary_racer_index].feedback, 4, actuators);
+    return SHIP_RACE_STAY;
+}
+
+/* A halt or exit can cancel the remaining substeps during the PAL tick. */
+bool ship_game_race_can_step(const ShipGame *game)
+{
+    return (game->race.playback_mode == 1 || game->race.playback_mode == 2) &&
+           !game->frontend_result && !race_countdown_state.halt;
+}
+
+/* A skipped phase still consumes its deadline. A sample without motion
+ * still publishes the corresponding scene and resume boundary. */
+ShipRacePhase ship_game_race_phase(const ShipGame *game, const ShipRaceTick *tick)
+{
+    if (race_countdown_state.countdown_phase ||
+        (tick->substep_actions && (!tick->running || race_countdown_state.halt == 1))) return SHIP_STEP_SKIP;
+    if (game->motion_step.count > 1 && (game->race.replay.capture || game->race.trackside_cameras ||
+        game->motion_players || game->motion_ai || game->motion_weapons)) return SHIP_STEP_MOTION;
+    return game->race.trackside_cameras ? SHIP_STEP_CAMERA : SHIP_STEP_SAMPLE;
+}
+

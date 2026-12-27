@@ -98,21 +98,23 @@ static void apply_code(ShipRecordName *s, int32_t player)
     code[8] = 0;
     const uint32_t codes = ship_cheat_codes(code, s->codes, s->cheats, s->profile);
     s->movie_cheat = player == -1 && (codes & SHIP_CHEAT_MOVIES);
-    for (uint32_t matched = s->movie_cheat ? codes & ~SHIP_CHEAT_MOVIES : codes;
-         matched; matched &= matched - 1) {
-        const int16_t xy[4][2] = {{0, 0}, {512, 0}, {0, 256}, {512, 256}};
-        /* Text and flash packets share the original allocation stream. */
-        s->renderer->packets = (uint8_t *)s->menu->text->next;
-        POLY_F4 *flash = ship_effect_flat_quad(s->renderer, xy, (CVECTOR){255, 255, 255, 0}, 1);
-        ship_renderer_link(s->menu->text->head, flash);
-        if (player == -1) {
-            DR_MODE *mode = (void *)s->renderer->packets;
-            s->renderer->packets += sizeof *mode;
-            SetDrawMode(mode, 1, 1, GetTPage(0, 0, 0, 0), NULL);
-            ship_renderer_link(s->menu->text->head, mode);
+    if (ship_menu_publishing(s->menu)) {
+        for (uint32_t matched = s->movie_cheat ? codes & ~SHIP_CHEAT_MOVIES : codes;
+             matched; matched &= matched - 1) {
+            const int16_t xy[4][2] = {{0, 0}, {512, 0}, {0, 256}, {512, 256}};
+            /* Text and flash packets share the original allocation stream. */
+            s->renderer->packets = (uint8_t *)s->menu->text->next;
+            POLY_F4 *flash = ship_effect_flat_quad(s->renderer, xy, (CVECTOR){255, 255, 255, 0}, 1);
+            ship_renderer_link(s->menu->text->head, flash);
+            if (player == -1) {
+                DR_MODE *mode = (void *)s->renderer->packets;
+                s->renderer->packets += sizeof *mode;
+                SetDrawMode(mode, 1, 1, GetTPage(0, 0, 0, 0), NULL);
+                ship_renderer_link(s->menu->text->head, mode);
+            }
+            ship_overlay_flat(xy, (CVECTOR){255, 255, 255, 0}, 0, true);
+            s->menu->text->next = (POLY_FT4 *)s->renderer->packets;
         }
-        ship_overlay_flat(xy, (CVECTOR){255, 255, 255, 0}, 0, true);
-        s->menu->text->next = (POLY_FT4 *)s->renderer->packets;
     }
 }
 
@@ -170,25 +172,27 @@ int32_t ship_name_edit(ShipRecordName *s, const Racer *racer, int32_t player, co
         else if (axis <= -93) left = true;
     }
     s->repeat->cursor = (int32_t)((uint32_t)s->repeat->cursor + 1);
-    if (f->prompt_y) {
-        if (f->scene == 12 || f->scene == 13)
-            ship_text_extended_string(s->prompt, menu->messages[123], x, f->prompt_y, 8,
-                                      c->confirm_selected ? 6 : 8, s->shade);
-        else ship_menu_message(menu, 123, x, f->prompt_y, c->confirm_selected ? f->prompt_color : f->scene);
-    }
-    const int32_t color = c->confirm_selected ? f->selected_color : f->color;
-    for (int32_t i = 0; i < c->character_count; ++i) {
-        uint8_t ch = character(s->alphabet, s->alphabet_size, name[i]);
-        int32_t advance = ship_text_character(menu->text, ch, x, y, color);
-        x = (int32_t)((uint32_t)x + (uint32_t)advance);
-    }
-    if ((c->character_count < 8 || s->default_name) && !c->confirm_selected &&
-        (((s->repeat->cursor & 7) < 3 && !left && !right) || left || right)) {
-        uint8_t ch = character(s->alphabet, s->alphabet_size, c->alphabet_index);
-        if (ch == 101)
-            ship_text_string(menu->text, (const uint8_t *)end_marker, x, y, f->color,
-                             menu->link_mode, menu->font_override);
-        else ship_text_character(menu->text, ch == 100 ? '#' : ch == 32 ? '_' : ch, x, y, f->color);
+    if (ship_menu_publishing(menu)) {
+        if (f->prompt_y) {
+            if (f->scene == 12 || f->scene == 13)
+                ship_text_extended_string(s->prompt, menu->messages[123], x, f->prompt_y, 8,
+                                          c->confirm_selected ? 6 : 8, s->shade);
+            else ship_menu_message(menu, 123, x, f->prompt_y, c->confirm_selected ? f->prompt_color : f->scene);
+        }
+        const int32_t color = c->confirm_selected ? f->selected_color : f->color;
+        for (int32_t i = 0; i < c->character_count; ++i) {
+            uint8_t ch = character(s->alphabet, s->alphabet_size, name[i]);
+            int32_t advance = ship_text_character(menu->text, ch, x, y, color);
+            x = (int32_t)((uint32_t)x + (uint32_t)advance);
+        }
+        if ((c->character_count < 8 || s->default_name) && !c->confirm_selected &&
+            (((s->repeat->cursor & 7) < 3 && !left && !right) || left || right)) {
+            uint8_t ch = character(s->alphabet, s->alphabet_size, c->alphabet_index);
+            if (ch == 101)
+                ship_text_string(menu->text, (const uint8_t *)end_marker, x, y, f->color,
+                                 menu->link_mode, menu->font_override);
+            else ship_text_character(menu->text, ch == 100 ? '#' : ch == 32 ? '_' : ch, x, y, f->color);
+        }
     }
     if (right) {
         ship_code_flags_set(c);
@@ -262,26 +266,28 @@ bool ship_record_name(ShipRecordName *s, int32_t player)
         !memchr(s->speed_names[speed], 0, 8)) abort();
     const ShipMenuText *menu = s->menu;
     CodeState *c = s->entry;
-    char text[8 + 32 + 64 + 3];
-    if (c->medal_index && s->mode != 1) {
-        if (c->medal_index > 3 || !memchr(menu->messages[278], 0, 64)) abort();
-        ship_bios_sprintf(text, format_triple, s->speed_names[speed], medal_labels[c->medal_index], menu->messages[278]);
-    } else ship_bios_sprintf(text, format_name, s->speed_names[speed]);
-    if (strlen(text) >= 64) abort();
     const int32_t x = menu->columns[0];
-    ship_text_string(menu->text, (const uint8_t *)text, x, menu->rows[1], 15, menu->link_mode, menu->font_override);
     int32_t row = 3;
-    if (c->entry.pending[1]) {
-        ship_menu_message(menu, 0x104, x, menu->rows[3], 15);
-        row = 5;
-        ship_text_race_time(menu->text, (int32_t)s->profile->records[split][track][0][speed].time,
-                            x, menu->rows[4], 18, 18, menu->link_mode);
-    }
-    if (c->entry.pending[0]) {
-        ship_menu_message(menu, 0x103, x, menu->rows[row++], 15);
-        ship_text_race_time(menu->text, (int32_t)s->profile->records[split][track][1][speed].time,
-                            x, menu->rows[row++], 18, 18, menu->link_mode);
-        ++row;
+    if (ship_menu_publishing(menu)) {
+        char text[8 + 32 + 64 + 3];
+        if (c->medal_index && s->mode != 1) {
+            if (c->medal_index > 3 || !memchr(menu->messages[278], 0, 64)) abort();
+            ship_bios_sprintf(text, format_triple, s->speed_names[speed], medal_labels[c->medal_index], menu->messages[278]);
+        } else ship_bios_sprintf(text, format_name, s->speed_names[speed]);
+        if (strlen(text) >= 64) abort();
+        ship_text_string(menu->text, (const uint8_t *)text, x, menu->rows[1], 15, menu->link_mode, menu->font_override);
+        if (c->entry.pending[1]) {
+            ship_menu_message(menu, 0x104, x, menu->rows[3], 15);
+            row = 5;
+            ship_text_race_time(menu->text, (int32_t)s->profile->records[split][track][0][speed].time,
+                                x, menu->rows[4], 18, 18, menu->link_mode);
+        }
+        if (c->entry.pending[0]) {
+            ship_menu_message(menu, 0x103, x, menu->rows[row++], 15);
+            ship_text_race_time(menu->text, (int32_t)s->profile->records[split][track][1][speed].time,
+                                x, menu->rows[row++], 18, 18, menu->link_mode);
+            ++row;
+        }
     }
     const bool choosing = s->default_name &&
                           (s->focus == SHIP_RECORD_CONTINUE || s->focus == SHIP_RECORD_NAME);
@@ -290,12 +296,16 @@ bool ship_record_name(ShipRecordName *s, int32_t player)
         ship_sound_effect_play(s->sound, s->spatial, 22, 255, 15, 15, 256, (ShipSoundPhase){0, 0});
     }
     const int32_t name_color = choosing && s->focus == SHIP_RECORD_NAME ? 18 : 15;
-    ship_menu_message(menu, 0x107, x, menu->rows[row++], name_color);
+    if (ship_menu_publishing(menu)) {
+        ship_menu_message(menu, 0x107, x, menu->rows[row++], name_color);
+    }
     if (choosing) {
-        ship_text_string(menu->text, (const uint8_t *)s->default_name, x, menu->rows[row],
-                         name_color, menu->link_mode, menu->font_override);
-        ship_menu_message(menu, 0xd4, x, menu->rows[row + 1],
-                          s->focus == SHIP_RECORD_CONTINUE ? 18 : 15);
+        if (ship_menu_publishing(menu)) {
+            ship_text_string(menu->text, (const uint8_t *)s->default_name, x, menu->rows[row],
+                             name_color, menu->link_mode, menu->font_override);
+            ship_menu_message(menu, 0xd4, x, menu->rows[row + 1],
+                              s->focus == SHIP_RECORD_CONTINUE ? 18 : 15);
+        }
         if (!ship_menu_input(s->input, 5)) return false;
         if (s->focus == SHIP_RECORD_NAME) {
             c->character_count = 0;

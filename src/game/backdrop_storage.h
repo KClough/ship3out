@@ -3,7 +3,9 @@
 #define SHIP_GAME_BACKDROP_STORAGE_H
 #include <libgte.h>
 #include "backdrop.h"
+#ifndef SHIP_NO_DISPLAY
 #include <libgpu.h>
+#endif
 #include "event_script.h"
 #include "heap_blk.h"
 #include "object_header.h"
@@ -20,8 +22,10 @@ typedef struct ShipBackdropLifetimes {
 } ShipBackdropLifetimes;
 typedef struct {
     BackdropState state;
+#ifndef SHIP_NO_DISPLAY
     TILE *tiles;
     POLY_G4 *quads;
+#endif
     ShipBackdropBounds bounds;
     ShipBackdropLifetimes lifetimes;
 } ShipBackdropStorage;
@@ -35,10 +39,10 @@ void ship_backdrop_bounds(ShipBackdropBounds *, ObjectHeader *head, Gte *);
 /* 8013d888. Real heap/RNG and event-script fountain registration; freshly
  * allocated pools, no clearing of untouched scalar/backing state. Previous
  * allocations remain caller-owned until actual teardown. Heap must fit.
- * Capacity: 514 TILEs/74 G4s, but bank strides are tile_count/poly_count
+ * Display builds own 514 TILEs/74 G4s, but bank strides are tile_count/poly_count
  * (256/36), not 257/37; the extra two packets are spare backing, not a bank
- * stride. 512/72 packets initialized. Each fountain owns 65/10 rows, of which
- * 64/9 respawn. Native sizes/alignment, never retail packet/pointer widths. */
+ * stride. All builds consume the 512 tile styles' RNG draws before fountain
+ * registration. Each fountain owns 65/10 rows, of which 64/9 respawn. */
 void ship_backdrop_init(ShipBackdropStorage *, heap_blk *, uint32_t *random_state,
                         ObjectHeader *head, const EventScript *, int16_t count, Gte *);
 #endif

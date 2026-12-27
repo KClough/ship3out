@@ -16,7 +16,6 @@ static inline SDL_GPUTexture *r_depth_texture(SDL_GPUDevice *device, int w, int 
         .width = (Uint32)w, .height = (Uint32)h, .layer_count_or_depth = 1, .num_levels = 1 });
 }
 
-extern unsigned r_bench_skip;
 typedef struct RWorld RWorld;
 RWorld *r_world_create(SDL_GPUDevice *device, SDL_GPUTextureFormat format);
 void r_world_destroy(RWorld *world);
@@ -32,6 +31,6 @@ typedef struct {
     RProfiler *profile;
 } RWorldTarget;
 bool r_world_draw(RWorld *world, SDL_GPUCommandBuffer *cmd, const RWorldTarget *target,
-                  const DecodedScene *scene, double blend, int width, int height, float horizontal);
+                  const DecodedScene *scene, RSample sample, int width, int height, float horizontal);
 
 #endif

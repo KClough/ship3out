@@ -5,6 +5,10 @@
 #include "wipe/link.h"
 #include "wipe/scene.h"
 #include "wipe/pad.h"
+#include "game/language_catalog.h"
+
+_Static_assert(SHIP_LANGUAGE_ROWS <= (LINK_SETTINGS_LANGUAGE_MASK >> LINK_SETTINGS_LANGUAGE_SHIFT),
+               "Language rows exceed the saved menu field");
 
 #include <SDL3/SDL_filesystem.h>
 #include <SDL3/SDL_error.h>
@@ -39,7 +43,7 @@ static const VideoProfile video_presets[VIDEO_CUSTOM] = {
         .vsync = true, .draw_distance = SCENE_DRAW_ORIGINAL,
     },
     [VIDEO_REMASTERED] = {
-        .fps = R_FPS_DISPLAY, .steps = 1, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
+        .fps = R_FPS_DISPLAY, .steps = 0, .color = COLOUR_TRUE, .aspect = ASPECT_OFF,
         .vsync = true, .draw_distance = SCENE_DRAW_ALL,
     },
     [VIDEO_RIDICULOUS] = {
@@ -58,7 +62,8 @@ static bool same_video(const VideoProfile *a, const VideoProfile *b, unsigned re
     return a->fps == b->fps && a->steps == b->steps && a->color == b->color &&
            a->aspect == b->aspect && a->vsync == b->vsync && a->input_lag_original == b->input_lag_original &&
            a->draw_distance == b->draw_distance &&
-           (renderer != TIMING_R || (a->resolution == b->resolution && a->box == b->box));
+           (renderer == TIMING_C ? classic_scale(a->resolution) == classic_scale(b->resolution)
+                                 : a->resolution == b->resolution && a->box == b->box);
 }
 
 VideoPreset video_match(const VideoProfile *profile, unsigned renderer)
@@ -77,6 +82,7 @@ static const char *const action_names[LINK_MAP_PLAYER_ACTIONS] = {
 static const char *const hotkey_names[LINK_HOTKEYS] = {
     "pause", "frame-advance", "turbo", "fast-forward", "switch-renderer", "osd", "fullscreen", "screenshot",
     "replay-camera", "toggle-hud", "cycle-box", "resolution-down", "resolution-up",
+    "quick-save", "quick-load", "rewind", "rewind-fast", "step-back", "step-forward", "state-slot", "state-rate",
 };
 static const char *const menu_names[LINK_MENU_ACTIONS] = {
     "up", "down", "left", "right", "confirm", "back", "start", "cancel", "delete", "previous", "next",
@@ -139,6 +145,10 @@ static const InputMapping hotkey_defaults[LINK_HOTKEYS][LINK_MAP_SLOTS] = {
     [LINK_HOTKEY_OSD] = {KEY(F1)}, [LINK_HOTKEY_FULLSCREEN] = {KEY(F11)}, [LINK_HOTKEY_SCREENSHOT] = {KEY(F12)},
     [LINK_HOTKEY_REPLAY_CAMERA] = {KEY(F8)}, [LINK_HOTKEY_TOGGLE_HUD] = {KEY(F9)},
     [LINK_HOTKEY_BOX] = {KEY(F4)}, [LINK_HOTKEY_RESOLUTION_DOWN] = {KEY(F5)}, [LINK_HOTKEY_RESOLUTION_UP] = {KEY(F6)},
+    [LINK_HOTKEY_QUICK_SAVE] = {KEY(F2)}, [LINK_HOTKEY_QUICK_LOAD] = {KEY(F3)},
+    [LINK_HOTKEY_REWIND] = {KEY(R)}, [LINK_HOTKEY_REWIND_FAST] = {KEY(LSHIFT)},
+    [LINK_HOTKEY_STEP_BACK] = {KEY(LEFTBRACKET)}, [LINK_HOTKEY_STEP_FORWARD] = {KEY(RIGHTBRACKET)},
+    [LINK_HOTKEY_STATE_SLOT] = {KEY(F10)}, [LINK_HOTKEY_STATE_RATE] = {KEY(BACKSLASH)},
 };
 static const InputMapping menu_defaults[LINK_MENU_ACTIONS][LINK_MAP_SLOTS] = {
     [LINK_MENU_UP] = {KEY(UP), PAD(DPAD_UP), PAD_AXIS(LEFTY, PAD_BIND_NEGATIVE)},
@@ -492,6 +502,7 @@ void config_defaults(Config *cfg)
     cfg->fullscreen = false;
     cfg->music = true;
     cfg->skip_movies = false;
+    cfg->rewind = false;
     cfg->language = 0;
     cfg->startup_updates = -1;
     cfg->last_update_check = 0;
@@ -567,6 +578,7 @@ const char *machine_name(MachineKind kind)
     switch (kind) {
     case MACHINE_E:     return "e";
     case MACHINE_G:     return "g";
+    case MACHINE_P:     return "p";
     case MACHINE_COUNT: break;
     }
     return "unknown";
@@ -584,6 +596,8 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 #ifdef SHIP_PROCESSES
     else if (!strcmp(name, "e") || !strcmp(name, "emulator"))
         *out = MACHINE_E;
+    else if (!strcmp(name, "p") || !strcmp(name, "psx"))
+        *out = MACHINE_P;
 #endif
     else if (!strcmp(name, "r") || !strcmp(name, "remastered")) cell->r = true;
     else if (!strcmp(name, "c") || !strcmp(name, "classic")) cell->classic = true;
@@ -596,25 +610,27 @@ static bool view_name(const char *text, size_t len, MachineKind *out, ViewCell *
 bool view_from_text(const char *value, ViewList *out)
 {
     ViewList list = { 0 };
+    MachineKind source[VIEW_CELLS_MAX];
+    bool direct[MACHINE_COUNT] = {false};
+    bool legacy_first = false;
     bool has_r = false, has_classic = false;
     const char *p = value;
     for (;;) {
         const char *comma = strchr(p, ',');
         size_t len = comma ? (size_t)(comma - p) : strlen(p);
         if (list.cell_count == VIEW_CELLS_MAX) return false;
-        ViewCell *cell = &list.cells[list.cell_count++];
+        ViewCell *cell = &list.cells[list.cell_count];
         MachineKind kind = MACHINE_G;
         if (!view_name(p, len, &kind, cell)) return false;
+        source[list.cell_count++] = kind;
         if (cell->r || cell->classic) {
             if ((cell->r && has_r) || (cell->classic && has_classic)) return false;
             has_r |= cell->r;
             has_classic |= cell->classic;
         } else {
-            for (unsigned i = 0; i < list.count; i++)
-                if (list.machines[i] == kind) return false;
-            if (list.count == VIEW_MACHINES_MAX) return false;
-            cell->machine = list.count;
-            list.machines[list.count++] = kind;
+            if (direct[kind]) return false;
+            if (kind == MACHINE_G) legacy_first = !direct[MACHINE_E];
+            direct[kind] = true;
         }
         if (!comma) break;
         p = comma + 1;
@@ -622,23 +638,23 @@ bool view_from_text(const char *value, ViewList *out)
 #ifndef SHIP_PROCESSES
     if (has_r && has_classic) return false;
 #endif
-    /* Only G can be parked at the start line. For Classic comparisons, keep
-     * E as the clock reference regardless of where its pane is drawn. */
-    if (has_classic && list.count == 2 && list.machines[0] == MACHINE_G) {
-        list.machines[0] = MACHINE_E;
-        list.machines[1] = MACHINE_G;
-        for (unsigned c = 0; c < list.cell_count; c++)
-            list.cells[c].machine = 1 - list.cells[c].machine;
+    const bool game = direct[MACHINE_G] || has_r || has_classic;
+    if (direct[MACHINE_P] && game && !direct[MACHINE_E]) return false;
+
+    /* Preserve Legacy's lead when explicitly listed before E, except for
+     * Classic and PSX comparisons, where E must drive the clock. */
+    if (direct[MACHINE_E]) list.machines[list.count++] = MACHINE_E;
+    if (direct[MACHINE_P]) list.machines[list.count++] = MACHINE_P;
+    if (game) list.machines[list.count++] = MACHINE_G;
+    if (legacy_first && direct[MACHINE_E] && !has_classic && !direct[MACHINE_P]) {
+        list.machines[0] = MACHINE_G;
+        list.machines[1] = MACHINE_E;
     }
-    if (has_r || has_classic) {
-        unsigned game = 0;
-        while (game < list.count && list.machines[game] != MACHINE_G) game++;
-        if (game == list.count) list.machines[list.count++] = MACHINE_G;
+    for (unsigned i = 0; i < list.count; i++)
         for (unsigned c = 0; c < list.cell_count; c++)
-            if (list.cells[c].r || list.cells[c].classic) list.cells[c].machine = game;
-    }
+            if (source[c] == list.machines[i]) list.cells[c].machine = i;
     *out = list;
-    return list.count != 0;
+    return true;
 }
 
 static bool parse_bool(const char *word, bool *out)
@@ -813,7 +829,8 @@ static bool set_video(VideoProfile *profile, unsigned renderer, const char *key,
         char *end;
         const long steps = strtol(value, &end, 10);
         if (end == value || *end || steps < 0 || steps > LINK_RACE_MAX_STEPS) return false;
-        profile->steps = (unsigned)steps;
+        /* Older profiles stored 1 for a separate single-step scheduler. */
+        profile->steps = steps == 1 ? 0 : (unsigned)steps;
         return true;
     }
     if (!strcmp(key, "draw-distance")) {
@@ -822,15 +839,14 @@ static bool set_video(VideoProfile *profile, unsigned renderer, const char *key,
         else return false;
         return true;
     }
-    if (renderer != TIMING_R) return false;
-    if (!strcmp(key, "resolution") || !strcmp(key, "box")) {
+    if (!strcmp(key, "resolution") || (renderer == TIMING_R && !strcmp(key, "box"))) {
         const bool box = !strcmp(key, "box");
         unsigned *scale = box ? &profile->box : &profile->resolution;
-        if (!strcmp(value, box ? "off" : "auto")) { *scale = 0; return true; }
+        if (renderer == TIMING_R && !strcmp(value, box ? "off" : "auto")) { *scale = 0; return true; }
         char *end;
         long n = strtol(value, &end, 10);
         if (*end == 'x') end++;
-        if (end == value || *end || n < 1 || n > R_SCALE_MAX) return false;
+        if (end == value || *end || n < 1 || n > (renderer == TIMING_C ? CLASSIC_SCALE_MAX : R_SCALE_MAX)) return false;
         *scale = (unsigned)n;
         return true;
     }
@@ -875,6 +891,7 @@ bool config_set(Config *cfg, const char *key, const char *value)
     if (!strcmp(key, "fullscreen")) return parse_bool(value, &cfg->fullscreen);
     if (!strcmp(key, "music")) return parse_bool(value, &cfg->music);
     if (!strcmp(key, "skip-movies")) return parse_bool(value, &cfg->skip_movies);
+    if (!strcmp(key, "rewind")) return parse_bool(value, &cfg->rewind);
     if (!strcmp(key, "startup-updates")) {
         if (!strcmp(value, "ask")) cfg->startup_updates = -1;
         else {
@@ -894,7 +911,8 @@ bool config_set(Config *cfg, const char *key, const char *value)
     }
     if (!strcmp(key, "language")) {
         if (!strcmp(value, "ask")) cfg->language = 0;
-        else if (value[0] >= '1' && value[0] <= '5' && !value[1]) cfg->language = (unsigned)(value[0] - '0');
+        else if (value[0] >= '1' && value[0] <= '0' + SHIP_LANGUAGE_ROWS && !value[1])
+            cfg->language = (unsigned)(value[0] - '0');
         else return false;
         return true;
     }
@@ -1085,6 +1103,24 @@ static char *trim(char *s)
     return s;
 }
 
+/* An older profile may already drive or activate a hotkey with R, F2, etc.
+ * Only an implicit new default gives way; explicit bindings always win. */
+static bool default_key_taken(const Config *cfg, unsigned hotkey)
+{
+    const uint16_t key = hotkey_defaults[hotkey][0].code;
+    for (unsigned p = 0; p < LINK_MAP_PAGES; ++p) {
+        for (unsigned r = 0; r < config_map_rows(p); ++r) {
+            if ((p == LINK_MAP_HOTKEYS && r == hotkey) || !config_map_same_domain(LINK_MAP_HOTKEYS, hotkey, p, r))
+                continue;
+            for (unsigned s = 0; s < LINK_MAP_SLOTS; ++s) {
+                const InputMapping m = cfg->map[p][r][s];
+                if (m.code == key && config_map_keyboard(cfg, m.device)) return true;
+            }
+        }
+    }
+    return false;
+}
+
 static bool load_config(Config *cfg, const char *path, bool required)
 {
     FILE *f = fopen(path, "r");
@@ -1127,6 +1163,9 @@ static bool load_config(Config *cfg, const char *path, bool required)
         fprintf(stderr, "%s: %s\n", path, strerror(errno));
         return false;
     }
+    for (unsigned h = LINK_HOTKEY_QUICK_SAVE; h < LINK_HOTKEYS; ++h)
+        if (!cfg->map_set[LINK_MAP_HOTKEYS][h] && default_key_taken(cfg, h))
+            cfg->map[LINK_MAP_HOTKEYS][h][0] = (InputMapping){0};
     return true;
 }
 
@@ -1240,7 +1279,7 @@ static bool write_video(FILE *f, const char *prefix, const VideoProfile *p)
         return false;
     if (fprintf(f, "%sdraw-distance = %s\n", prefix,
                 p->draw_distance == SCENE_DRAW_ORIGINAL ? "original" : "full") < 0) return false;
-    if (*prefix != 'r') return true;
+    if (*prefix == 'c') return fprintf(f, "%sresolution = %ux\n", prefix, classic_scale(p->resolution)) >= 0;
     char resolution[16] = "auto", box[16] = "off";
     if (p->resolution) snprintf(resolution, sizeof resolution, "%ux", p->resolution);
     if (p->box) snprintf(box, sizeof box, "%ux", p->box);
@@ -1260,6 +1299,7 @@ static bool write_settings(const Config *cfg, FILE *f, bool print)
     const SavedSetting base_settings[] = {
         {"fullscreen", off_on[cfg->fullscreen]}, {"scale", scale},
         {"music", off_on[cfg->music]}, {"skip-movies", off_on[cfg->skip_movies]},
+        {"rewind", off_on[cfg->rewind]},
         {"overlay", osd_modes[cfg->osd_mode]},
         {"touch-overlay", touch_policies[cfg->touch_overlay]}, {"touch-steering", cfg->touch_digital ? "digital" : "analog"},
         {"recording", cfg->recording == RECORD_ENABLED ? "enabled" :
@@ -1535,6 +1575,7 @@ bool config_save(const Config *cfg)
     EDIT(scale);
     EDIT(music);
     EDIT(skip_movies);
+    EDIT(rewind);
     EDIT(osd_mode);
     EDIT(touch_overlay);
     EDIT(touch_digital);

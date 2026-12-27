@@ -13,6 +13,17 @@ typedef struct {
     void *callback_context;
 } ShipControllerDriver;
 
+/* These samples already passed through SDL's dead zone. Field-indexed
+ * input instead keeps the retail calibration loaded from the executable. */
+static inline void ship_controller_native_sticks(ShipControllerPoll *poll)
+{
+    for (unsigned pad = 0; pad < 8; pad++) {
+        poll->calibration[pad].stick_center = 128;
+        poll->calibration[pad].stick_dead = 0;
+        poll->calibration[pad].stick_scale = 256;
+    }
+}
+
 ShipControllerDriver *ship_controller_bind(ShipControllerDriver *driver);
 /* 801207d4 / 801207a4 / 8011ff98 / 801208ec. */
 void ship_controller_install(ShipControllerDriver *driver, bool native_pad);

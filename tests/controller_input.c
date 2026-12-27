@@ -3,6 +3,7 @@
 #include "wipe/demo.h"
 #include "wipe/pad.h"
 #include "wipe/platform.h"
+#include "../src/game/language_catalog.h"
 
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_version.h>
@@ -160,8 +161,11 @@ static void test_gamepads(void)
     HostInputs watching = in;
     watching.watching_recording = true;
     assert(host_map_held(&watching, LINK_MAP_HOTKEYS, LINK_HOTKEY_SCREENSHOT));
-    const SDL_GamepadButton reserved[] = {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
-    for (unsigned i = 0; i < 2; ++i) {
+    watching.director = true;
+    const SDL_GamepadButton reserved[] = {SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST,
+        SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
+        SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
+    for (unsigned i = 0; i < SDL_arraysize(reserved); ++i) {
         InputMapping *slot = &cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1];
         *slot = (InputMapping){MAP_PAD_ANY, reserved[i] + 1};
         assert(SDL_SetJoystickVirtualButton(two, reserved[i], true));
@@ -260,6 +264,21 @@ static void test_capture(void)
     assert(!row_has(&cfg, LINK_MAP_PLAYER_2, RACE_ACCELERATE, (InputMapping){MAP_PAD_2, BUTTON_CODE(SOUTH)}));
     assert(!row_has(&cfg, LINK_MAP_MENU, LINK_MENU_CONFIRM, (InputMapping){MAP_PAD_ANY, BUTTON_CODE(SOUTH)}));
     assert(row_has(&cfg, LINK_MAP_PLAYER_1, RACE_ACCELERATE, (InputMapping){MAP_PAD_1, BUTTON_CODE(SOUTH)}));
+
+    /* A step can use a D-pad button without stealing steering or menu navigation. */
+    const LinkInputCommand step = {LINK_BIND_BEGIN, LINK_MAP_HOTKEYS, LINK_BIND_MAP, LINK_HOTKEY_STEP_BACK};
+    host_capture_begin(&capture, &step, &in, 0);
+    SDL_Joystick *one = SDL_GetGamepadJoystick(pads[0].handle);
+    assert(SDL_SetJoystickVirtualButton(one, SDL_GAMEPAD_BUTTON_DPAD_LEFT, true));
+    SDL_UpdateJoysticks();
+    assert(host_capture_pads(&capture, &cfg, &in) && !capture.target.op);
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    assert(host_menu_buttons(&in, false, true) == PAD_LEFT);
+    uint32_t axes;
+    uint16_t brakes;
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == PAD_LEFT);
+    assert(host_map_conflicts(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD,
+                              (InputMapping){MAP_PAD_ANY, BUTTON_CODE(DPAD_LEFT)}));
 
     /* Keys go to any keyboard while SDL cannot tell keyboards apart; stick rows take no keys. */
     HostKeyboards keyboards = {0};
@@ -362,6 +381,28 @@ static void test_keyboards(void)
     keys[SDL_SCANCODE_PAGEUP] = false;
     keys[SDL_SCANCODE_PAGEDOWN] = true;
     assert(host_menu_buttons(&in, true, false) == PAD_R1);
+
+    /* Reset in either order preserves the shared keys, including the airbrake. */
+    host_map_reset(&cfg, &in, LINK_MAP_HOTKEYS);
+    host_map_reset(&cfg, &in, LINK_MAP_MENU);
+    memset(keys, 0, sizeof keys);
+    keys[SDL_SCANCODE_LEFT] = keys[SDL_SCANCODE_LSHIFT] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND_FAST));
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    keys[SDL_SCANCODE_LEFTBRACKET] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_BACK));
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_LEFT | PAD_L2));
+    assert(host_menu_buttons(&in, true, false) == PAD_LEFT);
+    keys[SDL_SCANCODE_LEFT] = keys[SDL_SCANCODE_LEFTBRACKET] = false;
+    keys[SDL_SCANCODE_RIGHT] = true;
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD));
+    keys[SDL_SCANCODE_RIGHTBRACKET] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_STEP_FORWARD));
+    assert(host_player_buttons(&in, 0, false, false, &axes, &brakes) == (PAD_RIGHT | PAD_L2));
+    keys[SDL_SCANCODE_R] = true;
+    assert(host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND));
+    in.text = true;
+    assert(!host_map_held(&in, LINK_MAP_HOTKEYS, LINK_HOTKEY_REWIND));
 }
 
 static void test_e_mode_chord(void)
@@ -468,6 +509,8 @@ static void test_gamepad_capture(void)
     assert(host_pad_capture(&pad, &held, LINK_BIND_STICK) == stick_axis);
 
     /* In SDL's newer mapping, Misc3 is a trigger click and Misc6 is absent. */
+    char *mapping = SDL_GetGamepadMapping(pad.handle);
+    assert(mapping);
     assert(SDL_SetGamepadMapping(pad.id, "00000000000000000000000000000000,Trigger click,misc3:b22,"));
     assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_MISC3, false));
     SDL_UpdateJoysticks();
@@ -478,6 +521,9 @@ static void test_gamepad_capture(void)
     assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_MISC3, true));
     SDL_UpdateJoysticks();
     assert(host_pad_capture(&trigger_click_pad, &held, LINK_BIND_PAD) == SDL_GAMEPAD_BUTTON_MISC3 + 1);
+    /* SDL keeps overrides by GUID even after the virtual pad detaches. */
+    assert(SDL_SetGamepadMapping(pad.id, mapping));
+    SDL_free(mapping);
     SDL_CloseGamepad(pad.handle);
     assert(SDL_DetachVirtualJoystick(pad.id));
 
@@ -488,6 +534,43 @@ static void test_gamepad_capture(void)
     assert(host_pad_capture(&other, &held, LINK_BIND_PAD) == SDL_GAMEPAD_BUTTON_MISC6 + 1);
     SDL_CloseGamepad(other.handle);
     assert(SDL_DetachVirtualJoystick(other.id));
+}
+
+static void test_steam_controller(void)
+{
+    Config cfg;
+    config_defaults(&cfg);
+    const HostGamepad pads[] = {attach_pad("Steam Controller", 0x28de, 0x1302, false),
+                                attach_pad("Steam Controller", 0x28de, 0x1304, false)};
+    HostRoute route = {0};
+    host_route(&route, &cfg, pads, 2);
+    const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route};
+    LinkInputMenu menu;
+    host_input_menu(&menu, &in, &(HostCapture){0}, 0);
+    for (unsigned p = 0; p < 2; ++p) {
+        const char (*labels)[LINK_MAP_SLOTS][LINK_INPUT_LABEL] = menu.map_labels[p];
+        assert(!strcmp(labels[RACE_BRAKE_LEFT][1], "L2") && !strcmp(labels[RACE_BRAKE_RIGHT][1], "R2"));
+        assert(!strcmp(labels[RACE_REAR_VIEW][1], "L1") && !strcmp(labels[RACE_HYPERTHRUST][1], "R1"));
+        assert(!strcmp(labels[RACE_PAUSE][1], "MENU"));
+        SDL_Joystick *stick = SDL_GetGamepadJoystick(pads[p].handle);
+        assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_SOUTH, true));
+        assert(SDL_SetJoystickVirtualButton(stick, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true));
+        assert(SDL_SetJoystickVirtualAxis(stick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX));
+        SDL_UpdateJoysticks();
+        uint32_t axes;
+        uint16_t brakes;
+        assert(host_player_buttons(&in, p, true, true, &axes, &brakes) == (PAD_CROSS | PAD_R1));
+        assert(brakes == 255);
+    }
+    cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1] = (InputMapping){MAP_PAD_1, BUTTON_CODE(LEFT_PADDLE1)};
+    cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_OSD][1] = (InputMapping){MAP_PAD_2, BUTTON_CODE(RIGHT_PADDLE2)};
+    host_input_menu(&menu, &in, &(HostCapture){0}, 0);
+    assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1], "L4"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_OSD][1], "R5"));
+    for (unsigned p = 0; p < 2; ++p) {
+        SDL_CloseGamepad(pads[p].handle);
+        assert(SDL_DetachVirtualJoystick(pads[p].id));
+    }
 }
 
 static void test_gamepad_labels(void)
@@ -506,7 +589,7 @@ static void test_gamepad_labels(void)
     static const struct {
         const char *type, *south, *east, *west, *north, *left_trigger, *right_shoulder;
     } families[] = {
-        {"standard", "BUTTON 0", "BUTTON 1", "BUTTON 2", "BUTTON 3", "LEFT TRIGGER", "BUTTON 10"},
+        {"standard", "BUTTON 0", "BUTTON 1", "BUTTON 2", "BUTTON 3", "LT", "RB"},
         {"ps5", "CROSS", "CIRCLE", "SQUARE", "TRIANGLE", "L2", "R1"},
         {"xboxone", "A", "B", "X", "Y", "LT", "RB"},
         {"switchpro", "B", "A", "Y", "X", "ZL", "R"},
@@ -531,18 +614,23 @@ static void test_gamepad_labels(void)
         assert(!strcmp(labels[RACE_VIEW][1], families[i].north));
         assert(!strcmp(labels[RACE_BRAKE_LEFT][1], families[i].left_trigger));
         assert(!strcmp(labels[RACE_HYPERTHRUST][1], families[i].right_shoulder));
-        assert(!strcmp(labels[LINK_MAP_PITCH][0], "LEFT Y") && !strcmp(labels[LINK_MAP_STEER][0], "LEFT X"));
+        assert(!strcmp(labels[LINK_MAP_PITCH][0], "LS Y") && !strcmp(labels[LINK_MAP_STEER][0], "LS X"));
         assert(!strcmp(menu.candidate, families[i].south));
         assert(menu.status == LINK_CAPTURE_CONFLICT && menu.port == LINK_MAP_PLAYER_1 && menu.action == RACE_FIRE);
         assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_2][RACE_ACCELERATE][1], "BUTTON 0"));
-        assert(!strcmp(menu.map_labels[LINK_MAP_MENU][LINK_MENU_UP][2], "LEFT Y NEG"));
+        assert(!strcmp(menu.map_labels[LINK_MAP_MENU][LINK_MENU_UP][2], "LS UP"));
         assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0], "F12"));
         assert(!menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][1][0]);
+        assert(!strcmp(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_STATE_RATE][0], "BACKSLASH"));
     }
-    /* With no controller to ask, SDL's own button names stand in. */
+    /* Without a connected pad, show conventional labels rather than SDL identifiers. */
     const HostRoute none = {0};
     host_input_menu(&menu, &(HostInputs){.cfg = &cfg, .route = &none}, &(HostCapture){0}, 0);
+    assert(!menu.port_features);
     assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_ACCELERATE][1], "A"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_LEFT][1], "D-PAD LEFT"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_HYPERTHRUST][1], "RB"));
+    assert(!strcmp(menu.map_labels[LINK_MAP_PLAYER_1][RACE_BRAKE_LEFT][1], "LT"));
     assert(!menu.status && !menu.candidate[0]);
     for (unsigned i = 0; i < 2; i++) {
         SDL_CloseGamepad(pads[i].handle);
@@ -562,13 +650,13 @@ static void test_trigger_feedback(void)
     HostRoute route = {.pads = {1u << 0, 1u << 1}};
     const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 3, .route = &route};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.port_features == (LINK_PORT_ADAPTIVE << 1 | LINK_PORT_RUMBLE_ON * 3));
+    assert(menu.port_features == (LINK_PORT_ADAPTIVE << 1));
     route = (HostRoute){.pads = {1u << 1 | 1u << 2, 1u << 2}};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.port_features == (LINK_PORT_ADAPTIVE | LINK_PORT_RUMBLE_ON * 3));
+    assert(menu.port_features == LINK_PORT_ADAPTIVE);
     route = (HostRoute){.pads = {0, 1u << 2}};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.port_features == LINK_PORT_RUMBLE_ON * 3);
+    assert(!menu.port_features);
     for (unsigned i = 0; i < 3; i++) {
         SDL_CloseGamepad(pads[i].handle);
         assert(SDL_DetachVirtualJoystick(pads[i].id));
@@ -586,14 +674,27 @@ static void test_rumble(void)
     assert(cfg.rumble[0] && cfg.rumble[1]);
     LinkInputMenu menu;
     const HostCapture capture = {0};
-    HostRoute route = {.pads = {1u << 0, 1u << 1}};
-    const HostInputs in = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route};
+    HostRoute route = {0};
+    host_route(&route, &cfg, pads, 2);
+    HostInputs in = {.cfg = &cfg, .pads = pads, .count = 2, .route = &route};
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.port_features == (LINK_PORT_RUMBLE | LINK_PORT_RUMBLE_ON * 3));
-    route = (HostRoute){.pads = {1u << 1, 1u << 0}};
+    assert(menu.port_features == (LINK_PORT_RUMBLE | LINK_PORT_RUMBLE_ON));
+
+    /* Mapping an extra button on the motor pad doesn't give P2's primary pad motors. */
+    const unsigned named = config_map_device(&cfg, false, pads[0].identity, pads[0].label);
+    host_map_add(&cfg, &in, LINK_MAP_PLAYER_2, RACE_FIRE, (InputMapping){(uint8_t)named, BUTTON_CODE(EAST)});
+    host_route(&route, &cfg, pads, 2);
+    assert(route.pads[1] == 3 && route.primary[1] == 1);
+    host_input_menu(&menu, &in, &capture, 0);
+    assert(!menu.port_features);
+
+    in.count = 1; /* Disconnect the primary, leaving the named pad. */
+    host_route(&route, &cfg, pads, in.count);
+    host_input_menu(&menu, &in, &capture, 0);
+    assert(menu.port_features == ((LINK_PORT_RUMBLE | LINK_PORT_RUMBLE_ON) << 1));
     cfg.rumble[1] = false;
     host_input_menu(&menu, &in, &capture, 0);
-    assert(menu.port_features == (LINK_PORT_RUMBLE << 1 | LINK_PORT_RUMBLE_ON));
+    assert(menu.port_features == (LINK_PORT_RUMBLE << 1));
     for (unsigned i = 0; i < 2; i++) {
         SDL_CloseGamepad(pads[i].handle);
         assert(SDL_DetachVirtualJoystick(pads[i].id));
@@ -614,8 +715,6 @@ static void test_video_presets(void)
         assert(video_match(&p, renderer) == VIDEO_CUSTOM);
     }
     VideoProfile p = video_preset(VIDEO_REMASTERED);
-    p.steps = 0;
-    assert(video_match(&p, TIMING_R) == VIDEO_CUSTOM);
     p.draw_distance = video_preset(VIDEO_MODERN).draw_distance;
     assert(video_match(&p, TIMING_R) == VIDEO_MODERN);
     p = video_preset(VIDEO_RIDICULOUS);
@@ -680,6 +779,14 @@ static void test_config(const char *directory)
     assert(video_match(&cfg.video[TIMING_C], TIMING_C) == VIDEO_CLASSIC);
     assert(video_match(&cfg.video[TIMING_R], TIMING_R) == VIDEO_REMASTERED);
     FILE *profile = fopen(config_default_path(), "w");
+    assert(profile && fputs("port-1-key-fire = R\nhotkey-screenshot-1 = \"key F2\"\n", profile) >= 0);
+    assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
+    assert(row_has(&cfg, 0, RACE_FIRE, (InputMapping){MAP_KEYBOARD, SDL_SCANCODE_R}));
+    assert(!cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_REWIND][0].device);
+    assert(!cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_QUICK_SAVE][0].device);
+    assert(row_has(&cfg, LINK_MAP_HOTKEYS, LINK_HOTKEY_QUICK_LOAD, (InputMapping){MAP_KEYBOARD, SDL_SCANCODE_F3}));
+    config_defaults(&cfg);
+    profile = fopen(config_default_path(), "w");
     assert(profile && fputs("analog-airbrakes = on\nadaptive-airbrakes = strong\nclassic-background = on\nlanguage = ask\ncolor = 16bit\n",
                             profile) >= 0);
     assert(fclose(profile) == 0 && config_load(&cfg, config_default_path()));
@@ -754,6 +861,15 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "hotkey-pause-1", "key Pause"));
     assert(cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][0].code == SDL_SCANCODE_PAUSE &&
            cfg.map[LINK_MAP_HOTKEYS][LINK_HOTKEY_PAUSE][1].device == MAP_PAD_ANY);
+    assert(config_set(&cfg, "hotkey-rewind-1", "pad rightx-"));
+    assert(config_set(&cfg, "hotkey-rewind-fast-1", "pad lefttrigger"));
+    assert(config_set(&cfg, "hotkey-step-back-1", "pad dpleft"));
+    assert(config_set(&cfg, "hotkey-step-forward-1", "pad dpright"));
+    assert(config_set(&cfg, "hotkey-quick-save-1", "none"));
+    assert(config_set(&cfg, "hotkey-quick-load-1", "key F2"));
+    assert(config_set(&cfg, "hotkey-state-slot-1", "pad rightstick"));
+    assert(config_set(&cfg, "hotkey-state-rate-1", "key \\"));
+    assert(config_set(&cfg, "hotkey-state-rate-2", "pad leftstick"));
     assert(config_set(&cfg, "menu-confirm-1", "none") && !cfg.map[LINK_MAP_MENU][LINK_MENU_CONFIRM][0].device);
     assert(config_set(&cfg, "port-1-map-analog-steer-1", "pad-1 leftx"));
     assert(!config_set(&cfg, "port-1-map-analog-steer-2", "pad-1 leftx-"));
@@ -765,7 +881,9 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "port-2-map-drop-1", "device-9 Keypad Enter"));
     assert(cfg.map[1][RACE_DROP][0].device == MAP_DEVICE_FIRST + 8 &&
            cfg.map[1][RACE_DROP][0].code == SDL_SCANCODE_KP_ENTER && !cfg.map[1][RACE_DROP][1].device);
-    assert(config_set(&cfg, "language", "2") && config_set(&cfg, "gpu-adapter", "0"));
+    const char invalid_language[] = {'1' + SHIP_LANGUAGE_ROWS, 0};
+    assert(!config_set(&cfg, "language", invalid_language));
+    assert(config_set(&cfg, "language", "6") && config_set(&cfg, "gpu-adapter", "0"));
     assert(config_update_page(&cfg, 20000) == UPDATE_CONSENT);
     assert(config_set(&cfg, "startup-updates", "off") && config_update_page(&cfg, 20000) == 0);
     assert(config_set(&cfg, "startup-updates", "on") && config_set(&cfg, "last-update-check", "20000"));
@@ -777,7 +895,9 @@ static void test_config(const char *directory)
     assert(config_set(&cfg, "c-vsync", "off") && config_set(&cfg, "r-vsync", "on"));
     assert(config_set(&cfg, "c-fps", "uncapped") && config_set(&cfg, "c-sim-steps", "8"));
     assert(config_set(&cfg, "r-fps", "120") && config_set(&cfg, "r-sim-steps", "2"));
-    assert(!config_set(&cfg, "c-custom-resolution", "2x") && !cfg.has_custom[TIMING_C]);
+    assert(!config_set(&cfg, "c-custom-resolution", "17x") && !cfg.has_custom[TIMING_C]);
+    assert(!config_set(&cfg, "c-custom-box", "2x"));
+    assert(config_set(&cfg, "c-custom-resolution", "16x"));
     assert(!config_set(&cfg, "r-custom-sim-steps", "9") && !cfg.has_custom[TIMING_R]);
     assert(config_set(&cfg, "c-custom-fps", "60") && config_set(&cfg, "c-custom-sim-steps", "3"));
     assert(config_set(&cfg, "r-custom-resolution", "12x") && config_set(&cfg, "r-custom-box", "3x"));
@@ -794,6 +914,7 @@ static void test_config(const char *directory)
     assert(custom->resolution == 12 && custom->box == 3 && custom->vsync == R_VSYNC_REQUIRED);
     assert(custom->draw_distance == video_preset(VIDEO_MODERN).draw_distance);
     assert(loaded.custom[TIMING_C].steps == 3 && loaded.custom[TIMING_C].fps == R_FPS_60);
+    assert(loaded.custom[TIMING_C].resolution == 16);
     assert(loaded.view.cells[0].classic && !loaded.view.cells[0].r);
     const VideoProfile *t = &loaded.video[timing_profile(&loaded.view)];
     assert(t->fps == R_FPS_UNCAPPED && t->steps == 8 && t->color == COLOUR_TRUE);
@@ -819,7 +940,7 @@ static void test_config(const char *directory)
     assert(loaded.rumble[0] && !loaded.rumble[1]);
     assert(loaded.touch_overlay == TOUCH_OVERLAY_OFF && loaded.touch_digital);
     assert(loaded.osd_mode == OSD_CURRENT);
-    assert(loaded.language == 2 && loaded.gpu_adapter == -1);
+    assert(loaded.language == 6 && loaded.gpu_adapter == -1);
     assert(link_original_music_track(&loaded.original) == 65538);
     profile = fopen(config_default_path(), "r");
     assert(profile);
@@ -1016,7 +1137,8 @@ static void test_replay(const char *directory)
         if (settings.input_devices & LINK_INPUT_MAPPINGS) {
             menu.kind = LINK_BIND_MAP;
             menu.port = LINK_MAP_HOTKEYS;
-            menu.action = LINK_HOTKEY_SCREENSHOT;
+            menu.action = LINK_HOTKEY_STATE_RATE;
+            strcpy(menu.map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_STATE_RATE][0], "BACKSLASH");
             strcpy(menu.map_labels[LINK_MAP_PLAYER_2][LINK_MAP_STEER][2], "RIGHT X");
         }
         if (!legacy) demo_record_input_menu(d, &menu);
@@ -1053,6 +1175,28 @@ static void test_replay(const char *directory)
         assert(link_settings_brakes(&cursor.settings, 1) == 5);
         demo_close(d);
     }
+    /* Old exact recordings used a shorter stride between all four mapping pages. */
+    FILE *old = fopen(path, "w");
+    assert(old && fprintf(old, "session 1 0 0 0 0 0 0 0 0 0 %u\ncontrols ",
+                          layouts[sizeof layouts / sizeof *layouts - 1]) > 0);
+    const unsigned char labels[LINK_MAP_PAGES][15][LINK_MAP_SLOTS][LINK_INPUT_LABEL] = {
+        [LINK_MAP_PLAYER_2][LINK_MAP_STEER][2] = "RIGHT X",
+        [LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0] = "F12",
+        [LINK_MAP_MENU][LINK_MENU_CONFIRM][1] = "CROSS",
+    };
+    for (size_t i = 0; i < offsetof(LinkInputMenu, map_labels); ++i) fputs("00", old);
+    for (size_t i = 0; i < sizeof labels; ++i) fprintf(old, "%02x", ((const unsigned char *)labels)[i]);
+    assert(fputs("\nhold 0 1\n", old) >= 0 && fclose(old) == 0);
+    Demo *previous = demo_load(path, error, sizeof error);
+    DemoCursor replay = {0};
+    assert(previous && demo_pad(previous, &replay, PHASE_ELSEWHERE, 0) == 0);
+    const LinkInputMenu *menu = replay.input_menu;
+    assert(menu && menu->legacy_hotkeys);
+    assert(!strcmp(menu->map_labels[LINK_MAP_PLAYER_2][LINK_MAP_STEER][2], "RIGHT X"));
+    assert(!strcmp(menu->map_labels[LINK_MAP_HOTKEYS][LINK_HOTKEY_SCREENSHOT][0], "F12"));
+    assert(!strcmp(menu->map_labels[LINK_MAP_MENU][LINK_MENU_CONFIRM][1], "CROSS"));
+    demo_close(previous);
+
     const LinkInputMenu unsafe[] = {
         {.devices = {"\xc3\xa9"}},
         {.kind = LINK_BIND_MAP, .port = LINK_MAP_PAGES},
@@ -1087,6 +1231,7 @@ int main(void)
     test_keyboards();
     test_e_mode_chord();
     test_gamepad_capture();
+    test_steam_controller();
     test_gamepad_labels();
     test_trigger_feedback();
     test_rumble();

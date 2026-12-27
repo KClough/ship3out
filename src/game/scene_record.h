@@ -20,10 +20,28 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The console GPUs consume the ordering table directly. Only the explicit
+ * DS recorder benchmark needs the desktop scene publication path. */
+#if defined(SHIP_PSX) || (defined(SHIP_DS) && !defined(DRV_SCENE_RECORD))
+#define SHIP_SCENE_RECORDER 0
+#else
+#define SHIP_SCENE_RECORDER 1
+#endif
+
+#if !SHIP_SCENE_RECORDER && !defined(SHIP_SCENE_IMPLEMENTATION)
+enum { SHIP_SCENE_AVAILABLE = 0, ship_scene_on = 0, ship_scene_classic = 0,
+       ship_scene_classic_full = 0, ship_scene_classic_live = 0 };
+#else
+#ifdef SHIP_NO_DISPLAY
+enum { SHIP_SCENE_AVAILABLE = 0 };
+#else
+enum { SHIP_SCENE_AVAILABLE = 1 };
+#endif
 extern bool ship_scene_on;
 extern bool ship_scene_classic; /* capture the geometry Classic actually submits */
 extern bool ship_scene_classic_full; /* extend presentation only, never retail stamps */
 extern bool ship_scene_classic_live; /* a race view with substep presentation */
+#endif
 /* Annotate only the presentation copy. Packet addresses never cross the link. */
 void ship_scene_classic_replace(const void *first, const void *end);
 void ship_scene_classic_patch(const void *packet, unsigned kind, unsigned index);
@@ -51,6 +69,8 @@ typedef struct {
 void ship_scene_enable(uint32_t draw_distance);
 /* The window drops what it holds; every scene is new to it again. */
 void ship_scene_reset(void);
+bool ship_scene_memory(bool (*visit)(void *, void *, size_t), void *ctx);
+void ship_scene_rewind(void);
 /* Retire past scenes without publishing; return the recorder error, if any. */
 const char *ship_scene_defer(uint32_t shown);
 /* The classic draws of waiting scene `serial` were made after all. */
@@ -71,8 +91,27 @@ bool ship_scene_eager_world(void);
 uint32_t ship_scene_geometry_revision(void);
 void ship_scene_prepare_scenery(void (*record)(const void *), const void *context);
 SceneEffect *ship_scene_billboard_cache(size_t count, bool *initialize);
+/* Cached DS geometry still needs invalidation with no scene consumer. */
+#ifdef SHIP_DS3D
+enum { SHIP_TRACK_REVISIONS = 1 };
+#else
+enum { SHIP_TRACK_REVISIONS = SHIP_SCENE_AVAILABLE };
+#endif
 void ship_scene_geometry_changed(const TrackFace *floor);
-extern uint32_t ship_scene_point_revision[UINT16_MAX + 1];
+#ifdef SHIP_DS3D
+/* F and G form a contiguous 32 KiB LCDC window. Sharing a revision
+ * between points can force an extra rebuild, never hide a newer edit. */
+#define SHIP_SCENE_POINT_REVISIONS 8192u
+extern uint32_t *const ship_scene_point_revision;
+#else
+#ifdef SHIP_DS
+#define SHIP_SCENE_POINT_REVISIONS 16384u
+#else
+#define SHIP_SCENE_POINT_REVISIONS (UINT16_MAX + 1u)
+#endif
+extern uint32_t ship_scene_point_revision[SHIP_SCENE_POINT_REVISIONS];
+#endif
+#define SHIP_SCENE_POINT_REVISION(i) ship_scene_point_revision[(uint16_t)(i) % SHIP_SCENE_POINT_REVISIONS]
 /* The slot is stable within one circuit. Only strips have a live face;
  * triangles supply a fixed material including native subdivision flags. */
 void ship_scene_track(size_t count, size_t slot, uint32_t id, uint32_t revision,
@@ -96,6 +135,18 @@ typedef struct {
     unsigned direction;
     int32_t eye[3];
 } ShipWorldSample;
+
+/* A paused redraw visits only closed records. The world span is replaced
+ * using its original visibility sample; the live recorder stays open. */
+typedef struct {
+    const uint8_t *records;
+    size_t bytes, world_first, world_end;
+    const ShipWorldSample *sample;
+    const SceneView *view;
+} ShipFrozenView;
+void ship_scene_frozen_emit(const void *record, size_t bytes);
+bool ship_scene_frozen(uint32_t serial, uint32_t distance, void (*draw)(const ShipFrozenView *),
+                       SceneField *field, const uint8_t **records, size_t *bytes);
 void ship_scene_world_begin(const Section *section, unsigned direction);
 void ship_scene_world_end(void);
 const ShipWorldSample *ship_scene_world_sample(uint32_t serial, unsigned view);
@@ -139,6 +190,8 @@ void ship_scene_hud_digits(const SceneHudDigits *digits);
 void ship_scene_overlay_check(const SceneEffectCamera *view, const int16_t anchor[3],
                              uint32_t classic_xy, const char *site);
 bool ship_scene_check_projection(void);
+/* The camera and scene must remain bound through submission. */
+bool ship_scene_replaces_world(void);
 void ship_scene_projection(uint32_t expected, uint32_t actual, const char *site);
 void ship_scene_world_projection(const int32_t xyz[3], uint32_t actual, const char *site);
 void ship_scene_camera(const ShipSceneCamera *camera);              /* ship_game_render_world */
@@ -159,8 +212,10 @@ typedef struct {
     unsigned skies;
     ShipClassicSky sky[2];
 } ShipClassicPicture;
+/* Returns a TV source that must be drawn now for exact checkpoints. */
 uint32_t ship_scene_retain_view(const OT_TYPE *head, const ShipSkyProjection *sky, const GridPrimitiveSet *grid);
 const ShipClassicPicture *ship_scene_picture(uint32_t serial, int origin[2], bool *skipped);
+uint32_t ship_scene_feedback_source(void);
 /* ship_frame_barrier: `display` queued, so the open scene closes; returns
  * its serial, or 0 for a scene not recorded whole. */
 uint32_t ship_scene_close(const DISPENV *display);

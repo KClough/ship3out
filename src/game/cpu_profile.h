@@ -5,13 +5,16 @@
 #include <stdbool.h>
 #include <string.h>
 #include <time.h>
+#ifdef SHIP_PSX
+#include <libetc.h>
+#endif
 
 /* Active service elapsed time, not CPU utilization. Only G's machine thread
  * changes this state. Raster helpers are included in their caller's elapsed
  * raster phase, never added a second time as parallel CPU work. */
 typedef enum {
     SHIP_CPU_GAME, SHIP_CPU_PHYSICS, SHIP_CPU_GRAPHICS, SHIP_CPU_RASTER,
-    SHIP_CPU_SCENE, SHIP_CPU_AUDIO, SHIP_CPU_REPLY, SHIP_CPU_PHASES,
+    SHIP_CPU_SCENE, SHIP_CPU_AUDIO, SHIP_CPU_REPLY, SHIP_CPU_VISIT, SHIP_CPU_PHASES,
 } ShipCpuPhase;
 
 typedef struct {
@@ -25,9 +28,13 @@ extern ShipCpuProfile ship_cpu_profile;
 
 static inline uint64_t ship_cpu_now(void)
 {
+#ifdef SHIP_PSX
+    return (uint32_t)VSync(-1) * UINT64_C(20000000);
+#else
     struct timespec time;
     clock_gettime(CLOCK_MONOTONIC, &time);
     return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
+#endif
 }
 
 static inline ShipCpuPhase ship_cpu_enter(ShipCpuPhase phase)
@@ -82,6 +89,7 @@ static inline void ship_cpu_finish(LinkCpuProfile *out)
         .samples = 1,
         .game_ns = values[SHIP_CPU_GAME], .physics_ns = values[SHIP_CPU_PHYSICS],
         .graphics_ns = values[SHIP_CPU_GRAPHICS], .raster_ns = values[SHIP_CPU_RASTER],
+        .visit_ns = values[SHIP_CPU_VISIT],
         .scene_ns = values[SHIP_CPU_SCENE],
         .audio_ns = values[SHIP_CPU_AUDIO], .reply_ns = values[SHIP_CPU_REPLY],
     };

@@ -8,8 +8,10 @@
 #include "frame.h"
 #include "frame_present.h"
 #include "racer_runtime.h"
+#include "racer_projection.h"
 #include "loading_screen.h"
 #include "game_race.h"
+#include "hud_widgets.h"
 #include "frontend_race.h"
 #include "sound_engine.h"
 #include "sound_music.h"
@@ -19,10 +21,15 @@
 #include "startup_services.h"
 #include "text_resources.h"
 #include "nfe_runtime.h"
+#include "race_session.h"
 #include "challenge_result.h"
 #include "port_settings.h"
 #include "text_input.h"
 #include "motion_step.h"
+#include "race_schedule.h"
+#ifndef SHIP_PSX
+#include "race_reports.h"
+#endif
 #include "wipe/scene.h"
 
 /* Retail temp heap 80010000..800e2d00 (its 80053dc8 prefix holds startup
@@ -30,25 +37,105 @@
  * records and packets are wider (a race's FT4 pools alone outgrow the retail
  * span) and native has no 2 MB map, so both are sized generously. The temp
  * heap's extra 128 KiB holds PAL 2X-8X's wider event ring (effects.h). */
+#ifndef SHIP_HEAP_TEMP_OVERRIDE
 enum {
+#ifdef SHIP_PSX
+    /* The CD window grows from the front, opposite resident course data.
+     * Both frame pages live in the main heap, including split play. */
+    SHIP_GAME_TEMP_BYTES = 0xa4000,
+    SHIP_GAME_MAIN_BYTES = 0x4e000,
+#else
     SHIP_GAME_TEMP_BYTES = 0x220000,
     SHIP_GAME_MAIN_BYTES = 0x400000,
+#endif
 };
+#else
+/* A small target (the DS) sizes both heaps from its measured peaks. */
+enum {
+    SHIP_GAME_TEMP_BYTES = SHIP_HEAP_TEMP_OVERRIDE,
+    SHIP_GAME_MAIN_BYTES = SHIP_HEAP_MAIN_OVERRIDE,
+};
+#endif
 
 typedef struct {
+    ShipOrderingTag ot[2][1074];
+    uint8_t packets[2][81920];
+} ShipBootPages;
+
+/* The console reuses the course arena for CD transfers. */
+typedef struct {
+#ifdef SHIP_PSX
+    uint8_t *temp_heap;
+    uint32_t temp_bytes;
+#else
+    _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
+    _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
+#endif
+} ShipGameHeaps;
+
+struct ShipGame;
+typedef void (*ShipDrawAudit)(const struct ShipGame *, const char *stage, bool entering);
+
+#ifdef SHIP_LAB
+/* Optional native replay trace, sampled after pad selection and calibration. */
+typedef struct {
+    uint64_t pad[2];
+    uint32_t brakes;
+    int32_t polls;
+    unsigned latch;
+} ShipInputAudit;
+#endif
+
+/* Supplied by the interactive application. The simulator has no host. */
+typedef struct {
+    ShipDisplay display;
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
+    ShipBootPages boot;
+#endif
+    ShipFrame frame;
+    ShipFramePresentation presentation;
+    ShipControllerDriver controller;
+    ShipResourceRuntime resources;
+    ShipLoadingScreen loading;
+    OT_TYPE *resource_tables[2];
+    uint8_t view_status[2];
+    ShipFontResources fonts;
+    POLY_FT4 text_packets[SHIP_TEXT_PACKETS];
+    ShipRenderer renderer;
+    ShipGameRenderer game_renderer;
+    ShipFrontendRuntime frontend;
+    _Alignas(8) uint8_t spu_records[129 * 8];
+    uint8_t *texture_images[400];
+    ShipHudQuads hud_quads;
+    ShipRaceVisual race_visual;
+    ShipRaceSignals signals;
+#if SHIP_SCENE_RECORDER
+    ShipSceneSignals scene_signals;
+    ShipFullEffects full_storage;
+#endif
+    ShipDrawAudit audit;
+#ifdef SHIP_LAB
+    ShipInputAudit *input_audit;
+#endif
+} ShipGameHost;
+
+typedef struct ShipGame {
+    ShipGameHost *host;
+    ShipGameHeaps *heaps;
+    ShipRaceSession session;
+    ShipViewport views[3][2]; /* local players and overlay, two page identities */
+    bool fixed_race; /* explicit detached timing policy */
     /* Disc-backed files replace CdInit and the CD callbacks. */
     char root[1024];
     ShipFiles files;
     ShipDisc disc;
     ShipExecutableData executable;
 
-    ShipDisplay display;
-    ShipOrderingTag ot[2][1074];
-    uint8_t packets[2][81920];
-    ShipFrame frame;
-    ShipFramePresentation presentation;
     ShipControllerPoll poll;
-    ShipControllerDriver controller;
+    ShipRaceClock race_clock; /* saved alongside the input latch in race_memory */
+#ifndef SHIP_PSX
+    ShipRaceReports reports;
+#endif
     ShipControlMap controls;
     bool immediate_race_input;
     ShipMotionStep motion_step;
@@ -60,7 +147,6 @@ typedef struct {
     uint32_t motion_weapons; /* weapon records whose PAL update flew phase 0 */
 
     ShipSoundState sound;
-    _Alignas(8) uint8_t spu_records[129 * 8];
     uint8_t *samples[65];
     ShipSoundSpatial spatial;
     ShipSoundGeometry sound_geometry;
@@ -92,28 +178,21 @@ typedef struct {
 
     /* Persistent startup resources (80104ac4, 8012482c). */
     QuadTextureResource *texture_table[(0x801a5810 - 0x801a4b90) / 4];
-    uint8_t *texture_images[400];
     TexturePositionPair alternate_palettes[60];
     RandomEntry random_entries[32];
     EventScript droid;
     ShipTextureStore textures;
     ShipTextureBatch texture_batch;
-    ShipResourceRuntime resources;
-    ShipLoadingScreen loading;
-    OT_TYPE *resource_tables[2];
-    uint8_t view_status[2];
-    ShipFontResources fonts;
     ShipHudResources hud;
-    POLY_FT4 text_packets[900];
     ShipStartupModels models;
     ShipAnimationAssets animations;
     ShipStartupAssets assets;
 
-    ShipRenderer renderer;
-    ShipGameRenderer game_renderer;
-    Gte gte;                    /* One geometry context for SDK and game. */
+    Gte sim_gte;                /* Race arithmetic; never projection or particle scratch. */
+    Gte view_gte;               /* Authored player visibility, independent of the output lens. */
+    Gte gte;                    /* SDK, resource construction and presentation. */
     Gte *previous_gte;
-    ShipHudPackets hud_packets;
+    ShipHudFlash hud_flash;
     ShipRacerRuntime racers;
     ShipLanguageResources language;
     int32_t display_mode;
@@ -122,51 +201,119 @@ typedef struct {
     int32_t text_shade;          /* 80173f9c */
     /* Frontend record colour cursor 8017be9c. */
     uint32_t record_color;
-    ShipFrontendRuntime frontend;
     ShipGameRace race;
     ShipPortSettings port_settings;
     /* A race demo resumes via the normal pause exit, never by sending menu buttons.
      * `updates` counts the pause updates within this ask, `resumed` is its exit. */
     struct {
-        bool blind, watching, director, hide_hud;
+        bool blind, watching, director, hide_hud, hide_music_title, practice;
         bool save_requested, save_offered;
+        bool native_replay, replay_requested;
         uint32_t save_status;
         uint32_t updates;
         LinkRaceResume resume, resumed;
     } race_menu;
     ShipTextInput text;         /* typed keys an editor has not taken yet */
-    _Alignas(16) uint8_t temp_heap[SHIP_GAME_TEMP_BYTES];
-    _Alignas(16) uint8_t main_heap[SHIP_GAME_MAIN_BYTES];
 } ShipGame;
+
+/* Audit both sides of the handoff and individual producers inside draw.
+ * Bodies must not exit early. */
+#if defined(SHIP_NO_DISPLAY) || defined(SHIP_PSX)
+#define SHIP_EMIT(g, label, ...) do { __VA_ARGS__; } while (0)
+#else
+#define SHIP_EMIT(g, label, ...) do { \
+    const ShipGame *const source_ = (g); \
+    const ShipDrawAudit audit_ = source_->host ? source_->host->audit : NULL; \
+    if (audit_) audit_(source_, label, true); \
+    __VA_ARGS__; \
+    if (audit_) audit_(source_, label, false); \
+} while (0)
+#endif
+
+/* The standalone link has no packet producers. In the application the
+ * visual owner also determines whether this update records a picture. */
+static inline bool ship_game_capturing(const ShipGame *game)
+{
+#ifdef SHIP_NO_DISPLAY
+    (void)game;
+    return false;
+#else
+    return game->race.visual != NULL;
+#endif
+}
+
+static inline ShipFullEffects *ship_game_full_effects(const ShipGame *game)
+{
+    return game->race.signals ? game->race.signals->full_effects : NULL;
+}
+
+/* One latched logical input per player. Source storage need only survive
+ * the call: decoding and edge detection belong to the simulation. */
+typedef struct {
+    const uint8_t *pad[2];
+    uint16_t brakes[2];
+    int32_t polls;
+} ShipRaceInput;
+
+typedef enum { SHIP_RACE_STAY, SHIP_RACE_LEAVE, SHIP_RACE_RESET } ShipRaceExit;
+typedef struct {
+    ShipRaceExit exit;
+    bool running, substep_actions, finished, classified;
+} ShipRaceTick;
+
+/* No waiting or submission in these calls. The host supplies the clock at
+ * the two retail sampling boundaries, which can straddle a controller poll. */
+void ship_game_race_begin_tick(ShipGame *);
+bool ship_game_race_controls(ShipGame *, const ShipRaceInput *);
+ShipRaceTick ship_game_race_tick(ShipGame *, int32_t (*clock)(ShipGame *));
+bool ship_game_race_can_step(const ShipGame *);
+typedef enum { SHIP_STEP_SKIP, SHIP_STEP_SAMPLE, SHIP_STEP_CAMERA, SHIP_STEP_MOTION } ShipRacePhase;
+ShipRacePhase ship_game_race_phase(const ShipGame *, const ShipRaceTick *);
+void ship_game_race_clear_delay(ShipGame *);
+bool ship_game_race_frame(ShipGame *, ShipRaceTick *);
+#ifdef SHIP_PSX
+bool ship_game_race_complete(ShipGame *, bool skip_scene, void (*before_submit)(unsigned), unsigned update);
+#else
+struct ShipRaceOutput;
+ShipRaceCommit ship_game_race_plan(const ShipGame *, unsigned update, unsigned early, ShipRaceBoundary);
+bool ship_game_race_complete(ShipGame *, const struct ShipRaceOutput *, ShipRaceCommit);
+bool ship_game_race_present(ShipGame *, bool skip_scene, ShipRaceCommit);
+#endif
+int32_t ship_game_race_clock(ShipGame *);
 
 static inline bool ship_game_race_substep_actions(const ShipGame *game)
 {
-    return game->frame.fixed_race && game->motion_step.count > 1 &&
+    return game->fixed_race && game->motion_step.count > 1 &&
            game->immediate_race_input && game->race.playback_mode == 1 && !game->frontend_result;
 }
 
 const char *ship_settings_title(const ShipGame *, ShipSettingsPage);
+void ship_game_step_language(ShipGame *, int direction, bool paused);
 ShipSettingsAction ship_port_settings_input(ShipGame *, ShipSettingsPage, const ShipMenuInput *, bool paused);
 void ship_port_settings_draw(const ShipGame *, ShipSettingsPage, ShipExtendedTextRenderer *, const ShipMenuText *pause);
 void ship_port_settings_hint(const ShipGame *, ShipExtendedTextRenderer *, bool paused, int x, int y, int color);
 
 bool ship_game_save_exists(void);
 ShipSaveStatus ship_game_save(ShipGame *game, bool write);
+void ship_game_autoload(ShipGame *game);
+#ifndef SHIP_PSX
+#ifndef SHIP_DS
 /* With frontend.card_auto: the card save carries only the player names and
  * progress; its settings stay as they were, or as retail defaults in a new
  * save. ship_game_card_defaults takes those defaults before ship3out.cfg's
  * options apply; the first front end loads the save; ship_game_autosave
  * writes it whenever names or progress change. False when a write failed. */
 void ship_game_card_defaults(const ShipGame *game);
-void ship_game_autoload(ShipGame *game);
+#endif
 bool ship_game_autosave(const ShipGame *game);
+#endif
 
 /* Opens `assets` (manifest.txt and files/) and applies retail initialized
  * data. The game must stay at this address: frame and controller bind it. */
-bool ship_game_open(ShipGame *game, const char *assets);
+bool ship_game_open(ShipGame *game, ShipGameHost *host, const char *assets);
 /* With image, use it instead of extracted assets. Takes ownership and clears
  * *image even on failure. For this case assets may be NULL. */
-bool ship_game_open_source(ShipGame *game, const char *assets, ShipDisc *image);
+bool ship_game_open_source(ShipGame *game, ShipGameHost *host, const char *assets, ShipDisc *image);
 void ship_game_close(ShipGame *game);
 /* Main through language selection, before the first boot movie (80115f34).
  * Starts the G clock's audio with CD-DA; music_seed 0 uses the PAL counter. */
@@ -193,6 +340,7 @@ void ship_game_frontend_open(ShipGame *game);
 void ship_game_frontend_begin(ShipGame *game);
 /* Rebuilds the same page bank after language selection without reloading assets. */
 void ship_game_frontend_pages_refresh(ShipGame *game);
+void ship_game_frontend_apply_controls(ShipGame *, const uint8_t *bindings);
 /* Continues MainFeLoop through its textures, pad sample, icons, text and
  * editable controls; leaves the resource/scene/sound finish to its caller. */
 void ship_game_frontend_assets(ShipGame *game);
@@ -249,6 +397,7 @@ void ship_game_race_scene(ShipGame *game);
 void ship_game_race_setup(ShipGame *game);
 /* 80124954: release race resources and restore persistent menu ownership. */
 void ship_game_race_unload(ShipGame *game);
+void ship_game_race_leave(ShipGame *game, bool reset_session);
 /* Drain the race's render queue and transition back to loading. */
 void ship_game_race_exit(ShipGame *game, bool reset_session);
 /* 80116128 after MainFeLoop: 80102770's progress reset; round 0. */
@@ -260,7 +409,8 @@ bool ship_game_race_next(ShipGame *game);
 /* 8012268c's outer-loop prefix: 8012bb58 restart, animation/droid restore,
  * recording begin/restart, marker clear, challenge start and collision mode,
  * up to its first frame (80134c80). The challenge-class branch aborts. */
-void ship_game_race_restart(ShipGame *game, int32_t mode);
+void ship_game_race_reset(ShipGame *game, int32_t mode, int32_t poll_clock);
+void ship_game_race_restart(ShipGame *game, int32_t mode, int32_t poll_clock);
 /* One race frame's input phase: feedback lanes, frame clock, music, output
  * and particle free lists, effect banks, controller history (speed_scale),
  * control decode/recording (801344f8) and the attract-mode idle exit.
@@ -269,40 +419,35 @@ bool ship_game_race_frame_input(ShipGame *game);
 void ship_game_race_simulation_init(ShipGame *);
 void ship_game_race_frame_ships(ShipGame *);
 /* Phase 1..count-1 of the players' and AI ships' motion. False when no ship moved. */
+bool ship_game_race_integrate(ShipGame *, unsigned phase, const ShipRaceInput *);
 bool ship_game_race_substep(ShipGame *, unsigned phase);
 /* steps: the published substeps per PAL update (a replay's may exceed motion_step's). */
-void ship_game_watch_draw(ShipGame *, bool begin);
-void ship_game_race_motion(ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
-void ship_game_race_frame_progress(ShipGame *);
-void ship_game_race_frame_finish(ShipGame *);
+void ship_game_watch_prepare(const ShipGame *);
+void ship_game_race_motion(const ShipGame *, SceneRaceMotion *, SceneRaceMotion *anchor, unsigned phase, unsigned steps);
+void ship_game_race_frame_progress(ShipGame *, int32_t poll_clock);
+bool ship_game_race_frame_finish(ShipGame *); /* a completed trial needs saving */
+void ship_game_race_event_time(ShipGame *, int32_t poll_clock);
 void ship_game_race_frame_post(ShipGame *);
 void ship_game_race_frame_effects(ShipGame *);
 void ship_game_race_frame_world(ShipGame *);
-/* False after the countdown's real race-exit teardown; no view may follow. */
-bool ship_game_race_frame_presentation(ShipGame *);
-void ship_game_race_view_begin(ShipGame *);
-void ship_game_race_view_prepare(ShipGame *, int32_t index);
-void ship_game_race_view_hud(ShipGame *, int32_t index);
-void ship_game_race_view_ships(ShipGame *, int32_t index);
-void ship_game_race_view_shadows(ShipGame *);
-void ship_game_race_view_trails_update(ShipGame *, int32_t index, bool first);
-void ship_game_race_view_controller(ShipGame *, int32_t index);
+void ship_game_race_publish_world(ShipGame *);
+ShipRaceExit ship_game_race_frame_feedback(ShipGame *, uint8_t *actuators);
+void ship_game_race_view_begin(const ShipGame *);
+typedef struct { int32_t first, second; } ShipEnginePair;
+void ship_game_race_engine_sound(ShipGame *, int32_t view, ShipEnginePair engines);
 void ship_game_race_pause(ShipGame *);
 void ship_game_race_results(ShipGame *);
 /* 8012c100 from 8012ba1c: the countdown's two text lines (0x109, 0xea). */
-void ship_game_race_countdown_text(ShipGame *);
+void ship_game_race_countdown_text(const ShipGame *);
 /* The playing track's "ARTIST - TITLE" along the bottom edge after the fly-by
  * starts; RUNNING false under the pause menu. */
-void ship_game_race_music_banner(ShipGame *, bool running);
-void ship_game_race_view_droid(ShipGame *);
-void ship_game_race_view_notifies(ShipGame *);
-void ship_game_race_view_effects(ShipGame *);
+void ship_game_race_music_banner(const ShipGame *, bool running);
 /* PAL 2X-8X: R's effects at substep `phase`, drawn again from copies through
  * each view's PAL pass into the recorder's substep block. Writes no game
  * state. */
 void ship_game_race_step_effects(ShipGame *, const SceneRaceMotion *);
 /* PAL 2X-8X: each ship's world trail point at substep `phase`. */
-void ship_game_race_step_trails(ShipGame *, unsigned phase);
+void ship_game_race_step_trails(const ShipGame *, unsigned phase);
 /* The detached replay's rate for the coming update, including its autopilot coast. */
 unsigned ship_game_race_replay_steps(const ShipGame *);
 /* PAL 2X-8X: historical exhaust ribbons through the ships' substep points. */
@@ -310,9 +455,8 @@ void ship_game_race_step_view_trails(const ShipGame *, const ViewCamera *, unsig
 /* Wet-track lights at the substep's ship and camera poses. */
 void ship_game_race_scene_reflections(const ShipGame *, ShipEffects *, const ShipRaceStepView *,
                                       const int32_t eye[3], const Section *eye_section, unsigned phase);
-void ship_game_race_view_trails_draw(ShipGame *);
-void ship_game_race_view_tail(ShipGame *, int32_t index);
-void ship_game_race_view_flush(ShipGame *);
+void ship_game_race_view_trails_draw(const ShipGame *, const ShipTrailFrame *);
 void ship_game_race_view_submit(ShipGame *, int32_t index);
+void ship_game_race_listeners(ShipGame *);
 bool ship_game_race_frame_end(ShipGame *);
 #endif

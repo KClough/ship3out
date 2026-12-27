@@ -3,11 +3,12 @@
 
 #include <stdbool.h>
 #include "wipe/link.h"
+#ifndef SHIP_PSX
+#include "frontend_language.h"
+#endif
 
 /* The flat page is part of older native recordings' input contract. */
 enum { SHIP_PORT_SETTINGS_FRONT_ROW = 7 };
-#define SHIP_PORT_SETTINGS_TITLE "PORT SETTINGS"
-#define SHIP_SETTINGS_MISC_TITLE "MISC SETUP"
 
 typedef enum {
     SHIP_SETTINGS_LEGACY, SHIP_SETTINGS_OPTIONS, SHIP_SETTINGS_AUDIO, SHIP_SETTINGS_VIDEO,
@@ -35,14 +36,18 @@ typedef struct {
     uint32_t adapter_edit;  /* cycling requested this index, or LINK_ADAPTER_NONE */
     LinkKeyLabel key_label;
     unsigned key_button, key_command;
+#ifndef SHIP_PSX
     LinkInputMenu input_menu;
+#endif
     int32_t update;
     LinkInputCommand input_command;
     uint8_t music_source_status;
+#ifndef SHIP_PSX
     LinkMusicPicker music_picker;
     uint8_t music_picker_revision;   /* the list and focus the marquee has run on */
     uint32_t music_picker_selected;
     unsigned music_picker_fields;
+#endif
     unsigned music_scroll_fields;
     unsigned adapter_scroll_fields;
     uint8_t pad_preview, pad_preview_revision;
@@ -59,9 +64,22 @@ typedef struct {
     bool open, changed;
 } ShipPortSettings;
 
-static inline const char *ship_settings_controls_title(const ShipPortSettings *settings)
+/* Draw in the active language, not the host's saved startup choice. */
+static inline const char *ship_settings_category(const ShipPortSettings *settings, ShipSettingsPage page,
+                                                 unsigned language)
 {
-    return settings->values.input_devices & LINK_INPUT_CONTROL_SETUP ? "CONTROL SETUP" : "CONTROLLERS";
+    const bool setup = (settings->values.input_devices & LINK_INPUT_CONTROL_SETUP) != 0;
+#ifndef SHIP_PSX
+    ShipPortText key = page == SHIP_SETTINGS_MISC ? PORT_MISC :
+                       page == SHIP_SETTINGS_LEGACY ? PORT_LEGACY :
+                       setup ? PORT_CONTROLS : PORT_CONTROLLERS;
+    return ship_port_text(language, key);
+#else
+    (void)language;
+    if (page == SHIP_SETTINGS_MISC) return "MISC SETUP";
+    if (page == SHIP_SETTINGS_LEGACY) return "PORT SETTINGS";
+    return setup ? "CONTROL SETUP" : "CONTROLLERS";
+#endif
 }
 
 static inline bool ship_settings_name_editor(const ShipPortSettings *settings, ShipSettingsPage page)

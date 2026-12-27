@@ -9,11 +9,11 @@ _Static_assert(sizeof(ClassicTag)==sizeof(ShipOrderingTag) &&
     offsetof(ClassicTag,next)==offsetof(ShipOrderingTag,tag) &&
     offsetof(ClassicTag,words)==offsetof(ShipOrderingTag,len), "decoded packet tag ABI");
 
-static inline void classic_link_run(const ClassicPackets *list,const ClassicRun *run,ShipOrderingTag *ot)
+static inline void classic_link_run(uint8_t *packets,const ClassicRun *run,ShipOrderingTag *ot)
 {
-    ClassicTag *tail=(void *)(list->packets+run->last);
+    ClassicTag *tail=(void *)(packets+run->last);
     tail->next=getaddr(ot+run->bucket);
-    setaddr(ot+run->bucket,list->packets+run->first);
+    setaddr(ot+run->bucket,packets+run->first);
 }
 
 /* The native OT links stable packet addresses. Walk it in display order

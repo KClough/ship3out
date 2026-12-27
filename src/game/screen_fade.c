@@ -2,7 +2,7 @@
 #include "screen_overlay.h"
 #include "effects.h"
 #include "scene_overlay.h"
-void ship_screen_fade(ShipRenderer *renderer, ShipScreenOverlay *state, int32_t dither)
+void ship_screen_fade(ShipRenderer *renderer, const ShipScreenOverlay *state, int32_t next_value, int32_t dither)
 {
     if (state->value < 0) {
         return;
@@ -16,12 +16,18 @@ void ship_screen_fade(ShipRenderer *renderer, ShipScreenOverlay *state, int32_t 
     POLY_F4 *quad = ship_effect_flat_quad(renderer, xy, (CVECTOR){grey, grey, grey, 0}, 1);
     ship_renderer_link(renderer->ot, quad);
     ship_effect_drawmode(renderer, 0, 2, 0);
-    state->value = (int32_t)((uint32_t)state->value + (uint32_t)state->step);
+    const bool fading_in = state->step < 0;
     /* R samples this ramp at each detached phase; G still draws the PAL value. */
-    const uint8_t next = state->value < 0 ? 0 : state->value > 255 ? 255 : state->value;
+    const uint8_t next = next_value < 0 ? 0 : next_value > 255 ? 255 : next_value;
     const CVECTOR target = {next, next, next, 0};
     ship_overlay_flat_next(xy, (CVECTOR){grey, grey, grey, 0}, 2, true,
-                           state->step < 0 ? &target : NULL);
+                           fading_in ? &target : NULL);
+}
+
+void ship_screen_fade_advance(ShipScreenOverlay *state)
+{
+    if (state->value < 0) return;
+    state->value = (int32_t)((uint32_t)state->value + (uint32_t)state->step);
     const int outcome = state->value >= 256 ? 1 : state->value < 0 ? 2 : 0;
     if (outcome == 1) {
         state->step = (int32_t)(0u - (uint32_t)state->step);

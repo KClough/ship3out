@@ -31,9 +31,9 @@ static void lap_mark(Racer *racer, int32_t slot)
     } else abort();
 }
 
-void ship_race_timing(Ship *ships, ShipRaceTiming *ctx, int32_t marker_count)
+void ship_race_timing(Ship *ships, ShipRaceTiming *ctx, int32_t marker_count, int32_t poll_clock)
 {
-    ctx->clock = ship_controller_clock(ctx->poll, ctx->frame) / 10;
+    ctx->clock = poll_clock / 10;
     const CountdownState *state = ctx->countdown;
     if (state->halt == 1 && state->run_on == 0) {
         ctx->previous_clock = ctx->clock;

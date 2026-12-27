@@ -182,6 +182,16 @@ static void mix(Digest *d, const void *data, size_t size)
 
 static void motion(Digest *d, unsigned n)
 {
+    /* Check every signed residue, including the extreme whole deltas,
+     * against differences of cumulative displacements in wide arithmetic. */
+    for (unsigned count = 1; count <= 16; ++count)
+        for (unsigned phase = 0; phase < count; ++phase)
+            for (int i = 0; i < 32; ++i) {
+                const int32_t delta = i < 16 ? INT32_MIN + i : INT32_MAX - (i - 16);
+                const int64_t end = (int64_t)delta * (phase + 1) / count;
+                const int64_t start = (int64_t)delta * phase / count;
+                if (ship_motion_delta((ShipMotionStep){count, phase}, delta) != end - start) abort();
+            }
     for (unsigned i = 0; i < n; ++i) {
         const ShipMotionStep s = {step().count, 0};
         const ShipMotionStep at = {s.count, (unsigned)(next() % s.count)};

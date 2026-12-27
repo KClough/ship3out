@@ -1,28 +1,33 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "effects_internal.h"
 
-static void surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *section,
-                         VECTOR *position, CVECTOR color, bool record, uint32_t motion_key,
-                         const ShipTrackGlow *road)
+const TrackFace *ship_effect_surface_anchor(Gte *g, const Circuit *circuit, const Section *section, VECTOR *position)
 {
-    Gte *g = ctx->renderer->gte;
     section = ship_effect_near_section(section, *position);
     const TrackFace *face = &circuit->faces[section->face];
     while (!(face->flags & 1))
         ++face;
-    const TrackPoint *origin = &circuit->points[face->point[0]],
-                     *p1 = &circuit->points[face->point[1]], *p2 = &circuit->points[face->point[2]],
-                     *p3 = &circuit->points[face->point[3]];
+    const TrackPoint *origin = &circuit->points[face->point[0]];
     VECTOR plane = {origin->vx, origin->vy, origin->vz, 0};
     int32_t distance = ship_effect_plane_distance(g, plane, *position, face->normal);
     position->vx -= (int32_t)((uint32_t)distance * face->normal.vx) >> 12;
     position->vy -= (int32_t)((uint32_t)distance * face->normal.vy) >> 12;
     position->vz -= (int32_t)((uint32_t)distance * face->normal.vz) >> 12;
+    return face;
+}
+
+static void surface_glow(ShipEffects *ctx, const Circuit *circuit, const TrackFace *face,
+                         const VECTOR *position, CVECTOR color, bool record, uint32_t motion_key,
+                         const ShipTrackGlow *road)
+{
+    Gte *g = ctx->renderer->gte;
+    const TrackPoint *p1 = &circuit->points[face->point[1]], *p2 = &circuit->points[face->point[2]],
+                     *p3 = &circuit->points[face->point[3]];
     VECTOR side = {p1->vx - p2->vx, p1->vy - p2->vy, p1->vz - p2->vz, 0},
            forward = {p3->vx - p2->vx, p3->vy - p2->vy, p3->vz - p2->vz, 0};
     ship_effect_normalize(g, &side);
     ship_effect_normalize(g, &forward);
-    if (road && road->scene_ship) {
+    if (ship_scene_on && road && road->scene_ship) {
         /* Classic uses the single native receiver, not R's smoothed mesh. */
         const SceneEffect draw = {.kind = SCENE_EFFECT_ROAD_GLOW, .road = {
             .center = {position->vx, position->vy, position->vz}, .ship = road->scene_ship - 1,
@@ -94,6 +99,7 @@ static void surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *sect
              * point and normal in the unused fourth vertices of triangles 0,1. */
             if (ship_scene_classic_live && motion_key) {
                 if (i == 0) {
+                    const TrackPoint plane = circuit->points[face->point[0]];
                     draw.xyz[3][0] = plane.vx;
                     draw.xyz[3][1] = plane.vy;
                     draw.xyz[3][2] = plane.vz;
@@ -108,16 +114,20 @@ static void surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *sect
             ship_scene_effect_gte(g, &draw, (const uint32_t[]){screen[0], screen[i + 1], screen[next]}, "surface glow");
         }
     }
+#ifdef SHIP_DS3D
+    ship_effect_drawmode(ctx->renderer, ctx->dither, 1, depth);
+#endif
 }
 
-void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, Section *section,
-                              VECTOR *position, CVECTOR color, bool record, uint32_t motion_key)
+void ship_effect_surface_glow(ShipEffects *ctx, const Circuit *circuit, const TrackFace *face,
+                              const VECTOR *position, CVECTOR color, bool record, uint32_t motion_key)
 {
-    surface_glow(ctx, circuit, section, position, color, record, motion_key, NULL);
+    surface_glow(ctx, circuit, face, position, color, record, motion_key, NULL);
 }
 
-void ship_effect_road_glow(ShipEffects *ctx, const ShipTrackGlow *road, Section *section,
+void ship_effect_road_glow(ShipEffects *ctx, const ShipTrackGlow *road, const Section *section,
                            VECTOR *position, CVECTOR color)
 {
-    surface_glow(ctx, road->circuit, section, position, color, false, 0, road);
+    const TrackFace *face = ship_effect_surface_anchor(ctx->renderer->gte, road->circuit, section, position);
+    surface_glow(ctx, road->circuit, face, position, color, false, 0, road);
 }

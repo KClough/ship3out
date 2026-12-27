@@ -3,15 +3,14 @@
 #define SHIP_GAME_SOUND_INIT_H
 #include "sound_state.h"
 
-/* 80120c44. allocation_records is caller-owned, naturally aligned storage for
+/* 80120c44. Pass NULL for both driver and records for generation alone.
+ * For the SPU, allocation_records is caller-owned, naturally aligned storage for
  * 129 SDK SPU_MALLOC records (128 usable plus terminal), retained until the
  * next SDK allocator initialization. Original unreset game fields survive.
  * Approved G correction in this and common_volume: mask remains zero,
  * master modes are DIRECT, external volume/reverb/mix explicit inputs. */
-void ship_sound_initialize(ShipSoundState *sound, uint8_t mode, void *allocation_records);
-/* SpuCommonAttr ext fields. Retail never writes them, so the SDK commits
- * stack residue; G passes zero. Nonzero reverb/mix enable those inputs. */
-typedef struct { int16_t left, right; int32_t reverb, mix; } ShipSoundExternal;
+void ship_sound_initialize(ShipSoundState *sound, uint8_t mode,
+                           const ShipSoundDriver *driver, void *allocation_records);
 /* 801220ac: store low-byte master/CD levels, update real common attributes
  * and CdMix. Only mode exactly 1 selects the half-level mono matrix. */
 void ship_sound_common_volume(ShipSoundState *sound, int32_t left, int32_t right,

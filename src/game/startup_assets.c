@@ -34,7 +34,11 @@ void ship_roster_defaults(RosterEntry *entry, CodeState *codes,
         entry->startup_tag = 0x25345327;
         entry->music_selection = 1;
         entry->music_volume = entry->sfx_volume = entry->card_word_0c = entry->card_word_0e = 75;
+#ifdef SHIP_PSX
+        entry->mono_audio = 0;
+#else
         entry->mono_audio = 1;
+#endif
         entry->speed_class = 0;
     }
     entry->p2_rumble_enabled = entry->p1_rumble_enabled = entry->camera_preset = 1;
@@ -115,7 +119,7 @@ void ship_startup_weapons_load(ShipStartupModels *state)
     }
 }
 
-void ship_startup_assets_load(ShipStartupAssets *state)
+void ship_startup_assets_decode(ShipStartupAssets *state)
 {
     state->root = ship_view_allocate();
     if (!state->root) abort();
@@ -146,6 +150,11 @@ void ship_startup_assets_load(ShipStartupAssets *state)
     ship_effect_textures_load(state->models->textures, state->models->batch, state->effect_banks, &state->effects);
     ship_droid_load(state->models->textures, state->models->batch, state->animations,
         state->droid, state->droid_bank, state->droid_model, state->root, &state->droid_base);
+}
+
+void ship_startup_assets_load(ShipStartupAssets *state)
+{
+    ship_startup_assets_decode(state);
     ship_startup_palettes(state->frame);
     state->shadow = ship_shadow_texture(ship_active_heap, state->frame, state->shadow_pixels, 1);
     if (state->publish) state->publish(state);

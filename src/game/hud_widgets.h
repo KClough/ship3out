@@ -189,6 +189,63 @@ typedef struct {
     int32_t pause;                    /* 80175f70: -1 without the pause menu */
     int32_t view;                     /* 801973cc: 2 is the replay view */
 } ShipHudFrame;
+
+typedef struct {
+    bool lap_mark, final_lap;
+} ShipHudMessages;
+
+typedef struct {
+    int32_t frame; /* A disappearing arrow still updates the buffered quad. */
+    bool active;
+} ShipHudArrowPlan;
+
+typedef struct {
+    uint32_t phase;
+    int32_t pit_mode; /* Zero omits the label. */
+    bool enabled, lit, draw;
+} ShipHudRoutePlan;
+
+/* The choices that would be lost by advancing the view before drawing it. */
+typedef struct {
+    int32_t demo_shade;
+    bool demo, racing, replay, border;
+    ShipHudMessages messages;
+    int16_t lap_banner;
+    ShipHudArrowPlan arrow;
+    HudBlink energy;
+    ShipHudRoutePlan route;
+} ShipHudPlan;
+
+/* Once per view. Only screen_mode, disabled, shade and the two blink arrays
+ * in resources are inputs from the widgets. Publishes mode and shade; no
+ * renderer, text, packet storage, layout or loaded textures are needed. */
+ShipHudPlan ship_hud_advance(ShipHudWidgets *, const ShipHudFrame *, Ship *ships, Racer *racers,
+                             Racer *racer, int32_t demo);
+/* Sample only visible views. Text, textures and packet pools are supplied
+ * by the publisher, not retained as aliases to the simulation. */
+typedef struct {
+    int32_t score;
+    int16_t checkpoint;
+    uint8_t place, field, place_mode, check_mode;
+    bool show_score, checkpoints;
+} ShipHudPosition;
+
+typedef struct {
+    ShipHudPosition position;
+    ShipHudLaps laps;
+    int32_t lap_times[5], race_time, energy, fraction, timer5, timer11;
+    uint32_t flags, flags_ec;
+    int32_t pickup_blink;
+    int16_t displacement, thrust, maximum, autopilot;
+    int8_t lap, control;
+    uint8_t pickup;
+} ShipHudReadout;
+
+void ship_hud_sample(ShipHudReadout *, const ShipHudWidgets *, const ShipHudFrame *,
+                     const Ship *ships, const Racer *racers, const Racer *racer);
+void ship_hud_emit(ShipHudWidgets *, ShipExtendedTextRenderer *, const uint8_t *const *messages,
+                   const ShipHudReadout *, const ShipHudPlan *);
+
 /* 8010d1b0: the race HUD for racer row RACER among RACERS and SHIPS. Links
  * a ctx->dither draw mode, sets ctx->mode from the link mode (2: 1 for the
  * link target's own ship, else 2; 1: 3 or 4; otherwise 0) and with DEMO 1

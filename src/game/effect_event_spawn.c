@@ -25,4 +25,6 @@ void ship_effect_event_spawn(ShipEventStorage *storage, uint32_t id,
     record->stack_arg2 = size;
     record->id = (uint8_t)id;
     record->active = 1;
+    if (storage->index != storage->mask)
+        storage->live[storage->index / 32] |= 1u << (storage->index % 32);
 }

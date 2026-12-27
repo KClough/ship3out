@@ -1,5 +1,6 @@
 #include "../src/touch_pad.h"
 #include "../src/menu_touch.h"
+#include "../src/transport.h"
 #include "wipe/pad.h"
 
 #include <assert.h>
@@ -152,13 +153,71 @@ static void compact_controls(void)
             for (unsigned i = 1; i < pad.count; ++i) {
                 const TouchControl *control = &pad.controls[i];
                 /* A finger landing off-center still hits the intended button. */
-                tap(&pad, control->center.x, control->center.y + 17 * scale, 100 + i * 60);
+                tap(&pad, control->center.x, control->center.y + 17 * scale, 100 + i * 100);
                 assert(touch_pad_sample(&pad).buttons == control->button);
+                if (pad.time_open) tap(&pad, control->center.x, control->center.y, 145 + i * 100);
                 assert(control->radius >= 24 * scale);
                 assert(control->center.x - control->radius >= safe.x && control->center.x + control->radius <= w);
             }
         }
     }
+}
+
+static void time_controls(void)
+{
+    static const uint32_t expected[] = {
+        1u << LINK_HOTKEY_QUICK_SAVE, 1u << LINK_HOTKEY_STATE_SLOT,
+        1u << LINK_HOTKEY_QUICK_LOAD, 1u << LINK_HOTKEY_STATE_RATE,
+        (1u << LINK_HOTKEY_REWIND) | (1u << LINK_HOTKEY_REWIND_FAST), 1u << LINK_HOTKEY_REWIND,
+        1u << LINK_HOTKEY_STEP_BACK, 1u << LINK_HOTKEY_PAUSE, 1u << LINK_HOTKEY_STEP_FORWARD,
+    };
+    const SDL_Rect layouts[] = {{0, 0, 960, 540}, {6, 0, 634, 360}, {0, 0, 1024, 768}};
+    for (unsigned layout = 0; layout < SDL_arraysize(layouts); ++layout) {
+        const SDL_Rect safe = layouts[layout];
+        TouchPad pad = {0};
+        touch_pad_set_foldable(layout == 2);
+        touch_pad_configure(&pad, safe.x + safe.w, safe.h, safe, layout == 1 ? 2 : 1,
+                            false, layout == 1, TOUCH_OVERLAY_ON);
+        const SDL_FPoint clock = pad.controls[6].center;
+        const SDL_FPoint throttle = pad.controls[1].center;
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 2, throttle.x, throttle.y, 10);
+        tap(&pad, clock.x, clock.y, 20);
+        assert(pad.time_open && !touch_pad_time(&pad));
+        for (unsigned i = 0; i < SDL_arraysize(expected); ++i) {
+            const SDL_FRect r = pad.time_keys[i];
+            const float x = r.x + r.w/2, y = r.y + r.h/2;
+            assert(r.x >= safe.x && r.x + r.w <= safe.x + safe.w + 0.01f);
+            assert(r.y >= safe.y && r.y + r.h <= safe.y + safe.h);
+            assert(touch_pad_over_control(&pad, &(SDL_TouchFingerEvent){
+                .touchID = 1, .x = x / pad.width, .y = y / pad.height}));
+            finger(&pad, SDL_EVENT_FINGER_DOWN, 1, x, y, 100 + i * 100);
+            assert(touch_pad_time(&pad) == expected[i]);
+            /* Capture stays on the pressed key, never slides from rewind to load
+             * or generates a brake on the unfolded display. */
+            finger(&pad, SDL_EVENT_FINGER_MOTION, 1, pad.time_keys[2].x + 4, pad.time_keys[2].y + 4, 110 + i * 100);
+            const TouchSample sample = touch_pad_sample(&pad);
+            assert(sample.buttons == PAD_CROSS && !sample.steering && touch_pad_time(&pad) == expected[i]);
+            finger(&pad, SDL_EVENT_FINGER_UP, 1, x, y, 140 + i * 100);
+            assert(!touch_pad_time(&pad));
+        }
+        const SDL_FRect rewind = pad.time_keys[5];
+        const float x = rewind.x + rewind.w/2, y = rewind.y + rewind.h/2;
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 3, x, y, 1000);
+        finger(&pad, SDL_EVENT_FINGER_CANCELED, 3, x, y, 1010);
+        assert(!touch_pad_time(&pad) && touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 3, x, y, 1020);
+        tap(&pad, clock.x, clock.y, 1030);
+        assert(!touch_pad_time(&pad) && !pad.time_open);
+        tap(&pad, clock.x, clock.y, 1090);
+        assert(!touch_pad_time(&pad)); /* reopening can't revive the old hold */
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, x, y, 1150);
+        assert(touch_pad_time(&pad) == expected[5]);
+        touch_pad_configure(&pad, pad.width, pad.height, safe, pad.display_scale, true, false, TOUCH_OVERLAY_ON);
+        assert(!touch_pad_time(&pad) && !touch_pad_sample(&pad).buttons);
+        tap(&pad, clock.x, clock.y, 1200);
+        assert(!pad.time_open);
+    }
+    touch_pad_set_foldable(false);
 }
 
 static void physical_left_gap(void)
@@ -212,6 +271,20 @@ static void render(const char *preview)
         cross_edge |= b > 60;
     }
     assert(cross_edge);
+    tap(&pad, pad.controls[6].center.x, pad.controls[6].center.y, 200);
+    assert(SDL_RenderClear(renderer));
+    touch_pad_draw(&pad, renderer);
+    assert(SDL_RenderPresent(renderer));
+    for (unsigned i = 0; i < TOUCH_TIME_KEYS; ++i) {
+        const SDL_FRect key = pad.time_keys[i];
+        bool label = false;
+        for (int y = key.y + 4; y < key.y + key.h - 4; ++y)
+            for (int x = key.x + 4; x < key.x + key.w - 4; ++x) {
+                assert(SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a));
+                label |= r > 190 && g > 190 && b > 190;
+            }
+        assert(label);
+    }
     touch_pad_physical_event(&pad, &(SDL_Event){.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN});
     assert(SDL_RenderClear(renderer));
     touch_pad_draw(&pad, renderer);
@@ -252,6 +325,59 @@ static void menu_targets(void)
     event.type = SDL_EVENT_FINGER_UP;
     event.x = 190.0f / 960;
     assert(menu_touch_event(&touch, &event, 960, 640, false) && !touch.pending);
+    SDL_Event mouse = {.button = {.type = SDL_EVENT_MOUSE_BUTTON_DOWN, .button = SDL_BUTTON_LEFT,
+                                  .x = 190, .y = 147}};
+    menu_mouse_event(&touch, &mouse);
+    assert(!menu_pointer_take(&touch));
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    menu_mouse_event(&touch, &mouse);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_CLICK | 0x404));
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    mouse.button.button = SDL_BUTTON_RIGHT;
+    menu_mouse_event(&touch, &mouse);
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    menu_mouse_event(&touch, &mouse);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_REVERSE | 0x404));
+    mouse.button.which = SDL_TOUCH_MOUSEID;
+    mouse.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    menu_mouse_event(&touch, &mouse);
+    assert(!touch.tracking);
+
+    SDL_Event wheel = {.wheel = {.type = SDL_EVENT_MOUSE_WHEEL, .y = 1}};
+    menu_mouse_event(&touch, &wheel);
+    assert(!menu_pointer_take(&touch));
+    touch.picture.view |= LINK_MENU_SCROLLABLE;
+    wheel.wheel.y = 0.5f;
+    menu_mouse_event(&touch, &wheel);
+    assert(!menu_pointer_take(&touch));
+    menu_mouse_event(&touch, &wheel);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x401));
+    wheel.wheel.direction = SDL_MOUSEWHEEL_FLIPPED;
+    wheel.wheel.y = 2;
+    menu_mouse_event(&touch, &wheel);
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x402));
+    assert(menu_pointer_take(&touch) == (LINK_MENU_WHEEL | 0x402));
+    assert(!menu_pointer_take(&touch));
+
+    assert(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy"));
+    assert(SDL_Init(SDL_INIT_VIDEO));
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_KEY_DOWN});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&mouse); /* synthetic mouse from a finger */
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_MOUSE_MOTION});
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .value = 100}});
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.gaxis = {.type = SDL_EVENT_GAMEPAD_AXIS_MOTION, .value = -16000}});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&wheel);
+    assert(SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN});
+    assert(!SDL_CursorVisible());
+    menu_cursor_event(&(SDL_Event){.type = SDL_EVENT_MOUSE_BUTTON_DOWN});
+    assert(SDL_CursorVisible());
+    SDL_Quit();
 
     event.type = SDL_EVENT_FINGER_DOWN;
     assert(menu_touch_event(&touch, &event, 960, 640, false));
@@ -264,11 +390,106 @@ static void menu_targets(void)
     assert(menu_touch_event(&touch, &event, 960, 640, false) && !touch.pending);
 }
 
+/* A finger that starts on the throttle presses fire when it slides onto it, throttle kept. */
+static void throttle_slide(void)
+{
+    {
+        TouchPad pad = {0};
+        const SDL_Rect safe = {0, 0, 960, 540};
+        touch_pad_configure(&pad, 960, 540, safe, 1, false, false, TOUCH_OVERLAY_ON);
+        const TouchControl *throttle = NULL, *fire = NULL;
+        for (unsigned i = 0; i < pad.count; ++i) {
+            if (pad.controls[i].button == PAD_CROSS) throttle = &pad.controls[i];
+            if (pad.controls[i].button == PAD_CIRCLE) fire = &pad.controls[i];
+        }
+        assert(throttle && fire);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 100);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, fire->center.x, fire->center.y, 150);
+        assert(touch_pad_sample(&pad).buttons == (PAD_CROSS | PAD_CIRCLE));
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, throttle->center.x, throttle->center.y, 200);
+        assert(touch_pad_sample(&pad).buttons == PAD_CROSS);
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, throttle->center.x, throttle->center.y, 250);
+        assert(touch_pad_sample(&pad).buttons == 0);   /* lifting the finger releases the throttle */
+    }
+}
+
+/* Sliding only reaches fire and boost, and a cancelled finger leaves nothing queued. */
+static void throttle_slide_limits(void)
+{
+    TouchPad pad = {0};
+    touch_pad_configure(&pad, 960, 540, (SDL_Rect){0, 0, 960, 540}, 1, false, false, TOUCH_OVERLAY_ON);
+    const TouchControl *throttle = &pad.controls[1];
+    assert(throttle->button == PAD_CROSS);
+    for (unsigned i = 2; i < pad.count; ++i) {
+        const TouchControl *c = &pad.controls[i];
+        const uint16_t extra = c->button == PAD_CIRCLE || c->button == PAD_R1 ? c->button : 0;
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 100);
+        finger(&pad, SDL_EVENT_FINGER_MOTION, 1, c->center.x, c->center.y, 110);
+        assert(touch_pad_sample(&pad).buttons == (PAD_CROSS | extra));
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, c->center.x, c->center.y, 120);
+        assert(!touch_pad_sample(&pad).buttons);
+        for (int back = 0; back <= 1; ++back) { /* cancelled on the button, or after sliding off it */
+            finger(&pad, SDL_EVENT_FINGER_DOWN, 1, throttle->center.x, throttle->center.y, 200);
+            finger(&pad, SDL_EVENT_FINGER_MOTION, 1, c->center.x, c->center.y, 210);
+            if (back) finger(&pad, SDL_EVENT_FINGER_MOTION, 1, throttle->center.x, throttle->center.y, 215);
+            finger(&pad, SDL_EVENT_FINGER_CANCELED, 1, c->center.x, c->center.y, 220);
+            assert(!touch_pad_sample(&pad).buttons);
+        }
+    }
+}
+
+/* A near-square screen alone (4:3 tablet, browser) has no hidden brakes; a foldable does. */
+static void brake_zones(void)
+{
+    for (int foldable = 0; foldable <= 1; ++foldable) {
+        TouchPad pad = {0};
+        touch_pad_set_foldable(foldable);
+        touch_pad_configure(&pad, 1024, 768, (SDL_Rect){0, 0, 1024, 768}, 1, false, false, TOUCH_OVERLAY_ON);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, 400, 300, 100);
+        assert(touch_pad_sample(&pad).buttons == (foldable ? PAD_L2 : 0));
+        finger(&pad, SDL_EVENT_FINGER_UP, 1, 400, 300, 110);
+        finger(&pad, SDL_EVENT_FINGER_DOWN, 1, 620, 300, 200);
+        assert(touch_pad_sample(&pad).buttons == (foldable ? PAD_R2 : 0));
+    }
+    touch_pad_set_foldable(false);
+}
+
+static void director_targets(void)
+{
+    /* Portrait phone and landscape tablet, both with a safe-area inset. */
+    const SDL_FRect panes[] = {{0, 72, 1080, 2088}, {80, 0, 1600, 880}};
+    for (int i = 0; i < 2; ++i) {
+        const float density = i ? 2 : 3;
+        const TransportLayout row = tr_layout(panes[i], density, true);
+        float fraction;
+        for (int a = TR_BACK; a <= TR_EXIT; ++a) {
+            const SDL_FPoint c = tr_centre(row, a);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                const float x = row.x + c.x*row.scale + sign*20*density;
+                const float y = row.y + c.y*row.scale + sign*20*density;
+                assert(SDL_PointInRectFloat(&(SDL_FPoint){x, y}, &panes[i]));
+                assert(transport_hit(row, x, y, &fraction) == (enum TransportAction)a);
+            }
+        }
+        const float y = row.y + row.track*row.scale;
+        assert(transport_hit(row, row.x, y + 16*density, &fraction) == TR_SEEK && fraction == 0.5f);
+        /* A captured scrub can move beyond either end and off the bar. */
+        assert(transport_hit(row, panes[i].x, 0, &fraction) == TR_NONE && fraction == 0);
+        assert(transport_hit(row, panes[i].x + panes[i].w, 0, &fraction) == TR_NONE && fraction == 1);
+    }
+}
+
 int main(int argc, char **argv)
 {
     steering();
+    throttle_slide();
+    throttle_slide_limits();
+    brake_zones();
     visibility();
     compact_controls();
+    time_controls();
+    director_targets();
     physical_left_gap();
     menu_targets();
     render(argc > 1 ? argv[1] : NULL);

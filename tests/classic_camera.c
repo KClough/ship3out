@@ -11,6 +11,31 @@
 #include "classic_wake.inc"
 #include "classic_instruments.inc"
 
+static void test_scaled_raster(void)
+{
+    /* Offset the display onto the second page. A shaded right triangle
+     * crosses the middle of native pixel (2,1); a sprite adds blue over
+     * both sides. The native feedback page remains a single sample. */
+    static uint16_t page[VRAM_W*VRAM_H];
+    uint16_t scaled[64*64];
+    uint8_t rgb[64*64*3];
+    const uint32_t commands[] = {
+        0xe3000000, 0xe407ffff, 0xe5000000 | (256<<11) | 8,
+        0x60000000, 0, 0x00040004,
+        0x30000000, 0, 128, 4, 128<<8, 4<<16,
+        0xe1000020, 0x6a400000, 0x00010002,
+    };
+    classic_raster_begin(page,COLOUR_TRUE);
+    classic_raster_scale(scaled,rgb,8,256,4,4,16);
+    classic_raster_words(commands,sizeof commands/sizeof *commands);
+    classic_raster_rgb(rgb,64*3,8,256,4,4);
+    const uint8_t *inside=rgb+3*(24*64+39);
+    const uint8_t *outside=inside+3;
+    assert(inside[0]==78 && inside[1]==48 && inside[2]==64);
+    assert(!outside[0] && !outside[1] && outside[2]==64);
+    assert(page[257*VRAM_W+10]==(8 | 4<<5 | 8<<10));
+}
+
 static void test_full_effects(void)
 {
     static DecodedScene scene;
@@ -39,7 +64,7 @@ static void test_full_effects(void)
     ShipOrderingTag ot[SCENE_CLASSIC_BUCKETS]={0};
     struct { POLY_FT4 particle, smoke; LINE_G2 line; POLY_FT4 spare[2]; } result;
     ShipRenderer r={.gte=&gte,.ot=ot,.packets=(void *)&result};
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},glow.view,&r);
     assert(r.packets==(uint8_t *)result.spare);
     assert(nextPrim(ot+511)==&result.particle && result.particle.x0==220 && result.particle.x3==228);
     assert(nextPrim(ot+625)==&result.smoke && result.smoke.x0==152 && result.smoke.x3==168);
@@ -61,7 +86,7 @@ static void test_full_effects(void)
         scene.views[0].effects_end=SCENE_DEBRIS_COUNT+3;
         memset(ot,0,sizeof ot);
         r.packets=(void *)&result;
-        classic_models_submit(&scene,0,1,false,glow.view,&r);
+        classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},glow.view,&r);
         assert(r.packets==(uint8_t *)&result+sizeof(LINE_G2) && nextPrim(ot+630)==&result);
     }
     scene.views[0].effects_first=0;
@@ -76,12 +101,12 @@ static void test_full_effects(void)
     pool[0].draw.sprite.anchor[2]=1024;
     memset(ot,0,sizeof ot);
     r.packets=(void *)&result;
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},glow.view,&r);
     assert(nextPrim(ot+8)==&result.particle && result.particle.x0==152 && result.particle.x3==168);
     view->classic_live=1;
     memset(ot,0,sizeof ot);
     r.packets=(void *)&result;
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},glow.view,&r);
     assert(r.packets==(uint8_t *)&result && !nextPrim(ot+8));
 }
 
@@ -215,7 +240,7 @@ int main(void)
             ship->rotation[3]=4096;
         }
         renderer.packets=(uint8_t *)models;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(renderer.packets==(uint8_t *)(models+2) && models[0].x0==168+(int)i &&
                models[0].r0==0x21 && models[0].g0==0x49 && models[0].b0==0x82);
         assert(models[0].x1==models[0].x0+(i<4 ? 16 : 0) && models[0].y1==120+(i<4 ? 0 : 16));
@@ -268,7 +293,7 @@ int main(void)
         ai->position[0]=-2*(int)phase;
         struct { POLY_G3 flare[8], halo[24], disc[24]; POLY_F3 hull; POLY_G4 plume[4]; } draw={0};
         renderer.packets=(void *)&draw;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         for (unsigned i=0;i<4;++i) assert(draw.flare[i].x0==184+(int)phase);
         for (unsigned i=4;i<8;++i) assert(draw.flare[i].x0==184-(int)phase);
         for (unsigned i=0;i<24;++i) {
@@ -279,22 +304,22 @@ int main(void)
         assert(draw.plume[0].r0==100+phase);
         assert(draw.plume[0].x0==184+(int)phase || draw.plume[0].x1==184+(int)phase);
     }
-    /* Sampling is delayed by one read, even as substeps redraw the same
-     * page. The destroyed camera accepts a lower threshold than replay. */
+    /* Bright prior pixels must not override the published PAL sample. */
     uint16_t *vram=decoded.vram;
     decoded.views[0].classic.glow_count=1;
     SceneClassicGlow *box=decoded.views[0].classic.glows;
     *box=(SceneClassicGlow){.x=10,.y=1,.width=2,.height=1,.mask=0x7fff,.color={255,128,32}};
     vram[SCENE_VRAM_W+10]=0x4210;
     decoded.held=1;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(!glow.view[0].volume[0]);
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(!glow.view[0].volume[0]);
     box->mask=0x4210;
+    box->volume=255;
     ++decoded.held;
-    classic_glow_sample(&glow,&decoded,1,true);
+    classic_glow_sample(&glow,&decoded,vram,1,true);
     assert(glow.view[0].volume[0]==255);
     vram[SCENE_VRAM_W+10]=0;
     decoded.views[0].effects_first=36;
@@ -302,11 +327,11 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.step_phase=decoded.motion.phase=phase;
         ship->position[0]=2*phase;
-        classic_glow_sample(&glow,&decoded,1,true);
-        assert(glow.brightness[0]==63);
+        classic_glow_sample(&glow,&decoded,vram,1,true);
+        assert(glow.view[0].volume[0]==255);
         struct { POLY_G3 star[4],halo[24],disc[24]; POLY_F3 hull[2]; } draw={0};
         renderer.packets=(void *)&draw;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(draw.star[0].r0==254 && draw.halo[0].x0==184+(int)phase);
         assert(draw.disc[0].x0==draw.halo[0].x0 && draw.disc[0].r0==254);
     }
@@ -345,7 +370,7 @@ int main(void)
     for (unsigned i=0;i<=4;++i) {
         struct { POLY_G3 flare[4], fans[24], star[4], halo[24], disc[24]; POLY_F3 hull; } draw;
         renderer.packets=(void *)&draw;
-        classic_models_submit(&playback,0,i/4.0,false,&glow.view[0],&renderer);
+        classic_models_submit(&playback,0,i/4.0,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(renderer.packets==(uint8_t *)(&draw+1));
         assert(draw.flare[0].x0==draw.hull.x1 && draw.flare[0].y0==draw.hull.y1);
         assert(draw.fans[0].x0==draw.hull.x1 && draw.fans[0].y0==draw.hull.y1);
@@ -357,22 +382,22 @@ int main(void)
      * Only the last projected nozzle is lit, not the recorded PAL box. */
     for (unsigned steps=2;steps<=8;steps*=2) {
         ClassicGlow timed={0};
-        classic_glow_sample(&timed,&decoded,0,false);
+        classic_glow_sample(&timed,&decoded,vram,0,false);
         ClassicGlowView *live=&timed.view[0];
         for (unsigned i=1;i<=steps;++i) {
             live->visible=1;
             live->center[0][0]=100+i;
             live->center[0][1]=260;
             vram[260*SCENE_VRAM_W+100+i]=0x4210;
-            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            classic_glow_sample(&timed,&decoded,vram,(double)i/steps,false);
             vram[260*SCENE_VRAM_W+100+i]=0;
             const double level=live->brightness[0];
-            classic_glow_sample(&timed,&decoded,(double)i/steps,false);
+            classic_glow_sample(&timed,&decoded,vram,(double)i/steps,false);
             assert(live->brightness[0]==level);
         }
         assert(live->brightness[0]>63.749 && live->brightness[0]<63.751);
         ++decoded.held;
-        classic_glow_sample(&timed,&decoded,0.5,false);
+        classic_glow_sample(&timed,&decoded,vram,0.5,false);
         assert(live->brightness[0]>45.07 && live->brightness[0]<45.09);
     }
     decoded.views[0].effects_first=decoded.views[0].classic.glow_count=0;
@@ -395,7 +420,7 @@ int main(void)
         live->camera[0]=2*phase;
         step[0].draw.sprite.anchor[1]=-2*(int)phase;
         renderer.packets=(void *)&quad;
-        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(renderer.packets==(void *)(&quad+1) && nextPrim(ot+4)==(void *)&quad);
         assert(quad.x0==160+(int)phase && quad.y0==116-(int)phase);
         assert(quad.u0==0x34 && quad.v3==0xde && quad.clut==42 && quad.tpage==35);
@@ -412,7 +437,7 @@ int main(void)
         live->camera[0]=2*phase;
         step[0].draw.sprite.anchor[1]=2*phase;
         renderer.packets=(void *)&drop;
-        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(renderer.packets==(void *)(&drop+1) && nextPrim(ot+8)==(void *)&drop);
         assert(drop.code==0x2a && drop.b0==64 && drop.x0==159+(int)phase && drop.y0==119+(int)phase);
     }
@@ -421,7 +446,7 @@ int main(void)
     step[0].draw.motion_key=SCENE_EFFECT_KEY_SPARK;
     LINE_F2 point;
     renderer.packets=(void *)&point;
-    classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+    classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
     assert(renderer.packets==(void *)(&point+1) && nextPrim(ot+8)==&point);
     assert(point.code==0x42 && point.r0==255 && point.x0==167 && point.y0==127);
     assert(point.x0==point.x1 && point.y0==point.y1);
@@ -443,7 +468,7 @@ int main(void)
         step[1].draw.color[1][0]=80-8*phase;
         step[2].draw.xyz[2][1]=4+2*phase;
         renderer.packets=(void *)&debris;
-        classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(renderer.packets==(void *)(&debris+1) && nextPrim(ot+13)==&debris.trail);
         assert(nextPrim(&debris.trail)==debris.sparks+1 && nextPrim(debris.sparks+1)==debris.sparks);
         assert(debris.sparks[0].code==0x52 && debris.sparks[0].y1==120+(int)phase);
@@ -452,7 +477,7 @@ int main(void)
     }
     scene.step_end[0]=0;
     renderer.packets=(void *)&quad;
-    classic_models_submit(&scene,0,1,false,&glow.view[0],&renderer);
+    classic_models_submit(&scene,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
     assert(renderer.packets==(void *)&quad);
     /* Flyby: no particles or live ship pose, only the camera advances. */
     SceneClassicShadow grid={.head={SCENE_CLASSIC_SHADOW,0,sizeof grid},.intensity=128,
@@ -468,7 +493,7 @@ int main(void)
     for (unsigned phase=0;phase<8;++phase) {
         decoded.motion.phase=phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(projected.tiles[0].x0==160+(int)phase && projected.tiles[15].x3==176+(int)phase);
     }
     decoded.previous=false;
@@ -485,7 +510,7 @@ int main(void)
         yaw->rotation[3]=4096*SDL_sinf(angle);
         yaw->rotation[1]=-yaw->rotation[3];
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         const int edge_y=projected.tiles[3].y1-projected.tiles[0].y0;
         assert(edge_y>last_y);
         assert(abs(projected.tiles[0].x0+projected.tiles[15].x3-352)<=1);
@@ -501,7 +526,7 @@ int main(void)
         yaw->position[0]=2*phase;
         yaw->position[2]=32*phase;
         renderer.packets=(void *)&projected;
-        classic_models_submit(&decoded,0,1,false,&glow.view[0],&renderer);
+        classic_models_submit(&decoded,0,1,false,(ClassicDrawPackets){0},&glow.view[0],&renderer);
         assert(projected.tiles[0].x0==168+(int)phase && projected.tiles[0].r0==128);
     }
     decoded.views[0].classic.grid_count=0;
@@ -605,5 +630,6 @@ int main(void)
     gpu_copy_vram(after);
     assert(memcmp(before,after,sizeof before) == 0);
     scene_free(&decoded);
+    test_scaled_raster();
     puts("Classic strip: eight distinct substep projections; live eye overrides PAL pair");
 }

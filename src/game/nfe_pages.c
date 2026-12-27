@@ -2,6 +2,7 @@
  * Constant field tables replace straight-line stores, not a captured RAM
  * image. -1 fields and -2 strings retain the caller's previous bytes. */
 #include "nfe_pages.h"
+#include "frontend_language.h"
 #include "asset.h"
 #include <stddef.h>
 #include <stdio.h>
@@ -287,7 +288,7 @@ void ship_frontend_pages_fill(ShipFrontendMenuPage pages[SHIP_FRONTEND_PAGES],
     }
     for (unsigned i = 0; i < 6; ++i) strcpy((char *)pages[32].items[i].retained, text->vehicles[i]);
     strcpy((char *)pages[10].title + 3, "?");
-    strcpy((char *)pages[30].title + 3, "LINK UP");
+    strcpy((char *)pages[30].title + 3, FRONTEND_LABEL(text, "LINK UP", LINK_UP));
     static const uint8_t profile_rows[][2] = {
         {11,7}, {12,7}, {35,2}, {13,3}, {31,2}, {14,9}, {21,2}, {15,4}, {16,4},
         {17,4}, {18,0}, {20,2}, {22,2}, {23,1}, {24,2}, {25,2}, {27,2},

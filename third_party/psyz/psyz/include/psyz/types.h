@@ -34,10 +34,10 @@ typedef unsigned long u_long;
 #if !defined(LIBNDS_NDS_NDSTYPES_H__) && !defined(_PSPTYPES_H_)
 typedef signed char s8;
 typedef signed short s16;
-typedef signed int s32;
+typedef int32_t s32;
 typedef unsigned char u8;
 typedef unsigned short u16;
-typedef unsigned int u32;
+typedef uint32_t u32;
 // rpcndr.h (pulled in by windows.h) already typedefs byte as unsigned char
 #ifndef __RPCNDR_H__
 typedef signed char byte;

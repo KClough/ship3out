@@ -15,6 +15,7 @@ typedef struct {
     uint16_t speed;
     int32_t split, secondary, remote_primary;
     uint8_t link_status;
+    bool native_replay;
     const uint8_t *help, *cursor;
     int32_t clock, shade;
     const int32_t (*labels)[6];
@@ -48,10 +49,12 @@ typedef struct {
     const char (*pilot_names)[9];
     void (*autopilot)();
     ShipPortSettings *port_settings; /* NULL during retail comparisons */
-    bool touch;
+    unsigned language;
 } ShipPauseMenu;
 /* Retail 801280c8 / 8012850c / 80128cb0 / 8012995c / 8012a7d8. */
-void ship_menu_controller(ShipPauseMenu *, int32_t index);
+bool ship_menu_pad_missing(Racer *, const int32_t *wrecks, CountdownState *, int32_t mode,
+                           int32_t index, int32_t speed);
+void ship_menu_controller(ShipPauseMenu *, int32_t index, bool missing);
 void ship_menu_options(ShipPauseMenu *);
 int32_t ship_menu_choices(ShipPauseMenu *, int32_t menu);
 void ship_menu_course_confirm(ShipPauseMenu *);

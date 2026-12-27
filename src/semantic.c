@@ -773,26 +773,83 @@ unsigned semantic_peek(const Semantic *s, const char *prefix, int entity, FILE *
 }
 /* --- end dev ------------------------------------------------------------- */
 
+static const char *sample_header(Sample *sample, const uint8_t *h, size_t length)
+{
+    if (length >= 4 && sem_get32(h) == SEM_OVERFLOW) return "a frame's samples overflowed the machine's buffer";
+    if (length < SEM_HEADER_WORDS * 4 || sem_get32(h) != SEM_MAGIC) return "a sample header is cut short or lacks its magic";
+    sample->key = (SemKey){ sem_get32(h + 4), sem_get32(h + 8), sem_get32(h + 12), sem_get32(h + 16) };
+    sample->items = sem_get32(h + 20);
+    sample->words = sem_get32(h + 24);
+    if (sample->key.boundary >= SEM_AT_COUNT || sample->words > length / 4 - SEM_HEADER_WORDS)
+        return "a sample's boundary or length is out of range";
+    return NULL;
+}
+
+bool semantic_mirror(uint32_t matched[SEM_AT_COUNT], const uint8_t *classic, size_t classic_bytes,
+                     const uint8_t *remastered, size_t remastered_bytes, char *error, size_t size)
+{
+    if (classic_bytes != remastered_bytes) {
+        snprintf(error, size, "C vs R semantic length differs: %zu vs %zu bytes", classic_bytes, remastered_bytes);
+        return false;
+    }
+    size_t at = 0;
+    while (at < classic_bytes) {
+        Sample sample;
+        const char *why = sample_header(&sample, classic + at, classic_bytes - at);
+        if (why || memcmp(classic + at, remastered + at, SEM_HEADER_WORDS * 4)) {
+            snprintf(error, size, "C vs R semantic: %s", why ? why : "sample headers differ");
+            return false;
+        }
+        at += SEM_HEADER_WORDS * 4;
+        const size_t end = at + sample.words * 4;
+        const bool same = !memcmp(classic + at, remastered + at, end - at);
+        /* Both streams are from semantic_native_sample. Check one copy of
+         * identical data in place, including presence and extraction errors. */
+        uint32_t items = 0;
+        bool physics = false;
+        for (unsigned obs = 0; obs < SEM_OBS_COUNT; ++obs) {
+            const SemDef *def = &SEM_REGISTRY[obs];
+            if (!(def->boundaries & SEM_AT_BIT(sample.key.boundary))) continue;
+            for (unsigned e = 0; e < def->entities; ++e) {
+                const uint32_t kind = end - at >= 8 ? sem_get32(classic + at + 4) : SEM_INVALID;
+                const unsigned status = kind & 0xffu, arity = kind >> 8;
+                const size_t bytes = 8 + 4 * arity;
+                const bool valid = bytes <= end - at && sem_get32(classic + at) == (obs | e << 16) &&
+                    (def->source[SEM_MACHINE_G].implemented ? status == SEM_OK || status == SEM_ABSENT
+                                                            : status == SEM_UNAVAILABLE) &&
+                    arity == (status == SEM_OK ? def->arity : 0);
+                if (!valid || (!same && memcmp(classic + at, remastered + at, bytes))) {
+                    char where[96];
+                    key_text(&sample.key, where, sizeof where);
+                    snprintf(error, size, "C vs R semantic: %s entity %u %s at %s", def->name, e,
+                             valid ? "differs" : "invalid", where);
+                    return false;
+                }
+                physics |= status == SEM_OK && def->subsystem == SEM_SUB_PHYSICS;
+                at += bytes;
+                ++items;
+            }
+        }
+        if (at != end || items != sample.items || (sample.key.boundary == SEM_AT_UPDATE && !physics)) {
+            snprintf(error, size, "C vs R semantic: invalid item count or missing physics at update %u", sample.key.update);
+            return false;
+        }
+        ++matched[sample.key.boundary];
+    }
+    return true;
+}
+
 void semantic_feed(Semantic *s, int side, const uint8_t *bytes, size_t length, FILE *out)
 {
     size_t at = 0;
     while (!s->malformed[side] && at < length) {
-        if (length - at >= 4 && sem_get32(bytes + at) == SEM_OVERFLOW) {
-            fail_stream(s, side, out, "a frame's samples overflowed the machine's buffer");
+        Sample sample;
+        const char *why = sample_header(&sample, bytes + at, length - at);
+        if (why) {
+            fail_stream(s, side, out, why);
             break;
         }
-        if (length - at < SEM_HEADER_WORDS * 4 || sem_get32(bytes + at) != SEM_MAGIC) {
-            fail_stream(s, side, out, "a sample header is cut short or lacks its magic");
-            break;
-        }
-        const uint8_t *h = bytes + at;
-        Sample sample = { .key = { sem_get32(h + 4), sem_get32(h + 8), sem_get32(h + 12), sem_get32(h + 16) },
-                          .items = sem_get32(h + 20), .words = sem_get32(h + 24) };
         at += SEM_HEADER_WORDS * 4;
-        if (sample.key.boundary >= SEM_AT_COUNT || sample.words > (length - at) / 4) {
-            fail_stream(s, side, out, "a sample's boundary or length is out of range");
-            break;
-        }
         sample.item = malloc(sample.words ? sample.words * sizeof(uint32_t) : 1);
         if (!sample.item) {
             fail_stream(s, side, out, "out of memory");

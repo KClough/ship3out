@@ -163,6 +163,16 @@ static const unsigned entity_count[SEM_OWNER_GLOBAL] = {
 #undef COUNT
 };
 
+static FILE *hash_out;
+static bool hash_detail;
+static SemBoundary hash_boundary; /* the sample being written */
+
+void semantic_native_hash_to(FILE *out, bool detail)
+{
+    hash_out = out;
+    hash_detail = out && detail;
+}
+
 static void word(uint32_t value)
 {
     if (sn.overflow) return;
@@ -178,6 +188,12 @@ static void item(SemObs obs, unsigned entity, SemStatus status, const int32_t *v
     word((uint32_t)status | n << 8);
     for (unsigned i = 0; i < n; ++i) word((uint32_t)values[i]);
     ++sn.items;
+    if (hash_detail) {
+        fprintf(hash_out, "%u %u %u %u %s %u %u", (unsigned)hash_boundary, sn.session, sn.start,
+                sn.update, SEM_REGISTRY[obs].name, entity, (unsigned)status);
+        for (unsigned i = 0; i < n; ++i) fprintf(hash_out, " %08x", (uint32_t)values[i]);
+        fputc('\n', hash_out);
+    }
 }
 
 static bool in_range(const void *pointer, size_t bytes, const void *base, size_t size)
@@ -191,6 +207,8 @@ static bool in_range(const void *pointer, size_t bytes, const void *base, size_t
 static bool readable(const ShipGame *game, const void *pointer, size_t bytes)
 {
     return pointer && (in_range(pointer, bytes, game, sizeof *game) ||
+        (game->heaps && in_range(pointer, bytes, game->heaps, sizeof *game->heaps)) ||
+        (game->host && in_range(pointer, bytes, game->host, sizeof *game->host)) ||
         in_range(pointer, bytes, race_racers, sizeof race_racers) ||
         in_range(pointer, bytes, &player_profile, sizeof player_profile) ||
         in_range(pointer, bytes, &frontend_code_state, sizeof frontend_code_state));
@@ -281,7 +299,7 @@ static void collect(const ShipGame *game)
                 owners[entries[j]].status[k * 7 + n] = missing;
             }
         }
-        const DRAWENV *env[] = {racer ? racer->drawenv_page_0 : NULL, racer ? racer->drawenv_page_1 : NULL};
+        const ShipViewport *env[] = {racer ? racer->drawenv_page_0 : NULL, racer ? racer->drawenv_page_1 : NULL};
         for (unsigned j = 0; j < 2; ++j) {
             Rows *to = &owners[j ? SEM_OWNER_DRAWENV_B : SEM_OWNER_DRAWENV_A];
             to->row[k] = readable(game, env[j], sizeof *env[j]) ? env[j] : NULL;
@@ -307,7 +325,7 @@ static void collect(const ShipGame *game)
         laps = SEM_POOL_LAP_SLOT_COUNT + 1; /* Reject malformed extents, never clamp. */
     rows(game, SEM_OWNER_LAP_SLOT, r->laps, sizeof *r->laps, laps, SEM_INVALID);
     ROWS(SOUND_SAMPLE, game->sound.samples, 128);
-    ROWS(RACER_TRAIL, r->trail_state, 15);
+    ROWS(RACER_TRAIL, r->visual ? r->visual->glow.history : NULL, r->visual ? 15 : 0);
     ROWS(RACER_TRAIL_PAIR, r->trail_pairs, 15);
     ROWS(SOUND_TARGET, game->spatial.target, 32);
     ROWS(SOUND_CURRENT, game->spatial.current, 32);
@@ -370,6 +388,8 @@ static SemStatus callback(const uint8_t *at, int32_t *value)
         FUNCTION(ship_camera_update, 0x800f2ff4), FUNCTION(ship_camera_reverse, 0x800e9510),
         FUNCTION(ship_camera_player, 0x800e8e14), FUNCTION(ship_camera_attached, 0x800ea760),
         FUNCTION(ship_camera_alternate, 0x800e913c), FUNCTION(ship_camera_chase, 0x800ea0c8),
+        FUNCTION(ship_camera_replay_orbit, 0x800e9cb4), FUNCTION(ship_camera_orbit, 0x800e9f14),
+        FUNCTION(ship_camera_replay_fixed, 0x800ea3b4), FUNCTION(ship_camera_replay_select, 0x800ea56c),
         FUNCTION(ship_weapon_idle, 0x8015bc90), FUNCTION(ship_weapon_idle_launch, 0x8015bc7c),
         FUNCTION(ship_shield_launch, 0x8015baa4), FUNCTION(ship_shield_update, 0x8015bb58),
         FUNCTION(ship_pickup5_launch, 0x801535e4), FUNCTION(ship_pickup5_status_update, 0x80153780),
@@ -464,8 +484,8 @@ static void global(const ShipGame *game, SemObs obs)
     SCALAR(RACE_MODE, r->playback_mode); SCALAR(RACE_PHASE, race_phase);
     SCALAR(RACE_VIEWED, race_primary_racer_index); SCALAR(RACE_RESTART, r->exit_pending);
     SCALAR(RACE_RACERS, race_racer_count); SCALAR(RACE_STRONG_PADS, r->grid.boosted_handling);
-    SCALAR(RACE_RANDOM_A, game->random_query); SCALAR(CONTROL_EDGE_PENDING, game->frontend.input_pending);
-    SCALAR(CONTROL_EDGE_LATCHED, game->frontend.input_latched); SCALAR(EFFECT_RANDOM, cosmetic_random);
+    SCALAR(RACE_RANDOM_A, game->random_query); SCALAR(CONTROL_EDGE_PENDING, game->session.input_pending);
+    SCALAR(CONTROL_EDGE_LATCHED, game->session.input_latched); SCALAR(EFFECT_RANDOM, cosmetic_random);
     ARRAY(WRECK_COUNTERS, r->wrecks); SCALAR(PICKUP_RESERVATION, r->four_reserved);
     ARRAY(PICKUP_TARGETS, r->targeted); ARRAY(PICKUP_FIVE_TIMERS, r->timers5); ARRAY(PICKUP_ELEVEN_TIMERS, r->timers11);
     SCALAR(PARTICLE_FREE_COUNT, r->particles.free_count); ARRAY(PARTICLE_FREE_STACK, r->particles.free_indices);
@@ -492,7 +512,8 @@ static void global(const ShipGame *game, SemObs obs)
     ARRAY(HUD_ENERGY_DISPLAY, r->energy_display); ARRAY(HUD_ENERGY_FRACTION, r->energy_fraction);
     ARRAY(HUD_TIMERS, game->hud.standing_flash_timers); ARRAY(RACE_TALLIES, game->challenge_tallies);
     ARRAY(RACE_SCORES, game->challenge_scores); SCALAR(RACE_TARGET, race_replay_target_index);
-    SCALAR(HUD_PAUSE, r->fade_value); SCALAR(HUD_SHADE, game->display.dither_enabled);
+    SCALAR(HUD_PAUSE, r->fade_value);
+    SCALAR(HUD_SHADE, game->host ? game->host->display.dither_enabled : 0);
     SCALAR(HUD_DISABLED, r->hud_mode); SCALAR(RACE_POSITIONS_PER_LAP, r->circuit.lap_length);
     SCALAR(RACE_ROUTE_COUNT, r->circuit.route_count);
     SCALAR(RACE_ACTIVE_ORDER_COUNT, r->grid.active_count);
@@ -523,6 +544,20 @@ static void fields(const ShipGame *game, SemBoundary boundary)
         for (unsigned k = 0; k < d->entities; ++k) {
             const uint8_t *row = owners[owner].row[k];
             if (!row) { item(obs, k, owners[owner].status[k], NULL); continue; }
+            if (owner == SEM_OWNER_DRAWENV_A || owner == SEM_OWNER_DRAWENV_B) {
+                const ShipViewport *view = (const ShipViewport *)row;
+                if (!view->draw) {
+                    if (obs == SEM_DRAWENV_A_CLIP || obs == SEM_DRAWENV_B_CLIP)
+                        values(game, obs, k, (const uint8_t *)&view->clip);
+                    else item(obs, k, SEM_ABSENT, NULL);
+                    continue;
+                }
+                if (!readable(game, view->draw, sizeof *view->draw)) {
+                    item(obs, k, SEM_INVALID, NULL);
+                    continue;
+                }
+                row = (const uint8_t *)view->draw;
+            }
             if (obs == SEM_PARTICLE_SECTION && !((const ParticlePoolRecord *)row)->body.active) {
                 item(obs, k, SEM_ABSENT, NULL); continue;
             }
@@ -554,7 +589,11 @@ static void fields(const ShipGame *game, SemBoundary boundary)
 
 void semantic_native_sample(const ShipGame *game, SemBoundary boundary)
 {
-    uint32_t field = (uint32_t)ship_psyz_clock()->fields;
+    semantic_native_sample_at(game, boundary, (uint32_t)ship_psyz_clock()->fields);
+}
+
+void semantic_native_sample_at(const ShipGame *game, SemBoundary boundary, uint32_t field)
+{
     if (boundary == SEM_AT_SESSION_ENTER) {
         sn.session = sn.sessions++;
         sn.start = sn.update = 0;
@@ -569,6 +608,7 @@ void semantic_native_sample(const ShipGame *game, SemBoundary boundary)
     }
     sn.sample_at = sn.used;
     sn.items = 0;
+    hash_boundary = boundary;
     word(SEM_MAGIC); word(boundary); word(sn.session); word(sn.start); word(sn.update); word(0); word(0);
     int32_t v[2] = {(int32_t)(field - sn.session_field), 0};
     if (SEM_REGISTRY[SEM_LIFECYCLE_FIELD_SESSION].boundaries & SEM_AT_BIT(boundary))
@@ -590,6 +630,12 @@ void semantic_native_sample(const ShipGame *game, SemBoundary boundary)
     if (!sn.overflow) {
         sem_put32(sn.bytes + sn.sample_at + 20, sn.items);
         sem_put32(sn.bytes + sn.sample_at + 24, (uint32_t)((sn.used - sn.sample_at) / 4 - SEM_HEADER_WORDS));
+    }
+    if (hash_out) {
+        uint64_t hash = 14695981039346656037u;
+        for (size_t i = sn.sample_at; i < sn.used; ++i) hash = (hash ^ sn.bytes[i]) * 1099511628211u;
+        fprintf(hash_out, "%u %u %u %u %016llx%s\n", (unsigned)boundary, sn.session, sn.start, sn.update,
+                (unsigned long long)hash, sn.overflow ? " overflow" : "");
     }
     if (boundary == SEM_AT_UPDATE) ++sn.update;
 }

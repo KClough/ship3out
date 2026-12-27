@@ -274,6 +274,7 @@ static void event_update_cases(FILE *out)
                     r->h_b[axis] = halves[(i + variant * 2 + axis) % 5];
                 }
             }
+            ship_effect_event_reindex(ring);
             random_state = seeds[seed];
             for (unsigned tick = 0; tick < 4; ++tick) {
                 ship_effect_event_update(ring, &random_state);
@@ -403,6 +404,37 @@ static void record_burst_cases(FILE *out)
         }
     }
 }
+/* Both widths insert at the mask but skip that slot during updates.
+ * Exercise sparse words across wrap, expiry, overwrite and both resizes. */
+static void sparse_events(void)
+{
+    const VECTOR position = {0}, velocity = {.vx = 7};
+    uint32_t random = 1;
+    reset_heap(0x5b);
+    ShipEventStorage *events = ship_effect_event_init(ship_temp_heap);
+    for (unsigned width = 0; width < 2; ++width) {
+        ship_effect_event_widen(events, width != 0);
+        const unsigned mask = events->mask;
+        events->index = mask - 2;
+        for (unsigned n = 0; n < 3; ++n)
+            ship_effect_event_spawn(events, 0, &position, &velocity, &position, 0, 2048, 1);
+        ship_effect_event_update(events, &random);
+        assert(events->records[mask - 1].data[0] == 7 && events->records[0].data[0] == 7);
+        assert(events->records[mask].data[0] == 0 && events->records[mask].active);
+        ship_effect_event_update(events, &random);
+        assert(!events->records[mask - 1].active && !events->records[0].active);
+        assert(ship_effect_event_next(events, 0) == mask);
+    }
+    events->index = 254;
+    for (unsigned n = 0; n < 2; ++n)
+        ship_effect_event_spawn(events, 0, &position, &velocity, &position, 0, 1, 1);
+    ship_effect_event_widen(events, false);
+    ship_effect_event_widen(events, true);
+    ship_effect_event_update(events, &random);
+    assert(!events->records[255].active && !events->records[256].active);
+    assert(!events->records[255].data[0] && !events->records[256].data[0]);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -424,6 +456,7 @@ int main(int argc, char **argv)
     section_cases(out);
     burst_cases(out);
     record_burst_cases(out);
+    sparse_events();
     assert(fclose(out) == 0);
     free(sections);
     free(pool);

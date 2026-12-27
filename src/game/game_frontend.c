@@ -1,5 +1,7 @@
 /* Retail MainFeLoop 800dc0b0. Game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "game_main.h"
+#include "frontend_language.h"
+#include "sim_boot.h"
 #include "game_state.h"
 #include "asset.h"
 #include "effects.h"
@@ -9,10 +11,23 @@
 #include "progression.h"
 #include "transform_ops.h"
 #include "progression_awards.h"
+#include "racer_projection.h"
 #include "racer_state.h"
 #include "card.h"
 #include "pad_native.h"
 #include "wipe/config.h"
+#ifdef SHIP_DS
+#include "ds_save.h"
+#include "settings_game.h"
+#endif
+#ifdef SHIP_PSX
+#include "psx.h"
+#include "frontend_psx.h"
+#include "nfe_state.h"
+#include <kernel.h>
+#include <libapi.h>
+#include <stdlib.h>
+#endif
 #include <romio.h>
 #include <libetc.h>
 #include <stdio.h>
@@ -21,8 +36,9 @@
 
 void ship_game_frontend_pages_refresh(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const ShipExecutableData *exe = &game->executable;
+    sprintf(front->profile, "[%s]", game->language.strings[123]);
     const ShipFrontendPageText text = {
         .messages = (const char *const *)game->language.strings,
         .tracks = (const char (*)[64])ship_executable_at(exe, 0x801749f8, 8 * 64),
@@ -41,6 +57,32 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
         ship_asset_put16(single->retained + 0xe0, SHIP_FRONTEND_SINGLE_MENU);
         ship_asset_put16(split->title + 0x42, SHIP_FRONTEND_SINGLE_ROW + 1);
     }
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
+    if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU)
+#endif
+    {
+        ShipFrontendMenuPage *languages = &front->pages[1];
+        _Static_assert(SHIP_LANGUAGE_ROWS <= sizeof languages->items / sizeof languages->items[0],
+                       "language page overflow");
+        for (int row = SHIP_RETAIL_LANGUAGE_ROWS; row < SHIP_LANGUAGE_ROWS; ++row) {
+            ShipFrontendMenuItem *item = &languages->items[row];
+            *item = languages->items[SHIP_RETAIL_LANGUAGE_ROWS - 1];
+            strcpy((char *)item->retained, ship_port_text(ship_frontend_language_selector(row), PORT_LANGUAGE_NAME));
+            ship_asset_put16(item->retained + 0xda, 126 + 8 * row);
+        }
+        ship_asset_put16(languages->title + 0x42, SHIP_LANGUAGE_ROWS);
+    }
+#ifdef SHIP_PSX
+    ship_game_frontend_setup_pages(game);
+#elif defined(SHIP_DS)
+    /* Keep the retail row numbers for navigation and translated labels. */
+    front->pages[11].items[1].enabled = 0; /* Controller setup */
+    front->pages[11].items[2].enabled = 0; /* Sound */
+    front->pages[11].items[3].enabled = 0; /* Video */
+    front->pages[11].items[5].enabled = 0; /* Serial link */
+    /* DS saves contain settings and records, not time trial recordings. */
+    front->pages[33].items[1].enabled = 0;
+#endif
     if (game->port_settings.values.flags & LINK_SETTINGS_GAME_MENU) {
         ShipFrontendMenuPage *main = &front->pages[3];
         unsigned row = ship_asset_u16(main->title + 0x42);
@@ -49,12 +91,12 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
             main->items[row++] = main->items[options];
             main->items[options] = main->items[1];
             main->items[options].enabled = 1;
-            strcpy((char *)main->items[options].retained, "PLAY RECORDING");
+            strcpy((char *)main->items[options].retained, FRONTEND_TEXT(game, FE_PLAY_RECORDING));
             ship_asset_put16(main->items[options].retained + 0xe0, LINK_SCREEN_RECORDINGS);
         }
         main->items[row] = main->items[1];
         main->items[row].enabled = 1;
-        strcpy((char *)main->items[row].retained, "EXIT");
+        strcpy((char *)main->items[row].retained, FRONTEND_TEXT(game, FE_EXIT));
         ship_asset_put16(main->items[row].retained + 0xe0, SHIP_FRONTEND_EXIT);
         ship_asset_put16(main->title + 0x42, (uint16_t)(row + 1));
     }
@@ -62,12 +104,21 @@ void ship_game_frontend_pages_refresh(ShipGame *game)
 
 void ship_game_frontend_begin(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
-    ship_trial_close(&front->trial);
+    ShipFrontendRuntime *front = &game->host->frontend;
+#ifdef SHIP_DS
+    front->textures = game->host->race_visual.menu.textures;
+    front->lines = game->host->race_visual.menu.lines;
+#endif
+    ship_trial_close(&game->session.trial);
     /* 801179b8's archive feeds MainFeLoop's textures, icons and text. A
      * level load starts a fresh temp heap. The NFE code entry is linked, so
      * it is skipped. */
+#ifdef SHIP_DS_MENU
+    extern uint8_t __ds_menu_end[];
+    ship_heap_reset(ship_temp_heap, __ds_menu_end);
+#else
     ship_heap_reset(ship_temp_heap, NULL);
+#endif
     ship_archive_open(&game->files, "\\WIPEOUT3\\NFE.PB;1");
     ship_archive_next();
     front->skip_present = 0;
@@ -79,17 +130,17 @@ void ship_game_frontend_begin(ShipGame *game)
         racer_class_projection_width[0], racer_class_projection_scale_x[0], racer_class_camera_left[0],
         racer_class_camera_right[0], racer_class_projection_height[0], racer_class_projection_scale_y[0],
     };
-    ship_racer_projection(&game->game_renderer, &parameters);
+    ship_racer_projection(&game->host->game_renderer, &parameters);
     menu_mode = 1;
     front->input_mode = 1;
-    front->quit = front->choice = 0;
+    game->session.quit = front->choice = 0;
     front->quit_prompt = SHIP_QUIT_CLOSED;
     front->eliminator_repeat[0] = front->eliminator_repeat[1] = -10;
-    front->menu_input = 1;
-    front->clock = ship_controller_clock(&game->poll, &game->frame);
+    game->session.menu_input = 1;
+    front->clock = ship_controller_clock(&game->poll, &game->host->frame);
     front->idle_deadline = (int32_t)((uint32_t)front->clock + 20000u);
     front->attract_deadline = (int32_t)((uint32_t)front->idle_deadline + 20000u);
-    ship_sound_reverb_depth(&game->sound.reverb, 0);
+    ship_sound_reverb_depth(&game->sound, 0);
     ship_sound_scene_mute(&game->sound, &game->spatial, (ShipSoundPhase){0, 0});
     ship_view_position((ViewObject *)game->assets.root, 0, 0, 0);
     ship_transform_camera_rotation(game->assets.root, 0, 0, 0);
@@ -100,7 +151,6 @@ void ship_game_frontend_begin(ShipGame *game)
     front->packets = ship_heap_alloc_rear(ship_temp_heap, 512 * sizeof *front->packets);
     if (!front->pages || !front->packets) abort();
     memset(front->packets, 0, 512 * sizeof *front->packets);
-    sprintf(front->profile, "[%s]", game->language.strings[123]);
     ship_game_frontend_pages_refresh(game);
 }
 
@@ -110,9 +160,9 @@ void ship_game_frontend_begin(ShipGame *game)
  * buttons word, its held bits and their new presses. */
 static void frontend_sample_pads(ShipGame *game, bool immediate)
 {
-    ShipFrontendRuntime *front = &game->frontend;
-    ship_controller_publish(&game->poll, &game->frame);
-    while (ship_controller_take(&game->poll, &game->frame)) {}
+    ShipFrontendRuntime *front = &game->host->frontend;
+    ship_controller_publish(&game->poll, &game->host->frame);
+    while (ship_controller_take(&game->poll, &game->host->frame)) {}
     front->connected = 0;
     for (unsigned i = 0; i < 2; ++i) {
         uint8_t snapshot[8] = {0, 0, 0xff, 0xff, 0x80, 0x80, 0x80, 0x80};
@@ -134,9 +184,17 @@ static void frontend_sample_pads(ShipGame *game, bool immediate)
 
 static void frontend_route_secondary(ShipGame *game, bool decoded)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     if (!ship_frontend_return(2, front->screen, front->pages[13].selected, front->pages[12].selected)) return;
     Racer *primary = race_primary_racer, *secondary = race_secondary_racer;
+#ifdef SHIP_PSX
+    /* Selecting a port chooses the bindings to edit, not an exclusive
+     * input owner. Merge edges only: each pad keeps its own hold history. */
+    if (psx_controller_page(front->screen)) {
+        primary->pressed_pad_buttons |= secondary->pressed_pad_buttons;
+        return;
+    }
+#endif
     if (front->connected & 2) {
         memcpy(primary->pad_sample + 2, secondary->pad_sample + 2, 2);
         if (!decoded) {
@@ -155,15 +213,21 @@ static void frontend_route_secondary(ShipGame *game, bool decoded)
     }
 }
 
+void ship_game_roster_begin(ShipGame *game)
+{
+    game->entry.saved_music_selection = game->entry.music_selection;
+    game->race.base_textures = (uint16_t)game->textures.count;
+    for (unsigned i = 0; i < 15; ++i) race_racers[i].local_view_slot = 0;
+}
+
 void ship_game_frontend_assets(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     uint8_t player = (uint8_t)race_primary_racer_index;
     ship_frontend_card_import(&game->entry, front->card, &player, &event_script_flags, "Game");
-    game->entry.saved_music_selection = game->entry.music_selection;
+    ship_game_roster_begin(game);
 
-    front->texture_base = game->textures.count;
     ship_active_heap = ship_temp_heap;
     for (unsigned i = 0; i < 2; ++i) {
         ship_texture_unpack(&game->texture_batch, ship_archive_entry(0));
@@ -172,12 +236,11 @@ void ship_game_frontend_assets(ShipGame *game)
     }
     ship_active_heap = ship_main_heap;
     texture_slot_count = (uint16_t)game->textures.count;
-    memcpy(front->textures, game->texture_table + front->texture_base, sizeof front->textures);
-    ship_frame_color(&game->frame, 107, 99, 90);
+    memcpy(front->textures, game->texture_table + game->race.base_textures, 218 * sizeof *front->textures);
+    ship_frame_color(&game->host->frame, 107, 99, 90);
     front->replay_names[0][0] = front->replay_names[1][0] = 0;
     front->replay_state = 0;
-    for (unsigned i = 0; i < 15; ++i) race_racers[i].local_view_slot = 0;
-    if (front->attract_shown == 1 || front->attract_phase) front->screen = 0;
+    if (game->session.attract_shown == 1 || front->attract_phase) front->screen = 0;
     if (front->race_mode == 2) {
         bool refresh = false;
         switch (front->menu_counter) {
@@ -189,9 +252,9 @@ void ship_game_frontend_assets(ShipGame *game)
             break;
         case 8:
             refresh = true; front->screen = 3; pages[3].selected = 2;
-            if (front->result_class < 4) {
+            if (game->challenge.kind < 4) {
                 static const int16_t selections[4] = {0, 2, 1, 3};
-                pages[8].selected = selections[front->result_class];
+                pages[8].selected = selections[game->challenge.kind];
             }
             break;
         default:
@@ -232,13 +295,13 @@ void ship_game_frontend_assets(ShipGame *game)
     ship_active_heap = ship_main_heap;
     /* 800e0260: the lines point into the archive-owned text, which lives
      * until the race's archive replaces NFE.PB. */
-    front->line_count = ship_frontend_text_lines(front->lines, sizeof front->lines / sizeof *front->lines,
+    front->line_count = ship_frontend_text_lines(front->lines, 171,
                                                  ship_archive_entry(0), ship_archive_entry_size());
     ship_archive_next();
     front->input_active = 0;
     strcpy((char *)pages[22].title + 0x24, (const char *)game->language.strings[87]);
-    if (front->result_pending) {
-        front->result_pending = 0;
+    if (game->session.result_pending) {
+        game->session.result_pending = 0;
         pages[3].selected = 1;
         front->screen = 33;
     }
@@ -248,7 +311,7 @@ void ship_game_frontend_assets(ShipGame *game)
 
 void ship_game_frontend_finish(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     ship_controller_calibrate(&game->poll, 0, 0, 6, 80, 0, 255);
     ship_controller_calibrate(&game->poll, 4, 0, 6, 80, 0, 255);
@@ -256,10 +319,10 @@ void ship_game_frontend_finish(ShipGame *game)
     front->presentation_mode = 2;
     front->attract_phase = 0;
     ship_control_latch(race_racers, race_racer_count);
-    ship_loading_finish_pair(&game->loading);
+    ship_loading_finish_pair(&game->host->loading);
     ship_resources_finish(ship_game_resources(game));
-    ship_display_dither(&game->display, 0);
-    ship_frame_color(&game->frame, 107, 99, 90);
+    ship_display_dither(&game->host->display, 0);
+    ship_frame_color(&game->host->frame, 107, 99, 90);
     game->sound_mode = game->entry.mono_audio ? 1 : 2;
     ship_sound_engine_stop(&game->sound, &game->spatial, &game->sound_engine, 107);
     ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
@@ -268,15 +331,25 @@ void ship_game_frontend_finish(ShipGame *game)
     ship_sound_master_volume(&game->sound, game->entry.sfx_volume, game->entry.sfx_volume);
     ship_heap_report(ship_main_heap, "About to MainFeLoop");
     ship_heap_report(ship_temp_heap, "About to MainFeLoop");
-    /* Ship3out does not prompt for a physical card on the first visit to
-     * the frontend; with card_auto they load its save here. */
+    bool classic = game->entry.track_group == 0;
+    /* Only the first frontend visit loads the card. Returning from a race
+     * must not replace unsaved settings or progress. */
     if (front->loaded) {
         front->loaded = 0;
+#ifdef SHIP_PSX
+        ship_game_autoload(game);
+        /* A saved language skips the page rebuild that normally selects
+         * Wipeout 3. Only restore the previous league after a race. */
+        classic = false;
+#elif defined(SHIP_DS)
+        ship_game_autoload(game);
+#else
         front->cards.flags[0] = 1;
-        ship_frontend_card_poll(&front->cards, &game->frame, 0, front->card_flags);
+        ship_frontend_card_poll(&front->cards, &game->host->frame, 0, front->card_flags);
         if (front->card_auto) ship_game_autoload(game);
+#endif
     }
-    pages[43].selected = game->entry.track_group == 0;
+    pages[43].selected = classic;
     pages[4].selected = (int8_t)game->entry.speed_class;
     if (game->entry.track_group == 2) {
         pages[3].selected = 5;
@@ -301,11 +374,17 @@ void ship_game_frontend_finish(ShipGame *game)
 /* 800d4ae8: expose only the negotiated device's controller pages. */
 static void frontend_device_pages(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     ship_asset_put16(pages[14].title + 0x42, 10);
-    pages[13].items[2].enabled = ship_controller_actuators(&game->controller, 0) ||
-                                  ship_controller_actuators(&game->controller, 4);
+    pages[13].items[2].enabled = ship_controller_actuators(&game->host->controller, 0) ||
+                                  ship_controller_actuators(&game->host->controller, 4);
+#ifdef SHIP_PSX
+    /* Don't navigate an empty binding page or wait for input from a
+     * disconnected second pad. The editor only commits on Exit. */
+    if (psx_controller_page(front->screen) && !(front->connected & (1u << pages[13].selected)))
+        front->screen = 13;
+#endif
     for (unsigned port = 0; port < 2; ++port) {
         const uint16_t type = front->pads[port].type;
         if (type == 0x4100 || type == 0x7300 || type == 0x2300) {
@@ -316,7 +395,9 @@ static void frontend_device_pages(ShipGame *game)
                 pages[14].items[2].enabled = pages[14].items[7].enabled = buttons;
             }
         } else if (ship_frontend_return(port + 1, front->screen, pages[13].selected, pages[12].selected)) {
+#ifndef SHIP_PSX
             ship_asset_put16(pages[14].title + 0x42, 0);
+#endif
         }
     }
 }
@@ -325,7 +406,7 @@ static void frontend_device_pages(ShipGame *game)
 static void frontend_names(ShipGame *game)
 {
     RosterEntry *entry = &game->entry;
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     const char *first = entry->local_p1_name, *second = entry->local_p2_name;
     if (race_link_mode == 0) {
         if (strncmp(entry->remote_p1_name, "PLAYER ", 7) == 0)
@@ -337,27 +418,34 @@ static void frontend_names(ShipGame *game)
         if (strcmp(first, "PLAYER 1") == 0) first = front->movie_state ? "PLAYER 3" : "PLAYER 2";
         if (strcmp(second, "PLAYER 2") == 0) second = front->movie_state ? "PLAYER 4" : "PLAYER 3";
     }
-    strcpy(front->player_names[8], "A WALKER");
-    strcpy(front->player_names[9], "G MCKILL");
-    strcpy(front->player_names[10], "JOSEE");
-    strcpy(front->player_names[11], "BEN");
-    strcpy(front->player_names[race_primary_racer_index], first);
-    if (race_secondary_racer_index >= 0) strcpy(front->player_names[race_secondary_racer_index], second);
-    if (race_remote_primary_index >= 0) strcpy(front->player_names[race_remote_primary_index], entry->remote_p1_name);
-    if (race_remote_secondary_index >= 0) strcpy(front->player_names[race_remote_secondary_index], entry->remote_p2_name);
+    char (*names)[9] = game->session.player_names;
+    strcpy(names[8], "A WALKER");
+    strcpy(names[9], "G MCKILL");
+    strcpy(names[10], "JOSEE");
+    strcpy(names[11], "BEN");
+    strcpy(names[race_primary_racer_index], first);
+    if (race_secondary_racer_index >= 0) strcpy(names[race_secondary_racer_index], second);
+    if (race_remote_primary_index >= 0) strcpy(names[race_remote_primary_index], entry->remote_p1_name);
+    if (race_remote_secondary_index >= 0) strcpy(names[race_remote_secondary_index], entry->remote_p2_name);
 }
 
 void ship_game_frontend_poll(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     ShipFrontendMenuPage *pages = front->pages;
     const ShipExecutableData *exe = &game->executable;
-    ship_frame_claim(&game->frame);
+    ship_frame_claim(&game->host->frame);
     ship_game_music_update(game);
-    front->clock = ship_controller_clock(&game->poll, &game->frame);
+    front->clock = ship_controller_clock(&game->poll, &game->host->frame);
     front->input_active = 0;
     for (unsigned i = 0; i < 512; ++i) front->packets[i].active = 0;
+#if defined(SHIP_DS3D) && !defined(DS_SCRIPTED_INPUT)
+    /* The DS driver publishes one captured transition per menu poll.
+     * Decode it now, not the previous PAL controller transfer. */
+    const bool fast = true;
+#else
     const bool fast = (game->port_settings.values.flags & LINK_SETTINGS_FAST_MENU) != 0;
+#endif
     race_primary_racer_index = race_link_mode == 2 || !race_link_enabled || race_link_mode == 0 ? 9 : 8;
     race_primary_racer = &race_racers[race_primary_racer_index];
     race_secondary_racer = &race_racers[10];
@@ -368,7 +456,7 @@ void ship_game_frontend_poll(ShipGame *game)
     /* NFE's 8011ac04 calls pass cleared scalar masks, not the racer's
      * ControlState address (lw a2 at 800dcc90/800dcce8). They do not update
      * these racers. Menu input uses the held-button state populated above. */
-    ship_racer_input_edges(race_racers, race_racer_count, &front->input_pending, &front->input_latched);
+    ship_racer_input_edges(race_racers, race_racer_count, &game->session.input_pending, &game->session.input_latched);
     if (!fast) frontend_sample_pads(game, false);
     frontend_route_secondary(game, fast);
     frontend_device_pages(game);
@@ -392,10 +480,10 @@ void ship_game_frontend_poll(ShipGame *game)
     }
     if (race_link_mode == 2) {
         const ShipProgressionAwards awards = {
-            .profile = &player_profile, .entry = &frontend_code_state, .notes = &front->notes,
+            .profile = &player_profile, .entry = &frontend_code_state, .notes = &game->session.notes,
             .messages = (const uint8_t *const *)game->language.strings,
             .class_ranges = ship_executable_at(exe, 0x80175ca0, 9),
-            .special_reward = &front->special_reward,
+            .special_reward = &game->session.special_reward,
             .class_rewards = ship_executable_at(exe, 0x80175eec, 2), .mode = race_phase,
         };
         ship_progression_awards(&awards);
@@ -429,30 +517,30 @@ void ship_game_frontend_poll(ShipGame *game)
 
 void ship_game_frontend_end(ShipGame *game)
 {
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     /* Retail's exit local: only the attract demo leaves with a phase. */
     const bool attract = front->attract_phase != 0;
-    if (!front->quit) {
+    if (!game->session.quit) {
         fprintf(stderr, "[G] frontend: exit without a race selection\n");
         abort();
     }
     game->frontend_result = attract;
-    front->menu_input = 0;
+    game->session.menu_input = 0;
     front->menu_counter = race_phase;
     front->race_mode = race_link_mode;
     front->link_mode = race_split_screen;
-    ship_frame_color(&game->frame, 0, 0, 0);
-    game->loading.label = (const uint8_t *)game->language.strings[168];
-    game->loading.link_mode = race_split_screen;
-    game->loading.font_override = front->quit;
-    ship_resources_begin(ship_game_resources(game), &game->display, ship_loading_screen);
+    ship_frame_color(&game->host->frame, 0, 0, 0);
+    game->host->loading.label = (const uint8_t *)game->language.strings[168];
+    game->host->loading.link_mode = race_split_screen;
+    game->host->loading.font_override = game->session.quit;
+    ship_resources_begin(ship_game_resources(game), &game->host->display, ship_loading_screen);
     const RosterEntry *entry = &game->entry;
     ship_controller_calibrate(&game->poll, 0, (int8_t)entry->p1_twist_center_offset, entry->p1_twist_dead_zone, entry->p1_twist_endpoint, 0, 255);
     ship_controller_calibrate(&game->poll, 4, entry->p2_twist_center_offset, entry->p2_twist_dead_zone, entry->p2_twist_endpoint, 0, 255);
     ship_active_heap = ship_temp_heap;
-    for (int32_t i = front->texture_base; i < (int32_t)texture_slot_count; ++i)
+    for (int32_t i = game->race.base_textures; i < (int32_t)texture_slot_count; ++i)
         ship_heap_free(ship_active_heap, (uintptr_t)game->texture_table[i]);
-    game->resources.phase = 0;
+    game->host->resources.phase = 0;
     ship_active_heap = ship_main_heap;
     DrawSync(0);
     front->input_mode = 0;
@@ -486,12 +574,23 @@ void ship_game_frontend_end(ShipGame *game)
     for (unsigned i = 0; i < 5; ++i) VSync(0);
 }
 
+#ifndef SHIP_DS
 /* Retail transfers a 0x100-byte header and 0x3000-byte payload in a two-block
- * card file. The payload after +0x232e and the rest of block two are not state. */
+ * card file. Even when overwriting a save, it never transfers the last 0xf00 bytes. */
 enum { SAVE_HEADER = 0x100, SAVE_TRANSFER_BYTES = SAVE_HEADER + 0x3000,
        SAVE_BYTES = CARD_GAME_BYTES, SAVE_PROFILE = 0x24, PROFILE_BYTES = 0x2270, SAVE_CONTROLS = 0x2294 };
 static const char game_save[] = "bu00:" CARD_GAME_FILE;
 _Static_assert(offsetof(PlayerProfile, best[2]) == PROFILE_BYTES, "retail profile payload");
+
+#ifdef SHIP_PSX
+/* File offset 0x3100, outside both retail transfers. Extend S3V1 in
+ * place: older files have zeros after the video pairs. Check the language
+ * independently so damage to either setting doesn't invalidate the other. */
+static const uint8_t video_tag[4] = {'S', '3', 'V', 1};
+enum { SAVE_VIDEO_BYTES = 8, SAVE_LANGUAGE_BYTES = SAVE_VIDEO_BYTES + 2,
+       SAVE_SETTINGS_BYTES = SAVE_LANGUAGE_BYTES + 4 };
+_Static_assert(SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES <= SAVE_BYTES, "settings fit card");
+#endif
 
 bool ship_game_save_exists(void)
 {
@@ -557,10 +656,122 @@ static void merge_profile(const uint8_t source[PROFILE_BYTES])
             }
         }
 }
+#endif
 
-/* Digital action order in the save. */
-static const uint8_t save_actions[] = {5, 1, 0, 2, 4, 3, 6, 7};
+void ship_game_frontend_apply_controls(ShipGame *game, const uint8_t *bindings)
+{
+    static const uint8_t actions[] = {5, 1, 0, 2, 4, 3, 6, 7};
+    ShipFrontendRuntime *front = &game->host->frontend;
+    for (unsigned p = 0; p < 2; ++p)
+        for (unsigned mode = 0; mode < 3; ++mode) {
+            /* Digital and DualShock use the same physical buttons. */
+            const uint8_t *row = bindings + p * 54 + (mode == 1 ? 18 : 0);
+            memcpy(front->controls + p * 54 + mode * 18, row, 18);
+            for (unsigned i = 0; i < sizeof actions; ++i)
+                game->controls.action[actions[i]][p][mode] = ship_asset_u16(row + 2 * i);
+        }
+    memcpy(front->card + 0x34, front->controls, sizeof front->controls);
+}
 
+#ifdef SHIP_DS
+/* The DS owns both the original settings and progress. Keep the complete
+ * profile, including the class unlock flags the retail merge skips. */
+typedef struct {
+    LinkOriginal original;
+    uint8_t language, flip_unlocked, class_rewards[2];
+    uint8_t rumble[2], reserved[2];
+} DsSettings;
+
+typedef struct {
+    DsSettings settings;
+    PlayerProfile profile;
+} DsSave;
+
+_Static_assert(sizeof(DsSettings) == 84 && sizeof(PlayerProfile) == 0x2330, "DS save v1");
+
+bool ship_game_save_exists(void)
+{
+    return ds_save_exists();
+}
+
+/* Called on menu transitions and in races, when the menu overlay and icon
+ * no longer exist. Hash the live profile rather than keeping a second copy. */
+static bool ds_write_game(const ShipGame *game, bool manual)
+{
+    DsSettings settings = {
+        .language = ship_frontend_language_row(game->display_mode),
+        .flip_unlocked = race_cheat_flags.unlock_cheats[0],
+        .rumble = {game->entry.p1_rumble_enabled, game->entry.p2_rumble_enabled},
+    };
+    ship_settings_original_read(game, &settings.original);
+    memcpy(settings.class_rewards, ship_executable_at(&game->executable, 0x80175eec, 2), 2);
+    return ds_save_store(&settings, sizeof settings, &player_profile, sizeof player_profile, manual);
+}
+
+bool ship_game_autosave(const ShipGame *game)
+{
+    return ds_write_game(game, false);
+}
+
+ShipSaveStatus ship_game_save(ShipGame *game, bool write)
+{
+    if (write) return ds_write_game(game, true) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
+    DsSave save;
+    enum DsSaveLoad result = ds_save_load(&save, sizeof save);
+    if (result != DS_SAVE_LOADED) return result == DS_SAVE_EMPTY ? SHIP_SAVE_MISSING : SHIP_SAVE_ERROR;
+
+    ShipFrontendRuntime *front = &game->host->frontend;
+    const DsSettings *settings = &save.settings;
+    ship_settings_original_apply(game, &settings->original);
+    game->entry.p1_rumble_enabled = settings->rumble[0];
+    game->entry.p2_rumble_enabled = settings->rumble[1];
+    race_cheat_flags.unlock_cheats[0] = settings->flip_unlocked;
+    memcpy(ship_executable_at(&game->executable, 0x80175eec, 2), settings->class_rewards, 2);
+    player_profile = save.profile;
+    /* Keep language selection accessible at boot with the saved row selected. */
+    if (settings->language < SHIP_LANGUAGE_ROWS) {
+        int change = settings->language - ship_frontend_language_row(game->display_mode);
+        if (change) ship_game_step_language(game, change, false);
+        front->pages[1].selected = settings->language;
+    }
+    ship_frontend_controls_pack(front->card, &game->controls);
+    memcpy(front->controls, front->card + 0x34, sizeof front->controls);
+    game->sound_mode = game->entry.mono_audio ? 1 : 2;
+    ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
+    ship_sound_cd_volume(&game->sound, (uint8_t)(game->entry.music_volume * 255 / 100));
+    ship_sound_master_volume(&game->sound, game->entry.sfx_volume, game->entry.sfx_volume);
+    return SHIP_SAVE_LOADED;
+}
+
+void ship_game_autoload(ShipGame *game)
+{
+    ShipSaveStatus result = ship_game_save(game, false);
+    if (result == SHIP_SAVE_ERROR) fprintf(stderr, "[G] %s\n", ds_save_status());
+#ifdef DS_SAVE_PROBE
+    /* Two independent boots on the same test SD. The second must restore
+     * the newer autosave, not the older manually saved generation. */
+    RecordEntry *record = &player_profile.records[0][0][0][0];
+    const char *message = "failed";
+    if (result == SHIP_SAVE_MISSING) {
+        game->entry.sfx_volume = 40;
+        strcpy(game->entry.local_p1_name, "PROBE");
+        record->time = 1234;
+        player_profile.race_awards[0][0][0] = 1;
+        player_profile.unlocks.rows[3].modes[1] = 1;
+        if (ship_game_save(game, true) == SHIP_SAVE_WRITTEN) {
+            game->entry.sfx_volume = 60;
+            if (ship_game_autosave(game)) message = "written";
+        }
+    } else if (result == SHIP_SAVE_LOADED && !strcmp(game->entry.local_p1_name, "PROBE") &&
+               record->time == 1234 && player_profile.race_awards[0][0][0] == 1 &&
+               player_profile.unlocks.rows[3].modes[1] == 1) {
+        if (game->entry.sfx_volume == 60) message = "verified";
+        if (game->entry.sfx_volume == 40) message = "recovered";
+    }
+    fprintf(stderr, "DS_SAVE_PROBE %s\n", message);
+#endif
+}
+#else
 /* Shared progress; automatic saves keep the card's retail settings while
  * ship3out.cfg owns the PC and console settings. */
 static void save_progress(const ShipGame *game, uint8_t *data)
@@ -605,7 +816,7 @@ static void save_payload(const ShipGame *game, const uint8_t *card, uint8_t *dat
     data[0x10] = entry->p1_rumble_enabled;
     data[0x11] = entry->p2_rumble_enabled;
     save_progress(game, data);
-    memcpy(data + SAVE_CONTROLS, card + 0x34, sizeof game->frontend.controls);
+    memcpy(data + SAVE_CONTROLS, card + 0x34, sizeof game->host->frontend.controls);
     data[0x2326] = entry->p1_twist_center_offset;
     data[0x2327] = entry->p1_twist_dead_zone;
     data[0x2328] = entry->p1_twist_endpoint;
@@ -614,13 +825,14 @@ static void save_payload(const ShipGame *game, const uint8_t *card, uint8_t *dat
     data[0x232b] = entry->p2_twist_endpoint;
 }
 
-static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES])
+static ShipSaveStatus load_image(ShipGame *game, const uint8_t *image, long bytes)
 {
+    if (bytes < SAVE_TRANSFER_BYTES) return SHIP_SAVE_ERROR;
     const uint8_t *data = image + SAVE_HEADER;
     if (image[0] != 'S' || image[1] != 'C' || image[3] != 2 ||
         ship_asset_u16(data) > 100 || ship_asset_u16(data + 2) > 255) return SHIP_SAVE_ERROR;
     RosterEntry *entry = &game->entry;
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     entry->music_volume = ship_asset_u16(data);
     entry->sfx_volume = ship_asset_u16(data + 2);
     entry->display_offset_x = ship_asset_u16(data + 4);
@@ -644,42 +856,125 @@ static ShipSaveStatus load_image(ShipGame *game, const uint8_t image[SAVE_BYTES]
     entry->p2_twist_dead_zone = data[0x232a];
     entry->p2_twist_endpoint = data[0x232b];
     load_progress(game, data);
-    for (unsigned p = 0; p < 2; ++p)
-        for (unsigned mode = 0; mode < 3; ++mode) {
-            const uint8_t *row = data + SAVE_CONTROLS + p * 54 + (mode == 1 ? 18 : 0);
-            memcpy(front->controls + p * 54 + mode * 18, row, 18);
-            for (unsigned i = 0; i < sizeof save_actions; ++i)
-                game->controls.action[save_actions[i]][p][mode] = ship_asset_u16(row + 2 * i);
-        }
-    memcpy(front->card + 0x34, front->controls, sizeof front->controls);
+    ship_game_frontend_apply_controls(game, data + SAVE_CONTROLS);
     front->presentation_mode = 2;
     game->sound_mode = entry->mono_audio ? 1 : 2;
     ship_sound_output_mode(&game->sound, game->sound_mode, (ShipSoundExternal){0});
     ship_sound_cd_volume(&game->sound, (uint8_t)(entry->music_volume * 255 / 100));
     ship_sound_master_volume(&game->sound, entry->sfx_volume, entry->sfx_volume);
+#ifdef SHIP_PSX
+    /* Keep retail's position PAL-compatible, even when saving in NTSC. */
+    if ((unsigned)entry->display_offset_x > 32 || (unsigned)(entry->display_offset_y - 2) > 32) {
+        entry->display_offset_x = 16;
+        entry->display_offset_y = 18;
+    }
+    psx_ntsc_position = (PsxPosition){16, 18};
+    PsxFps fps = psx_fps;
+    bool ntsc = psx_ntsc;
+    const uint8_t *video = image + SAVE_TRANSFER_BYTES;
+    if (bytes >= SAVE_TRANSFER_BYTES + SAVE_VIDEO_BYTES && !memcmp(video, video_tag, sizeof video_tag)) {
+        if (video[4] < PSX_FPS_COUNT && video[5] <= 1 &&
+            (video[4] ^ video[6]) == 0xff && (video[5] ^ video[7]) == 0xff) {
+            fps = (PsxFps)video[4];
+            ntsc = video[5];
+        }
+        if (bytes >= SAVE_TRANSFER_BYTES + SAVE_SETTINGS_BYTES &&
+            video[10] <= 32 && video[11] >= 10 && video[11] <= 26 &&
+            (video[10] ^ video[12]) == 0xff && (video[11] ^ video[13]) == 0xff)
+            psx_ntsc_position = (PsxPosition){video[10], video[11]};
+        if (bytes >= SAVE_TRANSFER_BYTES + SAVE_LANGUAGE_BYTES &&
+            video[8] >= 1 && video[8] <= SHIP_LANGUAGE_ROWS && (video[8] ^ video[9]) == 0xff) {
+            ship_game_frontend_set_language(game, video[8] - 1);
+            if (front->screen == 1) front->screen = 0;
+        }
+    }
+    psx_video_apply(fps, ntsc, ntsc ? psx_ntsc_position :
+                    (PsxPosition){entry->display_offset_x, entry->display_offset_y});
+#endif
     return SHIP_SAVE_LOADED;
 }
 
-/* Screen 20's Load and Save, which only older recordings reach. */
+/* Screen 20's manual Load and Save. */
 ShipSaveStatus ship_game_save(ShipGame *game, bool write)
 {
     if (!ship_psyz_card_present(0)) return SHIP_SAVE_ERROR;
     uint8_t image[SAVE_BYTES];
-    ShipFrontendRuntime *front = &game->frontend;
+    ShipFrontendRuntime *front = &game->host->frontend;
     if (write) {
         memset(image, 0, sizeof image);
         ship_frontend_save_header(image, "Game", front->icon, false);
         ship_frontend_controls_pack(front->card, &game->controls);
         save_payload(game, front->card, image + SAVE_HEADER);
+#ifdef SHIP_PSX
+        uint8_t *video = image + SAVE_TRANSFER_BYTES;
+        memcpy(video, video_tag, sizeof video_tag);
+        video[4] = psx_fps;
+        video[5] = psx_ntsc;
+        video[6] = (uint8_t)~video[4];
+        video[7] = (uint8_t)~video[5];
+        video[8] = ship_frontend_language_row(game->display_mode) + 1;
+        video[9] = (uint8_t)~video[8];
+        video[10] = psx_ntsc_position.x;
+        video[11] = psx_ntsc_position.y;
+        video[12] = (uint8_t)~video[10];
+        video[13] = (uint8_t)~video[11];
+#endif
         return ship_psyz_card_replace(game_save, image, sizeof image) ? SHIP_SAVE_WRITTEN : SHIP_SAVE_ERROR;
     }
     const int fd = psyz_open(game_save, FREAD);
     if (fd < 0) return SHIP_SAVE_MISSING;
     const long bytes = psyz_read(fd, image, sizeof image);
     psyz_close(fd);
-    return bytes >= SAVE_TRANSFER_BYTES ? load_image(game, image) : SHIP_SAVE_ERROR;
+    return load_image(game, image, bytes);
 }
 
+#ifdef SHIP_PSX
+/* BIOS reads whole 128-byte sectors. Stop after the sector containing
+ * the video and language settings; don't reserve a buffer in the race image. */
+enum { AUTOLOAD_BYTES = SAVE_TRANSFER_BYTES + 128 };
+static uint8_t *autoload_image;
+static int autoload_fd;
+
+void psx_autoload_begin(ShipGame *game)
+{
+    ShipFrontendRuntime *front = &game->host->frontend;
+    if (!front->loaded) return;
+    ShipFrontendCards *cards = &front->cards;
+    InitCARD(0);
+    StartCARD();
+    _bu_init();
+    ship_frontend_card_events_open(cards->software, cards->hardware);
+    cards->flags[0] = 1;
+    ship_frontend_card_poll(cards, NULL, 0, 0);
+    if (!ship_psyz_card_present(0)) return;
+
+    /* Async completion reports status, not length. Check the two-block
+     * directory entry before trusting a successful transfer. */
+    struct DIRENTRY entry;
+    if (!firstfile((char *)game_save, &entry) || entry.size != SAVE_BYTES) return;
+    int fd = psyz_open(game_save, FREAD | FASYNC);
+    if (fd < 0) return;
+    uint8_t *image = malloc(AUTOLOAD_BYTES);
+    ship_frontend_card_events_clear(cards->software);
+    if (!image || psyz_read(fd, image, AUTOLOAD_BYTES) < 0) {
+        psyz_close(fd);
+        free(image);
+        return;
+    }
+    autoload_fd = fd;
+    autoload_image = image;
+}
+
+void ship_game_autoload(ShipGame *game)
+{
+    if (!autoload_image) return;
+    const int status = ship_frontend_card_wait(game->host->frontend.cards.software);
+    psyz_close(autoload_fd);
+    if (status == 0) load_image(game, autoload_image, AUTOLOAD_BYTES);
+    free(autoload_image);
+    autoload_image = NULL;
+}
+#else
 /* The card save as last loaded or written. Its settings stay as they were
  * on the card, or as retail defaults in a new save: ship3out.cfg keeps
  * ship3out's. `ready` once the front end has loaded the save or, without
@@ -691,7 +986,7 @@ static struct {
 
 void ship_game_card_defaults(const ShipGame *game)
 {
-    uint8_t card[sizeof game->frontend.card] = {0};
+    uint8_t card[sizeof game->host->frontend.card] = {0};
     ship_frontend_controls_pack(card, &game->controls);
     memset(autosave.image, 0, sizeof autosave.image);
     save_payload(game, card, autosave.image + SAVE_HEADER);
@@ -713,7 +1008,7 @@ void ship_game_autoload(ShipGame *game)
         memcpy(autosave.image, image, sizeof image);
         load_progress(game, image + SAVE_HEADER);
     } else {
-        ship_frontend_save_header(autosave.image, "Game", game->frontend.icon, false);
+        ship_frontend_save_header(autosave.image, "Game", game->host->frontend.icon, false);
     }
     /* What a save would write now: only later changes reach the card. */
     save_progress(game, autosave.image + SAVE_HEADER);
@@ -730,3 +1025,5 @@ bool ship_game_autosave(const ShipGame *game)
     memcpy(autosave.image, image, sizeof image);
     return ship_psyz_card_replace(game_save, autosave.image, sizeof autosave.image);
 }
+#endif
+#endif

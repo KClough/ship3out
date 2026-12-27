@@ -2,23 +2,39 @@
 #include "scene_models.h"
 #include "model_winding.h"
 #include "ship_abort.h"
+#ifdef SHIP_DS3D
+#include "../ds3d.h"
+#endif
+#if defined(SHIP_PSX) || defined(SHIP_DS_PACKED)
+#include "../psx/include/scenery.h"
+#endif
 
 ObjectHeader *ship_scene_load_models(ShipSceneModels *scene, ObjectHeader **objects,
                                      size_t capacity, s16 *count, TransformObject *parent)
 {
-    static const u8 strides[12] = {0,12,24,12,24,20,28,24,36,0,14,14};
     if (*count < 0 || (size_t)*count >= capacity || *count == INT16_MAX) abort();
     s16 first = *count;
     ShipTextureStore *textures = scene->textures;
     textures->current_a = textures->current_b = -1;
     scene->texture_base = textures->count;
     ship_texture_unpack(scene->batch, ship_archive_entry(0));
+#ifdef SHIP_DS3D
+    for (s32 i = 0; i < scene->batch->count; ++i)
+        ship_texture_ds_cutout(scene->batch->images[i], true);
+#endif
     ship_texture_publish(textures, scene->batch); ship_archive_next();
     scene->embedded_transform = 0;
+#if defined(SHIP_PSX) || defined(SHIP_DS_PACKED)
+    objects[(*count)++] = psx_load_scenery(scene);
+#ifdef SHIP_DS3D
+    ++ds3d_scenery_revision;
+#endif
+#else
     ShipModelLoader loader = {.textures = (const QuadTextureResource *const *)textures->textures,
         .texture_count = (u16)textures->count, .mirror_x = textures->mirror};
     s32 length;
     objects[(*count)++] = ship_model_load(&loader, NULL, 0, 0, NULL, scene->texture_base, &length);
+#endif
     scene->embedded_transform = 1;
     for (s32 i = 0; i < *count; ++i)
         for (ObjectHeader *object = objects[i]; object; object = object->next) {
@@ -30,6 +46,8 @@ ObjectHeader *ship_scene_load_models(ShipSceneModels *scene, ObjectHeader **obje
     const u8 *data = ship_archive_entry(1); u32 size = ship_archive_entry_size();
     ship_animations_load(scene->animations, textures, ship_temp_heap, data, NULL, size, parent, scene->texture_base, true);
     ship_archive_next();
+#if !defined(SHIP_PSX) && !defined(SHIP_DS_PACKED)
+    static const u8 strides[12] = {0,12,24,12,24,20,28,24,36,0,14,14};
     if (textures->mirror)
         for (s32 i = 0; i < *count; ++i)
             for (ObjectHeader *object = objects[i]; object; object = object->next) {
@@ -59,5 +77,6 @@ ObjectHeader *ship_scene_load_models(ShipSceneModels *scene, ObjectHeader **obje
         offset += span;
     }
     if (offset != (u32)length) abort();
+#endif
     return objects[first];
 }

@@ -1,3 +1,28 @@
+# Apple's make predates grouped targets. Dispatch before parsing the native
+# rules, and keep the pinned x86-64 Linux cross compiler on both Mac CPUs.
+PSX_GOALS := $(filter psx psx-chd,$(MAKECMDGOALS))
+ifneq ($(PSX_GOALS),)
+ifeq ($(shell uname -s),Darwin)
+ifeq ($(PSX_GCC),)
+PSX_CONTAINER := 1
+endif
+endif
+endif
+
+ifeq ($(PSX_CONTAINER),1)
+BUILD ?= build
+PSX_ASSETS ?= $(HOME)/Library/Application Support/ship3out/assets
+.PHONY: psx psx-chd psx-container
+psx psx-chd: psx-container
+psx-container:
+	@test -f "$(PSX_ASSETS)/manifest.txt" || { echo "Missing disc import: $(PSX_ASSETS)/manifest.txt" >&2; exit 1; }
+	mkdir -p "$(BUILD)"
+	docker build --platform linux/amd64 -t ship3out-psx - < src/psx/Dockerfile
+	docker run --rm --platform linux/amd64 --user "$$(id -u):$$(id -g)" \
+	    -v "$(CURDIR):/work:ro" -v "$$(cd "$(BUILD)" && pwd):/work/build" \
+	    -v "$$(cd "$(PSX_ASSETS)" && pwd):/assets:ro" \
+	    ship3out-psx make PSX_ASSETS=/assets SDL_CFLAGS= SDL_LIBS= MUSIC_CODECS=0 $(PSX_GOALS)
+else
 .DEFAULT_GOAL := all
 
 # Only the top-level make chooses a default. Recursive builds share its
@@ -41,6 +66,12 @@ SDL_LIBS   := $(shell pkg-config --libs sdl3)
 GLSLC ?= glslc
 
 BUILD ?= build
+# Lab changes both host and game state. Never reuse either variant's objects
+# or process workers in the other, even when building both goals together.
+ifeq ($(SHIP_LAB),1)
+override BUILD := $(BUILD)/lab
+override CFLAGS += -DSHIP_LAB=1
+endif
 
 MUSIC_CODECS ?= 1
 ifneq ($(MUSIC_CODECS),0)
@@ -75,8 +106,26 @@ $(MUSIC_CONFIG): force-music-config | $(BUILD)
 # extraction reads its field table. The window renders sound effects with
 # G's SPU.
 SHARED_SRCS  := src/log.c src/semantic_registry.c src/spu.c
-WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/dev.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+WINDOW_SRCS  := src/main.c src/config.c src/host_input.c src/demo.c src/link_pipe.c src/semantic.c src/scene/scene.c src/r/r_gpu.c src/r/r_profile.c src/r/r_world.c src/r/r_track.c src/r/r_models.c src/r/r_trace.c $(SHARED_SRCS)
+HOST_SRCS := $(wildcard src/host/*.c)
+ifeq ($(SHIP_LAB),1)
+LAB_SRCS := $(wildcard src/lab/*.c)
+HOST_SRCS += $(LAB_SRCS)
+$(LAB_SRCS:src/%.c=$(BUILD)/%.o): | $(BUILD)/lab
+$(BUILD)/lab:
+	mkdir -p $@
+endif
+HOST_OBJS := $(HOST_SRCS:src/%.c=$(BUILD)/%.o)
+WINDOW_SRCS += $(HOST_SRCS)
+$(HOST_OBJS): | $(BUILD)/host
+ifeq ($(or $(findstring emcc,$(CC)),$(findstring aarch64-none-elf,$(CC))),)
+GL_SRCS := src/r/r_gl.c src/r/r_gl_shader.c src/r/r_gl_atlas.c
+WINDOW_SRCS += $(GL_SRCS)
+$(GL_SRCS:src/%.c=$(BUILD)/%.o): WARN += $(SDL_CFLAGS)
+$(GL_SRCS:src/%.c=$(BUILD)/%.o): | $(BUILD)/r
+endif
 WINDOW_SRCS += src/cli.c src/shot_png.c src/menu_ink.c src/menu_touch.c src/osd.c src/rgds_panel.c
+WINDOW_SRCS += src/psx_compare.c
 $(BUILD)/cli.o $(BUILD)/video-cli.o: WARN += $(SDL_CFLAGS)
 ifneq ($(or $(findstring linux-android,$(CC)),$(findstring emcc,$(CC))),)
 WINDOW_SRCS += src/touch_pad.c
@@ -99,8 +148,8 @@ ACTIVATION_HEADER := $(BUILD)/xdg-activation-client.h
 ACTIVATION_CODE := $(BUILD)/xdg-activation.c
 WINDOW_OBJS += $(BUILD)/xdg-activation.o
 ACTIVATION_LIBS := $(shell pkg-config --libs wayland-client)
-$(BUILD)/main.o: CPPFLAGS += -DSHIP_WAYLAND_ACTIVATION -I$(BUILD) $(shell pkg-config --cflags wayland-client)
-$(BUILD)/main.o: $(ACTIVATION_HEADER)
+$(BUILD)/host/activation.o: CPPFLAGS += -DSHIP_WAYLAND_ACTIVATION -I$(BUILD) $(shell pkg-config --cflags wayland-client)
+$(BUILD)/host/activation.o: $(ACTIVATION_HEADER)
 $(ACTIVATION_HEADER): $(ACTIVATION_XML) | $(BUILD)
 	wayland-scanner client-header $< $@
 $(ACTIVATION_CODE): $(ACTIVATION_XML) | $(BUILD)
@@ -143,7 +192,7 @@ GAME_HEAP_SUPPORT := src/game/bios_libc.c src/game/heap_state.c src/game/data/mo
 GAME_HEAP_OBJS := $(addprefix $(BUILD)/game/,$(addsuffix .o,$(GAME_HEAP_UNITS))) \
     $(BUILD)/game/bios_libc.o $(BUILD)/game/heap_state.o $(BUILD)/game/heap_data.o
 GAME_ABI_CFLAGS := -std=gnu11 -Wall -Wextra -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast \
-    -fwrapv -fno-strict-aliasing -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT -I$(PSYZ)/psyz/include
+    -fwrapv -fno-strict-aliasing -D__psyz -DPSYZ_RAW_GPU -DPSYZ_RETAIL_LAYOUT -I$(PSYZ)/psyz/include -I$(BUILD)/languages
 GAME_CFLAGS := $(GAME_ABI_CFLAGS) -Isrc/game/types -Isrc/game -Isrc/psyz
 
 GAME_LOADER_UNITS := model_loader file_loader file_size file_backend archive archive_open resource_complete resource_lzss
@@ -157,7 +206,7 @@ GAME_NATIVE_TRIG_SRCS := src/game/data/rsin_quarter_wave_table.c
 # Frame submission and redraw materialize the sky through scene_submit.
 GAME_SKY_SRCS := src/game/scene_submit.c src/game/scene_transform.c src/game/scene_transform_scale.c src/game/transform_rotation.c
 GAME_TEXTURE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXTURE_UNITS))) $(GAME_SKY_SRCS) $(GAME_NATIVE_TRIG_SRCS) src/gte.c
-GAME_TEXT_RESOURCE_UNITS := language_normalize language_select font_resources
+GAME_TEXT_RESOURCE_UNITS := language_normalize language_select cyrillic font_layout font_resources
 GAME_TEXT_RESOURCE_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_TEXT_RESOURCE_UNITS)))
 GAME_CIRCUIT_UNITS := section_raise section_lower section_flatten section_next circuit_mirror_sections circuit_mirror_points circuit_mirror_faces circuit_clear_marks billboards_load billboards_insert circuit_nearest_section circuit_nearest_object circuit_number_routes circuit_points circuit_faces circuit_sections circuit_visibility circuit_triangle_source circuit_triangles circuit_overlap circuit_objects circuit_face_slots circuit_laps circuit_config_load circuit_routes
 GAME_CIRCUIT_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_CIRCUIT_UNITS)))
@@ -194,6 +243,7 @@ MATH_NATIVE_OBJS := $(BUILD)/game/math/gte_math.o $(BUILD)/game/math/square_root
 TEXT_CORE := src/game/text.c
 TEXT_HEADERS := src/game/text.h src/game/renderer.h src/game/types/glyph.h src/game/types/quad_texture.h src/game/types/variable_records.h
 TEXT_HEADERS += src/game/scene_overlay.h src/game/scene_record.h include/wipe/scene.h
+TEXT_HEADERS += src/game/cyrillic.h src/game/font_metrics.h src/game/languages/cyrillic.inc
 TEXT_EXTENDED_CORE := src/game/text_extended.c
 
 $(BUILD)/game/graphics/text.o $(BUILD)/game/graphics/text_extended.o: $(TEXT_HEADERS)
@@ -307,7 +357,7 @@ $(addprefix $(BUILD)/game/graphics/,file_loader.o file_size.o file_backend.o arc
 
 
 GAME_RUNTIME_UNITS := gpu_packet_primitives track_path ship_appearance route_marker_build event_clock droid_steer ship_view_proximity face_glow_pulse challenge_start pause_blocked weapon_record_bursts ship_grid_place ship_grid_boost ship_race_construct ship_grid_restart recording_grid_restore recording_restart recording_save progression_awards challenge_reset race_progress_reset view_allocate racers_allocate racer_restart screen_dim screen_fade view_position weapon_callbacks weapon_notifies weapon_idle weapon_idle_launch homing_launch drain_draw homing_steer homing_update wave_spray gate_grid effect_square_points effect_oriented_points effect_glow_box effect_glow_sample effect_expanding_burst effect_spawn_emit effect_spawn_step effect_spawns lock_on_project lock_on_targets transform_camera_rotation byte_swap16 words6_set racer_button_held mode_alternate_set menu_value_set sound_pair_set racer_input_edges racer_mark_active racer_idle_elapsed racer_clear_pressed random_signed bird_record_reset bird_record_reset_disabled random_wide_peek text_map_symbols text_parse_number cd_frame_location record_size byte_swap32 byte_reverse4 effect_copy_xy4 effect_copy_xyz4 matrix_set_translation code_flags_set track_alternate challenge_class challenge_track racer_primary racer_secondary racer_feedback_configure random_next pickup_draw ship_airbrakes ship_start_countdown vector_zero ship_ai_setup ship_ai_hover light_back_color light_color_identity light_matrix_identity scalar_abs random_peek random_offset_peek ship_face_offsets ship_face_edge_forward ship_face_edge_reverse ship_wander_edge ship_avoidance ship_neighbor_forward ship_neighbor_active ship_boost_speed vector_magnitude inverse_angle angle_fold vector_copy ship_models_intersect vector_dot vector_cross vector_delta ship_surface_push weapon_plane_projection ship_active_order racer_reset_flags racers_disabled triangle_angle signed_shift racer_type_zero_mode_zero racer_feedback_reset racer_feedback_request racer_feedback_effect ship_wall_soft racer_type_zero racer_type_zero_mode_one ship_section_nearest ship_section_containing ship_orientation vector_angle race_place race_timing race_points race_records control_map_defaults control_latch control_decode control_hold recording_play recording_play_remote recording_begin control_frame ship_neighbor model_vertex_transform quad_angle face_contains progression_unlock progression_track material_animate frame_state frame_enter frame_leave frame_mask frame_init frame_submit frame_complete frame_vblank frame_claim frame_upload frame_barrier frame_reset frame_resize frame_color frame_restore_draw frame_wait controller_take controller_pad controller_record controller_clock controller_delay controller_publish controller_calibrate text_string text_string_width text_character text_signed text_race_time effect_spawn_init effect_lock_on hud_layout text_number hud_border hud_pulse hud_energy hud_icon_frame hud_icon hud_plate hud_split_border hud_corners_load hud_corners_mirror hud_corners_flip hud_corners_rotate hud_corners_rotate_back hud_route_icon hud_rival_arrow hud_bar_frames hud_race_timer hud_lap_times hud_pickup hud_standing text_extended_string text_extended_integer text_extended_time text_extended_button hud_draw race_result_finish race_result standings_sort standings_list standings_round standings_championship challenge_track_order challenge_craft_order challenge_next_slot challenge_encode records_screen next_course challenge_summary challenge_report pickup_weights pickup_roll pickup_roll_ai weapons_reset track_weapons_reset weapon_type_flag effect_particle_burst kill_credit effect_near_section effect_plane_distance effect_normalize effect_surface_glow effect_shadow_init effect_shadows effect_weather text_semi effect_texture_rect effect_screen_sprite effect_screen_shade effect_flat_quad effect_flat_triangle effect_flat_line effect_debris_init effect_particle_init effect_event_init effect_event_spawn effect_particle_rebuild effect_particle_spawn effect_particle_reset effect_particle_update effect_event_update effect_particle_sequence effect_walk_section effect_hull effect_particles effect_events effect_random effect_rotation effect_debris_update effect_trails effect_debris effect_drawmode effect_backdrop_quads effect_backdrop effect_flare effect_screen_fan effect_axis_fan effect_trail_points effect_gouraud_quad effect_ship_trail effect_texture_quad effect_marker effect_normal effect_face_basis game_camera_matrix game_camera_direction game_visibility game_models record_model_draw record_model_pitch_draw record_model_first_draw gate_hazard_draw racer_clone_stamp_draw racer_clone_animate_draw route_marker_draw route_markers_draw bird_reset bird_turn bird_grid_place bird_choose_target bird_drift bird_signal bird_mode_step bird_steer bird_frame bird_draw bird_place bird_regroup bird_gull_model bird_bbird_model bird_layout bird_gulls bird_bbirds bird_restart bird_init bird_proximity bird_wake bird_update bird_project game_world display_dither display_init racer_projection game_projection camera_tracking_reset camera_start racers_reset racers_init hud_points_init hud_point hud_flash recording_buttons recording_buttons_apply recording_read_buttons recording_read_remote_buttons recording_write_1b recording_write_1a recording_write_19 recording_read_1b recording_read_remote_1b recording_read_1a recording_read_remote_1a recording_read_19 recording_read_remote_19 recording_write track_return
-GAME_RUNTIME_UNITS += racer_rumble_step matrix_euler effect_track_glow
+GAME_RUNTIME_UNITS += racer_rumble_step matrix_euler effect_track_glow hud_canvas
 GAME_RUNTIME_TABLES := inverse_cosine_angles view_camera_lookup_block view_camera_index_block hud_layout_modes race_hud_labels_and_tables pickup_type_labels check_sound_name format_round_names challenge_result_strings medal_labels challenge_increment_profiles challenge_time_limits cheat_activation_messages ship_class_red ship_class_green ship_class_blue weapon_damage_table speed_increments class_effect_multipliers
 GAME_RUNTIME_SRCS := $(addprefix src/game/,$(addsuffix .c,$(GAME_RUNTIME_UNITS))) \
     $(addprefix src/game/data/,$(addsuffix .c,$(GAME_RUNTIME_TABLES)))
@@ -412,10 +462,21 @@ check-log: $(BUILD)/check-log tests/log.py
 game-checks: check-log
 .PHONY: check-log
 
+$(BUILD)/game/check-psx-compare: tests/psx_compare.c src/psx_compare.c src/psx_compare.h src/log.c include/wipe/link.h include/wipe/log.h include/wipe/pal.h Makefile | $(BUILD)/game
+	$(CC) $(WARN) $(CPPFLAGS) -Isrc $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+.PHONY: check-psx-compare
+check-psx-compare: $(BUILD)/game/check-psx-compare
+	$<
+game-checks: check-psx-compare
+
 # Check guest registry coverage and the semantic comparator.
 # Generate the catalogue from the live registry; the storage audit is optional.
 SEMANTIC_HEADERS := include/wipe/semantic.h include/wipe/semantic_fields.h include/wipe/semantic_pools.h include/wipe/semantic_guest.h
 $(BUILD)/game/check-semantic: tests/semantic.c src/semantic.c src/semantic_registry.c src/log.c src/spu.c include/wipe/log.h $(SEMANTIC_HEADERS) Makefile | $(BUILD)/game
+	$(CC) $(WARN) -Iinclude -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
+
+$(BUILD)/race-audit: tools/race_audit.c src/semantic.c src/semantic_registry.c src/log.c src/spu.c include/wipe/log.h $(SEMANTIC_HEADERS) Makefile | $(BUILD)/game
 	$(CC) $(WARN) -Iinclude -Ithird_party $(CFLAGS) $(LDFLAGS) -o $@ $(filter %.c,$^)
 
 $(BUILD)/semantic-registry.md: $(BUILD)/game/check-semantic
@@ -635,6 +696,10 @@ $(BUILD)/game/check-circuit: tests/game_circuit.c $(BUILD)/game/resources.a $(BU
 $(BUILD)/game/check-circuit-sanitize: tests/game_circuit.c $(GAME_CIRCUIT_SRCS) $(RENDERER_CORE) $(GAME_SCENE_LOAD_SRCS) $(GAME_RECORD_SRCS) $(GAME_TEXTURE_SRCS) src/game/texture_upload.c src/game/graphics_state.c $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Wl,--wrap=gpu_gp0 -o $@ $< $(GAME_CIRCUIT_SRCS) $(RENDERER_CORE) $(GAME_SCENE_LOAD_SRCS) $(GAME_RECORD_SRCS) $(GAME_TEXTURE_SRCS) src/game/texture_upload.c src/game/graphics_state.c $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
 
+$(BUILD)/game/renderer/renderer.o $(BUILD)/game/renderer/model_renderer.o \
+$(addprefix $(BUILD)/game/check-,$(addsuffix -sanitize,renderer billboards circuit \
+    racer-construction ship-construction effects effect-lifecycle game)): src/game/renderer_ops.h src/game/asset.h
+
 check-game-circuit: $(BUILD)/game/check-circuit-sanitize $(BUILD)/game/check-circuit
 	$(call RUN_CAPTURE,$(BUILD)/game/check-circuit,$(BUILD)/game/circuit-native.bin,circuit.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-circuit-sanitize,$(BUILD)/game/circuit-sanitize.bin,circuit.bin)
@@ -693,9 +758,16 @@ $(BUILD)/game/check-archive: tests/game_archive.c src/game/file_io.h src/game/fi
 $(BUILD)/game/check-archive-sanitize: tests/game_archive.c src/game/file_io.h src/game/files.h $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a Makefile
 	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -o $@ $< $(GAME_LOADER_SRCS) $(GAME_HEAP_SRCS) $(GAME_HEAP_SUPPORT) $(BUILD)/game/psyz.a $(TEST_ASSETS_LINK)
 
-check-game-archive: $(BUILD)/game/check-archive-sanitize $(BUILD)/game/check-archive
+# Exercise the NitroFS reader on the same extracted files and byte capture.
+$(BUILD)/game/check-archive-ds: tests/game_archive.c tests/test_assets.h src/game/resources.h src/game/files.h \
+    src/game/archive.c src/game/archive_open.c src/game/resource_lzss.c src/game/file_backend.c $(BUILD)/game/heap.a $(BUILD)/config.o Makefile
+	$(CC) $(GAME_GRAPHICS_CFLAGS) $(CFLAGS) $(LDFLAGS) -DSHIP_DS -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -fno-omit-frame-pointer -o $@ $(filter %.c %.a,$^) $(TEST_ASSETS_LINK)
+
+check-game-archive: $(BUILD)/game/check-archive-sanitize $(BUILD)/game/check-archive $(BUILD)/game/check-archive-ds
 	$(call RUN_CAPTURE,$(BUILD)/game/check-archive,$(BUILD)/game/archive-native.bin,archive.bin)
 	$(call RUN_CAPTURE,$(BUILD)/game/check-archive-sanitize,$(BUILD)/game/archive-sanitize.bin,archive.bin)
+	$(call RUN_CAPTURE,$(BUILD)/game/check-archive-ds,$(BUILD)/game/archive-ds.bin,archive.bin)
 
 
 $(BUILD)/game/check-models: tests/game_models.c src/game/file_io.h src/game/files.h $(MODEL_INSTANCE_HEADERS) $(GAME_LOADER_SRCS) $(MODEL_INSTANCE_LIBS) $(BUILD)/game/resources.a $(BUILD)/game/heap.a $(BUILD)/game/graphics.a $(BUILD)/game/psyz.a Makefile
@@ -764,7 +836,7 @@ include src/update/deps.mk
 UPDATE_OBJ := $(BUILD)/release-update.o $(BUILD)/release-http.o
 $(BUILD)/release-public.h: src/update/public.pem | $(BUILD)
 	xxd -i -n ship_public_key $< > $@.tmp && mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
+$(HOST_OBJS) $(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o: CPPFLAGS += -DSHIP_RELEASE=$(RELEASE)
 $(BUILD)/release-update.o: src/update/release.c src/update/install.h src/update/transport.h $(UPDATE_READY) $(BUILD)/release-public.h $(CHDR_SRC)/unity.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) $(SDL_CFLAGS) $(UPDATE_CFLAGS) -I$(BUILD) -I$(CHDR_SRC)/deps/miniz-3.1.1 -c -o $@ $<
 $(BUILD)/release-http.o: $(UPDATE_HTTP) src/update/transport.h $(UPDATE_READY) | $(BUILD)
@@ -784,7 +856,7 @@ endif
 .PHONY: force-update-build sign-release
 $(BUILD)/.update-release: force-update-build | $(BUILD)
 	@printf '%s\n' '$(AUTO_UPDATE):$(RELEASE)' > $@.tmp; cmp -s $@.tmp $@ && rm $@.tmp || mv $@.tmp $@
-$(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
+$(HOST_OBJS) $(BUILD)/main.o $(BUILD)/cli.o $(BUILD)/video-cli.o $(BUILD)/deps/chdr.o: $(BUILD)/.update-release
 UPDATE_SIGN_KEY ?= $(HOME)/.android/ship3out-update-slh-dsa-sha2-256s.pem
 sign-release:
 	@set -eu; test "$$(basename "$(MANIFEST)")" = SHA512SUMS; tmp=$$(mktemp "$(MANIFEST).sig.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
@@ -865,6 +937,18 @@ $(BUILD)/check-demo-actions: tests/demo_actions.c $(BUILD)/demo.o Makefile
 check-demo-roundtrip: $(BUILD)/ship3out tests/demo_roundtrip.py
 	python3 tests/demo_roundtrip.py $(BUILD)/ship3out
 
+# The symlink keeps worker and renderer lookup beside the Lab executable.
+.PHONY: lab check-lab check-race-rewind
+lab:
+	+$(MAKE) SHIP_LAB=1 AUTO_UPDATE=0 $(BUILD)/lab/ship3out machines
+	ln -sfn lab/ship3out $(BUILD)/ship3out-lab
+
+check-lab: lab tests/director_lab.py
+	python3 tests/director_lab.py $(BUILD)/ship3out-lab
+
+check-race-rewind: lab tests/race_rewind.py
+	python3 tests/race_rewind.py $(BUILD)/ship3out-lab
+
 .PHONY: check-osd
 check-osd: $(BUILD)/check-osd
 	$(BUILD)/check-osd
@@ -903,6 +987,14 @@ $(BUILD)/game/check-classic-camera: tests/classic_camera.c src/classic/classic_c
 	$(CC) $(GAME_GRAPHICS_CFLAGS) -Isrc/classic $(SDL_CFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(RENDERER_TABLES) $(filter %.o %.a,$^) $(SDL_LIBS)
 $(BUILD)/game/check-classic-camera: $(wildcard tests/classic_*.inc)
 
+# Not part of check-game: it needs the retail assets (ASSETS=DIR, else the
+# configured ones). Replays each recording (DEMOS, default tests/demos) in every
+# presentation and checks G's simulation is the same (tools/sim_invariance.sh).
+.PHONY: check-sim-invariance
+check-sim-invariance: $(BUILD)/ship3out
+	@status=0; for demo in $(or $(DEMOS),$(wildcard tests/demos/*.dmo)); do echo "$$demo:"; \
+	    SHIP3OUT=$(BUILD)/ship3out tools/sim_invariance.sh "$$demo" $(ASSETS) || status=1; done; exit $$status
+
 .PHONY: check-r-scene
 check-r-scene: $(BUILD)/check-r-scene
 	$(BUILD)/check-r-scene
@@ -915,13 +1007,16 @@ $(BUILD)/check-r-scene: tests/r_scene.c $(BUILD)/scene/scene.o Makefile
 # semantic extractor and SPU renderer as the window.
 E_MACHINE := $(BUILD)/ship3out-machine-e
 E_MACHINE_SRCS := src/emulator/e_machine.c src/emulator/e_card.c src/semantic_guest.c src/semantic_registry.c src/spu.c src/log.c
+E_MACHINE_SRCS += src/emulator/psx_guest.c src/emulator/psx_stats.c
+$(E_MACHINE): src/emulator/psx_guest.h src/emulator/psx_stats.h include/wipe/psx_layout.h $(BUILD)/deps/chdr.o
 $(E_MACHINE): $(E_MACHINE_SRCS) src/emulator/libretro_min.h src/emulator/e_card.h include/wipe/card_image.h include/wipe/file_replace.h include/wipe/link.h include/wipe/log.h include/wipe/spu.h include/wipe/dev.h $(SEMANTIC_HEADERS) | $(BUILD)
-	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -o $@ $(filter %.c,$^) -ldl -lm
+	$(CC) $(WARN) $(CPPFLAGS) $(CHDR_CPPFLAGS) $(CFLAGS) -o $@ $(filter %.c %.o,$^) -ldl -lm
 all: $(E_MACHINE)
 
 .PHONY: machines
 machines: $(E_MACHINE) machine-g
 
+$(HOST_OBJS): WARN += $(SDL_CFLAGS)
 $(BUILD)/main.o $(BUILD)/config.o $(BUILD)/host_input.o $(BUILD)/link_pipe.o $(BUILD)/menu_ink.o $(BUILD)/osd.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_models.o $(BUILD)/r/r_trace.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/touch_pad.o $(BUILD)/menu_touch.o $(BUILD)/rgds_panel.o: WARN += $(SDL_CFLAGS)
 $(BUILD)/scene/scene.o: | $(BUILD)/scene
@@ -929,11 +1024,12 @@ $(BUILD)/r/r_gpu.o $(BUILD)/r/r_profile.o $(BUILD)/r/r_world.o $(BUILD)/r/r_trac
 $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(BUILD)/r/r_gpu.o: CPPFLAGS += -I$(BUILD)/r
 $(BUILD)/r/r_world.o: $(BUILD)/r/r_world_vert.h $(BUILD)/r/r_world_frag.h $(BUILD)/r/r_track_vert.h \
     $(BUILD)/r/r_track_frag.h $(BUILD)/r/r_model_vert.h $(BUILD)/r/r_model_frag.h
-$(BUILD)/r/r_world.o: $(BUILD)/r/r_sky_vert.h $(BUILD)/r/r_sky_frag.h
+$(BUILD)/r/r_world.o: $(BUILD)/r/r_sky_vert.h $(BUILD)/r/r_sky_frag.h $(BUILD)/r/r_add_vert.h $(BUILD)/r/r_glow.h
 $(BUILD)/r/r_track.o: $(BUILD)/r/r_track_indices.h
 $(BUILD)/r/r_gpu.o: $(BUILD)/r/r_box_vert.h $(BUILD)/r/r_box_frag.h $(BUILD)/r/r_box_compute.h
 R_SHADER_HEADERS := $(addprefix $(BUILD)/r/,r_box_vert.h r_box_frag.h r_box_compute.h r_world_vert.h r_world_frag.h \
-    r_track_vert.h r_track_frag.h r_model_vert.h r_model_frag.h r_sky_vert.h r_sky_frag.h r_track_indices.h)
+    r_track_vert.h r_track_frag.h r_model_vert.h r_model_frag.h r_sky_vert.h r_sky_frag.h r_track_indices.h \
+    r_add_vert.h r_glow.h)
 # The Switch's late sky takes its depth from the vertex shader (r_world.c).
 ifneq ($(findstring aarch64-none-elf,$(CC)),)
 R_SHADER_HEADERS += $(addprefix $(BUILD)/r/,r_sky_early_vert.h r_sky_early_frag.h)
@@ -958,15 +1054,14 @@ R_SHADER_TOOLS += $(if $(strip $(R_SHADER_CROSS)),$(SHADERCROSS))
 R_SHADER_DEFS := $(if $(filter msl,$(R_SHADER_CROSS)),-DR_SHADER_MSL) $(if $(filter dxil,$(R_SHADER_CROSS)),-DR_SHADER_DXIL)
 # The objects that select a format rebuild with the headers when the set changes.
 R_SHADER_STAMP := $(BUILD)/r/shader-formats
-$(BUILD)/main.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o: CPPFLAGS += $(R_SHADER_DEFS)
-$(BUILD)/main.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(R_SHADER_HEADERS): $(R_SHADER_STAMP)
+$(BUILD)/host/gpu.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o: CPPFLAGS += $(R_SHADER_DEFS)
+$(BUILD)/host/gpu.o $(BUILD)/r/r_gpu.o $(BUILD)/r/r_world.o $(BUILD)/r/r_track.o $(R_SHADER_HEADERS): $(R_SHADER_STAMP)
 .PHONY: r-shader-formats
 $(R_SHADER_STAMP): r-shader-formats | $(BUILD)/r
 	@printf '%s\n' '$(strip $(R_SHADER_CROSS))' | cmp -s - $@ || printf '%s\n' '$(strip $(R_SHADER_CROSS))' > $@
 $(filter %_vert.h,$(R_SHADER_HEADERS)): R_SHADER_STAGE := vertex
 $(filter %_frag.h,$(R_SHADER_HEADERS)): R_SHADER_STAGE := fragment
-$(BUILD)/r/r_track_indices.h: R_SHADER_STAGE := compute
-$(BUILD)/r/r_box_compute.h: R_SHADER_STAGE := compute
+$(BUILD)/r/r_track_indices.h $(BUILD)/r/r_box_compute.h $(BUILD)/r/r_glow.h: R_SHADER_STAGE := compute
 # format (msl or dxil): translate $@.spv, or $@.<format>.spv compiled with
 # R_SHADER_FLAGS_<format>, and append it as <name>_<format>.
 # DXC's warnings on SPIRV-Cross's HLSL show only when translation fails.
@@ -1002,6 +1097,9 @@ R_SHADER_COMPILE ?= $(GLSLC) -O $(R_SHADER_FLAGS) $(filter %.vert %.frag %.comp,
 $(BUILD)/r/r_box_vert.h: src/r/r_box.vert
 $(BUILD)/r/r_box_frag.h: src/r/r_box.frag
 $(BUILD)/r/r_box_compute.h: src/r/r_box_compute.comp
+$(BUILD)/r/r_glow.h: src/r/r_glow.comp
+$(BUILD)/r/r_add_vert.h: src/r/r_world.vert
+$(BUILD)/r/r_add_vert.h: R_SHADER_FLAGS += -DADDITIVE_DRAW
 $(BUILD)/r/r_world_vert.h: src/r/r_world.vert
 $(BUILD)/r/r_world_frag.h: src/r/r_world.frag
 $(BUILD)/r/r_track_vert.h: src/r/r_track.vert
@@ -1028,7 +1126,7 @@ $(R_SHADER_HEADERS): $(R_SHADER_TOOLS) Makefile | $(BUILD)/r
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(WARN) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-$(BUILD) $(BUILD)/r $(BUILD)/scene $(BUILD)/classic $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
+$(BUILD) $(BUILD)/host $(BUILD)/r $(BUILD)/scene $(BUILD)/classic $(BUILD)/game $(BUILD)/game/graphics $(BUILD)/game/renderer $(BUILD)/game/math:
 	mkdir -p $@
 
 # Explicit codec dependencies also cover one-shot sanitizer builds, which do
@@ -1038,6 +1136,13 @@ $(addprefix $(BUILD)/game/,check-heap-sanitize check-heap-lifecycle-sanitize \
 check-scene-resources-sanitize check-renderer-sanitize check-billboards-sanitize \
 check-archive-sanitize check-models-sanitize): src/game/asset.h
 
+$(BUILD)/game/graphics/font_resources.o $(BUILD)/game/check-text-resources-sanitize: src/game/font_cyrillic.h
+LANGUAGE_INPUTS := tools/language_packs.py tools/language_labels.py $(wildcard src/game/languages/*.h src/game/languages/*.inc)
+$(BUILD)/languages/language_messages.inc $(BUILD)/languages/port_labels.inc &: $(LANGUAGE_INPUTS)
+	python3 -B tools/language_packs.py $(BUILD)/languages
+$(BUILD)/game/graphics/language_select.o $(addprefix $(BUILD)/game/check-,scene-models-sanitize circuit-sanitize text-resources-sanitize): $(BUILD)/languages/language_messages.inc
+$(BUILD)/game/loading/port_text.o $(BUILD)/game/check-loading-screen-sanitize $(NFE_STATE_TARGETS) $(BUILD)/psx/game/port_text.o: $(BUILD)/languages/port_labels.inc
+$(BUILD)/game/graphics/language_select.o $(BUILD)/game/graphics/cyrillic.o $(BUILD)/game/check-text-resources-sanitize: src/game/cyrillic.h
 GAME_LOADER_HEADERS := src/game/circuit_resources.h src/game/circuit_ops.h src/game/text_resources.h src/game/scene_models.h src/game/animation_assets.h src/game/model_winding.h src/game/asset.h src/game/types/track_object.h src/game/texture_store.h src/game/hud_resources.h src/game/resource_runtime.h src/psyz/pal.h src/game/model_loader.h src/game/file_io.h src/game/files.h \
     src/game/types/object_header.h src/game/types/variable_records.h src/game/types/transform_object.h src/game/types/quad_texture.h
 $(addprefix $(BUILD)/game/,check-circuit check-circuit-sanitize check-text-resources check-text-resources-sanitize check-scene-models check-scene-models-sanitize) \
@@ -1109,3 +1214,15 @@ check-game-resident: $(BUILD)/game/check-resident-native
 	$(BUILD)/game/check-resident-native
 game-checks: check-game-resident
 .PHONY: check-game-resident
+
+include src/psx/build.mk
+
+# Reuse the game archive rules with a separate ARM9 toolchain.
+.PHONY: nds nds-host nds-clean nds-dump nds-sdimage nds-dldipatch
+nds:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds ds-rom
+nds-host:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds DS_HOST=1 ds-host
+nds-clean nds-dump nds-sdimage nds-dldipatch:
+	+$(MAKE) -f src/nds/build.mk NDS_OUT=$(BUILD)/nds $(@:nds-%=ds-%)
+endif

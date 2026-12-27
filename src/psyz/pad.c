@@ -1,5 +1,6 @@
 #include <libetc.h>
 #include "pad_native.h"
+#include "psyz_memory.h"
 #include <assert.h>
 #include <stddef.h>
 
@@ -15,6 +16,19 @@ static struct {
     } ports[2];
     bool running;
 } pads;
+
+bool ship_psyz_pad_memory(ShipPsyzVisit visit, void *ctx)
+{
+    /* The game owns both the input and actuator buffers. */
+    for (unsigned port = 0; port < 2; ++port) {
+#define PAD_FIELD(name) visit(ctx, &pads.ports[port].name, sizeof pads.ports[port].name)
+        if (!PAD_FIELD(actuator_count) || !PAD_FIELD(connection) || !PAD_FIELD(connected) ||
+            !PAD_FIELD(rumble) || !PAD_FIELD(aligned) || !PAD_FIELD(held) ||
+            !PAD_FIELD(airbrakes) || !PAD_FIELD(axes)) return false;
+#undef PAD_FIELD
+    }
+    return visit(ctx, &pads.running, sizeof pads.running);
+}
 
 void ship_psyz_pad_input(unsigned port, bool connected, uint16_t held, uint32_t axes, uint16_t airbrakes, bool rumble)
 {
@@ -46,18 +60,7 @@ bool ship_psyz_pad_snapshot(unsigned port, uint8_t data[8])
 {
     assert(port < 2);
     const bool present = pads.running && pads.ports[port].connected;
-    /* An unplugged PSX pad reports status 0xff and ID 0. */
-    data[0] = present ? 0 : 0xff;
-    const uint32_t axes = pads.ports[port].axes;
-    data[1] = !present ? 0 : axes ? 0x73 : 0x41;
-    if (present) {
-        const uint16_t released = pads.ports[port].held ^ UINT16_MAX;
-        data[2] = (uint8_t)released;
-        data[3] = (uint8_t)(released >> 8);
-        /* A digital pad's transfer ends after its buttons; the rest stays as it was. */
-        if (axes)
-            for (unsigned i = 0; i < 4; i++) data[4 + i] = (uint8_t)(axes >> (i * 8));
-    }
+    ship_psyz_pad_encode(data, present, pads.ports[port].held, pads.ports[port].axes);
     return present;
 }
 

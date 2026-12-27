@@ -138,9 +138,9 @@ static void split(GpuRows *rows, const void *job, int y, int limit)
         rows(job, y, limit);
         return;
     }
+    pthread_mutex_lock(&lock);
     int step = height / ((helpers + 1) * CHUNKS_PER_THREAD);
     if (step < 1) step = 1;
-    pthread_mutex_lock(&lock);
     render = rows;
     data = job;
     first = y;
@@ -225,12 +225,19 @@ void raster_worker_start(void)
             fprintf(stderr, "[G] cannot allocate raster worker handles; rendering serially\n");
         return;
     }
+    /* The window may be splitting alone on the stopped pool. */
+    pthread_mutex_lock(&lock);
     stopping = false;
     epoch = 0;
-    for (helpers = 0; helpers < threads - 1; ++helpers) {
-        workers[helpers].index = helpers + 1;
-        if (pthread_create(&workers[helpers].thread, NULL, work, &workers[helpers])) break;
+    pthread_mutex_unlock(&lock);
+    int started = 0;
+    for (; started < threads - 1; ++started) {
+        workers[started].index = started + 1;
+        if (pthread_create(&workers[started].thread, NULL, work, &workers[started])) break;
     }
+    pthread_mutex_lock(&lock);
+    helpers = started;
+    pthread_mutex_unlock(&lock);
     if (!helpers) {
         free(workers);
         workers = NULL;
@@ -254,6 +261,8 @@ void raster_worker_stop(void)
     for (int i = 0; i < helpers; ++i) pthread_join(workers[i].thread, NULL);
     free(workers);
     workers = NULL;
+    pthread_mutex_lock(&lock);
     helpers = 0;
     stopping = false;
+    pthread_mutex_unlock(&lock);
 }

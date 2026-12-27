@@ -4,14 +4,28 @@
 #include "renderer.h"
 #include "glyph.h"
 #include "quad_texture.h"
+#include "cyrillic.h"
+#ifdef SHIP_PSX
+#include "psx_fonts.h"
+#endif
 
 typedef struct {
     const Glyph *fonts[4]; /* 18-, 8-, 9- and 16-pixel fonts. */
     const QuadTextureResource *const *textures;
     int32_t texture_base;
+    bool hud_scene_only; /* HUD glyphs record overlays without touching next or head. */
     POLY_FT4 *next;
     ShipOrderingTag *head;
 } ShipTextRenderer;
+
+/* Shared by the basic and extended fonts. Atlas rows can differ from the
+ * displayed height (the compact pause face). */
+typedef struct {
+    uint16_t tpage, clut;
+    bool semi;
+} ShipTextMaterial;
+void ship_text_scene_glyph(const Glyph *, int rows, int x, int y, int width, int height,
+                           ShipTextMaterial, unsigned space, CVECTOR color);
 
 /* Retail 80105354: always semi-transparent, with the supplied gray level. */
 int32_t ship_text_semi(ShipTextRenderer *, int32_t code, int32_t x, int32_t y, int32_t mode, int32_t color);
@@ -36,6 +50,12 @@ void ship_text_hud_end(void);
  * below '0' keep the previous code; only 80110094 maps '#' and '^'. */
 static inline int32_t ship_text_code(uint8_t c, int32_t previous, int hash_caret)
 {
+#ifdef SHIP_PSX
+    if (c >= 128 && psx_fonts.display[c-128] != 0xff) return psx_fonts.display[c-128];
+#else
+    int letter = ship_russian_letter(c);
+    if (letter >= 0) return SHIP_RU_FIRST + letter % SHIP_RU_LETTERS;
+#endif
     switch (c) {
     case ':': return 0x24;
     case '.': return 0x25;
@@ -61,16 +81,22 @@ static inline int32_t ship_text_code(uint8_t c, int32_t previous, int hash_caret
  * override selects modes 14..19 for modes below 6. */
 int32_t ship_text_string(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, int32_t mode,
                          int32_t link_mode, int32_t font_override);
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
+/* Cache the A-Z outlines for window labels, even before the first menu opens. */
+void ship_text_menu_alphabet(const ShipTextRenderer *);
+#endif
 /* The stock 16-pixel pause font, resampled to ten pixels for dense settings. */
 typedef enum { SHIP_PAUSE_TEXT_NORMAL, SHIP_PAUSE_TEXT_SELECTED, SHIP_PAUSE_TEXT_DISABLED } ShipPauseTextStyle;
 void ship_text_pause_small(ShipTextRenderer *, const uint8_t *text, int32_t x, int32_t y, ShipPauseTextStyle style);
 
 enum { SHIP_TEXT_SIDE_DISABLED = 0x303, SHIP_TEXT_SIDE_AMBER, SHIP_TEXT_SIDE_AMBER_DARK, SHIP_TEXT_SIDE_MUTED };
-/* The tinted side modes above need modulated texturing, which no retail mode
- * sets or clears. They park the packet's previous raw-texture bit in pad2
- * (ignored by the GPU) as SHIP_TEXT_TINT_MARK | bit; the next retail glyph in
- * that packet gets the bit back, or drops it when it rewrites the code. */
+/* Frontend tab: dark 8-pixel display face at one screen pixel per texel. */
+enum { SHIP_TEXT_TAB = 0x307 };
+#ifndef SHIP_PSX
+/* Host callers preconfigure raw or modulated packets. Preserve that bit in
+ * GPU-ignored padding while a tinted side glyph overrides it. */
 enum { SHIP_TEXT_TINT_MARK = 0x7470 };
+#endif
 /* Retail 8010f248: 16-bit width of a string as 80105b78 would draw it. Modes
  * of 20 or more select no font in retail (undefined), so native aborts. */
 int16_t ship_text_string_width(const ShipTextRenderer *, const uint8_t *text, int32_t mode,
@@ -129,8 +155,9 @@ static inline int ship_text_marquee_offset(int limit, unsigned fields)
     return phase < 60 + travel ? delta : limit - delta;
 }
 
-/* Retail 8010eac4; packets are already initialized by the caller. Font 18
- * uses modes 0..4, font 8 uses 0..9, 0x200/0x201, 0x900/0x901, font 9
+/* Retail 8010eac4: host callers supply initialized packets. On PSX the
+ * shared pool is reinitialized per glyph, raw except for side tints. Font 18
+ * uses modes 0..4, font 8 uses 0..9, 0x200/0x201, 0x900/0x901, SHIP_TEXT_TAB, font 9
  * uses 6..9, and font 16 accepts any mode. Other font sizes return retail's
  * 6/18 selector residue without emitting or advancing a packet. */
 int32_t ship_text_extended(ShipExtendedTextRenderer *ctx, int32_t code,
@@ -141,8 +168,9 @@ int32_t ship_text_side_clip(ShipExtendedTextRenderer *, int32_t code, int32_t x,
                            int32_t shade, int32_t mode, int32_t left, int32_t right);
 /* Retail 8010f3cc: a string through ship_text_extended, returning the advance
  * from the 16-bit start x. COLOR is each glyph's mode and SHADE retail's
- * DAT_80173f9c. Spaces advance 12, or with font 8/9 and colors 6..9 (side
- * glyphs) 12 - font before 'A'..'Z' and 2 otherwise. Side glyphs remap
+ * DAT_80173f9c. Spaces advance 12, 4 on tabs, or with font 8/9 and colors 6..9 (side
+ * glyphs) 12 - font before uppercase letters, 5 before lowercase Cyrillic
+ * and 2 otherwise. Side glyphs remap
  * letters, controls 4..7 and punctuation; their 41 accented bytes use the
  * font8_special glyphs in mode 0x900 (colors 6/7) or 0x901, which font 9
  * cannot draw (abort). Font 16 remaps controls 4..7 and punctuation.

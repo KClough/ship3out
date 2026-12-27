@@ -3,15 +3,21 @@
 #include "game_state.h"
 #include "race_selection.h"
 #include "card.h"
+#ifndef SHIP_PSX
 #include <dirent.h>
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef SHIP_PSX
 #include <unistd.h>
 #include <sys/stat.h>
+#endif
 #include "asset.h"
 #include <libapi.h>
+#ifndef SHIP_PSX
 #include "wipe/file_replace.h"
+#endif
 #include "wipe/trial_card.h"
 #undef close
 
@@ -21,8 +27,11 @@
 enum { CARD_HEADER = 0x100, RECORD_HEADER = 0xe8, CONTROL_OFFSET = 0x1ec,
        CONTROL_BYTES = 0x3000, MAGIC_OFFSET = 0x31ec, INPUT_MAGIC_OFFSET = 0x31f0 };
 
-_Static_assert(offsetof(Recording, bits) == 0xe8 && sizeof(ShipTrialPose) == LINK_TRIAL_POSE_BYTES &&
-               sizeof ((ShipTrial *)0)->image == LINK_TRIAL_IMAGE_BYTES, "trial disk layout");
+_Static_assert(offsetof(Recording, bits) == 0xe8 && sizeof(ShipMotionPose) == LINK_TRIAL_POSE_BYTES &&
+               LINK_TRIAL_IMAGE_BYTES == 16384, "trial disk layout");
+#ifndef SHIP_PSX
+_Static_assert(sizeof ((ShipTrial *)0)->image == LINK_TRIAL_IMAGE_BYTES, "trial image storage");
+#endif
 
 static bool read_header(const uint8_t *image, Recording *r)
 {
@@ -65,6 +74,10 @@ void ship_trial_close(ShipTrial *t)
         }
     }
     free(t->files); free(t->poses);
+#ifdef SHIP_PSX
+    free(t->image);
+    t->image = NULL;
+#endif
     t->files = NULL; t->poses = NULL;
     t->count = t->selected = t->focus = t->pose_count = t->cursor = 0;
     t->delete_choice = SHIP_TRIAL_DELETE_CLOSED;
@@ -148,7 +161,7 @@ static bool read_card_trial(const char *path, uint8_t image[16384])
 void ship_trial_list(ShipTrial *t)
 {
     ship_trial_close(t);
-    t->notice = NULL;
+    t->notice = 0;
     size_t capacity = 0;
     for (unsigned slot = 0; slot < 2; ++slot) {
         char path[26] = "bu00:" SHIP_TRIAL_CARD_PREFIX "*";
@@ -163,6 +176,7 @@ void ship_trial_list(ShipTrial *t)
                 trial_add(t, &capacity, path, image, &r, false, false, NULL, true);
         }
     }
+#ifndef SHIP_PSX
     const char *directory = getenv("SHIP3OUT_TRIALS");
     DIR *d = directory ? opendir(directory) : NULL;
     if (d) {
@@ -187,6 +201,7 @@ void ship_trial_list(ShipTrial *t)
         }
         closedir(d);
     }
+#endif
     if (t->count) qsort(t->files, t->count, sizeof *t->files, compare_file);
 }
 
@@ -195,18 +210,22 @@ void ship_trial_delete(ShipTrial *t)
     const size_t selected = t->selected;
     bool ok = true;
     for (ShipTrialCopy *copy = t->files[selected].copies; copy; copy = copy->next) {
+#ifdef SHIP_PSX
+        if (!erase(copy->path)) ok = false;
+#else
         if (copy->card ? !erase(copy->path) : remove(copy->path) != 0) ok = false;
+#endif
     }
     ship_trial_list(t);
     if (t->count) t->focus = t->selected = selected < t->count ? selected : t->count - 1;
-    t->notice = ok ? "TIME TRIAL DELETED" : "COULD NOT DELETE ALL COPIES";
+    t->notice = ok ? FRONTEND_NOTICE(FE_TRIAL_DELETED) : FRONTEND_NOTICE(FE_TRIAL_DELETE_ERROR);
 }
 
-static bool valid_poses(const ShipTrialPose *poses, size_t count)
+static bool valid_poses(const ShipMotionPose *poses, size_t count)
 {
     for (size_t i = 0; i < count; ++i)
-        if (poses[i].phase >= SHIP_TRAIL_UNITS || (i && (poses[i].clock < poses[i - 1].clock ||
-            (poses[i].clock == poses[i - 1].clock && poses[i].phase <= poses[i - 1].phase))))
+        if (poses[i].phase >= SHIP_MOTION_UNITS ||
+            (i && !ship_motion_pose_after(&poses[i], poses[i - 1].clock, poses[i - 1].phase)))
             return false;
     return true;
 }
@@ -238,6 +257,9 @@ static bool load_trial(ShipTrial *t, const char *path, bool detached, bool poses
     if (!strncmp(path, "bu", 2) && path[4] == ':')
         return read_card_trial(path, t->image) && read_header(t->image, r) &&
             valid_controls(t->image + CONTROL_OFFSET, r);
+#ifdef SHIP_PSX
+    return false;
+#else
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     bool ok = fread(t->image, 1, sizeof t->image, f) == sizeof t->image && read_header(t->image, r) &&
@@ -260,18 +282,31 @@ static bool load_trial(ShipTrial *t, const char *path, bool detached, bool poses
     }
     fclose(f);
     return ok;
+#endif
 }
 
 bool ship_trial_load(ShipTrial *t)
 {
     if (t->selected >= t->count) return false;
     const ShipTrialFile *row = &t->files[t->selected];
+#ifdef SHIP_PSX
+    if (!t->image) {
+        t->image = malloc(LINK_TRIAL_IMAGE_BYTES);
+        if (!t->image) return false;
+    }
+#endif
     Recording r;
     bool ok = false;
     for (const ShipTrialCopy *copy = row->copies; copy && !ok; copy = copy->next)
         ok = load_trial(t, copy->path, row->detached, copy->poses, &r);
     if (ok) trial_loaded(t, &r, row->detached);
-    else t->loaded = t->detached = t->retail_controls = false;
+    else {
+        t->loaded = t->detached = t->retail_controls = false;
+#ifdef SHIP_PSX
+        free(t->image);
+        t->image = NULL;
+#endif
+    }
     return ok;
 }
 
@@ -281,23 +316,18 @@ void ship_trial_restore(const ShipTrial *t, Recording *remote)
     memcpy(remote->bits, t->image + CONTROL_OFFSET, CONTROL_BYTES);
 }
 
-static bool pose_write(FILE *f, const ShipReplaySample *s, const ShipGameRace *race, int32_t clock, unsigned phase)
-{
-    ShipTrialPose p = {.clock = clock, .phase = phase, .section = s->section ? (int32_t)(s->section - race->circuit.circuit.sections) : -1};
-    memcpy(p.position, s->position, sizeof p.position);
-    memcpy(p.angle, s->angle, sizeof p.angle);
-    return fwrite(&p, sizeof p, 1, f) == 1;
-}
-
 void ship_game_trial_save(ShipGame *game)
 {
+#ifndef SHIP_PSX
+    if (game->race_menu.practice || game->race_menu.watching) return;
     const char *directory = getenv("SHIP3OUT_TRIALS");
     if (!directory) return;
-    ShipTrial *t = &game->frontend.trial;
+#endif
+    ShipTrial *t = &game->session.trial;
     unsigned player = race_primary_racer_index;
     const Recording *r = &race_racers[player].recording;
     const ShipRaceReplay *replay = &game->race.replay;
-    bool detached = replay->detached || game->frame.fixed_race;
+    bool detached = replay->detached || game->fixed_race;
     uint8_t image[16384] = {0};
     memcpy(image, t->header, 256);
     memcpy(image + CARD_HEADER, r, RECORD_HEADER);
@@ -307,9 +337,11 @@ void ship_game_trial_save(ShipGame *game)
     memcpy(image + CONTROL_OFFSET, r->bits, CONTROL_BYTES);
     if (!detached && (game->port_settings.values.input_devices & LINK_INPUT_RETAIL_TRIAL))
         memcpy(image + INPUT_MAGIC_OFFSET, RETAIL_INPUT_MAGIC, 4);
+#ifndef SHIP_PSX
     char path[1536], tmp[1552];
     snprintf(path, sizeof path, "%s/%02u-%u-%u-%d-%s.trial", directory, r->track_id, r->speed_class,
              r->classes[0], clock, detached ? "native" : "pal");
+#endif
     bool card_ok = detached;
     if (!detached && ship_psyz_card_present(0)) {
         /* SCES-02845 allocates this remote buffer in the permanent heap
@@ -332,6 +364,9 @@ void ship_game_trial_save(ShipGame *game)
         card_ok = (unsigned)clock <= 99999 && blocks <= 13 &&
             ship_psyz_card_replace_named(card, *old ? old : NULL, image, sizeof image);
     }
+#ifdef SHIP_PSX
+    t->notice = !detached && card_ok ? "Time trial saved" : "Card save failed";
+#else
     if (replay->count) memcpy(image + MAGIC_OFFSET, detached ? DETACHED_MAGIC : PAL_POSE_MAGIC, 4);
     snprintf(tmp, sizeof tmp, "%s.XXXXXX", path);
     int fd = mkstemp(tmp);
@@ -343,37 +378,29 @@ void ship_game_trial_save(ShipGame *game)
         ok = count <= LINK_TRIAL_MAX_POSES && n && fwrite(&n, sizeof n, 1, f) == 1;
         for (size_t i = 0; ok && i < replay->count; i++) {
             const ShipReplayFrame *frame = &replay->frames[i];
-            ok = pose_write(f, &frame->ship[player].sample, &game->race, frame->clock, 0);
-            for (unsigned j = 0; ok && j < frame->phases; ++j)
-                ok = pose_write(f, &replay->samples[frame->substep + j][player], &game->race, frame->clock,
-                                (j + 1) * SHIP_TRAIL_UNITS / frame->steps);
+            for (unsigned phase = 0; ok && phase <= frame->phases; ++phase) {
+                const ShipReplaySample *sample = phase ? &replay->samples[frame->substep + phase - 1][player]
+                                                       : &frame->ship[player].sample;
+                ok = fwrite(&sample->pose, sizeof sample->pose, 1, f) == 1;
+            }
         }
     }
     if (f) { if (fclose(f)) ok = false; } else if (fd >= 0) close(fd);
     if (ok) ok = ship_file_replace(tmp, path);
     if (!ok) unlink(tmp);
-    t->notice = !ok ? "Trial file save failed" : !card_ok ? "File saved / card unavailable" : "Time trial saved";
-    fprintf(stderr, "[G] %s: %s\n", t->notice, path);
+    t->notice = !ok ? PORT_FE_TRIAL_SAVE_ERROR : !card_ok ? PORT_FE_TRIAL_FILE_ONLY : PORT_FE_TRIAL_SAVED;
+    fprintf(stderr, "[G] %s: %s\n", ship_port_text(2, t->notice), path);
+#endif
 }
 
 void ship_game_trial_pose(ShipGame *game, unsigned phase)
 {
-    ShipTrial *t = &game->frontend.trial;
+    ShipTrial *t = &game->session.trial;
     if (!t->pose_count || race_phase != 1) return;
-    int32_t clock = game->race.frame_clock;
-    unsigned fraction = phase ? phase * SHIP_TRAIL_UNITS / game->motion_step.count : 0;
-    if (clock < t->poses[t->cursor].clock) t->cursor = 0;
-    /* Keep the recorded finish pose instead of reverting to AI at end of tape. */
-    while (t->cursor + 1 < t->pose_count) {
-        ShipTrialPose *next = &t->poses[t->cursor + 1];
-        if (next->clock > clock || (next->clock == clock && next->phase > fraction)) break;
-        t->cursor++;
-    }
-    ShipTrialPose *p = &t->poses[t->cursor];
-    if (p->clock > clock || (unsigned)p->section >= (unsigned)game->race.circuit.circuit.section_count) return;
+    const ShipMotionPose *p = ship_motion_pose_at(t->poses, t->pose_count, &t->cursor,
+        game->race.frame_clock, (ShipMotionStep){game->motion_step.count, phase});
+    if (!p || (unsigned)p->section >= (unsigned)game->race.circuit.circuit.section_count) return;
     Ship *ship = &race_ships[race_replay_target_index];
-    ship->pos.vx = p->position[0]; ship->pos.vy = p->position[1]; ship->pos.vz = p->position[2];
     ship->last_section = ship->section;
-    ship->section = &game->race.circuit.circuit.sections[p->section];
-    memcpy(ship->angle, p->angle, sizeof p->angle);
+    ship_motion_pose_restore(ship, p, game->race.circuit.circuit.sections);
 }

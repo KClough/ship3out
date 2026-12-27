@@ -4,6 +4,7 @@
  * see src/game/UPSTREAM_NOTICE. */
 #include "libgpu_private.h"
 #include "gpu_packets.h"
+#include "psyz_memory.h"
 #include "pal.h"
 #include <libetc.h>
 #include <psyz/gpu.h>
@@ -12,6 +13,12 @@
 #define CLAMP(value, low, high) ((value) < (low) ? (low) : ((value) > (high) ? (high) : (value)))
 
 static uint32_t display_puts;
+
+bool ship_psyz_display_memory(ShipPsyzVisit visit, void *ctx)
+{
+    return visit(ctx, &display_puts, sizeof display_puts) &&
+           visit(ctx, &Psyz_GpuFront, sizeof Psyz_GpuFront);
+}
 
 uint32_t ship_psyz_display_puts(void)
 {

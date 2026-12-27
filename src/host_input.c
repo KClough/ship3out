@@ -25,7 +25,7 @@ static void input_label(char *out, size_t cap, const char *name)
     out[n] = '\0';
 }
 
-enum { PAD_GENERIC, PAD_PLAYSTATION, PAD_XBOX, PAD_SWITCH, PAD_GAMECUBE, PAD_STEAM };
+enum { PAD_GENERIC, PAD_PLAYSTATION, PAD_XBOX, PAD_SWITCH, PAD_GAMECUBE, PAD_STEAM, PAD_TRITON };
 
 static unsigned pad_label_family(SDL_GamepadType type)
 {
@@ -45,8 +45,8 @@ static unsigned pad_label_family(SDL_GamepadType type)
 
 static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsigned family, SDL_GamepadButton button)
 {
-    if (family == PAD_GENERIC) return NULL;
-    if (button <= SDL_GAMEPAD_BUTTON_NORTH && type != SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) {
+    if (button <= SDL_GAMEPAD_BUTTON_NORTH) {
+        if (family == PAD_GENERIC || type == SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) return NULL;
         static const char *const face[] = {
             [SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN] = NULL,
             [SDL_GAMEPAD_BUTTON_LABEL_A] = "A", [SDL_GAMEPAD_BUTTON_LABEL_B] = "B",
@@ -56,6 +56,27 @@ static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsi
         };
         const unsigned label = SDL_GetGamepadButtonLabel(pad, button);
         return label < sizeof face / sizeof *face ? face[label] : NULL;
+    }
+    if (family == PAD_TRITON) {
+        switch (button) {
+        case SDL_GAMEPAD_BUTTON_BACK: return "VIEW";
+        case SDL_GAMEPAD_BUTTON_START: return "MENU";
+        case SDL_GAMEPAD_BUTTON_GUIDE: return "STEAM";
+        case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "L3";
+        case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "R3";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return "L4";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return "R4";
+        case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return "L5";
+        case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return "R5";
+        case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "LEFT PAD";
+        case SDL_GAMEPAD_BUTTON_MISC1: return "QUICK ACCESS";
+        case SDL_GAMEPAD_BUTTON_MISC2: return "RIGHT PAD";
+        case SDL_GAMEPAD_BUTTON_MISC3:
+        case SDL_GAMEPAD_BUTTON_MISC4:
+            if (SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_MISC6)) return NULL;
+            return button == SDL_GAMEPAD_BUTTON_MISC3 ? "L2 CLICK" : "R2 CLICK";
+        default: break;
+        }
     }
     switch (button) {
     case SDL_GAMEPAD_BUTTON_BACK:
@@ -79,15 +100,17 @@ static const char *pad_button_label(SDL_Gamepad *pad, SDL_GamepadType type, unsi
     case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: {
         const bool right = button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
         static const char *const shoulders[][2] = {
+            [PAD_GENERIC] = {"LB", "RB"},
             [PAD_PLAYSTATION] = {"L1", "R1"}, [PAD_XBOX] = {"LB", "RB"},
             [PAD_SWITCH] = {"L", "R"}, [PAD_GAMECUBE] = {"ZL", "Z"}, [PAD_STEAM] = {"LB", "RB"},
+            [PAD_TRITON] = {"L1", "R1"},
         };
         return shoulders[family][right];
     }
-    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D PAD UP";
-    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D PAD DOWN";
-    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D PAD LEFT";
-    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D PAD RIGHT";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-PAD UP";
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-PAD DOWN";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-PAD LEFT";
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-PAD RIGHT";
     case SDL_GAMEPAD_BUTTON_TOUCHPAD: return family == PAD_PLAYSTATION ? "TOUCHPAD" : NULL;
     case SDL_GAMEPAD_BUTTON_MISC1:
         return type == SDL_GAMEPAD_TYPE_PS5 ? "MUTE" : family == PAD_XBOX ? "SHARE" :
@@ -102,29 +125,34 @@ static void binding_label(char out[LINK_INPUT_LABEL], unsigned kind, uint16_t co
     if (!code) {
         strcpy(out, "UNASSIGNED");
     } else if (kind == LINK_BIND_KEY) {
-        input_label(out, LINK_INPUT_LABEL, SDL_GetScancodeName((SDL_Scancode)code));
+        if (code == SDL_SCANCODE_BACKSLASH) strcpy(out, "BACKSLASH");
+        else input_label(out, LINK_INPUT_LABEL, SDL_GetScancodeName((SDL_Scancode)code));
     } else {
         const unsigned i = (code & PAD_BIND_CODE) - 1;
         if (code & PAD_BIND_AXIS) {
             if (i >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER) {
                 static const char *const triggers[][2] = {
-                    [PAD_GENERIC] = {"LEFT TRIGGER", "RIGHT TRIGGER"}, [PAD_PLAYSTATION] = {"L2", "R2"},
+                    [PAD_GENERIC] = {"LT", "RT"}, [PAD_PLAYSTATION] = {"L2", "R2"},
                     [PAD_XBOX] = {"LT", "RT"}, [PAD_SWITCH] = {"ZL", "ZR"}, [PAD_GAMECUBE] = {"L", "R"},
-                    [PAD_STEAM] = {"LT", "RT"},
+                    [PAD_STEAM] = {"LT", "RT"}, [PAD_TRITON] = {"L2", "R2"},
                 };
                 strcpy(out, triggers[family][i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER]);
             } else {
-                static const char *const axes[] = {"LEFT X", "LEFT Y", "RIGHT X", "RIGHT Y"};
-                if (kind == LINK_BIND_STICK) strcpy(out, axes[i]);
-                else snprintf(out, LINK_INPUT_LABEL, "%s %s", axes[i], code & PAD_BIND_NEGATIVE ? "NEG" : "POS");
+                const char *stick = i < SDL_GAMEPAD_AXIS_RIGHTX ? "LS" : "RS";
+                const bool vertical = i == SDL_GAMEPAD_AXIS_LEFTY || i == SDL_GAMEPAD_AXIS_RIGHTY;
+                const bool negative = code & PAD_BIND_NEGATIVE;
+                const char *direction = kind == LINK_BIND_STICK ? (vertical ? "Y" : "X") :
+                    vertical ? (negative ? "UP" : "DOWN") : (negative ? "LEFT" : "RIGHT");
+                snprintf(out, LINK_INPUT_LABEL, "%s %s", stick, direction);
             }
         } else {
             const char *name = pad_button_label(pad, type, family, (SDL_GamepadButton)i);
-            /* Without a pad to ask, SDL's own button name stands in. */
-            const char *sdl = pad ? NULL : SDL_GetGamepadStringForButton((SDL_GamepadButton)i);
             if (name) strcpy(out, name);
-            else if (sdl) input_label(out, LINK_INPUT_LABEL, sdl);
-            else snprintf(out, LINK_INPUT_LABEL, "BUTTON %u", i);
+            else {
+                const char *fallback = pad ? NULL : SDL_GetGamepadStringForButton((SDL_GamepadButton)i);
+                if (fallback) input_label(out, LINK_INPUT_LABEL, fallback);
+                else snprintf(out, LINK_INPUT_LABEL, "BUTTON %u", i);
+            }
         }
     }
 }
@@ -161,10 +189,10 @@ void host_gamepad_opened(HostGamepad *pad, SDL_Gamepad *handle, SDL_JoystickID i
     if (SDL_GetGamepadVendor(handle) == 0x28de) {
         const Uint16 product = SDL_GetGamepadProduct(handle);
         const uint32_t stick_touch = (1u << SDL_GAMEPAD_BUTTON_MISC3) | (1u << SDL_GAMEPAD_BUTTON_MISC4);
+        pad->steam_triton = product >= 0x1302 && product <= 0x1305;
         if (product == 0x1205) {
             pad->capture_ignore = stick_touch; /* Steam Deck */
-        } else if (product >= 0x1302 && product <= 0x1305 &&
-                   SDL_GamepadHasButton(handle, SDL_GAMEPAD_BUTTON_MISC6)) {
+        } else if (pad->steam_triton && SDL_GamepadHasButton(handle, SDL_GAMEPAD_BUTTON_MISC6)) {
             /* Steam Controller (2026), with SDL's older stick/grip touch mapping.
              * Newer SDL reports touch separately and uses Misc3/4 for trigger clicks. */
             pad->capture_ignore = stick_touch | (1u << SDL_GAMEPAD_BUTTON_MISC5) | (1u << SDL_GAMEPAD_BUTTON_MISC6);
@@ -397,6 +425,9 @@ static int mapping_level(const HostInputs *in, InputMapping m, unsigned sources)
     if (in->watching_recording &&
         (m.code == SDL_GAMEPAD_BUTTON_NORTH + 1 || m.code == SDL_GAMEPAD_BUTTON_WEST + 1))
         return 0;
+    if (in->director && (m.code == SDL_GAMEPAD_BUTTON_SOUTH + 1 ||
+        (m.code >= SDL_GAMEPAD_BUTTON_DPAD_UP + 1 && m.code <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1)))
+        return 0;
     int level = 0;
     for (size_t i = 0; (sources & FROM_PADS) && i < in->count; i++)
         if (!in->pads[i].e_chord && route_pad(in->cfg, in->route, &in->pads[i], m.device))
@@ -565,13 +596,6 @@ bool host_capture_pads(HostCapture *capture, Config *cfg, const HostInputs *in)
     return false;
 }
 
-/* Race mappings and menu mappings never meet; hotkeys meet both. */
-static bool same_domain(unsigned a, unsigned b)
-{
-    if (a == LINK_MAP_HOTKEYS || b == LINK_MAP_HOTKEYS) return true;
-    return (a == LINK_MAP_MENU) == (b == LINK_MAP_MENU);
-}
-
 static bool devices_overlap(const HostInputs *in, unsigned a, unsigned b)
 {
     if (a == b) return true;
@@ -608,10 +632,12 @@ static bool mappings_overlap(const HostInputs *in, unsigned page_a, unsigned row
 static bool conflicts(const HostInputs *in, unsigned page, unsigned row, InputMapping mapping, bool other_pages)
 {
     for (unsigned p = 0; p < LINK_MAP_PAGES; p++) {
-        if (!same_domain(page, p) || (other_pages && p == page)) continue;
-        for (unsigned r = 0; r < config_map_rows(p); r++)
+        if (other_pages && p == page) continue;
+        for (unsigned r = 0; r < config_map_rows(p); r++) {
+            if (!config_map_same_domain(page, row, p, r)) continue;
             for (unsigned s = 0; s < LINK_MAP_SLOTS && !(p == page && r == row); s++)
                 if (mappings_overlap(in, page, row, mapping, p, r, in->cfg->map[p][r][s])) return true;
+        }
     }
     return false;
 }
@@ -624,8 +650,8 @@ bool host_map_conflicts(const HostInputs *in, unsigned page, unsigned row, Input
 void host_map_add(Config *cfg, const HostInputs *in, unsigned page, unsigned row, InputMapping mapping)
 {
     for (unsigned p = 0; p < LINK_MAP_PAGES; p++) {
-        if (!same_domain(page, p)) continue;
         for (unsigned r = 0; r < config_map_rows(p); r++) {
+            if (!config_map_same_domain(page, row, p, r)) continue;
             InputMapping *slots = cfg->map[p][r];
             bool removed = false;
             for (unsigned s = 0; s < LINK_MAP_SLOTS; s++) {
@@ -681,12 +707,14 @@ static void mapping_label(char out[LINK_INPUT_LABEL], const HostInputs *in, unsi
         return;
     }
     /* Name a button the way the first connected pad it reaches prints it. */
-    SDL_Gamepad *pad = NULL;
-    for (size_t i = 0; i < in->count && !pad; i++)
-        if (route_pad(in->cfg, in->route, &in->pads[i], m.device)) pad = in->pads[i].handle;
+    const HostGamepad *device = NULL;
+    for (size_t i = 0; i < in->count && !device; i++)
+        if (route_pad(in->cfg, in->route, &in->pads[i], m.device)) device = &in->pads[i];
+    SDL_Gamepad *pad = device ? device->handle : NULL;
     const SDL_GamepadType type = pad ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN;
+    const unsigned family = device && device->steam_triton ? PAD_TRITON : pad_label_family(type);
     const unsigned kind = stick_row(page, row) ? LINK_BIND_STICK : m.code & PAD_BIND_AXIS ? LINK_BIND_AXIS : LINK_BIND_PAD;
-    binding_label(out, kind, m.code, pad, type, pad_label_family(type));
+    binding_label(out, kind, m.code, pad, type, family);
 }
 
 void host_input_menu(LinkInputMenu *menu, const HostInputs *in, const HostCapture *capture, uint64_t now)
@@ -725,9 +753,12 @@ void host_input_menu(LinkInputMenu *menu, const HostInputs *in, const HostCaptur
         for (size_t i = 0; i < in->count && i < 32; i++) {
             if (!(in->route->pads[p] >> i & 1)) continue;
             if (adaptive_pad(in->pads[i].handle)) menu->port_features |= LINK_PORT_ADAPTIVE << p;
-            if (host_pad_rumbles(&in->pads[i])) menu->port_features |= LINK_PORT_RUMBLE << p;
+            /* Only the primary pad supplies motor capability to the game. */
+            if (i == in->route->primary[p] && host_pad_rumbles(&in->pads[i])) {
+                menu->port_features |= LINK_PORT_RUMBLE << p;
+                if (in->cfg->rumble[p]) menu->port_features |= LINK_PORT_RUMBLE_ON << p;
+            }
         }
-        if (in->cfg->rumble[p]) menu->port_features |= LINK_PORT_RUMBLE_ON << p;
     }
     for (unsigned page = 0; page < LINK_MAP_PAGES; page++)
         for (unsigned row = 0; row < config_map_rows(page); row++)

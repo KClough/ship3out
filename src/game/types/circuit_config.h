@@ -5,16 +5,24 @@
 #include "track.h"
 #include "circuit_config_wire.h"
 
+/* Hosts retain the retail layout. PSX and DS keep the four runs of camera
+ * fields, including the second word mirrored at wire offset 0x1c. */
 typedef struct {
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     u8 unknown_00[8];
+#endif
     s16 position_mode;
     s16 distance;
     s32 position_x;
     s32 position_y;
     s32 position_z;
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     u8 unknown_18[4];
+#endif
     s32 unknown_1c;
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     u8 unknown_20[0x0c];
+#endif
     s16 blend;
     s16 pull;
     union {
@@ -28,10 +36,23 @@ typedef struct {
     s32 forward_offset;
     s32 lateral_offset;
     s32 vertical_offset;
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     u8 unknown_44[0xe0 - 0x44];
+#endif
     s32 duration;
     s32 next_index;
 } CircuitEntry;
+
+#if defined(SHIP_PSX) || defined(SHIP_DS)
+_Static_assert(sizeof(CircuitEntry) == 52 &&
+               offsetof(CircuitEntry, unknown_1c) == 16 &&
+               offsetof(CircuitEntry, blend) == 20 &&
+               offsetof(CircuitEntry, duration) == 44, "compact camera entry layout");
+#else
+_Static_assert(sizeof(CircuitEntry) == CIRCUIT_ENTRY_WIRE_BYTES &&
+               offsetof(CircuitEntry, position_x) == 0x0c &&
+               offsetof(CircuitEntry, unknown_1c) == 0x1c, "retail camera entry layout");
+#endif
 
 enum { CIRCUIT_VIEW_COUNT = CIRCUIT_ROUTE_COUNT };
 

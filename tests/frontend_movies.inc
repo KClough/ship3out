@@ -22,7 +22,7 @@ static void frontend_movie_field(void)
 
 static void frontend_movies_check(void)
 {
-    ShipFrontendRuntime *front = &game.frontend;
+    ShipFrontendRuntime *front = &game.host->frontend;
     ShipPortSettings *settings = &game.port_settings;
     static const uint8_t hitomi[9] = "HITOMI\n";
     static const uint8_t regular[LINK_TEXT_KEYS] = "PILOT\n";
@@ -66,10 +66,10 @@ static void frontend_movies_check(void)
     assert(cdda_playing());
     const uint32_t display_puts = ship_psyz_display_puts();
     ship_game_frontend_draw(&game);
-    game.frame.enabled = 0;
-    game.frame.fast_menu = true;
+    game.host->frame.enabled = 0;
+    game.host->frame.fast_menu = true;
     ship_game_frontend_present(&game);
-    game.frame.fast_menu = false;
+    game.host->frame.fast_menu = false;
     assert(ship_psyz_display_puts() > display_puts);
 
     /* The retail-style frontend uses a different name editor. Commit its
@@ -120,13 +120,34 @@ static void frontend_movies_check(void)
     assert(str_stream_serial() == initial_stream + 6 && movie_scanouts == 6 && cdda_playing());
 
     /* The code still does not play movies from pause. */
-    const ShipMenuInput input = {.selected = race_primary_racer, .analog = &front->input_pending};
+    const ShipMenuInput input = {.selected = race_primary_racer, .analog = &game.session.input_pending};
     settings->name[0] = 0;
     settings->name_length = 0;
     ship_text_put(&game.text, hitomi);
     assert(ship_port_settings_input(&game, SHIP_SETTINGS_NAME_1, &input, true) == SHIP_SETTINGS_BACK);
     assert(strcmp(game.entry.local_p1_name, "HITOMI") == 0 && cdda_playing());
     assert(str_stream_serial() == initial_stream + 6);
+
+    /* Skip Intro must not suppress an earned movie. The results menu shares
+     * both reward bytes with progression and the loaded card. */
+    uint8_t *rewards = ship_executable_at(&game.executable, 0x80175eec, 2);
+    rewards[0] = 1;
+    rewards[1] = 0;
+    game.session.special_reward = 1;
+    game.entry.track_group = 1;
+    game.entry.race_menu_state = 11;
+    ship_game_race_results(&game);
+    assert(game.entry.race_menu_state == 2 && !game.session.special_reward);
+    assert(rewards[0] == 1 && rewards[1] == 1);
+    assert(str_stream_serial() == initial_stream + 7 && movie_scanouts == 7);
+
+    /* A previously rewarded class and Prototype have no movie to play. */
+    for (int group = 0; group <= 2; group += 2) {
+        game.entry.track_group = group;
+        game.entry.race_menu_state = 11;
+        ship_game_race_results(&game);
+        assert(game.entry.race_menu_state == 2 && str_stream_serial() == initial_stream + 7);
+    }
     movie_dismiss = false;
 
     /* Let the adjacent logos finish naturally: a read stopped at their
@@ -136,8 +157,8 @@ static void frontend_movies_check(void)
     ship_psyz_pad_input(0, true, 0, 0, 0, false);
     ship_game_movie(&game, 2);
     ship_game_movie(&game, 0);
-    assert(str_stream_serial() == initial_stream + 8);
+    assert(str_stream_serial() == initial_stream + 9);
     ship_psyz_field_boundary(NULL);
     puts("native logos: both complete without restarting at the STR boundary");
-    puts("native movie cheat: both editors play two movies; Skip Intro skips intros, not HITOMI; pause does not stream");
+    puts("native movies: Skip Intro skips intros, not HITOMI or earned rewards; pause does not stream");
 }

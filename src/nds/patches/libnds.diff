@@ -1,0 +1,78 @@
+diff --git a/Makefile.arm7 b/Makefile.arm7
+index 27fd009c..be78d1bb 100644
+--- a/Makefile.arm7
++++ b/Makefile.arm7
+@@ -85,7 +85,7 @@ ASFLAGS		:= -g -x assembler-with-cpp $(DEFINES) $(ARCH) \
+ 		   -mthumb $(INCLUDEFLAGS) \
+ 		   -ffunction-sections -fdata-sections $(ASFLAGS)
+ 
+-CFLAGS		:= -g -std=gnu23 $(WARNFLAGS) $(DEFINES) $(ARCH) \
++CFLAGS		:= -g -std=gnu2x $(WARNFLAGS) $(DEFINES) $(ARCH) \
+ 		   -mthumb $(INCLUDEFLAGS) -Os \
+ 		   -masm-syntax-unified \
+ 		   -ffunction-sections -fdata-sections \
+diff --git a/Makefile.arm9 b/Makefile.arm9
+index 8704e64f..b7aaeb4f 100644
+--- a/Makefile.arm9
++++ b/Makefile.arm9
+@@ -96,7 +96,7 @@ ASFLAGS		:= -g -x assembler-with-cpp $(DEFINES) $(ARCH) \
+ 		   -mthumb $(INCLUDEFLAGS) \
+ 		   -ffunction-sections -fdata-sections $(ASFLAGS)
+ 
+-CFLAGS		:= -g -std=gnu23 $(WARNFLAGS) $(DEFINES) $(ARCH) \
++CFLAGS		:= -g -std=gnu2x $(WARNFLAGS) $(DEFINES) $(ARCH) \
+ 		   -mthumb $(INCLUDEFLAGS) -O2 \
+ 		   -masm-syntax-unified \
+ 		   -ffunction-sections -fdata-sections \
+diff --git a/source/arm9/dlmalloc/dlmalloc_impl.h b/source/arm9/dlmalloc/dlmalloc_impl.h
+index 85c0d267..1a2339d8 100644
+--- a/source/arm9/dlmalloc/dlmalloc_impl.h
++++ b/source/arm9/dlmalloc/dlmalloc_impl.h
+@@ -776,7 +776,7 @@ MAX_RELEASE_CHECK_RATE   default: 4095 unless not HAVE_MMAP
+ #ifdef HAVE_USR_INCLUDE_MALLOC_H
+ #include "/usr/include/malloc.h"
+ #else /* HAVE_USR_INCLUDE_MALLOC_H */
+-#ifndef STRUCT_MALLINFO_DECLARED
++#if !defined(STRUCT_MALLINFO_DECLARED) && !defined(LIBNDS_MALLOC_H__)
+ /* HP-UX (and others?) redefines mallinfo unless _STRUCT_MALLINFO is defined */
+ #define _STRUCT_MALLINFO
+ #define STRUCT_MALLINFO_DECLARED 1
+diff --git a/source/arm9/system/mpu_setup.s b/source/arm9/system/mpu_setup.s
+index b9c39e47..5191d5d8 100644
+--- a/source/arm9/system/mpu_setup.s
++++ b/source/arm9/system/mpu_setup.s
+@@ -232,7 +232,19 @@ BEGIN_ASM_FUNC __libnds_mpu_setup
+ 
+     // DS mode: The debugger model is detected using swiIsDebugger()
+ 
+-    swi     0xF0000 // swiIsDebugger. Only in DS mode, cache must be off.
++    // dsport: detect 8 MB debugger RAM by checking whether 0x027FFFFA mirrors
++    // 0x023FFFFA (what swiIsDebugger checks on hardware; some BIOS
++    // replacements always report a retail unit).
++    ldr     r1, =0x023FFFFA
++    ldr     r2, =0x027FFFFA
++    mov     r0, #0x00
++    strb    r0, [r2]
++    mov     r0, #0x5A
++    strb    r0, [r1]
++    ldrb    r0, [r2]
++    cmp     r0, #0x5A
++    movne   r0, #1
++    moveq   r0, #0
+ 
+     ldr     r1, =(0x08000000 | CP15_REGION_SIZE_128MB | CP15_CONFIG_REGION_ENABLE)
+     cmp     r0, #0
+diff --git a/source/common/libc/locks.c b/source/common/libc/locks.c
+index 3eadd7ad..1cdb5cc0 100644
+--- a/source/common/libc/locks.c
++++ b/source/common/libc/locks.c
+@@ -179,7 +179,8 @@ void __retarget_lock_close(_LOCK_T lock)
+ 
+         void *this_thread = __aeabi_read_tp();
+ 
+-        if (locks[i].thread_owner != this_thread)
++        // dsport: upstream picolibc 1.8.12 fclose() closes an unheld lock.
++        if (locks[i].thread_owner != NULL && locks[i].thread_owner != this_thread)
+             libndsCrash("Lock close owner");
+ 
+         locks[i].used = false;

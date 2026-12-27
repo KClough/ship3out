@@ -16,7 +16,8 @@ void ship_frame_draw(ShipFramePresentation *presentation, int32_t index)
         if (index < 0 || (size_t)index >= presentation->racer_count ||
             !presentation->racers || page < 0 || page > 1) abort();
         Racer *racer = &presentation->racers[index];
-        environment = page == 0 ? racer->drawenv_page_0 : racer->drawenv_page_1;
+        const ShipViewport *view = page == 0 ? racer->drawenv_page_0 : racer->drawenv_page_1;
+        environment = view ? view->draw : NULL;
         if (!environment) abort();
     }
     ship_frame_submit(presentation->frame, environment);

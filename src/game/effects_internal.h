@@ -1,6 +1,7 @@
 #ifndef SHIP_EFFECTS_INTERNAL_H
 #define SHIP_EFFECTS_INTERNAL_H
 #include "effects.h"
+#include "effect_projection.h"
 #include "asset.h"
 #include <string.h>
 
@@ -32,25 +33,11 @@ static inline void ship_effect_screen(ShipEffects *ctx)
     ctx->scratch[4] = gte_read_data(g, 19);
 }
 
-/* Returns the first axis out of 16-bit range, or 3 once projected. */
 static inline unsigned ship_effect_project_axis(ShipEffects *ctx, const uint32_t position[3])
 {
-    int32_t v[3];
-    for (unsigned i = 0; i < 3; ++i) {
-        v[i] = (int32_t)(position[i] + ctx->scratch[i]);
-        if ((uint32_t)((v[i] >> 15) + 1) >= 2)
-            return i;
-    }
-    Gte *g = ctx->renderer->gte;
-    ship_gte_vector(g, 0, v[0], v[1], v[2]);
-    gte_execute(g, 0x4a180001);
-    ship_effect_screen(ctx);
-    return 3;
-}
-
-static inline bool ship_effect_project(ShipEffects *ctx, const uint32_t position[3])
-{
-    return ship_effect_project_axis(ctx, position) == 3;
+    const unsigned axis = ship_effect_rtps(ctx->renderer->gte, ctx->scratch, position);
+    if (axis == 3) ship_effect_screen(ctx);
+    return axis;
 }
 
 static inline uint32_t ship_effect_fade(Gte *g, uint32_t color, int32_t fade)
@@ -71,6 +58,13 @@ static inline void ship_effect_four(ShipEffects *ctx, const int32_t points[4][3]
 
 static inline void ship_effect_uv(POLY_FT4 *out, const POLY_FT4 *source)
 {
+#ifdef SHIP_PSX
+    /* The DMA packet is word-aligned; its byte members hide that
+     * alignment from the compiler when copying UV and palette words. */
+    _Static_assert(_Alignof(POLY_FT4) >= 4, "sprite DMA alignment");
+    out = __builtin_assume_aligned(out, 4);
+    source = __builtin_assume_aligned(source, 4);
+#endif
     memcpy(&out->u0, &source->u0, 4);
     memcpy(&out->u1, &source->u1, 4);
     memcpy(&out->u2, &source->u2, 4);

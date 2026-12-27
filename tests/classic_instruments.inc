@@ -50,7 +50,10 @@ static void test_instruments(void)
     owner->gauges[SCENE_GAUGE_ENERGY]=0.75f;
     owner->clock_advance=2;
     owner->speed_hundredths=100002;
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    ClassicDrawPackets packets={0};
+    size_t capacity=0;
+    assert(classic_bind_packets(&packets.retained,&capacity,&scene.classic.retained));
+    classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
     const POLY_FT4 *bar=nextPrim(ot), *cap=nextPrim(bar), *lap=nextPrim(cap);
     const POLY_FT4 *check=nextPrim(lap), *leading=nextPrim(check), *speed=nextPrim(leading);
     assert(leading->x0==10 && leading->u0==10);
@@ -63,12 +66,15 @@ static void test_instruments(void)
     assert(last->x0==last->x3);
     owner->speed_hundredths=1000002;
     memset(ot,0,sizeof ot);
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
     assert(last->u0==16 && last->x0==60 && last->x3==67);
     owner->hud_view=0;
     memset(ot,0,sizeof ot);
-    classic_models_submit(&scene,0,1,false,glow.view,&r);
+    classic_models_submit(&scene,0,1,false,packets,glow.view,&r);
     assert(bar->x3==30 && cap->x0==30 && check->u0==10);
     assert(speed->x0==speed->x3 && speed->y0==speed->y3);
+    assert(!memcmp(scene.classic.retained.packets+scene.classic.patches[0].offset,
+                   scene.classic.patches[0].original,9*sizeof(uint32_t)));
+    free(packets.retained);
     scene_free(&scene);
 }

@@ -29,7 +29,9 @@ typedef struct {
     void *allocation_records;
     uint8_t *const *samples;
 } ShipSoundStartup;
-/* 801361ac. Live resource stack and real SDK sample release/upload. */
+/* Initialize generation and decode resident VAG headers without playback. */
+void ship_sim_resident_samples(ShipSoundState *, int32_t sample_map[64], uint8_t *const *samples);
+/* 801361ac. Replace circuit samples, with DMA only when a device is bound. */
 void ship_race_samples_load(ShipSoundState *,int32_t sample_map[64]);
 /* 801362a8. Real SDK initialization and resident sample uploads. */
 void ship_sound_startup(ShipSoundStartup *);

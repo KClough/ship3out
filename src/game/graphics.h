@@ -4,6 +4,7 @@
 #include <libgte.h>
 #include <libgpu.h>
 #include "types/grid_primitive_set.h"
+#include "renderer.h"
 #include "speed_class.h"
 #include "wipe/scene.h"
 
@@ -19,7 +20,7 @@ void ship_backdrop_setup(uint8_t *data, int32_t mode);
 /* Original scene BSS, with packet-bearing allocations resized for the native
  * ABI. SpeedClass is loaded by the game from an entire 0x5c-byte resource;
  * callers must populate that real configuration before building packets. */
-extern GridPrimitiveSet scene_grid_primitives[3]; /* Retail: DAT_801d7658. */
+extern GridPrimitiveSet scene_grid_primitives[SHIP_FRAME_PAGES]; /* Retail: DAT_801d7658. */
 extern s32 scene_sky_row_spacing; /* Retail: DAT_801dde44. */
 extern s32 scene_sky_center_y; /* Retail: DAT_801dde48. */
 extern s32 scene_sky_edge_drop; /* Retail: DAT_801dde4c. */

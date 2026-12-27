@@ -2,10 +2,16 @@
  * bytes. Mapping follows PSY-Z libcd CD_vol; playback retains wipe's decoder.
  * Unsigned Q7 matrix arithmetic: psx-spx CD-ROM controller sound map. */
 #include <libcd.h>
+#include "psyz_memory.h"
 #include "cd_audio.h"
 #include "pal.h"
 
 static CdlATV attenuation = {0x80, 0, 0x80, 0};
+
+bool ship_psyz_mix_memory(ShipPsyzVisit visit, void *ctx)
+{
+    return visit(ctx, &attenuation, sizeof attenuation);
+}
 
 /* Straight-line retail path. The matrix takes effect at CD_vol's final
  * 1f801803 = 0x20 apply write, after 35 instructions; 42 in all. */

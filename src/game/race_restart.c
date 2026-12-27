@@ -3,7 +3,7 @@
 #include "race_restart.h"
 #include "racer_effects.h"
 
-void ship_race_restart(ShipRaceRestart *restart)
+void ship_race_restart(ShipRaceRestart *restart, int32_t time)
 {
     CountdownState *countdown = restart->countdown;
     countdown->countdown_phase = 0;
@@ -14,7 +14,6 @@ void ship_race_restart(ShipRaceRestart *restart)
     countdown->halt_changed = 0;
     countdown->countdown = 0;
     countdown->exit_timer = 0;
-    int32_t time = ship_controller_clock(restart->timing->poll, restart->timing->frame);
     restart->timing->ticks = -1;
     *restart->random_b = 0;
     *restart->unknown_d75c0 = 0;

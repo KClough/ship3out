@@ -1,10 +1,10 @@
 /* Local RG DS Plus patch: the bottom screen shows the music, as on the 3DS (src/n3ds/music_panel.c there): one of
  * WipEout 3's menu pages, its font taken from VRAM, its colours and its notched plates. Tap a plate: the track
- * before, random or repeat, the track after. The page is drawn by the CPU into memory, only what changed, and
- * reaches the screen through the game's own GPU device on a second window, once per change (the clock: once a
- * second), never waiting for that screen; the race's pictures lose nothing to it.
+ * before, random or repeat, the track after. The page is drawn by the CPU into memory, only what changed, and those
+ * rows are copied into the picture the bottom screen shows: a plain DRM buffer on SDL's own device (it is the DRM
+ * master; its KMSDRM code sets up only the game's screen). No GPU work and no waiting, so a race loses nothing to it.
  *
- * SHIP3OUT_PANEL_DISPLAY (a display name such as "DSI-1") turns it on. SHIP3OUT_TOUCH_DEVICE (an evdev node; default:
+ * SHIP3OUT_PANEL_DISPLAY (a connector name such as "DSI-1") turns it on. SHIP3OUT_TOUCH_DEVICE (an evdev node; default:
  * the first touch screen) and SHIP3OUT_TOUCH_ORIENT ("swap" "flipx" "flipy") say where taps come from. */
 #ifdef SHIP_MUSIC_PANEL
 #define _GNU_SOURCE
@@ -12,11 +12,16 @@
 
 #include <SDL3/SDL.h>
 #include <dirent.h>
+#include <drm/drm.h>
+#include <drm/drm_fourcc.h>
+#include <drm/drm_mode.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "wipe/music_panel.h"
@@ -25,13 +30,13 @@
 enum { W = 320, H = 240, LEFT = 16, RIGHT = 304, PLATE_Y = 184, PLATE_H = 36, TAP_Y = 160 };
 enum { SCALE = 3, SW = 1024, SH = 768, OX = (SW - W * SCALE) / 2, OY = (SH - H * SCALE) / 2 };
 
-/* The menus' colours; the grey is the 3DS page's (95, 97, 101), which the user chose there by eye. */
-#define RGB(r, g, b) ((uint32_t)(r) | (uint32_t)(g) << 8 | (uint32_t)(b) << 16 | 0xff000000u) /* R, G, B, A bytes */
-#define PAGE   RGB(95, 97, 101)
-#define INK    RGB(14, 16, 18)
-#define CREAM  RGB(190, 215, 231)
-#define PLATE  RGB(161, 166, 175)
-#define PLATE2 RGB(142, 145, 152)
+/* The menus' own colours, as the top screen shows them (the 3DS page's are shifted for its warmer lower screen). */
+#define RGB(r, g, b) ((uint32_t)(r) << 16 | (uint32_t)(g) << 8 | (uint32_t)(b)) /* XRGB8888 */
+#define PAGE   RGB(107, 99, 90)
+#define INK    RGB(16, 16, 16)
+#define CREAM  RGB(214, 214, 206)
+#define PLATE  RGB(181, 165, 156)
+#define PLATE2 RGB(160, 145, 135)
 #define BLACK  RGB(0, 0, 0)
 
 static const struct { int x, w; uint32_t color; } plates[3] = {
@@ -40,16 +45,16 @@ static const struct { int x, w; uint32_t color; } plates[3] = {
 
 static struct {
     bool on;
-    SDL_GPUDevice *device;
-    SDL_Window *window, *main;
-    SDL_GPUTexture *texture;
-    SDL_GPUTransferBuffer *transfer;
+    int fd;                  /* SDL's DRM device, not ours to close */
+    uint32_t crtc, connector, handle, fb, pitch;
+    struct drm_mode_modeinfo mode;
+    uint8_t *screen;         /* what the bottom screen shows */
+    size_t size;
     uint32_t pixels[SW * SH];
-    int dirty_y0, dirty_y1;  /* screen rows to upload, [y0, y1) */
-    bool show;               /* the texture is newer than the screen */
+    int dirty_y0, dirty_y1;  /* screen rows to copy, [y0, y1) */
     int touch_fd, min_x, max_x, min_y, max_y, down, x, y, tapped;
     bool swap, flip_x, flip_y;
-} panel = {.touch_fd = -1, .max_x = 1, .max_y = 1};
+} panel = {.fd = -1, .touch_fd = -1, .max_x = 1, .max_y = 1};
 
 static int pressed;
 static bool was_held;
@@ -239,78 +244,111 @@ static void touch_poll(void)
 
 /* Screen ------------------------------------------------------------------------------------------------------ */
 
-static SDL_DisplayID display_named(const char *wanted)
+static int drm(unsigned long request, void *arg)
 {
-    SDL_DisplayID chosen = 0;
-    int count = 0;
-    SDL_DisplayID *displays = SDL_GetDisplays(&count);
-    for (int i = 0; displays && i < count; i++) {
-        const char *name = SDL_GetDisplayName(displays[i]);
-        if (!chosen && name && SDL_strstr(name, wanted)) chosen = displays[i];
-    }
-    SDL_free(displays);
-    return chosen;
+    int r;
+    do r = ioctl(panel.fd, request, arg); while (r == -1 && (errno == EINTR || errno == EAGAIN));
+    return r;
 }
 
-bool rgds_panel_open(SDL_GPUDevice *device, SDL_Window *main)
+/* The DSI connector named, its preferred mode, and its CRTC: the one it has, else one no other connector uses. */
+static bool find_output(const char *name)
 {
-    const char *wanted = SDL_getenv("SHIP3OUT_PANEL_DISPLAY");
-    if (panel.on || !device || !wanted || !*wanted) return false;
-    const SDL_DisplayID display = display_named(wanted);
-    if (!display) {
-        SDL_Log("panel: display %s not found", wanted);
-        return false;
+    enum { MAX = 16 };
+    uint32_t connectors[MAX], crtcs[MAX], encoders[MAX], used = 0;
+    struct drm_mode_card_res res = {0};
+    if (drm(DRM_IOCTL_MODE_GETRESOURCES, &res) || res.count_connectors > MAX || res.count_crtcs > MAX) return false;
+    res.connector_id_ptr = (uintptr_t)connectors, res.crtc_id_ptr = (uintptr_t)crtcs;
+    res.count_fbs = res.count_encoders = 0;
+    if (drm(DRM_IOCTL_MODE_GETRESOURCES, &res)) return false;
+    struct drm_mode_modeinfo modes[MAX];
+    unsigned encoder_count = 0;
+    for (unsigned i = 0; i < res.count_connectors; ++i) {
+        struct drm_mode_get_connector c = {.connector_id = connectors[i]};
+        char is[16] = "";
+        if (drm(DRM_IOCTL_MODE_GETCONNECTOR, &c)) continue;
+        if (c.connector_type == DRM_MODE_CONNECTOR_DSI) SDL_snprintf(is, sizeof is, "DSI-%u", c.connector_type_id);
+        struct drm_mode_get_encoder e = {.encoder_id = c.encoder_id};
+        const uint32_t crtc = c.encoder_id && !drm(DRM_IOCTL_MODE_GETENCODER, &e) ? e.crtc_id : 0;
+        if (SDL_strcmp(is, name)) {
+            for (unsigned k = 0; k < res.count_crtcs; ++k) if (crtc && crtcs[k] == crtc) used |= 1u << k;
+            continue;
+        }
+        if (!c.count_modes || c.count_modes > MAX || c.count_encoders > MAX) return false;
+        c.modes_ptr = (uintptr_t)modes, c.encoders_ptr = (uintptr_t)encoders, c.count_props = 0;
+        if (drm(DRM_IOCTL_MODE_GETCONNECTOR, &c) || c.connection != 1 || !c.count_modes) return false;
+        panel.connector = connectors[i], panel.crtc = crtc, encoder_count = c.count_encoders;
+        panel.mode = modes[0];
+        for (unsigned m = 0; m < c.count_modes; ++m)
+            if (modes[m].type & DRM_MODE_TYPE_PREFERRED) { panel.mode = modes[m]; break; }
     }
-    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
-    SDL_PropertiesID props = SDL_CreateProperties();
-    SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "ship3out music");
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, SW);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, SH);
-    SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)(SDL_WINDOW_FULLSCREEN | SDL_WINDOW_VULKAN));
-    panel.window = SDL_CreateWindowWithProperties(props);
-    SDL_DestroyProperties(props);
-    if (!panel.window || !SDL_ClaimWindowForGPUDevice(device, panel.window)) {
-        SDL_Log("panel: no window: %s", SDL_GetError());
-        if (panel.window) SDL_DestroyWindow(panel.window);
-        panel.window = NULL;
-        return false;
+    for (unsigned k = 0; k < encoder_count && !panel.crtc; ++k) {
+        struct drm_mode_get_encoder e = {.encoder_id = encoders[k]};
+        if (drm(DRM_IOCTL_MODE_GETENCODER, &e)) continue;
+        for (unsigned j = 0; j < res.count_crtcs && !panel.crtc; ++j)
+            if (e.possible_crtcs >> j & 1 && !(used >> j & 1)) panel.crtc = crtcs[j];
     }
-    panel.texture = SDL_CreateGPUTexture(device, &(SDL_GPUTextureCreateInfo){
-        .type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
-        .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = SW, .height = SH, .layer_count_or_depth = 1, .num_levels = 1});
-    panel.transfer = SDL_CreateGPUTransferBuffer(device, &(SDL_GPUTransferBufferCreateInfo){
-        .usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = SW * SH * 4});
-    if (!panel.texture || !panel.transfer) {
-        SDL_Log("panel: no texture: %s", SDL_GetError());
-        rgds_panel_close();
-        return false;
-    }
-    panel.device = device;
-    panel.main = main;
-    panel.on = true;
-    for (int i = 0; i < SW * SH; ++i) panel.pixels[i] = BLACK;
-    panel.dirty_y0 = 0, panel.dirty_y1 = SH;
-    /* The new window took the focus; the game's window wants it back (its pad, its pause on focus loss). */
-    if (main) SDL_RaiseWindow(main);
-    touch_open();
-    SDL_Log("panel: on %s, %dx%d", wanted, SW, SH);
+    return panel.connector && panel.crtc;
+}
+
+static bool open_screen(void)
+{
+    if (panel.mode.hdisplay != SW || panel.mode.vdisplay != SH)
+        return SDL_SetError("its size is %ux%u", panel.mode.hdisplay, panel.mode.vdisplay);
+    struct drm_mode_create_dumb create = {.width = SW, .height = SH, .bpp = 32};
+    if (drm(DRM_IOCTL_MODE_CREATE_DUMB, &create)) return SDL_SetError("create: %s", strerror(errno));
+    panel.handle = create.handle, panel.pitch = create.pitch, panel.size = create.size;
+    struct drm_mode_fb_cmd2 fb = {.width = SW, .height = SH, .pixel_format = DRM_FORMAT_XRGB8888,
+                                  .handles = {create.handle}, .pitches = {create.pitch}};
+    if (drm(DRM_IOCTL_MODE_ADDFB2, &fb)) return SDL_SetError("framebuffer: %s", strerror(errno));
+    panel.fb = fb.fb_id;
+    struct drm_mode_map_dumb map = {.handle = create.handle};
+    if (drm(DRM_IOCTL_MODE_MAP_DUMB, &map)) return SDL_SetError("map: %s", strerror(errno));
+    void *at = mmap(NULL, panel.size, PROT_READ | PROT_WRITE, MAP_SHARED, panel.fd, (off_t)map.offset);
+    if (at == MAP_FAILED) return SDL_SetError("mmap: %s", strerror(errno));
+    panel.screen = at;
+    memset(panel.screen, 0, panel.size);
+    struct drm_mode_crtc crtc = {.crtc_id = panel.crtc, .fb_id = panel.fb, .mode_valid = 1, .mode = panel.mode,
+                                 .set_connectors_ptr = (uintptr_t)&panel.connector, .count_connectors = 1};
+    if (drm(DRM_IOCTL_MODE_SETCRTC, &crtc)) return SDL_SetError("mode: %s", strerror(errno));
     return true;
 }
 
+bool rgds_panel_open(SDL_Window *main)
+{
+    const char *wanted = SDL_getenv("SHIP3OUT_PANEL_DISPLAY");
+    if (panel.on || !main || !wanted || !*wanted) return false;
+    panel.fd = (int)SDL_GetNumberProperty(SDL_GetWindowProperties(main), SDL_PROP_WINDOW_KMSDRM_DRM_FD_NUMBER, -1);
+    if (panel.fd < 0) {
+        SDL_Log("panel: no DRM device");
+        return false;
+    }
+    if (!find_output(wanted)) {
+        SDL_Log("panel: display %s not found", wanted);
+        panel.fd = -1;
+        return false;
+    }
+    if (!open_screen()) {
+        SDL_Log("panel: %s: %s", wanted, SDL_GetError());
+        rgds_panel_close();
+        return false;
+    }
+    panel.on = true;
+    for (int i = 0; i < SW * SH; ++i) panel.pixels[i] = BLACK;
+    touch_open();
+    SDL_Log("panel: on %s, %dx%d, CRTC %u", wanted, SW, SH, panel.crtc);
+    return true;
+}
+
+/* Before SDL closes the device. */
 void rgds_panel_close(void)
 {
     if (panel.touch_fd >= 0) close(panel.touch_fd);
     panel.touch_fd = -1;
-    if (panel.device) {
-        SDL_WaitForGPUIdle(panel.device);
-        if (panel.texture) SDL_ReleaseGPUTexture(panel.device, panel.texture);
-        if (panel.transfer) SDL_ReleaseGPUTransferBuffer(panel.device, panel.transfer);
-        if (panel.window) SDL_ReleaseWindowFromGPUDevice(panel.device, panel.window);
-    }
-    if (panel.window) SDL_DestroyWindow(panel.window);
-    panel.window = NULL, panel.texture = NULL, panel.transfer = NULL, panel.device = NULL;
+    if (panel.screen) munmap(panel.screen, panel.size);
+    if (panel.fb) drm(DRM_IOCTL_MODE_RMFB, &panel.fb); /* (turns the screen's picture off) */
+    if (panel.handle) drm(DRM_IOCTL_MODE_DESTROY_DUMB, &(struct drm_mode_destroy_dumb){.handle = panel.handle});
+    panel.screen = NULL, panel.fb = panel.handle = 0, panel.fd = -1;
     panel.on = false;
 }
 
@@ -362,7 +400,7 @@ static void shot(void)
     if (!f) return;
     fprintf(f, "P6\n%d %d\n255\n", SW, SH);
     for (int i = 0; i < SW * SH; ++i) {
-        const uint8_t rgb[3] = {(uint8_t)panel.pixels[i], (uint8_t)(panel.pixels[i] >> 8), (uint8_t)(panel.pixels[i] >> 16)};
+        const uint8_t rgb[3] = {(uint8_t)(panel.pixels[i] >> 16), (uint8_t)(panel.pixels[i] >> 8), (uint8_t)panel.pixels[i]};
         fwrite(rgb, 1, 3, f);
     }
     fclose(f);
@@ -374,35 +412,9 @@ void rgds_panel_frame(bool movie)
     touch_poll();
     if (ship_music_panel.fonts || movie) page(movie);
     shot();
-    if (panel.dirty_y1 <= panel.dirty_y0 && !panel.show) return;
-    SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(panel.device);
-    if (!cmd) return;
-    if (panel.dirty_y1 > panel.dirty_y0) {
-        const int y0 = panel.dirty_y0, rows = panel.dirty_y1 - panel.dirty_y0;
-        uint8_t *to = SDL_MapGPUTransferBuffer(panel.device, panel.transfer, true);
-        if (!to) {
-            SDL_CancelGPUCommandBuffer(cmd);
-            return;
-        }
-        memcpy(to, panel.pixels + y0 * SW, (size_t)rows * SW * 4);
-        SDL_UnmapGPUTransferBuffer(panel.device, panel.transfer);
-        SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-        SDL_UploadToGPUTexture(copy, &(SDL_GPUTextureTransferInfo){.transfer_buffer = panel.transfer, .pixels_per_row = SW},
-                               &(SDL_GPUTextureRegion){.texture = panel.texture, .y = (Uint32)y0, .w = SW,
-                                                       .h = (Uint32)rows, .d = 1}, true);
-        SDL_EndGPUCopyPass(copy);
-        panel.dirty_y0 = panel.dirty_y1 = 0;
-        panel.show = true;
-    }
-    /* Never waits: with no screen buffer free now, the picture goes up at a later frame. */
-    SDL_GPUTexture *target = NULL;
-    Uint32 w = 0, h = 0;
-    if (SDL_AcquireGPUSwapchainTexture(cmd, panel.window, &target, &w, &h) && target) {
-        SDL_BlitGPUTexture(cmd, &(SDL_GPUBlitInfo){.source = {.texture = panel.texture, .w = SW, .h = SH},
-            .destination = {.texture = target, .w = w, .h = h}, .load_op = SDL_GPU_LOADOP_DONT_CARE});
-        panel.show = false;
-    }
-    SDL_SubmitGPUCommandBuffer(cmd);
+    for (int y = panel.dirty_y0; y < panel.dirty_y1; ++y)
+        memcpy(panel.screen + (size_t)y * panel.pitch, panel.pixels + y * SW, SW * 4);
+    panel.dirty_y0 = panel.dirty_y1 = 0;
 }
 
 bool rgds_panel_on(void) { return panel.on; }

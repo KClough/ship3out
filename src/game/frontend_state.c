@@ -10,6 +10,7 @@
 void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h)
 {
     assert(row < LINK_MENU_TARGETS);
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
     LinkMenu *menu = &ship_frame_current->menu_pending.menu;
     if (!menu->view) {
         memset(menu->targets, 0, sizeof menu->targets);
@@ -17,6 +18,10 @@ void ship_menu_target(unsigned view, unsigned row, int x, int y, int w, int h)
     }
     assert(menu->view == view);
     menu->targets[row] = (LinkMenuTarget){x, y, w, h};
+#else
+    /* Console menus use pad input, not host pointer targets. */
+    (void)view; (void)x; (void)y; (void)w; (void)h; (void)row;
+#endif
 }
 
 void ship_frontend_grid(ShipFrontendGrid *state)
@@ -127,17 +132,21 @@ void ship_menu_take_tap(ShipMenuInput *input, uint32_t *pending)
     }
 }
 
-void ship_menu_countdown(CountdownState *state, int32_t *level, ShipExtendedTextRenderer *text,
+bool ship_menu_countdown_step(CountdownState *state, int32_t *level)
+{
+    if (state->countdown <= 0) return false;
+    --state->countdown;
+    *level = 8;
+    if (state->countdown == 1) state->exit_timer = 1;
+    return true;
+}
+
+void ship_menu_countdown(ShipExtendedTextRenderer *text,
                          const uint8_t *first, const uint8_t *second,
                          int32_t x, int32_t first_y, int32_t second_y, int32_t shade)
 {
-    if (state->countdown > 0) {
-        --state->countdown;
-        *level = 8;
-        ship_text_extended_string(text, first, x, first_y, 16, 0, shade);
-        ship_text_extended_string(text, second, x, second_y, 16, 0, shade);
-        if (state->countdown == 1) state->exit_timer = 1;
-    }
+    ship_text_extended_string(text, first, x, first_y, 16, 0, shade);
+    ship_text_extended_string(text, second, x, second_y, 16, 0, shade);
 }
 
 void ship_menu_color(Gte *gte, CVECTOR *color, uint16_t depth)

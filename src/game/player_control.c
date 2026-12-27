@@ -24,6 +24,14 @@ static void feedback(Ship *ship, const ShipDamage *damage, int32_t value, int32_
     ship_racer_feedback_effect(&damage->racers[ship->ship_index].feedback, value, 1, payload);
 }
 
+static int32_t digital_rate(int32_t rate, int direction, int32_t gain)
+{
+    if (direction) return add(rate, direction * (uint32_t)gain);
+    if (rate > 0) rate = (int16_t)sub(rate, gain);
+    else if (rate < 0) rate = (int16_t)add(rate, gain);
+    return sub(0, gain) < rate && rate < gain ? 0 : rate;
+}
+
 void ship_player_control(Ship *ships, int32_t index, const volatile ControlState *control,
                          const ShipPlayerControl *in)
 {
@@ -60,12 +68,16 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
     uint32_t held = control->flags;
     const int direction = held & 4 ? 0 : held & 0x80 ? 1 : held & 0x20 ? -1 : 0;
     bool reversing = direction * ship->rate[0] < 0;
-    if (motion.count > 1 && physics->track_motion) {
+    ShipTrackMotion *state = ship_motion_split(motion) && physics->track_motion
+        ? &physics->track_motion[index] : NULL;
+    if (state) {
         /* Retail doubles the entire reversal kick. Don't halve the
          * remaining shares when yaw crosses zero under a held button. */
-        ShipTrackMotion *state = &physics->track_motion[index];
         if (!checkpoint && direction && direction == state->countersteer) reversing = true;
         state->countersteer = reversing ? direction : 0;
+        if (checkpoint) state->digital = direction;
+        if (checkpoint || (held & 4) || direction != state->digital)
+            state->stable = checkpoint && !(held & 4);
     }
     if (held & 4) {
         if (*in->steering_divisor == 0) *in->steering_divisor = 1;
@@ -82,15 +94,14 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
         }
         if (motion.count > 1)
             ship->rate[0] = (int16_t)add(rate, ship_motion_delta(motion, sub(ship->rate[0], rate)));
-    } else if (direction) {
+    } else {
         const int32_t gain = mul(ship->steering_response, scale);
         const int32_t change = reversing ? sll(gain, sub(1, shift)) : sra(gain, shift);
-        ship->rate[0] = (int16_t)add(ship->rate[0], direction * (uint32_t)ship_motion_delta(motion, change));
-    } else {
-        const int32_t gain = ship_motion_delta(motion, sra(mul(ship->steering_response, scale), shift));
-        if (ship->rate[0] > 0) ship->rate[0] = (int16_t)sub(ship->rate[0], gain);
-        else if (ship->rate[0] < 0) ship->rate[0] = (int16_t)add(ship->rate[0], gain);
-        if (sub(0, gain) < ship->rate[0] && ship->rate[0] < gain) ship->rate[0] = 0;
+        /* Integrate yaw with PAL's end rate only while the command holds.
+         * Keep the live rate fractional so mid-tick edges respond immediately. */
+        if (state && checkpoint)
+            state->projected_rate = digital_rate(ship->rate[0], direction, change);
+        ship->rate[0] = (int16_t)digital_rate(ship->rate[0], direction, ship_motion_delta(motion, change));
     }
     if (ship->rate[0] < -ship->yaw_rate_limit) ship->rate[0] = (int16_t)-ship->yaw_rate_limit;
     if (ship->yaw_rate_limit < ship->rate[0]) ship->rate[0] = ship->yaw_rate_limit;
@@ -211,7 +222,9 @@ void ship_player_control(Ship *ships, int32_t index, const volatile ControlState
             if (thrust > limit) thrust = limit;
         }
     }
+    if (state) state->project_yaw = state->stable;
     ship_physics_step(ship, (ShipDrive){thrust, brakes}, physics);
+    if (state) state->project_yaw = false;
     if (stalled) {
         damage->wrecks[index] = 100;
         ship->flags_ec |= 4;

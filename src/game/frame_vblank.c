@@ -1,5 +1,8 @@
 /* Derived from ag3-decomp; game-code notice: src/game/UPSTREAM_NOTICE. */
 #include "frame_internal.h"
+#ifdef SHIP_PSX
+#include "psx.h"
+#endif
 #include <string.h>
 
 static void flip(ShipFrame *frame, int32_t taken)
@@ -10,11 +13,13 @@ static void flip(ShipFrame *frame, int32_t taken)
     if(frame->commands[taken].display){
         PutDispEnv(frame->commands[taken].display);
         frame->shown_scene=frame->queued_scene[taken];
+#if !defined(SHIP_PSX) && !defined(SHIP_DS)
         frame->shown_puts=ship_psyz_display_puts();
         frame->menu_shown.count = frame->menu_queue[taken].count;
         frame->menu_shown.menu.view = frame->menu_queue[taken].menu.view;
         const size_t size = link_menu_bytes(frame->menu_shown.count, frame->menu_shown.menu.view);
         if (size) memcpy(&frame->menu_shown.menu, &frame->menu_queue[taken].menu, size);
+#endif
     }
     frame->tail=taken;
     taken=(taken+1)&7;
@@ -55,18 +60,46 @@ void ship_frame_flush_race(ShipFrame *frame)
     }
 }
 
+void ship_frame_try_flip(ShipFrame *frame)
+{
+    int32_t taken=(frame->tail+1)&7;
+    if(!frame->busy || taken==frame->head || frame->commands[taken].kind!=-1)return;
+#ifdef SHIP_PSX
+    /* Counter 1 counts scanlines. Recover at most a quarter PAL field
+     * after a late flip. A long stall starts a fresh timeline. */
+    const unsigned lines60 = psx_ntsc ? 262 : 261;
+    const unsigned interval = psx_fps == PSX_FPS_30 ? 2 * lines60 : psx_fps == PSX_FPS_60 ? lines60 : 0;
+    if (!frame->period && interval) {
+        enum { field = 314, recovery = field / 4 };
+        const uint16_t now = (uint16_t)GetRCnt(RCntCNT1);
+        const uint16_t elapsed = now - frame->flip_line;
+        if (frame->paced && elapsed < interval) return;
+        unsigned credit = 0;
+        if (interval > field && frame->paced && frame->recover && elapsed < interval + field) {
+            const unsigned late = elapsed - interval;
+            credit = late < recovery ? late : recovery;
+        }
+        frame->flip_line = now - credit;
+        frame->paced = true;
+    } else frame->paced = false;
+#endif
+    flip(frame,taken);
+}
+
 void ship_frame_vblank(void)
 {
     ShipFrame *frame=ship_frame_current;assert(frame);
     ship_frame_enter(frame);
+#ifdef SHIP_PSX
+    /* At 60 Hz the callback can be up to four sixths of a 20 ms
+     * deadline late. Anchor interpolation to the deadline itself. */
+    psx_field_line = (uint16_t)(GetRCnt(RCntCNT1) - psx_field_phase * 52);
+#endif
     if(frame->menu_flipped) frame->menu_flipped=false;
     else {
         frame->fields=(int32_t)((uint32_t)frame->fields+1);
-        if(frame->busy && frame->fields>=(frame->fast_menu?1:frame->period)){
-            int32_t taken=(frame->tail+1)&7;
-            if(taken!=frame->head && frame->commands[taken].kind==-1)
-                flip(frame,taken);
-        }
+        if(frame->fields>=(frame->fast_menu?1:frame->period))
+            ship_frame_try_flip(frame);
     }
     ship_frame_leave(frame);
 }

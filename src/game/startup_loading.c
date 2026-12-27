@@ -45,8 +45,7 @@ void ship_startup_palettes(ShipFrame *frame)
     }
 }
 
-QuadTextureResource *ship_shadow_texture(heap_blk *heap,ShipFrame *frame,
-                                        const void *pixels,s16 blend)
+QuadTextureResource *ship_shadow_descriptor(heap_blk *heap, s16 blend)
 {
     QuadTextureResource *texture=ship_heap_alloc_rear(heap,sizeof *texture);
     if(!texture)abort();
@@ -65,6 +64,13 @@ QuadTextureResource *ship_shadow_texture(heap_blk *heap,ShipFrame *frame,
     ship_asset_put16(texture->v_top_right,0);
     ship_asset_put16(texture->u_bottom_left,128);
     texture->header.component_1_or_tpage=(u16)(((u32)(s32)blend<<5)|0x1c);
+    return texture;
+}
+
+QuadTextureResource *ship_shadow_texture(heap_blk *heap,ShipFrame *frame,
+                                        const void *pixels,s16 blend)
+{
+    QuadTextureResource *texture = ship_shadow_descriptor(heap, blend);
     RECT rectangle={800,texture->pixel_y,(s16)texture->pixel_width,
                     (s16)(texture->pixel_height*2)};
     ship_frame_upload(frame,&rectangle,(void *)pixels);

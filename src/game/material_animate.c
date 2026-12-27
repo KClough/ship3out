@@ -34,7 +34,7 @@ int32_t ship_material_animate(VariableRecordList *node,int32_t raw_value,
             ship_asset_put16(record+2,(uint16_t)index);
             record[1]=4;
             ship_asset_put16(record+4,texture->header.component_2_or_clut);
-            ship_asset_put16(record+6,GetTPage(texture->header.component_0_or_depth,1,
+            ship_asset_put16(record+6,getTPage(texture->header.component_0_or_depth,1,
                                               texture->pixel_x,texture->pixel_y));
             int32_t argument=(int32_t)(((uint32_t)clock<<1)*record[16]);
             int32_t blue=(int16_t)((rsin(argument)>>8)+64);

@@ -3,6 +3,7 @@
 #include "semantic_native.h"
 #include "game_state.h"
 #include "ai_control.h"
+#include "camera_simulation.h"
 #include "random_records.h"
 #include "pal.h"
 #include "ship_physics.h"
@@ -13,7 +14,8 @@
 #include <string.h>
 
 typedef struct { SemStatus status; unsigned arity; const uint8_t *values; } Value;
-static ShipGame game;
+static ShipGameHeaps heaps;
+static ShipGame game = {.heaps = &heaps};
 static const uint8_t *sample;
 static size_t sample_size;
 
@@ -59,13 +61,13 @@ static void unknown_callback(void) {}
 
 int main(void)
 {
-    game.racers.ships = (Ship *)game.main_heap;
+    game.racers.ships = (Ship *)heaps.main_heap;
     for (unsigned k = 0; k < 15; ++k) game.racers.ships[k].ship_index = k;
     Circuit *c = &game.race.circuit.circuit;
-    c->sections = (Section *)(game.main_heap + 0x10000);
+    c->sections = (Section *)(heaps.main_heap + 0x10000);
     c->section_count = 4;
     game.race.circuit.route_count = 4;
-    game.race.laps = (LapSlot *)(game.main_heap + 0x60000);
+    game.race.laps = (LapSlot *)(heaps.main_heap + 0x60000);
     game.race.laps[3].pos = -7;
     game.race.laps[639].pos = 12345;
     Ship *ship = &game.racers.ships[0];
@@ -83,12 +85,12 @@ int main(void)
                         .yaw = -5, .turn = 67, .timer = 0x1234,
                         .handler = unknown_callback, .state = 3, .height = -1234};
     droid->push_pad[3] = 0x81;
-    game.assets.weapons = (CallbackRecord *)(game.main_heap + 0x20000);
+    game.assets.weapons = (CallbackRecord *)(heaps.main_heap + 0x20000);
     game.assets.weapons[29].active = -7; /* Spent records retain meaningful state. */
     game.assets.weapons[29].launch_heading[2] = -177;
     game.assets.weapons[29].angle_x = 1234;
     game.assets.weapons[29].callback = ship_weapon_idle;
-    game.race.particles.records = (ParticlePoolRecord *)(game.main_heap + 0x80000);
+    game.race.particles.records = (ParticlePoolRecord *)(heaps.main_heap + 0x80000);
     game.race.particles.records[28].body.id = 4;
     game.race.particles.records[28].body.active = 0;
     game.race.particles.records[29].body.id = 0;
@@ -96,20 +98,20 @@ int main(void)
     game.race.particles.records[29].body.data0 = 0x12345678;
     game.race.particles.records[29].body.section = &c->sections[3];
     game.race.debris.trails_enabled = true;
-    game.race.debris.trails.records = (DebrisRecord *)(game.main_heap + 0x70000);
+    game.race.debris.trails.records = (DebrisRecord *)(heaps.main_heap + 0x70000);
     DebrisRecord *trails = game.race.debris.trails.records;
     trails[2].lifecycle[0] = 1; /* The even record admits both pair members. */
     trails[3].position[0] = 0x12345678;
     trails[62].lifecycle[0] = 1; /* No consumer reaches the final pair. */
     ShipBirds *birds = &game.race.birds;
-    birds->entries = (BirdEntry *)(game.main_heap + 0x30000);
+    birds->entries = (BirdEntry *)(heaps.main_heap + 0x30000);
     birds->count = 1;
     birds->gull_count = 7;
     birds->bbird_count = 9;
-    ShipBirdRecord *record = (ShipBirdRecord *)(game.main_heap + 0x40000);
+    ShipBirdRecord *record = (ShipBirdRecord *)(heaps.main_heap + 0x40000);
     birds->entries[0].state = (uint8_t *)record;
     birds->entries[0].wing_frames = &birds->gull_frames;
-    record->model = (ObjectHeader *)(game.main_heap + 0x50000);
+    record->model = (ObjectHeader *)(heaps.main_heap + 0x50000);
     birds->gull_models[2] = birds->gull_models[5] = record->model;
     game.bios_random.state = 0x87654321u;
     game.bios_random.draws = 4;
@@ -225,6 +227,18 @@ int main(void)
     assert(value(SEM_TRAIL_POSITION, 62).status == SEM_ABSENT);
     assert(value(SEM_TRAIL_POSITION, 63).status == SEM_ABSENT);
 
+    /* A winning racer can change shots while a temporary view retains the old one. */
+    race_racers[0].f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_select;
+    race_racers[0].saved_f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_orbit;
+    capture(SEM_AT_UPDATE);
+    equals(SEM_RACER_CAMERA_HANDLER, 0, 0x800ea56cu);
+    equals(SEM_RACER_CAMERA_SAVED_HANDLER, 0, 0x800e9cb4u);
+    race_racers[0].f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_orbit;
+    race_racers[0].saved_f39c = (void (*)(ViewCamera *, Racer *))(void (*)(void))ship_camera_replay_fixed;
+    capture(SEM_AT_UPDATE);
+    equals(SEM_RACER_CAMERA_HANDLER, 0, 0x800e9f14u);
+    equals(SEM_RACER_CAMERA_SAVED_HANDLER, 0, 0x800ea3b4u);
+
     ship->flags = 0x40;
     ship->thrust_scalar = -255;
     ship_physics_install_rescue(ship, &race_racers[0], unknown_callback);
@@ -276,7 +290,7 @@ int main(void)
     capture(SEM_AT_UPDATE);
     assert(value(SEM_LAP_SLOT_POSITION, 0).status == SEM_ABSENT);
     game.race.circuit.route_count = 4;
-    game.race.laps = (LapSlot *)(game.main_heap + 0x60000);
+    game.race.laps = (LapSlot *)(heaps.main_heap + 0x60000);
     capture(SEM_AT_UPDATE);
     equals(SEM_LAP_SLOT_POSITION, 3, (uint32_t)-7);
     assert(value(SEM_LAP_SLOT_POSITION, 639).status == SEM_ABSENT);
@@ -295,6 +309,49 @@ int main(void)
     assert(sample_size == 4 && sem_get32(sample) == SEM_OVERFLOW);
     capture(SEM_AT_UPDATE);
     assert(sample_size > SEM_HEADER_WORDS * 4 && sem_get32(sample) == SEM_MAGIC);
-    puts("native semantic identities, invalid owners, restart and overflow: ok");
+
+    /* The sim-invariance hash: one keyed line per sample, its FNV-1a over the
+     * sample's encoding, a different hash for different state, and in detail
+     * one keyed line per observation. */
+    FILE *hashes = tmpfile();
+    assert(hashes);
+    semantic_native_hash_to(hashes, false);
+    capture(SEM_AT_UPDATE);
+    uint64_t want = 14695981039346656037u;
+    for (size_t i = 0; i < sample_size; ++i) want = (want ^ sample[i]) * 1099511628211u;
+    game.race.laps[3].pos = -8;
+    capture(SEM_AT_UPDATE);
+    game.race.laps[3].pos = -7;
+    semantic_native_hash_to(hashes, true);
+    capture(SEM_AT_UPDATE);
+    semantic_native_hash_to(NULL, false);
+    capture(SEM_AT_UPDATE);
+    rewind(hashes);
+    static char line[1 << 16]; /* an observation can carry hundreds of words */
+    unsigned boundary, session, start, update[2];
+    unsigned long long hash[2];
+    for (unsigned k = 0; k < 2; ++k) {
+        assert(fgets(line, sizeof line, hashes));
+        assert(sscanf(line, "%u %u %u %u %llx", &boundary, &session, &start, &update[k], &hash[k]) == 5);
+        assert(boundary == SEM_AT_UPDATE && session == 0 && start == 1 && !strstr(line, "overflow"));
+    }
+    assert(hash[0] == want && hash[1] != hash[0] && update[1] == update[0] + 1);
+    unsigned details = 0;
+    bool lap = false;
+    while (fgets(line, sizeof line, hashes)) {
+        char name[128];
+        unsigned entity, status;
+        if (sscanf(line, "%u %u %u %u %127s %u %u", &boundary, &session, &start, &update[0], name, &entity,
+                   &status) == 7) {
+            ++details;
+            lap |= strstr(line, " fffffff9") && entity == 3;
+            continue;
+        }
+        assert(sscanf(line, "%u %u %u %u %llx", &boundary, &session, &start, &update[0], &hash[0]) == 5);
+        assert(update[0] == update[1] + 1 && !fgets(line, sizeof line, hashes));
+    }
+    assert(details > 1 && lap);
+    fclose(hashes);
+    puts("native semantic identities, invalid owners, restart, overflow and sim hashes: ok");
     return 0;
 }

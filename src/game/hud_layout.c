@@ -1,6 +1,10 @@
 #include "hud_widgets.h"
 
+#ifdef SHIP_PSX
+extern int32_t hud_layout_modes[106][5];
+#else
 extern const int32_t hud_layout_modes[106][5];
+#endif
 extern const int32_t thrust_divisors[4];
 extern const int16_t hud_icon_cycle[21];
 extern const char pit_label[4];

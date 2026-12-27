@@ -8,9 +8,10 @@
  * (wipe/scene.h) and new decoded video rows if present. The link uses
  * fixed-width fields so the layout does not depend on pointer width.
  *
- * Before the first frame the machine sends one hello byte: LINK_EMULATOR_HELLO
- * from E, LINK_GAME_HELLO from G. Only semantic runs attach probes and send
- * semantic samples. Between frames the machine is blocked on the next ask. */
+ * Before the first frame the machine sends a LinkHello: kind LINK_EMULATOR_HELLO
+ * from E, LINK_GAME_HELLO from G, and the LINK_PROTOCOL it was built with.
+ * Only semantic runs attach probes and send semantic samples. Between frames
+ * the machine is blocked on the next ask. */
 #ifndef WIPE_LINK_H
 #define WIPE_LINK_H
 
@@ -20,8 +21,22 @@
 
 #define LINK_FD 3
 #define LINK_RATE 44100
-#define LINK_GAME_HELLO 'M' /* fixed wire byte */
-#define LINK_EMULATOR_HELLO 'E'
+#define LINK_GAME_HELLO 'g' /* fixed wire bytes */
+#define LINK_EMULATOR_HELLO 'e'
+/* Machines from before LINK_PROTOCOL sent only this byte, then waited. */
+#define LINK_GAME_HELLO_UNVERSIONED 'M'
+#define LINK_EMULATOR_HELLO_UNVERSIONED 'E'
+/* The wire layout of every link and scene (wipe/scene.h) structure. Bump it
+ * whenever one changes, so a machine built from another tree is refused at the
+ * hello rather than misread. */
+#define LINK_PROTOCOL 3
+
+typedef struct {
+    uint8_t kind;     /* LINK_GAME_HELLO or LINK_EMULATOR_HELLO, read on its own first */
+    uint8_t reserved; /* zero */
+    uint16_t protocol;
+} LinkHello;
+_Static_assert(sizeof(LinkHello) == 4, "LinkHello is a 4-byte wire record");
 
 #define LINK_RAM_BYTES    0x200000u
 
@@ -88,8 +103,9 @@ enum {
 };
 /* New cancel/quit behavior is recorded with the other game menu settings. */
 #define LINK_SETTINGS_MENU_BACK UINT32_C(0x80000000)
-/* With LINK_INPUT_PLAYER_BRAKES, trigger feedback lives in input_devices,
- * freeing its legacy flag bits for the startup-update row and its value. */
+/* With LINK_INPUT_PLAYER_BRAKES, brake settings live in input_devices.
+ * Reuse the legacy bits so old recordings keep their original menu rows. */
+#define LINK_SETTINGS_LANGUAGE_OPTION (1u << 28)
 #define LINK_SETTINGS_UPDATE_OPTION (1u << 29)
 #define LINK_SETTINGS_STARTUP_UPDATES (1u << 30)
 enum { LINK_INPUT_DEVICE_MASK = 3, LINK_INPUT_DEVICE_BITS = 2, LINK_INPUT_DEVICE_SELECT = 1u << 4 };
@@ -196,7 +212,8 @@ enum { UPDATE_CONSENT = -1, UPDATE_DUE = -2, UPDATE_CHECKING = -3, UPDATE_INSTAL
 enum { LINK_MUSIC_ADD = 35, LINK_MUSIC_MOVE, LINK_MUSIC_PICK, LINK_MUSIC_BACK, LINK_MUSIC_REMOVE };
 /* port: player 0 or 1; value: whether their gamepad may rumble. */
 enum { LINK_RUMBLE_SET = 45 };
-enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN };
+enum { LINK_MUSIC_STEP_UP, LINK_MUSIC_STEP_DOWN, LINK_MUSIC_STEP_PAGE_UP, LINK_MUSIC_STEP_PAGE_DOWN,
+       LINK_MUSIC_STEP_SCROLL_UP, LINK_MUSIC_STEP_SCROLL_DOWN };
 enum { LINK_MUSIC_PICK_ROWS = 11, LINK_MUSIC_PICK_LABEL = 256 };
 /* Where Remove Music is: in a copy, whose files it deletes, or in a linked folder, which it takes out of the playlist. */
 enum { LINK_MUSIC_REMOVE_COPY = 1, LINK_MUSIC_REMOVE_LINK };
@@ -227,15 +244,18 @@ typedef enum {
     LINK_HOTKEY_PAUSE, LINK_HOTKEY_FRAME_ADVANCE, LINK_HOTKEY_TURBO, LINK_HOTKEY_FAST_FORWARD,
     LINK_HOTKEY_SWITCH_RENDERER, LINK_HOTKEY_OSD, LINK_HOTKEY_FULLSCREEN, LINK_HOTKEY_SCREENSHOT,
     LINK_HOTKEY_REPLAY_CAMERA, LINK_HOTKEY_TOGGLE_HUD, LINK_HOTKEY_BOX,
-    LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP, LINK_HOTKEYS,
+    LINK_HOTKEY_RESOLUTION_DOWN, LINK_HOTKEY_RESOLUTION_UP,
+    LINK_HOTKEY_QUICK_SAVE, LINK_HOTKEY_QUICK_LOAD, LINK_HOTKEY_REWIND, LINK_HOTKEY_REWIND_FAST,
+    LINK_HOTKEY_STEP_BACK, LINK_HOTKEY_STEP_FORWARD, LINK_HOTKEY_STATE_SLOT, LINK_HOTKEY_STATE_RATE, LINK_HOTKEYS,
 } LinkHotkey;
 typedef enum {
     LINK_MENU_UP, LINK_MENU_DOWN, LINK_MENU_LEFT, LINK_MENU_RIGHT, LINK_MENU_CONFIRM, LINK_MENU_BACK,
     LINK_MENU_START, LINK_MENU_CANCEL, LINK_MENU_DELETE, LINK_MENU_PREVIOUS, LINK_MENU_NEXT, LINK_MENU_ACTIONS,
 } LinkMenuAction;
-enum { LINK_MAP_ROWS = LINK_MAP_PLAYER_ACTIONS, LINK_MAP_SLOTS = 3 };
-_Static_assert((int)LINK_HOTKEYS <= (int)LINK_MAP_ROWS && (int)LINK_MENU_ACTIONS <= (int)LINK_MAP_ROWS,
+enum { LINK_MAP_ROWS = LINK_HOTKEYS, LINK_MAP_SLOTS = 3 };
+_Static_assert((int)LINK_MAP_PLAYER_ACTIONS <= (int)LINK_MAP_ROWS && (int)LINK_MENU_ACTIONS <= (int)LINK_MAP_ROWS,
                "every page fits the rows");
+_Static_assert(LINK_HOTKEYS <= 32, "hotkey release mask");
 /* port: LINK_MAP_* page; value: the row. LINK_BIND_CLEAR deletes the newest mapping. */
 enum { LINK_BIND_MAP = LINK_BIND_COMMAND_KINDS };
 typedef struct {
@@ -255,7 +275,11 @@ enum {
 typedef struct {
     uint8_t choice[2], active[2]; /* LINK_PAD_* or LINK_PAD_FIRST + live slot */
     uint8_t status, port, kind, action;
-    uint8_t devices_revision, port_features; /* LINK_PORT_* << assigned port */
+    union {
+        uint8_t devices_revision;
+        uint8_t legacy_hotkeys; /* LINK_INPUT_MAPPINGS: exact replay of the shorter hotkey page */
+    };
+    uint8_t port_features; /* LINK_PORT_* << assigned port */
     uint8_t capture_seconds, disc;   /* seconds left to capture; LINK_DISC_* source status */
     char candidate[LINK_INPUT_LABEL];
     char devices[LINK_PAD_SLOTS][LINK_PAD_LABEL];
@@ -278,7 +302,16 @@ typedef struct {
     uint32_t r_box_limit;      /* largest raster scale on the box grid; 0 in older demos */
     uint32_t input_devices;   /* control layout and per-port brake settings, or legacy input selectors */
     uint32_t video_preset;    /* VideoPreset | VIDEO_HAS_CUSTOM; zero keeps the recorded pre-preset layout */
+    uint32_t race_timing;     /* Versioned input and clock policy, zero in original tapes */
+    uint32_t rewind_mode;     /* Zero keeps the original menu in older recordings. */
 } LinkSettings;
+enum { LINK_REWIND_UNAVAILABLE, LINK_REWIND_OFF, LINK_REWIND_ON };
+
+enum {
+    LINK_TIMING_RETAIL,       /* filtered sticks and SDK timing */
+    LINK_TIMING_SNAPSHOT,     /* Reduced bypasses stick settling */
+    LINK_TIMING_SIMULATION,   /* simulation supplies field and step deadlines */
+};
 
 static inline OsdMode link_osd_mode(const LinkSettings *settings)
 {
@@ -381,6 +414,8 @@ enum {
     LINK_GAME_PLAY_RECORDING = 1u << 8, /* a recording basename follows the menu */
     LINK_GAME_WATCHING_RECORDING = 1u << 9,
     LINK_GAME_SAVE_RECORDING = 1u << 10,
+    LINK_GAME_MENU_FONT = 1u << 11, /* one A-Z shape table follows the menu at startup */
+    LINK_GAME_REPLAY_RESULT = 1u << 12, /* results parked; play the just-finished tape */
 };
 enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
 
@@ -388,9 +423,9 @@ enum { LINK_RECORDING_NAME = 256, LINK_SCREEN_RECORDINGS = 44 };
  * zero after the last: printable ASCII, 8 for Backspace, 10 for Enter. */
 enum { LINK_TEXT_KEYS = 8 };
 
-enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE,
-       /* Ask only, never steps: raw Legacy RGB or a scene-only LinkFrame. */
-       LINK_PICTURE_FROZEN_RGB, LINK_PICTURE_FROZEN_SCENE, LINK_PICTURE_CHECKPOINT };
+/* FROZEN asks for the last published scene in scene_distance's format, without
+ * a clock or input turn. Reply: uint32_t length and that many scene bytes. */
+enum { LINK_PICTURE_RGB, LINK_PICTURE_HASH, LINK_PICTURE_NONE, LINK_PICTURE_CHECKPOINT, LINK_PICTURE_FROZEN };
 enum { LINK_VIDEO_NONE, LINK_VIDEO_HELD, LINK_VIDEO_NEW };
 enum {
     LINK_SCENE_EARLY_RACE = 1u << 0,
@@ -398,7 +433,8 @@ enum {
     LINK_SCENE_CLASSIC_PAL = 1u << 2, /* Present only flipped scenes, without substep motion. */
     LINK_SCENE_DEFER = 1u << 3, /* Keep capturing scenes, but do not publish them on this turn. */
     LINK_SCENE_PROFILE = 1u << 4, /* G CPU phase timings in LinkFrame.cpu_profile. */
-    LINK_SCENE_RETAIN_PICTURE = 1u << 5, /* Frozen view switches and exact scanout checkpoints. */
+    LINK_SCENE_CHECKPOINTS = 1u << 5, /* Preserve exact Legacy framebuffer history. */
+    LINK_SCENE_SEEK = 1u << 6, /* Advance race and display timing without building a view. */
 };
 enum { LINK_RACE_CHECKPOINT = 1, LINK_RACE_DEFAULT_STEPS = 4, LINK_RACE_MAX_STEPS = 8 };
 
@@ -459,8 +495,9 @@ typedef struct {
     uint32_t race_steps;      /* live solo play: 0 field-paced, 1 independent PAL, >1 subdivided */
     uint32_t music_seed;     /* G's boot playlist RNG state; 0 uses the PAL counter */
     uint32_t music_sources;  /* LINK_MUSIC_* in the low byte; source revision in the upper bits */
-    uint32_t menu_tap;        /* presented menu view << 8 | one-based target */
+    uint32_t menu_tap;        /* pointer action | presented view << 8 | one-based target */
     uint32_t race_demo;       /* LINK_RACE_* request bits */
+    uint32_t rewind;          /* restore this race request, zero to advance normally */
     int32_t update;           /* live startup only, never part of a recording */
     LinkRaceResume resume;
     uint8_t  text[LINK_TEXT_KEYS]; /* keys typed into a text field; live solo play only */
@@ -481,7 +518,7 @@ typedef struct {
 } LinkSpuWrite;
 
 /* Retail glyph silhouettes and picture-space layout for the output UI pass. */
-enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 64, LINK_MENU_ROWS = 16 };
+enum { LINK_MENU_GLYPHS = 512, LINK_MENU_SHAPES = 99, LINK_MENU_ROWS = 16, LINK_MENU_LETTERS = 26 };
 /* FRONT_* repeat the three styles in the front end's dark-on-light palette. */
 enum {
     LINK_MENU_NORMAL, LINK_MENU_SELECTED, LINK_MENU_MUTED,
@@ -496,6 +533,12 @@ typedef struct {
     uint8_t w, h, shape, style;
 } LinkMenuGlyph;
 enum { LINK_MENU_TARGETS = 32 };
+/* Plain taps retain their recorded encoding. Wheel actions carry a direction
+ * instead of a row; only lists advertising overflow accept them. */
+enum {
+    LINK_MENU_CLICK = 1 << 16, LINK_MENU_REVERSE = 2 << 16, LINK_MENU_WHEEL = 4 << 16,
+    LINK_MENU_SCROLLABLE = 1 << 8,
+};
 typedef struct { int16_t x, y, w, h; } LinkMenuTarget;
 
 typedef struct {
@@ -511,9 +554,9 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
                   : view ? offsetof(LinkMenu, shapes) : 0;
 }
 
-/* G's exclusive, additive active-service elapsed nanoseconds per ask.
- * These are not CPU utilization or GPU execution times. Transport waits and
- * all time suspended between game-stack resumes are excluded. `samples` is
+/* G's exclusive active-service elapsed nanoseconds per ask, plus a separate
+ * wait_ns for receiving the next request (outside active service). These
+ * are not CPU utilization or GPU execution times. `samples` is
  * 1 for a profiled normal reply, 0 when unrequested, frozen or from E.
  * Each duration saturates at UINT32_MAX rather than wrapping on a slow load.
  * game: other game/SDK work; physics: race simulation/rules/effects;
@@ -525,7 +568,25 @@ static inline size_t link_menu_bytes(unsigned glyphs, unsigned view)
 typedef struct {
     uint32_t samples;
     uint32_t game_ns, physics_ns, graphics_ns, raster_ns, scene_ns, audio_ns, reply_ns;
+    uint32_t visit_ns, wait_ns; /* per-view simulation; preceding request wait */
 } LinkCpuProfile;
+
+/* E/P diagnostic tap. A field can contain more than one simulation update.
+ * Send only populated ticks immediately after LinkFrame, before scanout. */
+#define LINK_PSX_TICKS 4
+typedef struct {
+    int32_t position[3], velocity[3], rotation[3], speed, progress, lap;
+    uint32_t buttons, controls;
+} LinkPsxShip;
+
+typedef struct {
+    uint32_t session, restart, tick, count, random;
+    LinkPsxShip ship[15];
+} LinkPsxTick;
+
+typedef struct {
+    uint32_t flips, cycles_lo, cycles_hi, gpu_words, ram, vram;
+} LinkPsxStats;
 
 typedef struct {
     uint32_t ok;              /* 0: the machine stopped, `detail` says why */
@@ -549,6 +610,8 @@ typedef struct {
     uint32_t pause_picture;   /* the scanout or published scene came from the pause menu */
     uint32_t race_tick;       /* 0: PAL field; 1: checkpoint; >1: player substep */
     uint32_t physics_steps;   /* G: completed race physics steps in this reply, not presentation samples */
+    uint32_t history_word, history_first; /* race-local request interval, zero outside practice history */
+    uint32_t history_witness; /* portable race state checksum at this request */
     uint32_t display_serial;  /* PutDispEnv generation; UINT32_MAX if E cannot observe it */
     uint32_t next_event_ticks; /* virtual CPU clocks until the next R/SDK event, or 0 for PAL pacing */
     uint32_t finishes;        /* G: completed races, not quits or restarts */
@@ -576,14 +639,16 @@ typedef struct {
     uint32_t key_binding;    /* selected binding and optional LINK_KEY_* command */
     LinkInputCommand input_command;
     LinkCpuProfile cpu_profile;
+    uint32_t psx_count;
+    LinkPsxStats psx_stats;
     char     detail[160];
 } LinkFrame;
 
-_Static_assert(sizeof(LinkAsk) == (28 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkKeyLabel) +
+_Static_assert(sizeof(LinkAsk) == (29 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkKeyLabel) +
                sizeof(LinkOriginal) + sizeof(LinkAdapters) + sizeof(LinkInputMenu) + sizeof(LinkRaceResume) +
                sizeof(LinkMusicPicker),
                "LinkAsk must not pad");
-_Static_assert(sizeof(LinkFrame) == (51 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
+_Static_assert(sizeof(LinkFrame) == (61 + LINK_START_WORDS) * 4 + sizeof(LinkSettings) + sizeof(LinkOriginal) +
                sizeof(LinkInputCommand) + sizeof(LinkCpuProfile) + sizeof(LinkRaceResume) + 160, "LinkFrame must not pad");
 _Static_assert(sizeof(LinkOriginal) == 76, "LinkOriginal must not pad");
 _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS * LINK_PAD_LABEL +
@@ -591,7 +656,7 @@ _Static_assert(sizeof(LinkInputMenu) == 12 + LINK_INPUT_LABEL + LINK_PAD_SLOTS *
                                LINK_MAP_PAGES * LINK_MAP_ROWS * LINK_MAP_SLOTS * LINK_INPUT_LABEL,
                "byte-only controller snapshot");
 _Static_assert(sizeof(LinkSpuWrite) == 8, "LinkSpuWrite must not pad");
-_Static_assert(sizeof(LinkCpuProfile) == 8 * 4, "LinkCpuProfile must not pad");
+_Static_assert(sizeof(LinkCpuProfile) == 10 * 4, "LinkCpuProfile must not pad");
 
 #define LINK_MAX_W 1024
 #define LINK_MAX_H 512
@@ -637,6 +702,15 @@ enum {
     LINK_RACE_SAVE_READY = 128, LINK_RACE_SAVED = 256, LINK_RACE_SAVE_ERROR = 512,
     LINK_RACE_DIRECTOR = 1024,
     LINK_RACE_HIDE_HUD = 2048,
+    LINK_RACE_DIRECTOR_CLEARANCE = 4096, /* Only the Remastered pane can move off the authored path. */
+    LINK_RACE_HISTORY = 8192, LINK_RACE_PRACTICE = 16384,
+    LINK_RACE_HIDE_MUSIC_TITLE = 32768,
+    LINK_RACE_KEEP_GRID = 65536, LINK_RACE_FROM_GRID = 131072,
+#ifdef SHIP_LAB
+    LINK_RACE_LAB = 262144, LINK_RACE_BRANCH = 524288,
+#endif
 };
+/* Includes VBlank requests between detached physics steps. */
+enum { LINK_HISTORY_WORDS = 10000 };
 
 #endif

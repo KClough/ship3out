@@ -8,6 +8,7 @@
 #include "view.h"
 #include "transform_object.h"
 #include "circuit_resources.h"
+#include "game_visibility.h"
 #include "wipe/scene.h"
 
 /* The first 24 record bytes remain scalar projection input. Only the owner
@@ -19,11 +20,17 @@ typedef struct {
     size_t capacity;
     s16 inserted_texture_base, loaded_texture_base;
     s32 stamp;
-    bool hold_effects, block_insertion;
+    const ShipWatchVisibility *watch;
+#ifndef SHIP_NO_DISPLAY
+    u16 owner_indices[511];
+#endif
+    bool block_insertion;
     s32 aspect, screen, distance;
+#ifndef SHIP_NO_DISPLAY
     MATRIX matrix;
     ShipBillboardProjection projected[49];
     uint32_t transient_keys[64];
+#endif
     /* Two lights per checkpoint, outside the native transient pool. */
     QuadRecord extra_lights[6];
     uint32_t light_keys[6];
@@ -39,6 +46,8 @@ void ship_billboards_bind(ShipBillboards *scene, ShipCircuitResources *circuit, 
 void ship_billboards_prepare(ShipBillboards *scene);
 void ship_billboards_insert(ShipBillboards *scene, const s32 position[3], u16 width,
     u16 height, u16 flags, s16 angle, u8 texture, const u8 rgb[3], uint32_t motion_key);
+/* Resolve visibility once. The published camera is not a registration key. */
+void ship_billboards_sample(ShipBillboards *scene, unsigned slot);
 void ship_billboards_submit(ShipRenderer *renderer, ShipBillboards *scene,
                            const ViewCamera *camera);
 void ship_billboards_advance(Gte *gte, ShipBillboards *scene);

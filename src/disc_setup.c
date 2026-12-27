@@ -1,6 +1,6 @@
 /* The startup disc browser needs no game assets. */
-#include "disc_setup.h"
 #include "port_display.h"
+#include "disc_setup.h"
 #include "disc_import.h"
 #include "game/disc.h"
 #include "game/executable_data.h"

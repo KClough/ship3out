@@ -59,6 +59,7 @@ static void frontend_race_menu_cases(FILE *out)
  }
  for(unsigned scenario=0;scenario<256;++scenario)for(unsigned kind=0;kind<3;++kind){
   memset(&loading_sound,0,sizeof loading_sound);memset(&spatial,0,sizeof spatial);
+  loading_sound.driver=&ship_sound_spu;
   loading_sound.reverb.enabled=1;loading_sound.ready=1;loading_sound.master_volume[0]=127;
   loading_sound.master_volume[1]=113;
   for(unsigned i=0;i<128;++i)loading_sound.samples[i]=(ShipSoundSample){.spu_addr=0x2000+i*64,.size=64,.base_pitch=4096};

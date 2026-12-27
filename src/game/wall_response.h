@@ -43,14 +43,26 @@ void ship_wall_hit(Ship *ship, const TrackFace *face, int32_t spin, int32_t dist
  * gains min((speed >> 3) + 200, 900) for a positive spin, else loses it.
  * At = position + (dir >> 3): sample 5 (gain 0x1180) plays there for first
  * and second. Damage 0x81 applies with amount min(4 * scale, (scale *
- * strength) >> 5), scale being the damage table's entry for 0x81
+ * strength) >> 5), using at least charge_depth for damage only when a
+ * fast substep hit supplies it (zero on PAL). Scale is weapon 0x81's entry
  * (80178394); then a ship without flags_ec bit 1 gets feedback effect
  * 0xbe00 (priority 1, payload 0xe6), and eight debris records (80140f9c)
  * spawn at At with velocity >> 6. Words and halfwords wrap. A ship_index
  * above 14 aborts, as for the hit. */
 void ship_wall_scrape(Ship *ship, const TrackFace *face, const TrackPoint *corner,
-                      int32_t spin, int32_t distance, const ShipWallResponse *);
+                      int32_t spin, int32_t distance, int32_t charge_depth, const ShipWallResponse *);
 enum { SHIP_WALL_SCRAPE_LIMIT = 150 };
+
+#ifndef SHIP_PSX
+/* Physical movement still owed by wall responses, in race units. Multiple
+ * faces can contribute to the same step. Two PAL ticks at most, up to 8x. */
+enum { SHIP_WALL_STEPS = 16 };
+typedef struct {
+    int32_t delta[SHIP_WALL_STEPS][3];
+    int64_t next;
+    unsigned rate, head, count;
+} ShipWallDrift;
+#endif
 
 /* Time of the last response, not the last probe that touched the wall. */
 typedef struct {
@@ -65,6 +77,11 @@ typedef struct {
      * Ages are relative to time, so replay needn't store 15 more clocks. */
     uint8_t count;
     struct { uint16_t face, age; } prior[15];
+#ifndef SHIP_PSX
+    uint16_t side_next;             /* age of the next consecutive probe, relative to time */
+    uint8_t side_left;              /* remaining depth for one deep slide; zero if inactive */
+    ShipWallDrift drift;
+#endif
 } ShipWallImpact;
 
 /* Inputs of the wall contact pass 800ecb6c. The responses' damage context
@@ -125,4 +142,8 @@ int32_t ship_wall_contact(Ship *ship, const VECTOR probe[4], const Section *sect
  * walks are unbounded as in retail; shipped tracks always reach a section
  * without a branch. Retail's probe pads are uninitialised and unread. */
 void ship_wall_collision(Ship *ship, const int16_t point[2], const ShipWallContact *);
+#ifndef SHIP_PSX
+/* Subdivided player physics: probe now, then move by this step's share. */
+void ship_wall_collision_step(Ship *, const int16_t point[2], const ShipWallContact *, unsigned steps);
+#endif
 #endif

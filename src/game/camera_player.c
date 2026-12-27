@@ -99,8 +99,8 @@ void ship_camera_alternate_step(ViewCamera *camera, const Racer *racer, const Sh
         gte_write_data(gte, 9 + axis, (uint32_t)offset * (uint32_t)offset);
     }
     gte_execute(gte, SHIP_GTE_SQR0);
-    int32_t distance = (int32_t)((uint32_t)gte->mac[1] + (uint32_t)gte->mac[2] +
-                                 (uint32_t)gte->mac[3]);
+    int32_t distance = (int32_t)(gte_read_data(gte, 25) + gte_read_data(gte, 26) +
+                                 gte_read_data(gte, 27));
     if (distance >= 0x4001) {
         for (unsigned axis = 0; axis < 3; ++axis) {
             history->velocity_delta[axis] = 0;

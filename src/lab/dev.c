@@ -11,27 +11,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-
-static FILE *reply;
-
-bool dev_listen(const char *name)
-{
-    if (strcmp(name, "browser")) return false;
-    reply = stdout;
-    return true;
-}
-
-EM_JS(bool, dev_command, (char *line, size_t size), {
-    const command = Module['devCommand']();
-    if (command === undefined) return false;
-    stringToUTF8(command, line, size);
-    return true;
-});
-
-unsigned dev_signals(void) { return 0; }
-#elif defined(_WIN32) || defined(__SWITCH__) || defined(__ANDROID__)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(__ANDROID__)
 static FILE *reply;
 
 bool dev_listen(const char *fifo)

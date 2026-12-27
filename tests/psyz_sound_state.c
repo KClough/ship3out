@@ -177,6 +177,17 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < 1024; ++i) right[i] = (uint8_t)(i * 17u + (i >> 5) + 0x71u);
     sound = calloc(1, sizeof *sound); blocks = calloc(RECORDS, sizeof *blocks);
     assert(sound && blocks);
+    sound->driver = &ship_sound_spu;
+    /* Registration without a device still supplies pitch, ownership and
+     * stereo sizes. No payload is available for a transfer. */
+    uint8_t vag[48] = {0};
+    header(vag, 0, 128, 22050);
+    ShipSoundState silent = {.reverb.enabled = 1};
+    assert(ship_sound_sample_upload(&silent, vag, vag) == 0);
+    assert(silent.samples[0].base_pitch == 2048 && silent.samples[0].size2 == 128);
+    assert(!silent.samples[0].spu_addr && !silent.samples[0].spu_addr2 && !silent.uploaded_bytes);
+    assert(ship_sound_sample_release(&silent, 0) == 1);
+    assert(ship_sound_sample_upload(&silent, vag, NULL) == 0 && !silent.samples[0].size2);
     if (sizeof(void *) > 4) assert((uintptr_t)sound > UINT32_MAX && (uintptr_t)blocks > UINT32_MAX && (uintptr_t)left > UINT32_MAX);
     ship_psyz_clock_reset();
     seed_game();

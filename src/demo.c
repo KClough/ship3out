@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L /* mingw's localtime_r */
 #endif
 #include "wipe/demo.h"
+#include "wipe/dev.h"
 #include "wipe/config.h"
 #include "wipe/scene.h"
 #include "wipe/pal.h"
@@ -25,6 +26,10 @@
 
 #define NO_SCREEN 0xFFFFFFFFu
 #define WORDS_MAX (50u * 60 * 60 * 24)
+#define INDEX_HEADER "# indexed-session 1\n"
+#define INDEX_BEGIN "# begin-race\n"
+#define INDEX_END "# end-race\n"
+#define TAPE_LINE (2 * sizeof(LinkInputMenu) + 16)
 
 typedef struct {
     uint32_t screen;           /* NO_SCREEN outside a menu */
@@ -51,6 +56,11 @@ typedef struct { size_t part; uint32_t k; uint64_t hash; } Check;
 
 struct Demo {
     FILE    *out;
+#ifdef SHIP_LAB
+    FILE *source;             /* Original race, independent of the viewer profile. */
+#endif
+    bool indexed;
+    FILE *index;              /* Loaded session's opaque race blocks, for rerecording only. */
     LinkSettings session;
     LinkOriginal original;
     uint32_t music_seed;
@@ -138,6 +148,14 @@ static void print_settings(FILE *out, const LinkSettings *s)
             s->draw_distance, s->r_resolution, s->r_box);
 }
 
+static void print_video_settings(FILE *out, const LinkSettings *s)
+{
+    fprintf(out, " %u %u %u %u", s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
+    if (s->race_timing || s->rewind_mode) fprintf(out, " %u", s->race_timing);
+    if (s->rewind_mode) fprintf(out, " %u", s->rewind_mode);
+    fputc('\n', out);
+}
+
 /* The session's opening lines: settings, card state, playlist seed, card
  * bytes and game options. */
 static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *original, unsigned state,
@@ -145,9 +163,11 @@ static bool write_session(Demo *d, const LinkSettings *s, const LinkOriginal *or
 {
     d->session = *s;
     d->music_seed = music_seed;
+    if (d->indexed) fputs(INDEX_HEADER, d->out);
     fputs("session ", d->out);
     print_settings(d->out, s);
-    fprintf(d->out, " %u %u %u %u %u\n", state, s->r_fps, s->r_box_limit, s->input_devices, s->video_preset);
+    fprintf(d->out, " %u", state);
+    print_video_settings(d->out, s);
     if (music_seed) fprintf(d->out, "music-seed %08" PRIx32 "\n", music_seed);
     fputs("# Native driving: actions MASK REQUESTS [AXES1 AXES2 RUMBLE AIRBRAKES]; "
           "MASK is a RaceAction bitset per player.\n", d->out);
@@ -208,6 +228,7 @@ bool demo_record_session(Demo *d, const LinkSettings *s, const LinkOriginal *ori
             }
         }
     }
+    d->indexed = true;
     return write_session(d, s, original, state, card, bytes, music_seed);
 }
 
@@ -243,7 +264,7 @@ static bool valid_race_selection(const LinkRaceSetup *r)
            !(r->rules & ~LINK_RACE_RULES);
 }
 
-static bool valid_race(const LinkRaceSetup *r)
+bool demo_race_valid(const LinkRaceSetup *r)
 {
     return valid_race_selection(r) && r->page <= 1 && r->pal_phase < PSX_FRAME_PAL_DEN &&
            (r->ghost_bytes ? r->mode == LINK_RACE_TRIAL && r->ghost_bytes >= LINK_TRIAL_IMAGE_BYTES &&
@@ -272,8 +293,10 @@ static bool write_race(Demo *d, const LinkRaceSetup *r, const uint8_t *ghost)
 
 bool demo_record_race(Demo *d, const LinkSettings *s, const LinkRaceSetup *r, const uint8_t *ghost)
 {
-    return valid_race(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
+    return demo_race_valid(r) && write_session(d, s, &r->original, 0, NULL, 0, 0) && write_race(d, r, ghost);
 }
+
+static bool copy_stream(FILE *in, FILE *out);
 
 Demo *demo_rerecord(const Demo *source)
 {
@@ -282,9 +305,11 @@ Demo *demo_rerecord(const Demo *source)
     if (!d) return NULL;
     /* Use the original boot state, not the replay's writable card or the
      * viewer's current settings. A race starts at the line, not at boot. */
+    d->indexed = source->indexed;
     if (!write_session(d, &source->session, &source->original, source->card_state,
                        source->card, source->card_bytes, source->music_seed) ||
-        (source->race.mode && !write_race(d, &source->race, source->ghost))) {
+        (source->race.mode && !write_race(d, &source->race, source->ghost)) ||
+        (source->index && !copy_stream(source->index, d->out))) {
         demo_close(d);
         return NULL;
     }
@@ -316,6 +341,35 @@ const uint8_t *demo_race_ghost(const Demo *d)
 LinkSettings demo_settings(const Demo *d)
 {
     return d->session;
+}
+
+void demo_apply_profile(Demo *d, const LinkSettings *profile)
+{
+    /* A run carries a complete port snapshot, even when only the bindings
+     * changed. Keep its input layout, menu protocol and field ordering. */
+    const uint32_t mask = LINK_SETTINGS_SIM_RATE | LINK_SETTINGS_SIM_MASK | LINK_SETTINGS_INPUT_LAG |
+        LINK_SETTINGS_INPUT_LAG_ORIGINAL | LINK_SETTINGS_R_PROJECTION | LINK_SETTINGS_R_VSYNC_OFF |
+        LINK_SETTINGS_PRESENTATION | LINK_SETTINGS_PRESENTATION_ORIGINAL | LINK_SETTINGS_MUSIC |
+        LINK_SETTINGS_FULLSCREEN | LINK_SETTINGS_TURBO;
+    for (size_t i = 0; i <= d->run_n; ++i) {
+        LinkSettings *s = i ? &d->runs[i - 1].settings : &d->session;
+        s->flags = (s->flags & ~mask) | (profile->flags & mask);
+        s->race_timing = profile->race_timing;
+        s->scale = profile->scale;
+        s->aspect = profile->aspect;
+        s->dither = profile->dither;
+        s->draw_distance = profile->draw_distance;
+        s->r_resolution = profile->r_resolution;
+        s->r_box = profile->r_box;
+        s->r_fps = profile->r_fps;
+        s->r_box_limit = profile->r_box_limit;
+        if (s->video_preset) s->video_preset = profile->video_preset;
+    }
+}
+
+bool demo_indexed(const Demo *d)
+{
+    return d && d->indexed;
 }
 
 int demo_session(const Demo *d)
@@ -479,6 +533,8 @@ void demo_record_dev(Demo *d, uint32_t bits)
 }
 
 /* The snapshot bytes each controls layout records. */
+enum { OLD_MAP_ROWS = 15 };
+
 static size_t input_menu_size(uint32_t inputs)
 {
     if (inputs & LINK_INPUT_MAPPINGS) return sizeof(LinkInputMenu);
@@ -501,13 +557,24 @@ void demo_record_input_menu(Demo *d, const LinkInputMenu *menu)
     static const char digits[] = "0123456789abcdef";
     const unsigned char *bytes = (const unsigned char *)menu;
     char hex[2 * sizeof *menu + 1];
+    const bool legacy = (d->session.input_devices & LINK_INPUT_MAPPINGS) && menu->legacy_hotkeys;
     const size_t size = input_menu_size(d->session.input_devices);
+    size_t used = 0;
     for (size_t i = 0; i < size; i++) {
-        hex[2 * i] = digits[bytes[i] >> 4];
-        hex[2 * i + 1] = digits[bytes[i] & 15];
+        unsigned char value = bytes[i];
+        if (legacy) {
+            /* Keep old tapes byte-for-byte: omit the extra rows from each
+             * page and don't serialize the decoder's layout marker. */
+            if (i == offsetof(LinkInputMenu, legacy_hotkeys)) value = 0;
+            if (i >= offsetof(LinkInputMenu, map_labels) &&
+                (i - offsetof(LinkInputMenu, map_labels)) % sizeof menu->map_labels[0] >=
+                    OLD_MAP_ROWS * sizeof menu->map_labels[0][0]) continue;
+        }
+        hex[used++] = digits[value >> 4];
+        hex[used++] = digits[value & 15];
     }
-    hex[2 * size] = '\n';
-    fwrite(hex, 1, 2 * size + 1, d->out);
+    hex[used++] = '\n';
+    fwrite(hex, 1, used, d->out);
 }
 
 static void record_settings(Demo *d, const LinkSettings *settings)
@@ -517,8 +584,7 @@ static void record_settings(Demo *d, const LinkSettings *settings)
         d->session = *settings;
         fputs("port ", d->out);
         print_settings(d->out, settings);
-        fprintf(d->out, " %u %u %u %u\n", settings->r_fps, settings->r_box_limit, settings->input_devices,
-                settings->video_preset);
+        print_video_settings(d->out, settings);
     }
 }
 
@@ -585,16 +651,21 @@ uint32_t demo_record_race_field(Demo *d, uint32_t pad, LinkControllers controlle
     return record_field(d, pad, true, controllers, dev, text, 0);
 }
 
-/* dev: a place in the recording to come back to. */
-bool demo_record_mark(Demo *d, DemoMark *mark)
+bool demo_record_mark_fast(Demo *d, DemoMark *mark)
 {
-    if (fflush(d->out)) return false;
-    long at = ftell(d->out);
+    /* The stream position includes buffered output. Flush only when branching. */
+    if (ferror(d->out)) return false;
+    const long at = ftell(d->out);
     if (at < 0) return false;
     *mark = (DemoMark){ at, d->rec_part, d->screen, d->screen_written, d->idle_pending,
                         d->race_actions, d->pad, d->idle, d->count, d->dev, d->words,
-                        d->session, d->controllers, d->input_menu };
+                        d->session, d->controllers, d->input_menu, d->resume };
     return true;
+}
+
+bool demo_record_mark(Demo *d, DemoMark *mark)
+{
+    return !fflush(d->out) && demo_record_mark_fast(d, mark);
 }
 
 bool demo_record_rewind(Demo *d, const DemoMark *mark)
@@ -614,28 +685,56 @@ bool demo_record_rewind(Demo *d, const DemoMark *mark)
     d->session = mark->settings;
     d->controllers = mark->controllers;
     d->input_menu = mark->input_menu;
+    d->resume = mark->resume;
     return true;
 }
 
-/* Copy the anonymous or explicit recording, including its pending hold. */
-static bool copy_recording(Demo *d, FILE *out)
+static bool copy_stream(FILE *in, FILE *out)
 {
-    if (ferror(d->out) || fflush(d->out)) return false;
-    const off_t end = ftello(d->out);
-    if (end < 0 || fseeko(d->out, 0, SEEK_SET)) return false;
+    if (ferror(in) || fflush(in)) return false;
+    const off_t end = ftello(in);
+    if (end < 0 || fseeko(in, 0, SEEK_SET)) return false;
     char buf[65536];
     bool ok = true;
     for (off_t off = 0; ok && off < end;) {
         size_t want = end - off < (off_t)sizeof buf ? (size_t)(end - off) : sizeof buf;
-        ok = fread(buf, 1, want, d->out) == want && fwrite(buf, 1, want, out) == want;
+        ok = fread(buf, 1, want, in) == want && fwrite(buf, 1, want, out) == want;
         off += (off_t)want;
     }
     /* The recording carries on from where it was. */
-    if (fseeko(d->out, end, SEEK_SET)) ok = false;
-    return ok && (!d->count || write_hold(out, d));
+    return !fseeko(in, end, SEEK_SET) && ok;
 }
 
-static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
+/* Copy the anonymous or explicit recording, including its pending hold. */
+static bool copy_recording(const Demo *d, FILE *out)
+{
+#ifdef SHIP_LAB
+    if (!d->out) return d->source && copy_stream(d->source, out);
+#endif
+    return copy_stream(d->out, out) && (!d->count || write_hold(out, d));
+}
+
+/* Inline blocks make the ordinary byte-offset rewind mark sufficient:
+ * rewinding across a finish truncates the block and its ordinal together. */
+bool demo_index_race(Demo *session, Demo *race)
+{
+    if (!demo_indexed(session) || !session->out || !demo_race_setup(race) || !race->out || !race->words)
+        return false;
+    flush_hold(race);
+    if (ferror(race->out) || fseeko(race->out, 0, SEEK_SET)) return false;
+    FILE *out = session->out;
+    fputs(INDEX_BEGIN, out);
+    char line[TAPE_LINE];
+    while (fgets(line, sizeof line, race->out)) {
+        if (line[0] == '#') continue;
+        fputs("#|", out);
+        fputs(line, out);
+    }
+    if (ferror(race->out) || fseeko(race->out, 0, SEEK_END)) return false;
+    return fputs(INDEX_END, out) >= 0 && !ferror(out);
+}
+
+static bool save_recording(const Demo *d, char *tmp, const char *path, bool replace)
 {
     int fd = mkstemp(tmp);
     if (fd < 0) return false;
@@ -650,13 +749,15 @@ static bool save_recording(Demo *d, char *tmp, const char *path, bool replace)
         ok = rename(tmp, path) == 0;
 #else
         ok = link(tmp, path) == 0;
+        /* exFAT and FAT cards have no hard links: rename, but never over an existing file. */
+        if (!ok && errno != EEXIST && access(path, F_OK) != 0 && errno == ENOENT) ok = rename(tmp, path) == 0;
 #endif
     }
     unlink(tmp);
     return ok;
 }
 
-bool demo_record_copy(Demo *d, const char *path)
+bool demo_record_copy(const Demo *d, const char *path)
 {
     /* --replay and --record may name the same file. */
     char tmp[1100];
@@ -689,6 +790,10 @@ void demo_close(Demo *d)
         flush_hold(d);
         fclose(d->out);
     }
+    if (d->index) fclose(d->index);
+#ifdef SHIP_LAB
+    if (d->source) fclose(d->source);
+#endif
     free(d->card);
     free(d->ghost);
     free(d->runs);
@@ -853,11 +958,21 @@ static bool read_input_menu(Demo *d, const char *text, uint32_t *current, uint32
     LinkInputMenu menu = {0};
     const size_t size = input_menu_size(inputs);
     const bool mappings = inputs & LINK_INPUT_MAPPINGS;
-    if (len != 2 * size || !hex_bytes(&text, (uint8_t *)&menu, size) ||
-        menu.status > LINK_CAPTURE_CONFLICT || menu.port >= (mappings ? LINK_MAP_PAGES : 2) ||
+    /* The first mapping layout had 15 rows per page. Decode each page at
+     * its own stride and preserve the old Reset/Done positions on replay. */
+    const size_t prefix = offsetof(LinkInputMenu, map_labels);
+    const size_t old_page = OLD_MAP_ROWS * sizeof menu.map_labels[0][0];
+    if (mappings && len == 2 * (prefix + LINK_MAP_PAGES * old_page)) {
+        if (!hex_bytes(&text, (uint8_t *)&menu, prefix)) return false;
+        for (unsigned p = 0; p < LINK_MAP_PAGES; ++p)
+            if (!hex_bytes(&text, (uint8_t *)menu.map_labels[p], old_page)) return false;
+        menu.legacy_hotkeys = 1;
+    } else if (len != 2 * size || !hex_bytes(&text, (uint8_t *)&menu, size)) return false;
+    if (menu.status > LINK_CAPTURE_CONFLICT || menu.port >= (mappings ? LINK_MAP_PAGES : 2) ||
         (mappings ? menu.kind && menu.kind != LINK_BIND_MAP :
          menu.kind >= (inputs & LINK_INPUT_UNIFIED_BINDINGS ? LINK_BIND_COMMAND_KINDS : LINK_BIND_KINDS)) ||
-        menu.action >= (mappings ? LINK_MAP_ROWS : RACE_ACTIONS) || !valid_input_label(menu.candidate, sizeof menu.candidate))
+        menu.action >= (mappings ? (menu.legacy_hotkeys ? OLD_MAP_ROWS : LINK_MAP_ROWS) : RACE_ACTIONS) ||
+        !valid_input_label(menu.candidate, sizeof menu.candidate))
         return false;
     for (unsigned page = 0; page < LINK_MAP_PAGES; page++)
         for (unsigned row = 0; row < LINK_MAP_ROWS; row++)
@@ -909,20 +1024,35 @@ static bool valid_settings(const LinkSettings *s)
         (inputs < 2 * LINK_INPUT_DEVICE_SELECT && p1 < INPUT_DEVICE_COUNT && p2 < INPUT_DEVICE_COUNT);
     const unsigned preset = s->video_preset & ~VIDEO_HAS_CUSTOM;
     if (s->video_preset && (preset < VIDEO_CLASSIC || preset > VIDEO_CUSTOM)) return false;
-    return (s->flags & LINK_SETTINGS_ENABLED) && s->scale <= max && s->aspect <= ASPECT_OFF &&
+    return s->rewind_mode <= LINK_REWIND_ON && s->race_timing <= LINK_TIMING_SIMULATION &&
+           (s->flags & LINK_SETTINGS_ENABLED) &&
+           s->scale <= max && s->aspect <= ASPECT_OFF &&
            s->dither <= COLOUR_TRUE && (s->draw_distance <= SCENE_DRAW_ALL || s->draw_distance == SCENE_DRAW_ORIGINAL) &&
            s->r_resolution <= R_SCALE_MAX && s->r_box <= R_SCALE_MAX &&
            s->r_fps < R_FPS_COUNT && s->r_box_limit <= R_SCALE_MAX &&
            valid_inputs && ((s->flags & LINK_SETTINGS_SIM_MASK) >> LINK_SETTINGS_SIM_SHIFT) <= LINK_RACE_MAX_STEPS;
 }
 
-Demo *demo_load(const char *path, char *err, size_t len)
+/* Keep only the header for listing, or stream the block verbatim into a
+ * scratch file for full-session rerecord. Never decode unselected inputs. */
+static bool skip_race(FILE *f, FILE *index, LinkRaceSetup *setup)
 {
-    FILE *f = fopen(path, "r");
-    if (!f) {
-        snprintf(err, len, "cannot read %s", path);
-        return NULL;
+    char line[TAPE_LINE + 2];
+    if (index && fputs(INDEX_BEGIN, index) < 0) return false;
+    while (fgets(line, sizeof line, f)) {
+        if (index && fputs(line, index) < 0) return false;
+        if (!strcmp(line, INDEX_END)) return !setup || valid_race_selection(setup);
+        if (strncmp(line, "#|", 2)) return false;
+        if (setup && !strncmp(line + 2, "race ", 5) && !read_race_line(setup, line + 7)) return false;
     }
+    return false;
+}
+
+static Demo *load_tape(FILE *f, const char *path, bool embedded, char *err, size_t len)
+{
+#ifdef SHIP_LAB
+    const off_t start = ftello(f);
+#endif
     Demo *d = calloc(1, sizeof *d);
     bool ok = d && add_part(d, DEMO_BOOT);
     uint32_t screen = NO_SCREEN, line = 0, words = 0;
@@ -936,23 +1066,47 @@ Demo *demo_load(const char *path, char *err, size_t len)
     bool seeded = false;
     LinkSettings current = {0};
     uint32_t input_menu = 0;
-    char text[2 * sizeof(LinkInputMenu) + 16];
+    char buffer[TAPE_LINE + 2];
+    bool ended = false;
     unsigned n = 0;
-    while (ok && fgets(text, sizeof text, f)) {
+    while (ok && fgets(buffer, sizeof buffer, f)) {
+        const char *text = buffer;
+        if (embedded) {
+            if (!strcmp(text, INDEX_END)) {
+                ended = true;
+                break;
+            }
+            if (strncmp(text, "#|", 2)) {
+                ok = false;
+                break;
+            }
+            text += 2;
+        }
         n++;
         unsigned a, b;
         LinkControllers controllers = {0};
         unsigned long long h;
         int fields;
         Part *part = &d->parts[d->part_n - 1];
+        if (!strcmp(text, INDEX_HEADER)) {
+            ok = !embedded && !d->indexed && !d->session.flags && !words;
+            d->indexed = true;
+        } else if (!strcmp(text, INDEX_BEGIN)) {
+            if (d->indexed && !d->index) d->index = ship_tmpfile();
+            ok = d->index && skip_race(f, d->index, NULL);
+        } else if (!strcmp(text, INDEX_END) || !strncmp(text, "#|", 2)) {
+            ok = false;
+        }
         if (text[0] == '#') continue;
         const bool actions = !strncmp(text, "actions ", 8);
         if (!strncmp(text, "session ", 8)) {
             LinkSettings *s = &d->session;
             ok = !d->run_n && !s->flags && d->part_n == 1 &&
-                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
+                 sscanf(text + 8, "%u %u %u %u %u %u %u %u %u %u %u %u %u %u", &s->flags, &s->scale, &s->aspect,
                         &s->dither, &s->draw_distance, &s->r_resolution, &s->r_box, &d->card_state,
-                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset) >= 8 && valid_settings(s) &&
+                        &s->r_fps, &s->r_box_limit, &s->input_devices, &s->video_preset, &s->race_timing,
+                        &s->rewind_mode) >= 8 &&
+                 valid_settings(s) &&
                  (d->card_state & DEMO_CARD_MASK) <= 2 && d->card_state <= (DEMO_CARD_AUTO | 2);
             current = *s;
         } else if (!strncmp(text, "music-seed ", 11)) {
@@ -1000,11 +1154,13 @@ Demo *demo_load(const char *path, char *err, size_t len)
             current.r_box_limit = 0;
             current.input_devices = 0;
             current.video_preset = 0;
+            current.race_timing = LINK_TIMING_RETAIL;
+            current.rewind_mode = LINK_REWIND_UNAVAILABLE;
             ok = d->session.flags &&
-                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
+                 sscanf(text + 5, "%u %u %u %u %u %u %u %u %u %u %u %u %u", &current.flags, &current.scale,
                         &current.aspect, &current.dither, &current.draw_distance, &current.r_resolution,
                         &current.r_box, &current.r_fps, &current.r_box_limit, &current.input_devices,
-                        &current.video_preset) >= 7 && valid_settings(&current);
+                        &current.video_preset, &current.race_timing, &current.rewind_mode) >= 7 && valid_settings(&current);
         } else if (!strncmp(text, "controls ", 9)) {
             ok = (current.input_devices & LINK_INPUT_ACTION_MENU) != 0 &&
                  read_input_menu(d, text + 9, &input_menu, current.input_devices);
@@ -1049,6 +1205,15 @@ Demo *demo_load(const char *path, char *err, size_t len)
         } else if (sscanf(text, "pads %u", &a) == 1 && (a == 1 || a == 2)) {
             d->pads = a;
         } else if (sscanf(text, "dev %x", &a) == 1) { /* dev: */
+#ifndef SHIP_LAB
+            /* A controller disconnect is ordinary input. State injections
+             * require the harness; ignoring them would silently change the race. */
+            if (a & ~DEV_UNPLUG_MASK) {
+                snprintf(err, len, "%s:%u: recording requires the developer build", path, n);
+                demo_close(d);
+                return NULL;
+            }
+#endif
             dev = a;
         } else if (!strncmp(text, "menu-tap ", 9)) {
             char extra;
@@ -1144,19 +1309,19 @@ Demo *demo_load(const char *path, char *err, size_t len)
         }
     }
     /* Never treat a short read as a complete tape for in-place rerecording. */
-    const bool read_error = ferror(f);
-    if (fclose(f) != 0 || read_error) {
+    if (ferror(f) || (d && d->index && fflush(d->index))) {
         snprintf(err, len, "cannot read %s", path);
         demo_close(d);
         return NULL;
     }
-    if (!ok || tap) {
+    if (!ok || tap || (embedded && (!ended || !d->race.mode)) ||
+        (d->indexed && (!d->session.flags || d->race.mode))) {
         snprintf(err, len, "%s:%u: invalid or oversized demo", path, n);
         demo_close(d);
         return NULL;
     }
     if (!d->pads) d->pads = 1;
-    if (d->race.mode && (!seeded || resume || !d->run_n || d->part_n != 1 || !valid_race(&d->race) ||
+    if (d->race.mode && (!seeded || resume || !d->run_n || d->part_n != 1 || !demo_race_valid(&d->race) ||
                          (d->race.team[1] != LINK_RACE_NO_TEAM && d->pads != 2))) {
         snprintf(err, len, "%s: invalid race setup", path);
         demo_close(d);
@@ -1174,7 +1339,130 @@ Demo *demo_load(const char *path, char *err, size_t len)
         demo_close(d);
         return NULL;
     }
+#ifdef SHIP_LAB
+    if (d->race.mode) {
+        const off_t end = ftello(f);
+        d->source = ship_tmpfile();
+        bool saved = d->source && start >= 0 && end >= 0 && !fseeko(f, start, SEEK_SET);
+        while (saved && fgets(buffer, sizeof buffer, f)) {
+            if (embedded && !strcmp(buffer, INDEX_END)) break;
+            saved = fputs(buffer + (embedded ? 2 : 0), d->source) >= 0;
+        }
+        if (!saved || ferror(f) || ftello(f) != end || fflush(d->source)) {
+            snprintf(err, len, "cannot retain race from %s", path);
+            demo_close(d);
+            return NULL;
+        }
+    }
+#endif
+    d->words = words;
     return d;
+}
+
+Demo *demo_play_copy(Demo *race, char *err, size_t len)
+{
+    if (!demo_race_setup(race) || !race->out) {
+        snprintf(err, len, "not a recorded race");
+        return NULL;
+    }
+    flush_hold(race);
+    FILE *f = race->out;
+    if (ferror(f) || fseeko(f, 0, SEEK_SET)) {
+        snprintf(err, len, "cannot rewind recorded race");
+        return NULL;
+    }
+    Demo *d = load_tape(f, "recorded race", false, err, len);
+    if (fseeko(f, 0, SEEK_END)) {
+        snprintf(err, len, "cannot restore recorded race");
+        demo_close(d);
+        return NULL;
+    }
+    return d;
+}
+
+/* Stop at the selected block, or list all complete blocks. */
+static bool scan_index(FILE *f, const char *path, uint32_t number, FILE *out, char *err, size_t len)
+{
+    char line[TAPE_LINE + 2];
+    bool indexed = false;
+    uint32_t count = 0;
+    while (fgets(line, sizeof line, f)) {
+        if (!strcmp(line, INDEX_HEADER)) {
+            if (indexed) goto invalid;
+            indexed = true;
+        } else if (!strcmp(line, INDEX_BEGIN)) {
+            if (!indexed || count == UINT32_MAX) goto invalid;
+            if (++count == number) return true;
+            LinkRaceSetup r = {0};
+            if (!skip_race(f, NULL, out ? &r : NULL)) goto invalid;
+            if (out && fprintf(out, "%u: %s %s %s %s %s %s round %u\n", count,
+                               race_modes[r.mode], race_leagues[r.league], race_speeds[r.speed],
+                               race_tracks[r.track], race_teams[r.team[0]], race_teams[r.team[1]], r.round + 1) < 0)
+                goto invalid;
+        } else if (!strcmp(line, INDEX_END) || !strncmp(line, "#|", 2)) {
+            goto invalid;
+        }
+    }
+    if (ferror(f)) goto invalid;
+    if (!indexed) snprintf(err, len, "%s: not an indexed session", path);
+    else if (!out) snprintf(err, len, "%s: race %u not found (%u completed)", path, number, count);
+    else {
+        if (!count && fputs("No completed races.\n", out) < 0) goto invalid;
+        return true;
+    }
+    return false;
+invalid:
+    snprintf(err, len, "%s: cannot read race index", path);
+    return false;
+}
+
+bool demo_list_races(const char *path, FILE *out, char *err, size_t len)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        snprintf(err, len, "cannot read %s", path);
+        return false;
+    }
+    bool ok = scan_index(f, path, 0, out, err, len);
+    fclose(f);
+    return ok;
+}
+
+static Demo *load_file(const char *path, uint32_t number, char *err, size_t len)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        snprintf(err, len, "cannot read %s", path);
+        return NULL;
+    }
+    Demo *d = NULL;
+    if (!number || scan_index(f, path, number, NULL, err, len))
+        d = load_tape(f, path, number != 0, err, len);
+    if (fclose(f)) {
+        snprintf(err, len, "cannot read %s", path);
+        demo_close(d);
+        return NULL;
+    }
+    return d;
+}
+
+Demo *demo_load(const char *path, char *err, size_t len)
+{
+    return load_file(path, 0, err, len);
+}
+
+Demo *demo_load_race(const char *path, uint32_t number, char *err, size_t len)
+{
+    if (!number) {
+        snprintf(err, len, "race numbers start at 1");
+        return NULL;
+    }
+    return load_file(path, number, err, len);
+}
+
+uint32_t demo_words(const Demo *d)
+{
+    return d->words;
 }
 
 unsigned demo_pads(const Demo *d)
@@ -1234,6 +1522,16 @@ uint32_t demo_restart_second(const Demo *d, uint32_t restart)
 static size_t part_end(const Demo *d, size_t p)
 {
     return p + 1 < d->part_n ? d->parts[p + 1].first : d->run_n;
+}
+
+bool demo_part_over(const Demo *d, const DemoCursor *c)
+{
+    return c->part >= d->part_n || c->run >= part_end(d, c->part);
+}
+
+bool demo_has_next_part(const Demo *d, const DemoCursor *c)
+{
+    return c->part + 1 < d->part_n;
 }
 
 /* Whether this pad was given on that screen: a press still held when the

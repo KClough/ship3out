@@ -31,7 +31,7 @@ void ship_race_demo_capture(const ShipGame *game, LinkRaceSetup *setup)
     }
 }
 
-void ship_race_demo_seeds(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use)
+void ship_race_demo_prepare(ShipGame *game, LinkRaceSetup *take, const LinkRaceSetup *use, bool capture)
 {
     if (use) {
         game->random_master = use->master_seed;
@@ -43,11 +43,9 @@ void ship_race_demo_seeds(ShipGame *game, LinkRaceSetup *take, const LinkRaceSet
         take->pickup_seed = (uint32_t)game->random_pickup;
         take->query_seed = (uint32_t)game->random_query;
         take->effects_seed = cosmetic_random;
+        if (!capture || !take->mode) return;
     }
-}
-
-void ship_race_demo_reset_pulses(ShipGame *game)
-{
+    /* Independently playable attempts cannot inherit the previous track's pulses. */
     ShipGameRace *race = &game->race;
     for (int32_t i = 0; i < race->section_marker_count; ++i)
         game->assets.markers[i].angle = 0;
@@ -58,19 +56,19 @@ void ship_race_demo_reset_pulses(ShipGame *game)
 
 void ship_race_demo_line(const ShipGame *game, LinkRaceSetup *setup)
 {
-    const ShipTrial *trial = &game->frontend.trial;
+    const ShipTrial *trial = &game->session.trial;
     setup->speed = game->entry.speed_class;
     setup->track = game->entry.track_id;
     setup->entrants = game->entry.entrant_count;
     if (setup->mode == LINK_RACE_CHALLENGE) setup->team[0] = game->challenge.player_ship;
-    setup->page = game->presentation.page;
+    setup->page = game->host->presentation.page;
     setup->rules = (race_cheat_flags.boosted_handling ? LINK_RACE_BOOSTED : 0) |
                    (race_cheat_flags.mirror_and_craft_cheats[1] ? LINK_RACE_STRONG_PADS : 0) |
                    (race_cheat_flags.unlimited_pickups ? LINK_RACE_REDRAW : 0) |
                    (race_roster_ready ? LINK_RACE_MARKERS : 0) |
                    (trial->loaded && trial->detached ? LINK_RACE_DETACHED_GHOST : 0);
     setup->ghost_bytes = trial->loaded && setup->mode == LINK_RACE_TRIAL
-        ? (uint32_t)(sizeof trial->image + trial->pose_count * sizeof *trial->poses) : 0;
+        ? (uint32_t)(LINK_TRIAL_IMAGE_BYTES + trial->pose_count * sizeof *trial->poses) : 0;
     ship_settings_original_read(game, &setup->original);
 }
 
@@ -96,10 +94,10 @@ void ship_race_demo_select(ShipGame *game, const LinkRaceSetup *setup)
     race_cheat_flags.unlimited_pickups = (setup->rules & LINK_RACE_REDRAW) != 0;
     game->challenge.kind = (uint8_t)setup->challenge_kind;
     game->challenge.slot = (uint8_t)setup->challenge_slot;
-    game->frontend.quit = 1; /* the normal race transition, not the attract path */
-    memcpy(game->frontend.player_names[race_primary_racer_index], entry->local_p1_name, 9);
+    game->session.quit = 1; /* the normal race transition, not the attract path */
+    memcpy(game->session.player_names[race_primary_racer_index], entry->local_p1_name, 9);
     if (race_split_screen)
-        memcpy(game->frontend.player_names[race_secondary_racer_index], entry->local_p2_name, 9);
+        memcpy(game->session.player_names[race_secondary_racer_index], entry->local_p2_name, 9);
 }
 
 void ship_race_demo_progress(ShipGame *game, const LinkRaceSetup *setup)

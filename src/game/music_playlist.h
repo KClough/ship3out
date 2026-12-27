@@ -13,7 +13,9 @@ typedef struct {
     unsigned disc_track;
     unsigned folder_first; /* selector value of the first track in this folder */
     bool labeled, unavailable;
+#ifndef SHIP_PSX
     ShipMusicTags tags;
+#endif
 } ShipMusicTrack;
 
 typedef struct {

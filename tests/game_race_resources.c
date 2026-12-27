@@ -226,6 +226,7 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
                              .tri_order = {{0, 1, 2, 0}}};
     ShipGameRenderer game = {
         .renderer = &renderer, .circuit = &circuit, .banks = banks, .aspect = 256, .screen = 256};
+    ShipGameVisibility visibility = {0};
     /* A/B/A: prepare A at load, activate B and the reloaded A late. */
     if (!cycle) ship_scene_enable(SCENE_DRAW_ALL);
     ship_scene_circuit();
@@ -241,8 +242,8 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
     view.z += 10000;
     ViewCamera camera = {.object = &view, .section = &circuit.circuit.sections[0]};
     Racer racer = {.ship_index = 0};
-    ShipHudPackets hud = {
-        .display = &display, .racers = &racer, .active = &racer, .flash_rgb = {5, 10, 15}};
+    ShipHudPackets hud = {.display = &display, .racers = &racer};
+    ShipHudFlash flash = {.flash_rgb = {5, 10, 15}};
     ship_hud_points_init(&hud);
     const QuadTextureResource *particle_textures[24];
     for (unsigned i = 0; i < 24; ++i)
@@ -288,12 +289,15 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         s16 sky_angles[3] = {(s16)(frame * 16), 0, 0};
         ship_scene_submit(&renderer, &scene_grid_primitives[buffer], &root, sky_angles, 256, 0);
         renderer.ot = display.ot[buffer];
-        ship_game_visibility(&game, 1, &camera, 1, NULL);
+        ship_game_visibility(&visibility, &circuit.circuit, 1, &camera, 1, NULL);
+        game.frame = visibility.frame;
         if (frame < 2) {
             ship_scene_enable(SCENE_DRAW_ALL);
             ship_scene_discard();
         }
-        ship_game_render_world(&game, &camera);
+        ShipWorldView world;
+        ship_game_visit_world(&circuit, &visibility, &camera, &ship_game_world_storage, &world);
+        ship_game_draw_world(&game, &world);
         ShipModelQueue models = {.count = 0};
         for (unsigned i = 0; i < ship_count; ++i)
             ship_model_queue_push(&game, &models, ship_nodes[i], (u8)(frame % 3), 0x3f7fbf, 0);
@@ -304,7 +308,9 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         billboards.count = billboards.loaded;
         billboards.stamp = game.frame;
         ship_billboards_insert(&billboards, position, 128, 128, 0, 0, 0, rgb, 0);
+        ship_billboards_sample(&billboards, 0);
         ship_billboards_submit(&renderer, &billboards, &camera);
+        ship_billboards_advance(renderer.gte, &billboards);
         if (frame < 2) {
             ship_scene_view(&(DRAWENV){0}, (uint8_t[3]){0}, false, false);
             if (!frame) {
@@ -341,11 +347,14 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         }
         hud.buffer = buffer;
         hud.point_count = 0;
-        racer.drawenv_page_0 = &display.background[buffer];
-        racer.drawenv_page_1 = &display.overlay[buffer];
+        ShipViewport pages[] = {{.clip = display.background[buffer].clip, .draw = &display.background[buffer]},
+                                {.clip = display.overlay[buffer].clip, .draw = &display.overlay[buffer]}};
+        racer.drawenv_page_0 = pages;
+        racer.drawenv_page_1 = pages + 1;
         ship_hud_point(&hud, 256, 128, 64, 255, 127, 31, 1);
-        hud.amounts[0] = frame == 11 ? 32 : 0;
-        ship_hud_flash(&hud);
+        flash.amounts[0] = frame == 11 ? 32 : 0;
+        const int32_t flash_index = ship_hud_flash_advance(&flash, racer.ship_index);
+        ship_hud_flash_emit(&hud, &flash, flash_index);
         uint8_t *before_effects = renderer.packets;
         gte->rt[0][0] = gte->rt[1][1] = gte->rt[2][2] = 4096;
         gte->rt[0][1] = gte->rt[0][2] = gte->rt[1][0] = gte->rt[1][2] = gte->rt[2][0] =
@@ -377,7 +386,9 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
         ship_effect_axis_fan(&effects, &center, &a, &b, 197, 7, (CVECTOR){131, 47, 19, 0},
                              (CVECTOR){23, 211, 191, 0}, 167);
         marker_ship.pos = center;
-        ship_effect_marker(&effects, &marker, &marker_ship, 0, 1);
+        ShipMarkerSample marker_sample;
+        ship_marker_sample(&marker_sample, &marker, &marker_ship, 0, 1);
+        ship_effect_marker(&effects, &marker_sample);
         for (unsigned i = 0; i < 2; ++i) {
             DebrisRecord *record = &debris.debris.records[i];
             record->position[0] = center.vx + (int32_t)i * 97;
@@ -392,9 +403,8 @@ static void Cycle(const char *path, unsigned texture_entry, unsigned cycle,
             ship_asset_put32(record->head_rgb, 0x000000ad);
             ship_asset_put32(record->tail_rgb, 0x00009700);
         }
-        debris.buffer = buffer;
-        ship_effect_debris_update(&effects, &debris);
-        ship_effect_debris(&effects, &debris);
+        ship_effect_debris_update(gte, &debris);
+        ship_effect_debris(&effects, &debris, buffer);
         effect_bytes = (size_t)(renderer.packets - before_effects);
         assert(effect_bytes > 0);
         packet_bytes = (size_t)(renderer.packets - display.packets[buffer]);
