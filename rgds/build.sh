@@ -26,8 +26,6 @@ rm -rf out/ports
 mkdir -p out/ports/ship3out/disc
 cp Ship3out.sh out/ports/
 cp -R ship3out/* ../LICENSE out/ship3out out/rgds-say out/ports/ship3out/
-# its picture in Ports (put there by menu-picture.sh from the Store, only when the player has none): the project's icon
-cp ../src/icon/hicolor/512x512/apps/ship3out.png out/ports/ship3out/box.png
 echo "$V" > out/ports/ship3out/VERSION
 printf 'Put your European WipEout 3: Special Edition disc image here: a CHD, or the CUE and its BIN.\n' \
   > "out/ports/ship3out/disc/PUT YOUR DISC HERE.txt"
