@@ -1,4 +1,4 @@
-# Builds the New 3DS port. A push checks that it still builds; a tag named 3ds-v* also publishes ship3out.3dsx.
+# Builds the New 3DS port. A push checks that it still builds; a tag named 3ds-v* also publishes ship3out.3dsx and ship3out.cia.
 name: 3DS
 
 on:
@@ -33,16 +33,31 @@ jobs:
           dkp-pacman -Q libctru citro3d picasso 3dstools || true
       - name: Build
         run: tools/n3ds/build.sh
-      - name: Checksum
+      # 0.19.0 needs a newer glibc than this image has
+      - name: makerom
+        env:
+          URL: https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
+          SHA256: dd596854718c195c6e3229286be485b122921715555af8ae5cf8e9a465d9f970
         run: |
-          cp build/3ds/ship3out.3dsx .
-          sha256sum ship3out.3dsx | tee ship3out.3dsx.sha256
+          command -v curl unzip perl >/dev/null || { apt-get update && apt-get install -y --no-install-recommends curl unzip perl; }
+          curl -fsSL --retry 3 -o /tmp/makerom.zip "$URL"
+          echo "$SHA256  /tmp/makerom.zip" | sha256sum -c
+          unzip -o /tmp/makerom.zip -d /tmp/makerom
+          chmod +x /tmp/makerom/makerom
+      - name: Build the CIA
+        run: MAKEROM=/tmp/makerom/makerom PATH="$DEVKITPRO/tools/bin:$PATH" src/n3ds/cia/build.sh
+      - name: Checksums
+        run: |
+          cp build/3ds/ship3out.3dsx build/3ds/ship3out.cia .
+          for f in ship3out.3dsx ship3out.cia; do sha256sum "$f" | tee "$f.sha256"; done
       - uses: actions/upload-artifact@v7
         with:
-          name: ship3out-3dsx
+          name: ship3out
           path: |
             ship3out.3dsx
             ship3out.3dsx.sha256
+            ship3out.cia
+            ship3out.cia.sha256
           if-no-files-found: error
       - name: Trap build
         if: inputs.trap
@@ -64,12 +79,12 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: ship3out-3dsx
+          name: ship3out
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          sha256sum -c ship3out.3dsx.sha256
-          gh release create "$TAG" ship3out.3dsx ship3out.3dsx.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag \
+          sha256sum -c ship3out.3dsx.sha256 ship3out.cia.sha256
+          gh release create "$TAG" ship3out.3dsx ship3out.3dsx.sha256 ship3out.cia ship3out.cia.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag \
             --prerelease --title "ship3out for New 3DS ${TAG#3ds-}" --notes-file src/n3ds/RELEASE.md

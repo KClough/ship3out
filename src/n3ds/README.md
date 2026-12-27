@@ -12,7 +12,11 @@ work in progress and has not been played from start to finish. No game data is i
 
 ## Download
 
-A ready-made `ship3out.3dsx` is on the [Releases page](https://github.com/KClough/ship3out/releases), built by GitHub Actions. You still need your own disc image, set up as below.
+The [Releases page](https://github.com/KClough/ship3out/releases) has two versions of the same game, built by GitHub
+Actions; pick one. You still need your own disc image, set up as below.
+
+- `ship3out.cia` puts it on the HOME menu (from v0.1.1): install it with FBI.
+- `ship3out.3dsx` starts from the Homebrew Launcher.
 
 ## What you need
 
@@ -32,7 +36,9 @@ export DEVKITPRO=/opt/devkitpro   # where yours is
 tools/n3ds/build.sh
 ```
 
-This writes `build/3ds/ship3out.3dsx`.
+This writes `build/3ds/ship3out.3dsx`. `src/n3ds/cia/build.sh` then makes `build/3ds/ship3out.cia`; it needs `makerom`
+from [Project_CTR](https://github.com/3DSGuy/Project_CTR). The HOME menu banner and icon in `src/n3ds/cia/` use the game's
+logo, a ship model and a menu sound; the repository's license does not cover those.
 
 ### The movies
 
@@ -48,9 +54,10 @@ Without the converted files the disc's movies still play, but slowly.
 
 ## Running it
 
-Put these in `/3ds/ship3out/` on the SD card, then start it from the Homebrew Launcher:
+Put these in `/3ds/ship3out/` on the SD card, then start it from the HOME menu (CIA) or the Homebrew
+Launcher (`.3dsx`):
 
-- `ship3out.3dsx`
+- `ship3out.3dsx`, unless you installed the CIA
 - the CUE and its BIN file or files
 - `disc.txt`, one line with the full path to the CUE, such as `sdmc:/3ds/ship3out/wipeout3se.cue`
 - the converted `.etc` movies, in `/3ds/ship3out/movies/`
