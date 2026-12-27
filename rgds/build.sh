@@ -26,10 +26,12 @@ rm -rf out/ports
 mkdir -p out/ports/ship3out/disc
 cp Ship3out.sh out/ports/
 cp -R ship3out/* ../LICENSE out/ship3out out/rgds-say out/ports/ship3out/
+# its picture in Ports (put there by menu-picture.sh from the Store, only when the player has none): the project's icon
+cp ../src/icon/hicolor/512x512/apps/ship3out.png out/ports/ship3out/box.png
 echo "$V" > out/ports/ship3out/VERSION
 printf 'Put your European WipEout 3: Special Edition disc image here: a CHD, or the CUE and its BIN.\n' \
   > "out/ports/ship3out/disc/PUT YOUR DISC HERE.txt"
-chmod 755 out/ports/Ship3out.sh out/ports/ship3out/launch.sh out/ports/ship3out/ship3out out/ports/ship3out/rgds-say
+chmod 755 out/ports/Ship3out.sh out/ports/ship3out/launch.sh out/ports/ship3out/menu-picture.sh out/ports/ship3out/ship3out out/ports/ship3out/rgds-say
 # the release zip: unzipped at the top of the card by hand, or installed by the BananaOS Store (roms/ports/ship3out)
 mkdir -p out/stage/roms && rm -rf out/stage/roms/ports && cp -R out/ports out/stage/roms/
 rm -f out/ship3out-rgds-v$V.zip*
